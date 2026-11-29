@@ -21,6 +21,7 @@ export interface CodexMachineHostPorts {
   /** One line appended to the stream file (app-server's own line unchanged, or a host control_response line). */
   appendStream(line: string): void;
   writeState(state: CodexMachineStateFile): void;
+  fileExists?: (filePath: string) => boolean;
   now?: () => string;
   id?: () => string;
 }
@@ -35,7 +36,9 @@ export interface CodexMachineHostOptions {
   denyQuestions?: boolean;
 }
 
-interface Overrides { model?: string; effort?: string; serviceTier?: string | null; mode?: "default" | "plan" }
+interface Overrides { model?: string; effort?: string; serviceTier?: string | null; mode?: "default" | "plan"; approvalPolicy?: string; sandboxPolicy?: Json }
+
+const ATTACHED_IMAGE_LINE = /^\[aiterm 添付画像 \d+\/\d+\] (.+)$/gmu;
 
 export class CodexMachineHost {
   private state: CodexMachineState = "starting";
@@ -142,9 +145,25 @@ export class CodexMachineHost {
     this.publish();
   }
 
+  private isExistingFile(filePath: string): boolean {
+    if (this.ports.fileExists) return this.ports.fileExists(filePath);
+    try { return fs.statSync(filePath).isFile(); } catch { return false; }
+  }
+
   private textInput(line: Json): Json[] {
     const content = line.message?.content;
-    if (typeof content === "string") return [{ type: "text", text: content, text_elements: [] }];
+    if (typeof content === "string") {
+      const blocks: Json[] = [{ type: "text", text: content, text_elements: [] }];
+      const seen = new Set<string>();
+      for (const match of content.matchAll(ATTACHED_IMAGE_LINE)) {
+        const imgPath = match[1].trim();
+        if (imgPath && !seen.has(imgPath) && this.isExistingFile(imgPath)) {
+          seen.add(imgPath);
+          blocks.push({ type: "localImage", path: imgPath });
+        }
+      }
+      return blocks;
+    }
     return Array.isArray(content) ? content : [{ type: "text", text: String(content ?? ""), text_elements: [] }];
   }
 
@@ -195,6 +214,10 @@ export class CodexMachineHost {
         if (typeof request.effort === "string") next.effort = request.effort;
         if (request.serviceTier === null || typeof request.serviceTier === "string") next.serviceTier = request.serviceTier;
         if (request.mode === "plan" || request.mode === "default") next.mode = request.mode;
+        if (request.approvalPolicy === null) delete next.approvalPolicy;
+        else if (typeof request.approvalPolicy === "string" && request.approvalPolicy.length > 0) next.approvalPolicy = request.approvalPolicy;
+        if (request.sandboxPolicy === null) delete next.sandboxPolicy;
+        else if (request.sandboxPolicy && typeof request.sandboxPolicy === "object" && !Array.isArray(request.sandboxPolicy)) next.sandboxPolicy = request.sandboxPolicy as Json;
         this.overrides = next;
         reply(true, { result: { applies_from: "next_turn", overrides: next } }); return;
       }

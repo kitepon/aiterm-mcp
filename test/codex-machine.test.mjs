@@ -28,11 +28,11 @@ test("the observer line carries the host's state to the screen-based observers; 
   assert.equal(parentPaneEvidence("codex", "anything else"), "unknown");
 });
 
-const makeHost = (options = {}) => {
+const makeHost = (options = {}, extraPorts = {}) => {
   const out = [], stream = [], states = [];
   let n = 0;
   const host = new CodexMachineHost({ toCodex: l => out.push(JSON.parse(l)), appendStream: l => stream.push(l), writeState: s => states.push(s),
-    id: () => `id${++n}`, now: () => "2026-11-29T00:00:00.000Z" }, { mode: "new", thread: null, model: "gpt-6-luna", cwd: "/w", sandbox: null, ...options });
+    id: () => `id${++n}`, now: () => "2026-11-29T00:00:00.000Z", ...extraPorts }, { mode: "new", thread: null, model: "gpt-6-luna", cwd: "/w", sandbox: null, ...options });
   const child = o => host.onChildLine(typeof o === "string" ? o : JSON.stringify(o));
   const last = () => states.at(-1);
   const reply = (call, result) => child({ id: call.id, result });
@@ -301,4 +301,38 @@ test("stream_send accepts only the three input shapes, fills a missing uuid / re
   place(s, "state", stateOf({ input_bytes_consumed: 100 }));
   assert.equal(await waitCodexInputConsumed(s, 100, 20), true);
   assert.equal(await waitCodexInputConsumed(s, 200, 20), false);
+});
+
+test("host: set_overrides carries approvalPolicy and sandboxPolicy onto the next turn/start and clears them with null", () => {
+  const t = makeHost();
+  t.ready();
+  t.input({ type: "control", request_id: "r-pol", request: { subtype: "set_overrides", approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly" } } });
+  t.input({ type: "user", message: { role: "user", content: "check" } });
+  const start1 = t.calls("turn/start").at(-1);
+  assert.equal(start1.params.approvalPolicy, "on-request");
+  assert.deepEqual(start1.params.sandboxPolicy, { type: "readOnly" });
+  t.reply(start1, { turn: { id: "turn-1" } });
+  t.child({ method: "turn/completed", params: { threadId: "T1", turn: { id: "turn-1", status: "completed" } } });
+
+  t.input({ type: "control", request_id: "r-clr", request: { subtype: "set_overrides", approvalPolicy: null, sandboxPolicy: null } });
+  t.input({ type: "user", message: { role: "user", content: "again" } });
+  const start2 = t.calls("turn/start").at(-1);
+  assert.equal("approvalPolicy" in start2.params, false);
+  assert.equal("sandboxPolicy" in start2.params, false);
+});
+
+test("host: attached image lines become native localImage blocks when present, and explicit input arrays pass through unchanged", () => {
+  const t = makeHost({}, { fileExists: p => p === "/tmp/real.png" });
+  t.ready();
+  t.input({ type: "user", message: { role: "user", content: "see\n\n[aiterm 添付画像 1/2] /tmp/real.png\n[aiterm 添付画像 2/2] /tmp/missing.png\n添付画像は上のファイルを読んで確認する。" } });
+  const start1 = t.calls("turn/start").at(-1);
+  assert.deepEqual(start1.params.input.map(b => b.type), ["text", "localImage"]);
+  assert.equal(start1.params.input[1].path, "/tmp/real.png");
+  t.reply(start1, { turn: { id: "turn-1" } });
+  t.child({ method: "turn/completed", params: { threadId: "T1", turn: { id: "turn-1", status: "completed" } } });
+
+  const explicit = [{ type: "text", text: "hi", text_elements: [] }, { type: "localImage", path: "/tmp/direct.png" }];
+  t.input({ type: "user", message: { role: "user", content: explicit } });
+  const start2 = t.calls("turn/start").at(-1);
+  assert.deepEqual(start2.params.input, explicit);
 });

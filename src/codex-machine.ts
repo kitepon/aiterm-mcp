@@ -1,0 +1,37 @@
+// Codex machine launch mode (cm-aiterm-elegg, ruling 2026-11-29). The pane runs codex-machine-host, which only holds one resident
+// `codex app-server` (JSON-RPC over stdio) process: the app-server's lines are data in files, never a screen.
+// Contract: docs/architecture/codex-machine-stream.md. Fact table: docs/cm-spike-facts-20261129.md (bot docs).
+import { CLAUDE_MACHINE_PREFIX, claudeMachineMarker, claudeMachineMarkerLine } from "./claude-machine.js";
+import type { ClaudeMachineMarker } from "./claude-machine.js";
+
+export type CodexMachineState = "starting" | "idle" | "busy" | "blocked" | "exited";
+export type CodexMachineReason = "tool_approval" | "unknown_dialog";
+/** A server request (approval, question, permission, elicitation) that holds the turn until it is answered. `stream_offset` / `stream_end` are where its line sits in the stream file (bytes). */
+export interface CodexMachinePending { request_id: string; method: string; stream_offset: number; stream_end: number }
+/** A hook that hooks/list reports but Codex will not run (trustStatus other than trusted); listed in the launch receipt, never a refusal. */
+export interface CodexMachineUntrustedHook { key: string; event: string; status: string }
+/** What the host derives from the events (codex-machine-state.json). */
+export interface CodexMachineStateFile {
+  schema: "aiterm.codex-machine-state.v1";
+  state: CodexMachineState;
+  reason: CodexMachineReason | null;
+  pending: CodexMachinePending[];
+  input_bytes_consumed: number;
+  thread_id: string | null;
+  turn_id: string | null;
+  last_result: { at: string; status: string; error_info: string | null } | null;
+  /** The model and effort the thread reports (thread/start or thread/resume reply). */
+  started?: { model: string; effort: string | null };
+  /** Set by hooks/list after the thread is ready; absent until asked. */
+  untrusted_hooks?: CodexMachineUntrustedHook[];
+  exited: boolean;
+  at: string;
+}
+
+/** The app-server client name the host reports; the rollout's session_meta carries it as `originator`, which is how the rollout readers know a machine seat's conversation. */
+export const CODEX_MACHINE_ORIGINATOR = "aiterm_codex_machine";
+
+/** Aiterm's own observers read screen text for every harness: a machine seat hands them the same one-line state form the claude machine uses (nothing is drawn). */
+export const CODEX_MACHINE_PREFIX = CLAUDE_MACHINE_PREFIX;
+export const codexMachineMarkerLine = (state: CodexMachineState, reason: CodexMachineReason | null = null): string => claudeMachineMarkerLine(state, reason);
+export const codexMachineMarker = (screen: string): ClaudeMachineMarker | null => claudeMachineMarker(screen);

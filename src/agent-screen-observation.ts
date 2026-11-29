@@ -8,6 +8,7 @@ import { codexTuiReady, codexTuiBusy, codexPaneObservation, codexRateLimitModelS
 import { claudeTuiReady, claudeTuiBusy, claudePaneObservation, claudeLoginMethodMenu, claudeStartupAction, claudeCodeModeConfirm, CLAUDE_COMPOSER_MARKER_RE } from "./harnesses/claude.js";
 import { claudeMachinePaneObservation } from "./harnesses/claude-machine.js";
 import { claudeMachineMarker } from "./claude-machine.js";
+import { codexMachinePaneObservation } from "./harnesses/codex-machine.js";
 import { cursorPromptHooksRunning, cursorTuiReady, cursorTuiBusy, cursorPaneObservation, CURSOR_COMPOSER_CONTENT_MARKER_RE } from "./harnesses/cursor.js";
 
 
@@ -65,7 +66,8 @@ export function agentPaneObservation(kind: AgentKind, screen: string): HarnessPa
   if (kind === "antigravity") return antigravityPaneObservation(screen);
   // A claude-machine seat hands its observers the one-line form of its state (harnesses/claude-machine.ts); the claude readers never see it.
   if (kind === "claude") return claudeMachinePaneObservation(screen) ?? claudePaneObservation(screen);
-  if (kind === "codex") return codexPaneObservation(screen);
+  // A codex-machine seat hands its observers the same one-line form (harnesses/codex-machine.ts); the codex readers never see it.
+  if (kind === "codex") return codexMachinePaneObservation(screen) ?? codexPaneObservation(screen);
   if (kind === "cursor") return cursorPaneObservation(screen);
   return grokPaneObservation(screen);
 }
@@ -73,7 +75,7 @@ export function agentPaneObservation(kind: AgentKind, screen: string): HarnessPa
 export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
   if (kind === "antigravity") return ["idle", "busy"].includes(antigravityPaneObservation(screen).state);
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "idle" : claudeTuiReady(screen); }
-  if (kind === "codex") return codexTuiReady(screen);
+  if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "idle" : codexTuiReady(screen); }
   if (kind === "cursor") return cursorTuiReady(screen);
   return grokTuiReady(screen);
 }
@@ -84,7 +86,7 @@ export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
 export function isAgentTuiBusy(kind: AgentKind, screen: string): boolean {
   if (kind === "antigravity") return antigravityPaneObservation(screen).state === "busy";
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "busy" : claudeTuiBusy(screen); }
-  if (kind === "codex") return codexTuiBusy(screen);
+  if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "busy" : codexTuiBusy(screen); }
   if (kind === "cursor") return cursorTuiBusy(screen);
   return grokTuiBusy(screen);
 }
@@ -379,9 +381,9 @@ export type ParentPaneEvidence = "busy" | "ready" | "ready_no_completion" | "rea
 // shortcut: pane snapshots cannot certify hidden native turn boundaries, use a continuous native lifecycle when that distinction is required.
 export function parentPaneEvidence(kind: AgentKind, screen: string): ParentPaneEvidence {
   const lines = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").trimEnd().split(/\r?\n/);
-  if (kind === "codex") return "unknown";
-  // A claude-machine seat's observer screen is the one marker line, no composer: its state is the evidence (idle settles like a TUI ready).
-  const machine = kind === "claude" ? claudeMachineMarker(screen) : null;
+  // A machine seat's observer screen is the one marker line, no composer: its state is the evidence (idle settles like a TUI ready).
+  const machine = kind === "claude" || kind === "codex" ? claudeMachineMarker(screen) : null;
+  if (kind === "codex" && !machine) return "unknown";
   if (machine) return machine.state === "busy" ? "busy" : machine.state === "idle" ? "ready_machine" : "unknown";
   if (agentPaneObservation(kind, lines.slice(-32).join("\n")).state === "blocked") return "unknown";
   let marker = -1;

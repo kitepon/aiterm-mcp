@@ -1,0 +1,301 @@
+// cm-aiterm-elegg: Codex machine seat. The host only holds one resident `codex app-server`: its lines go unchanged to the stream file, the input file's
+// lines become JSON-RPC requests, and the state is derived from the events. Fact table: docs/cm-spike-facts-20261129.md.
+import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machine.js";
+import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
+import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
+import { agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineResumeArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachinePaneObservation, isCodexMachine, endOwnLeftoverTuiCodex } from "../dist/harnesses/codex-machine.js";
+import { codexAgentArgv, codexPaneObservation } from "../dist/harnesses/codex.js";
+import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
+import { agentHarness, agentsDir } from "../dist/agent-shared.js";
+import { agentResumeRecipeSchema } from "../dist/agent-lifecycle.js";
+
+test("the observer line carries the host's state to the screen-based observers; the codex readers never see it", () => {
+  assert.deepEqual(codexMachineMarker(codexMachineMarkerLine("blocked", "tool_approval")), { state: "blocked", reason: "tool_approval" });
+  assert.deepEqual(codexMachinePaneObservation("[aiterm-machine] state=idle"), { state: "idle", reason: "composer_ready" });
+  assert.deepEqual(codexMachinePaneObservation("[aiterm-machine] state=busy"), { state: "busy", reason: "turn_running" });
+  assert.equal(codexMachinePaneObservation("[aiterm-machine] state=exited").reason, "harness_exited");
+  assert.equal(codexMachinePaneObservation("› ready"), null);
+  assert.deepEqual(agentPaneObservation("codex", "[aiterm-machine] state=idle"), { state: "idle", reason: "composer_ready" });
+  assert.equal(isAgentTuiReady("codex", "[aiterm-machine] state=idle"), true);
+  assert.equal(isAgentTuiBusy("codex", "[aiterm-machine] state=busy"), true);
+  assert.equal(codexPaneObservation("[aiterm-machine] state=idle").state === "idle", false);
+  assert.equal(parentPaneEvidence("codex", "[aiterm-machine] state=idle"), "ready_machine");
+  assert.equal(parentPaneEvidence("codex", "[aiterm-machine] state=busy"), "busy");
+  assert.equal(parentPaneEvidence("codex", "anything else"), "unknown");
+});
+
+const makeHost = (options = {}) => {
+  const out = [], stream = [], states = [];
+  let n = 0;
+  const host = new CodexMachineHost({ toCodex: l => out.push(JSON.parse(l)), appendStream: l => stream.push(l), writeState: s => states.push(s),
+    id: () => `id${++n}`, now: () => "2026-11-29T00:00:00.000Z" }, { mode: "new", thread: null, model: "gpt-6-luna", cwd: "/w", sandbox: null, ...options });
+  const child = o => host.onChildLine(typeof o === "string" ? o : JSON.stringify(o));
+  const last = () => states.at(-1);
+  const reply = (call, result) => child({ id: call.id, result });
+  /** start, answer initialize, thread/start and hooks/list */
+  const ready = (hooks = []) => {
+    host.start();
+    reply(out[0], { userAgent: "x" });
+    const open = out.find(m => m.method === "thread/start" || m.method === "thread/resume" || m.method === "thread/fork");
+    reply(open, { thread: { id: "T1" }, model: "gpt-6-luna", reasoningEffort: "low" });
+    reply(out.find(m => m.method === "hooks/list"), { data: [{ cwd: "/w", hooks }] });
+  };
+  const input = o => { const line = JSON.stringify(o); host.onInputLine(line, Buffer.byteLength(line) + 1); };
+  const calls = method => out.filter(m => m.method === method);
+  return { host, out, stream, states, child, last, reply, ready, input, calls };
+};
+
+test("host: start opens a thread, reports the started settings and the hooks Codex will not run, then idle (ruling c: listed, never a refusal)", () => {
+  const t = makeHost();
+  t.host.start();
+  assert.equal(t.last().state, "starting");
+  assert.equal(t.out[0].method, "initialize");
+  t.reply(t.out[0], {});
+  assert.deepEqual(t.out[1], { method: "initialized" });
+  assert.equal(t.out[2].method, "thread/start");
+  assert.equal(t.out[2].params.model, "gpt-6-luna");
+  t.reply(t.out[2], { thread: { id: "T1" }, model: "gpt-6-luna", reasoningEffort: "low" });
+  assert.equal(t.last().state, "starting", "idle is published with the hook list");
+  t.reply(t.calls("hooks/list")[0], { data: [{ hooks: [{ key: "a:stop:0:0", eventName: "stop", trustStatus: "untrusted", enabled: true }, { key: "a:pre:0:0", eventName: "preToolUse", trustStatus: "trusted", enabled: true }] }] });
+  assert.equal(t.last().state, "idle");
+  assert.equal(t.last().thread_id, "T1");
+  assert.deepEqual(t.last().started, { model: "gpt-6-luna", effort: "low" });
+  assert.deepEqual(t.last().untrusted_hooks, [{ key: "a:stop:0:0", event: "stop", status: "untrusted" }]);
+});
+
+test("host: resume and fork name the thread; a failed open ends the seat as exited", () => {
+  const r = makeHost({ mode: "resume", thread: "OLD", sandbox: "read-only" });
+  r.host.start(); r.reply(r.out[0], {});
+  assert.deepEqual([r.out[2].method, r.out[2].params.threadId, r.out[2].params.sandbox], ["thread/resume", "OLD", "read-only"]);
+  const f = makeHost({ mode: "fork", thread: "MAIN" });
+  f.host.start(); f.reply(f.out[0], {});
+  assert.deepEqual([f.out[2].method, f.out[2].params.threadId], ["thread/fork", "MAIN"]);
+  f.child({ id: f.out[2].id, error: { code: -32600, message: "thread already has an active writer" } });
+  assert.equal(f.last().state, "exited");
+  assert.ok(f.stream.some(l => l.includes("thread_open_failed")));
+});
+
+test("host: a user line starts a turn when idle and steers the running turn otherwise; a steer the server refuses starts a turn", () => {
+  const t = makeHost();
+  t.ready();
+  t.input({ type: "user", message: { role: "user", content: "hello" }, uuid: "u1" });
+  const start = t.calls("turn/start")[0];
+  assert.deepEqual([start.params.threadId, start.params.input[0].text, start.params.clientUserMessageId], ["T1", "hello", "u1"]);
+  assert.equal(t.last().state, "busy");
+  t.reply(start, { turn: { id: "TURN1", status: "inProgress" } });
+  t.child({ method: "turn/started", params: { turn: { id: "TURN1" } } });
+  t.input({ type: "user", message: { role: "user", content: "also" } });
+  const steer = t.calls("turn/steer")[0];
+  assert.deepEqual([steer.params.expectedTurnId, steer.params.input[0].text], ["TURN1", "also"]);
+  t.child({ id: steer.id, error: { code: -32600, message: "no active turn to steer" } });
+  assert.equal(t.calls("turn/start").length, 2, "the refused steer is a new turn");
+  // a line that arrives while a turn/start is still unanswered waits for it
+  t.input({ type: "user", message: { role: "user", content: "third" } });
+  assert.equal(t.calls("turn/steer").length, 1);
+  t.reply(t.calls("turn/start")[1], { turn: { id: "TURN2" } });
+  assert.deepEqual(t.calls("turn/steer").map(c => c.params.input[0].text), ["also", "third"]);
+});
+
+test("host: turn/completed ends the turn (idle), records the result; a failed turn carries the error info", () => {
+  const t = makeHost();
+  t.ready();
+  t.input({ type: "user", message: { role: "user", content: "x" } });
+  t.reply(t.calls("turn/start")[0], { turn: { id: "TURN1" } });
+  t.child({ method: "turn/started", params: { turn: { id: "TURN1" } } });
+  assert.equal(t.last().turn_id, "TURN1");
+  t.child({ method: "turn/completed", params: { turn: { id: "TURN1", status: "failed", error: { message: "limit", codexErrorInfo: "usageLimitExceeded" } } } });
+  assert.equal(t.last().state, "idle");
+  assert.equal(t.last().turn_id, null);
+  assert.deepEqual(t.last().last_result, { at: "2026-11-29T00:00:00.000Z", status: "failed", error_info: "usageLimitExceeded" });
+  t.child({ method: "turn/completed", params: { threadId: "SUBAGENT", turn: { id: "OTHER", status: "completed" } } });
+  assert.equal(t.last().last_result.status, "failed", "another thread's completion is not the seat's result");
+});
+
+test("host: a server request is listed before its line reaches the stream and holds the turn until the caller answers; nothing is auto-answered or timed out", () => {
+  const states = [], seen = [], out = [];
+  let bytes = 0;
+  const host = new CodexMachineHost({ toCodex: l => out.push(JSON.parse(l)), writeState: s => states.push(s),
+    appendStream: l => { seen.push({ line: l, offset: bytes, pending: states.at(-1).pending.map(p => p.request_id) }); bytes += Buffer.byteLength(l) + 1; },
+    id: () => "id", now: () => "2026-11-29T00:00:00.000Z" }, { mode: "new", thread: null, model: null, cwd: "/w", sandbox: null });
+  const child = o => host.onChildLine(JSON.stringify(o));
+  host.start(); child({ id: "h1", result: {} }); child({ id: "h2", result: { thread: { id: "T1" } } }); child({ id: "h3", result: { data: [] } });
+  const line = JSON.stringify({ id: 7, method: "item/commandExecution/requestApproval", params: { command: "touch x" } });
+  child(JSON.parse(line));
+  const item = seen.at(-1);
+  assert.deepEqual(item.pending, ["7"], "listed first");
+  assert.equal(states.at(-1).state, "blocked");
+  assert.equal(states.at(-1).reason, "tool_approval");
+  assert.deepEqual([states.at(-1).pending[0].stream_offset, states.at(-1).pending[0].stream_end], [item.offset, item.offset + Buffer.byteLength(line) + 1]);
+  assert.equal(out.filter(m => m.id === 7).length, 0, "no answer by the host");
+  const input = o => { const text = JSON.stringify(o); host.onInputLine(text, Buffer.byteLength(text) + 1); };
+  input({ type: "response", request_id: "9", result: {} });
+  assert.ok(seen.some(s => s.line.includes("no such pending request")));
+  input({ type: "response", request_id: "7", result: { decision: "accept" } });
+  assert.deepEqual(out.at(-1), { id: 7, result: { decision: "accept" } });
+  assert.equal(states.at(-1).pending.length, 0);
+  assert.equal(states.at(-1).state, "idle");
+  child({ id: "q1", method: "item/tool/requestUserInput", params: { questions: [] } });
+  assert.equal(states.at(-1).reason, "unknown_dialog");
+  child({ method: "serverRequest/resolved", params: { requestId: "q1" } });
+  assert.equal(states.at(-1).pending.length, 0);
+});
+
+test("host: interrupt, goal and overrides are control lines answered on the stream; overrides apply from the next turn (ruling a)", () => {
+  const t = makeHost();
+  t.ready();
+  t.input({ type: "control", request_id: "c0", request: { subtype: "interrupt" } });
+  assert.ok(t.stream.at(-1).includes('"no_active_turn"'), "nothing to interrupt is an answer, not a silence");
+  t.input({ type: "control", request_id: "c1", request: { subtype: "set_overrides", model: "gpt-6-sol", effort: "high", serviceTier: "priority" } });
+  assert.deepEqual(JSON.parse(t.stream.at(-1)), { aiterm: "control_response", request_id: "c1", ok: true, result: { applies_from: "next_turn", overrides: { model: "gpt-6-sol", effort: "high", serviceTier: "priority" } } });
+  t.input({ type: "user", message: { role: "user", content: "go" } });
+  const start = t.calls("turn/start")[0].params;
+  assert.deepEqual([start.model, start.effort, start.serviceTier], ["gpt-6-sol", "high", "priority"]);
+  t.reply(t.calls("turn/start")[0], { turn: { id: "TURN1" } });
+  t.input({ type: "control", request_id: "c2", request: { subtype: "set_overrides", model: "gpt-6-luna" } });
+  assert.equal(t.calls("turn/start").length, 1, "a running turn is not touched by an override");
+  t.input({ type: "control", request_id: "c3", request: { subtype: "interrupt" } });
+  assert.deepEqual(t.calls("turn/interrupt")[0].params, { threadId: "T1", turnId: "TURN1" });
+  t.child({ id: t.calls("turn/interrupt")[0].id, result: {} });
+  assert.deepEqual(JSON.parse(t.stream.at(-1)), { aiterm: "control_response", request_id: "c3", ok: true, result: {} });
+  t.input({ type: "control", request_id: "g1", request: { subtype: "goal", method: "thread/goal/set", params: { objective: "o", status: "active", threadId: "OTHER" } } });
+  assert.deepEqual(t.calls("thread/goal/set")[0].params, { objective: "o", status: "active", threadId: "T1" }, "the goal is always this host's thread");
+  t.input({ type: "control", request_id: "g2", request: { subtype: "goal", method: "config/value/write", params: {} } });
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, false);
+  t.input({ type: "control", request_id: "x", request: { subtype: "nope" } });
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, false);
+});
+
+test("host: plan mode is a per-turn collaborationMode carrying the model; it is what offers the question tool", () => {
+  const t = makeHost();
+  t.ready();
+  t.input({ type: "control", request_id: "m", request: { subtype: "set_overrides", mode: "plan", effort: "low" } });
+  t.input({ type: "user", message: { role: "user", content: "ask" } });
+  const p = t.calls("turn/start")[0].params;
+  assert.deepEqual(p.collaborationMode, { mode: "plan", settings: { model: "gpt-6-luna", reasoning_effort: "low" } });
+  assert.equal(p.mode, undefined);
+});
+
+test("host: the first prompt is the first turn once the thread is ready; a line sent before that waits", () => {
+  const t = makeHost();
+  t.host.firstPrompt = "first";
+  t.host.start(); t.reply(t.out[0], {});
+  t.input({ type: "user", message: { role: "user", content: "early" } });
+  assert.equal(t.calls("turn/start").length, 0);
+  t.reply(t.out[2], { thread: { id: "T1" } });
+  assert.deepEqual(t.calls("turn/start").map(c => c.params.input[0].text), ["first"]);
+  t.reply(t.calls("turn/start")[0], { turn: { id: "TURN1" } });
+  assert.deepEqual(t.calls("turn/start").map(c => c.params.input[0].text), ["first"]);
+  assert.deepEqual(t.calls("turn/steer").map(c => c.params.input[0].text), ["early"], "the waiting line joins the turn the first prompt started");
+});
+
+test("host: app-server's lines reach the stream unchanged, and the child exiting ends the seat", () => {
+  const t = makeHost();
+  t.ready();
+  const odd = '{"method":"x","params":{"t":"日本語 ✓"}}';
+  t.child(odd); t.child("not json");
+  assert.ok(t.stream.includes(odd) && t.stream.includes("not json"));
+  t.host.onChildExit();
+  assert.equal(t.last().state, "exited");
+  assert.equal(t.last().exited, true);
+});
+
+// ---- argv ----
+const meta = (extra = {}) => ({ kind: "codex", aiterm_session: "cseat1", launch_id: "a".repeat(32), cwd: "/w", codex_home: "/home/x/.codex", hook_route: "shared_codex_home",
+  vendor_session_id: "12345678-1234-1234-1234-123456789abc", agent_executable: "/bin/codex",
+  agent_role: "subagent", parent_session_id: "host-root", delegation_depth: 1, lineage: "host-root>codex:cseat1", delegation_allowed: true, ...extra });
+
+test("machine argv: host files and flags first, then codex's own -c overrides and app-server; the model goes to the thread, not to argv", () => {
+  const m = meta({ codex_harness: "codex-machine" });
+  const tui = codexAgentArgv("/bin/codex", "gpt-6-luna", "low", null, m);
+  const machine = codexMachineAgentArgv("/bin/codex", "gpt-6-luna", "low", null, m);
+  assert.match(machine[1], /codex-machine-host\.js$/);
+  const dash = machine.indexOf("--");
+  for (const flag of ["--stream-file", "--input-file", "--state-file", "--mode", "--cwd", "--model"]) assert.ok(machine.slice(0, dash).includes(flag), flag);
+  assert.equal(machine[machine.indexOf("--mode") + 1], "new");
+  assert.equal(machine[machine.indexOf("--model") + 1], "gpt-6-luna");
+  const server = machine.slice(dash + 1);
+  assert.deepEqual([server[0], server.at(-1)], ["/bin/codex", "app-server"]);
+  assert.ok(!server.includes("-m"));
+  assert.ok(server.includes("service_tier=default") && server.includes("model_reasoning_effort=low"));
+  for (let i = 1; i < tui.length; i++) if (tui[i - 1] === "-c") assert.ok(server.includes(tui[i]), tui[i]);
+  const resumed = codexMachineResumeArgv("/bin/codex", "gpt-6-luna", "low", m);
+  assert.equal(resumed[resumed.indexOf("--mode") + 1], "resume");
+  assert.equal(resumed[resumed.indexOf("--thread") + 1], m.vendor_session_id);
+  const fork = codexMachineLaunchArgv("/bin/codex", "gpt-6-luna", "low", null, meta({ codex_harness: "codex-machine", write_scope: "read-only", fork_of: { session_id: "m", vendor_session_id: "99999999-1234-1234-1234-123456789abc", write_ban: { path: "/w", method: "landlock" } } }));
+  assert.equal(fork[fork.indexOf("--mode") + 1], "fork");
+  assert.equal(fork[fork.indexOf("--thread") + 1], "99999999-1234-1234-1234-123456789abc");
+  assert.equal(fork[fork.indexOf("--sandbox") + 1], "read-only");
+  assert.match(buildCodexMachineAgentCmd("/bin/codex", "gpt-6-luna", "low", null, m), /^'[^']*node[^']*' '[^']*codex-machine-host\.js' --stream-file '/);
+  assert.equal(isCodexMachine(m), true);
+  assert.equal(isCodexMachine(meta()), false);
+  assert.equal(agentHarness(m), "codex-machine");
+  assert.equal(agentHarness(meta()), "codex-cli");
+  assert.equal(agentHarness("codex"), "codex-cli");
+  const parts = parseHostArgs(["--stream-file", "/s", "--", "codex", "app-server"]);
+  assert.deepEqual([parts.flag("--stream-file"), parts.codex], ["/s", ["codex", "app-server"]]);
+});
+
+test("the resume recipe keeps the Codex machine harness and rejects other values", () => {
+  const base = { schema: "aiterm.agent-resume.v1", launch_id: "b".repeat(32), kind: "codex", vendor_session_id: "12345678-1234-1234-1234-123456789abc",
+    executable: "/bin/codex", cwd: "/w", configuration_root: "/c", model: "gpt-6-luna", reasoning_effort: "low", fast: false, environment: {} };
+  assert.equal(agentResumeRecipeSchema.parse({ ...base, harness: "codex-machine" }).harness, "codex-machine");
+  assert.equal(agentResumeRecipeSchema.parse(base).harness, undefined);
+  assert.throws(() => agentResumeRecipeSchema.parse({ ...base, harness: "codex-cli" }));
+});
+
+test("ruling d: only a TUI codex that names this exact thread is ended before a machine resume; the host, app-server and other threads are never touched", () => {
+  const thread = "12345678-1234-1234-1234-123456789abc";
+  const row = (pid, command) => ({ pid, process_group_id: pid, started_identity: "t", argv_digest: "d".repeat(64), parent_pid: 1, cpu_seconds: 0, command, stopped: false });
+  assert.equal(endOwnLeftoverTuiCodex(undefined, []), 0);
+  const rows = [row(900001, `/bin/codex resume ${thread} --cd /w`), row(900002, `node codex-machine-host.js --thread ${thread} -- /bin/codex app-server`),
+    row(900003, `/bin/codex app-server --thread ${thread}`), row(900004, "/bin/codex resume 99999999-1234-1234-1234-123456789abc"), row(900005, `/usr/bin/vim ${thread}`)];
+  const killed = [];
+  assert.equal(endOwnLeftoverTuiCodex(thread, rows, target => killed.push(target.pid)), 1);
+  assert.deepEqual(killed, [900001]);
+});
+
+// ---- the stream module: a real seat's files in the isolated state dir ----
+const seat = () => ({ aiterm_session: "tcstream", launch_id: "c".repeat(32) });
+const place = (s, kind, text) => { fs.mkdirSync(agentsDir(), { recursive: true }); fs.writeFileSync(agentCodexMachineFilePath(s.aiterm_session, s.launch_id, kind), text); };
+const stateOf = (extra = {}) => JSON.stringify({ schema: "aiterm.codex-machine-state.v1", state: "idle", reason: null, pending: [], input_bytes_consumed: 0, thread_id: "T", turn_id: null, last_result: null, exited: false, at: "t1", ...extra });
+
+test("stream_read returns whole lines unchanged with an opaque cursor and refuses another launch's cursor; the pending request's line is read back by byte offset", async () => {
+  const s = seat();
+  const odd = '{"t":"日本語"}';
+  place(s, "stream", `{"a":1}\n${odd}\n{"partial`);
+  place(s, "state", stateOf({ state: "blocked", reason: "tool_approval" }));
+  const read = await readCodexStream(s, {});
+  assert.deepEqual(read.lines, ['{"a":1}', odd]);
+  assert.equal(read.at_end, true);
+  await assert.rejects(readCodexStream(s, { cursor: `${"d".repeat(32)}:0` }), /STREAM_CURSOR_STALE/);
+  assert.equal(readCodexStreamLine(s, 8), odd);
+  assert.equal(codexMachineObserverScreen(s), "[aiterm-machine] state=blocked reason=tool_approval");
+  assert.equal(codexMachineView(s).state, "blocked");
+  fs.rmSync(agentCodexMachineFilePath(s.aiterm_session, s.launch_id, "state"));
+  assert.equal(codexMachineView(s).state, "starting");
+});
+
+test("stream_send accepts only the three input shapes, fills a missing uuid / request_id, and answers only a request that is pending", async () => {
+  const s = { aiterm_session: "tcsend", launch_id: "f".repeat(32) };
+  place(s, "state", stateOf({ pending: [{ request_id: "7", method: "item/commandExecution/requestApproval", stream_offset: 0, stream_end: 1 }] }));
+  place(s, "input", "");
+  const items = appendCodexInput(s, [{ type: "user", message: { role: "user", content: "hi" } }, { type: "control", request: { subtype: "interrupt" } },
+    { type: "response", request_id: "7", result: { decision: "decline" } }]);
+  assert.match(items[0].uuid, /^[0-9a-f-]{36}$/);
+  assert.match(items[1].request_id, /^aiterm-/);
+  const written = fs.readFileSync(agentCodexMachineFilePath(s.aiterm_session, s.launch_id, "input"), "utf8").trim().split("\n").map(l => JSON.parse(l));
+  assert.deepEqual(written.map(w => w.type), ["user", "control", "response"]);
+  assert.throws(() => appendCodexInput(s, [{ type: "response", request_id: "8", result: {} }]), /STREAM_REQUEST_NOT_PENDING/);
+  assert.throws(() => appendCodexInput(s, [{ type: "control", request: { subtype: "config" } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendCodexInput(s, [{ type: "control_request", request: { subtype: "interrupt" } }]), /STREAM_INPUT_INVALID/, "a Claude control line is not Codex's");
+  assert.throws(() => appendCodexInput(s, [{ type: "user", message: { role: "user", content: "" } }]), /STREAM_INPUT_INVALID/);
+  place(s, "state", stateOf({ state: "exited", exited: true }));
+  assert.throws(() => appendCodexInput(s, [{ type: "user", message: { role: "user", content: "x" } }]), /STREAM_SEAT_NOT_RUNNING/);
+  place(s, "state", stateOf({ input_bytes_consumed: 100 }));
+  assert.equal(await waitCodexInputConsumed(s, 100, 20), true);
+  assert.equal(await waitCodexInputConsumed(s, 200, 20), false);
+});

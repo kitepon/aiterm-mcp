@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { randomBytes, createHash } from "node:crypto";
 import { z } from "zod";
 import { AitermError, launchInputRefusal } from "../errors.js";
+import { CODEX_MACHINE_ORIGINATOR } from "../codex-machine.js";
 import { spawnAgentControlCommand } from "../agent-resolver.js";
 import * as steer from "aiterm-steer-delivery";
 import { AITERM_PROFILE } from "../steer-profile.js";
@@ -152,6 +153,12 @@ export function listCodexTranscripts(codexHome: string): string[] {
   return files.sort();
 }
 
+/** What the rollout's session_meta says about who started the conversation: the TUI (codex-tui / cli), or, for a seat of the codex-machine harness, its host's app-server client. */
+function codexRootOrigin(payload: any, meta: Pick<AgentMetadata, "codex_harness">): boolean {
+  if (meta.codex_harness === "codex-machine") return payload?.originator === CODEX_MACHINE_ORIGINATOR;
+  return payload?.originator === "codex-tui" && payload?.source === "cli";
+}
+
 type CodexLaunchVerdict = "match" | "other" | "undecided";
 
 /**
@@ -193,7 +200,7 @@ function codexLaunchVerdict(file: string, meta: AgentMetadata): { verdict: Codex
       continue;
     }
     if (record?.type === "session_meta") {
-      rootCli = record?.payload?.originator === "codex-tui" && record?.payload?.source === "cli";
+      rootCli = codexRootOrigin(record?.payload, meta);
       if (!rootCli) return { verdict: "other", forked: false };
       forked = typeof record?.payload?.forked_from_id === "string" && record.payload.forked_from_id !== "";
       if (meta.fork_of && record.payload.forked_from_id !== meta.fork_of.vendor_session_id) return { verdict: "other", forked };
@@ -538,7 +545,7 @@ function codexNativeRootRecord(meta: AgentMetadata, requireBoundary: boolean) {
         let record: any;
         try { record = JSON.parse(line); } catch { return null; }
         if (record?.type === "session_meta") {
-          if (session !== null || record.payload?.originator !== "codex-tui" || record.payload?.source !== "cli"
+          if (session !== null || !codexRootOrigin(record.payload, meta)
             || (record.payload?.forked_from_id && record.payload.forked_from_id !== meta.fork_of?.vendor_session_id)) return null;
           const id = record.payload?.id;
           if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)

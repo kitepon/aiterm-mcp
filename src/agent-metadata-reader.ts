@@ -232,6 +232,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ...(m.codex_caller_prompt_file === agentCodexCallerPromptPath(name) ? { codex_caller_prompt_file: m.codex_caller_prompt_file } : {}),
       ...(m.codex_caller_mcp_file === agentCodexCallerMcpPath(name) ? { codex_caller_mcp_file: m.codex_caller_mcp_file } : {}),
       codex_home: recordedHome,
+      ...(m.codex_harness === "codex-machine" ? { codex_harness: "codex-machine" as const } : {}),
     };
   }
   if (m.kind === "cursor") {

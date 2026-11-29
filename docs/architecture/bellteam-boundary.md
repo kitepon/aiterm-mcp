@@ -33,6 +33,8 @@ Steer SDK/CLIとBridgeの保存形式読取依存は[接点表](external-contrac
 
 `agent_launch` の `harness` に `claude-machine`（機械Claude。[ADR 0144](../adr/0144-claude-machine-is-its-own-harness.md)）。この席の公開の `harness` は全て `claude-machine`、`vendor`・`provider` は `claude`（Goalの `kind` はvendorの `claude-code`）。休止席のwakeは名指しのharness（または保存した値）で同じ会話を再開（両方向）。断りは `REMOTE_AITERM_TOO_OLD`（別端末が0.70.85未満）と `AGENT_MACHINE_UNAVAILABLE`（席を残さない）。古いlocal Aitermは `agent_launch` の `harness` の列挙に無いので、tools/listの `inputSchema.properties.harness.enum` で見分ける。
 
+`agent_launch` の `harness` に `codex-machine`（機械Codex。[ADR 0146](../adr/0146-codex-machine-is-its-own-harness.md)、[契約](codex-machine-stream.md)）。公開の `harness` は `codex-machine`、`vendor`・`provider` は `codex`。`stream_read` / `stream_send` は同じ名前で、行の中身は `codex app-server` のJSON-RPC行、送る形は `user`・`control`・`response`。承認・質問は `state.pending` とstreamのserver requestで、答えは呼び手が作る `response`（Aitermは答えず、時間切れも付けない）。断りは `REMOTE_AITERM_TOO_OLD`（別端末が0.70.124未満）と `AGENT_MACHINE_UNAVAILABLE`。
+
 machine席の出力は**データ**で渡す（[ADR 0143](../adr/0143-machine-seat-stream-is-data.md)、[契約](claude-machine-stream.md)）。新しい公開tool `stream_read`（claudeのstream-jsonの行をそのまま、cursor・long poll）と `stream_send`（user・control_request・control_response。型の許可表だけ）。AskUserQuestionはstream上の `can_use_tool` のcontrol_requestで、答えは呼び手が作るcontrol_response（Aiterm側に形は無い）。既存のtool（pty_send・pty_observe・claude_approval・agent_stop・agent_configure・agent_goal）はmachine席でも同じ形で答える。BellTeam側（execution＝キロ氏が運び、conversation＝N102が表示・答えを作る）は、Aitermの内部形式（file）を読まない。
 
 ## 公開の入口（package exports、0.70.58、bd04）

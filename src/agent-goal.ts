@@ -45,7 +45,7 @@ const goalFieldCapabilitiesSchema = z.object({
 export const agentGoalResultSchema = z.object({
   schema: z.literal("aiterm.agent-goal-result.v1"),
   session_id: z.string(), launch_id: z.string(),
-  harness: z.enum(["claude-code", "claude-machine", "codex-cli", "grok-cli", "cursor-cli", "antigravity-cli"]).nullable(),
+  harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "antigravity-cli"]).nullable(),
   binding: z.object({ ...executionLaunchSchema.shape, thread_id: z.string().min(1) }).nullable(),
   availability: z.enum(["available", "unsupported", "unavailable"]),
   capabilities: z.object({ inspect: z.boolean(), create: z.boolean(), edit: z.boolean(), pause: z.boolean(), resume: z.boolean(), clear: z.boolean() }),
@@ -100,7 +100,7 @@ export async function manageAgentGoal(input: AgentGoalInput, runtime: AgentGoalR
   const same = async () => sameGoalTarget(await runtime.resolve(),target);
   if (!target || target.session_id !== input.session_id || target.launch_id !== input.launch_id) return result;
   result.harness = target.harness;
-  if (target.harness !== "codex-cli") return { ...result, availability: "unsupported", outcome: "unsupported", reason: "native_goal_adapter_not_implemented" };
+  if (target.harness !== "codex-cli" && target.harness !== "codex-machine") return { ...result, availability: "unsupported", outcome: "unsupported", reason: "native_goal_adapter_not_implemented" };
   if (!target.vendor_session_id || !target.codex_home) return { ...result, reason: "thread_binding_unavailable" };
   if (input.expected_thread_id !== undefined && input.expected_thread_id !== target.vendor_session_id)
     return { ...result, reason: "thread_binding_mismatch" };

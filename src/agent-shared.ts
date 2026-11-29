@@ -8,7 +8,7 @@ import { AitermError } from "./errors.js";
 
 /** 既存launcher／stateとの互換に残す内部profile名。新規公開APIの選択軸は AgentHarness。 */
 export type AgentKind = "claude" | "codex" | "grok" | "cursor" | "antigravity";
-export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "grok-cli" | "cursor-cli" | "antigravity-cli";
+export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "grok-cli" | "cursor-cli" | "antigravity-cli";
 export type InitialPromptState = "none" | "not_sent" | "sent" | "pending" | "done" | "failed";
 
 export interface HarnessPaneObservation {
@@ -94,6 +94,8 @@ export interface AgentMetadata {
   claude_settings?: string;
   // a471 (ruling 14): the seat is of the claude-machine harness (claude -p stream-json under claude-machine-host). Absent = the claude TUI harness.
   claude_harness?: "claude-machine";
+  // cm-aiterm-elegg: the seat is of the codex-machine harness (codex app-server under codex-machine-host). Absent = the codex TUI harness.
+  codex_harness?: "codex-machine";
   // Caller launch instructions / MCP servers kept in Aiterm's own state (remote-terminal.md R7), never in the project or home config.
   claude_caller_prompt_file?: string;
   claude_caller_mcp_file?: string;
@@ -545,9 +547,10 @@ export function agentLabel(kind: AgentKind): string {
 }
 
 /** The public harness id of a seat: a Claude seat of the machine driver is claude-machine; `kind` stays the vendor (claude). */
-export function agentHarness(of: AgentKind | Pick<AgentMetadata, "kind" | "claude_harness">): AgentHarness {
+export function agentHarness(of: AgentKind | Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness">): AgentHarness {
   const kind = typeof of === "string" ? of : of.kind;
   if (typeof of !== "string" && of.kind === "claude" && of.claude_harness === "claude-machine") return "claude-machine";
+  if (typeof of !== "string" && of.kind === "codex" && of.codex_harness === "codex-machine") return "codex-machine";
   if (kind === "antigravity") return "antigravity-cli";
   return kind === "claude"
     ? "claude-code"

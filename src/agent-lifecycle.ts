@@ -23,7 +23,7 @@ export const agentResumeRecipeSchema = z.object({
   // a442f: values the launch caller put in the Claude settings env block; a resume writes the same block.
   settings_env: z.record(envName, z.string().refine(value => !value.includes("\0"))).optional(),
   // a471 (ruling 14): the Claude harness of the seat; absent = claude-code (the TUI). A wake takes it from here unless the launch names the other.
-  harness: z.literal("claude-machine").optional(),
+  harness: z.enum(["claude-machine", "codex-machine"]).optional(),
 }).strict();
 export type AgentResumeRecipe = z.infer<typeof agentResumeRecipeSchema>;
 const identity = z.object({ pid: z.number().int().positive(), process_group_id: z.number().int().positive().nullable(),
@@ -182,7 +182,8 @@ export function captureAgentResumeTemplate(meta: AgentMetadata, effort: string |
     executable: meta.agent_executable!, cwd: meta.cwd!, configuration_root: configurationRoot, model: meta.model ?? null, reasoning_effort: effort,
     environment: Object.fromEntries(names.filter(name => !isSecretEnvName(name)).map(name => [name, launchEnvValue(name, env) ?? null])),
     ...(secrets.length ? { secret_environment: secrets } : {}), ...(settingsEnv && meta.kind === "claude" ? { settings_env: settingsEnv } : {}),
-    ...(meta.kind === "claude" && meta.claude_harness === "claude-machine" ? { harness: "claude-machine" as const } : {}), state: "confirmed" });
+    ...(meta.kind === "claude" && meta.claude_harness === "claude-machine" ? { harness: "claude-machine" as const } : {}),
+    ...(meta.kind === "codex" && meta.codex_harness === "codex-machine" ? { harness: "codex-machine" as const } : {}), state: "confirmed" });
 }
 export function finishAgentResumeConfiguration(meta: AgentMetadata, before: AgentResumeTemplate, model: string | null, effort: string | null): void {
   const complete = !!model && !!effort;

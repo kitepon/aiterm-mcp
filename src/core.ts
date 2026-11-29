@@ -19,6 +19,8 @@ import { parseClaudeOperationMarker, type ClaudeOperationMarker } from "./claude
 import { claudeMachineMarker } from "./claude-machine.js";
 import { settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
 import { agentClaudeMachineFilePath, claudeMachineAgentArgv, buildClaudeMachineAgentCmd, claudeMachineResumeArgv, isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings } from "./harnesses/claude-machine.js";
+import { isCodexMachine, agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachineResumeArgv, codexMachineInterruptedAfter, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
+import { withCodexMachineGoal, appendCodexInput, readCodexStream, codexControlRequest, codexMachineObserverScreen, codexMachineView, readCodexStreamLine, waitCodexInputConsumed } from "./codex-machine-stream.js";
 import { appendClaudeInput, readClaudeStream, claudeControlRequest, claudeMachineObserverScreen, claudeMachineView, readClaudeStreamLine, waitClaudeInputConsumed } from "./claude-machine-stream.js";
 import { harnessBackgroundTasks, type BackgroundTask } from "./background-tasks.js";
 import { withManagedSpan, observeManagedSpan, closeManagedSpan, managedSpanSettling, MANAGED_SPAN_SETTLE_MS, SPAN_HELD, type ManagedSeatTurn } from "./managed-seat-turn.js";
@@ -740,6 +742,10 @@ function cleanupAgentState(name: string): void {
           f.endsWith(".claude-input.jsonl") ||
           f.endsWith(".claude-machine-state.json") ||
           f.endsWith(".claude-machine-end.json") ||
+          f.endsWith(".codex-stream.jsonl") ||
+          f.endsWith(".codex-input.jsonl") ||
+          f.endsWith(".codex-machine-state.json") ||
+          f.endsWith(".codex-machine-state.json.first-prompt") ||
           f.endsWith(".claude-mcp.json") ||
           f.endsWith(".claude-caller-prompt.md") ||
           f.endsWith(".claude-caller-mcp.json") ||
@@ -859,7 +865,7 @@ function nonceName(): string {
 /** a471: a machine seat has no screen; its observers read the state the host derived from the events, in the one-line form they know. */
 function machineSeatObserverScreen(name: string): string | null {
   const meta = tryLoadAgentMetadata(name);
-  return meta && isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : null;
+  return meta && isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : meta && isCodexMachine(meta) ? codexMachineObserverScreen(meta) : null;
 }
 function captureScreen(name: string, lines: number): string {
   const machine = machineSeatObserverScreen(name);
@@ -1391,10 +1397,14 @@ export function sendKey(name: string, key: string, o: { preserveAgentOperation?:
  */
 /** a471: the stop button of a machine seat is the interrupt control request (no key, no signal: the same on every OS). */
 function interruptClaudeMachine(name: string): void {
-  appendClaudeInput(loadAgentMetadata(name), [{ type: "control_request", request: { subtype: "interrupt" } }]);
+  const meta = loadAgentMetadata(name);
+  // cm-aiterm-elegg: a Codex machine seat stops the same way: one control line, the host sends turn/interrupt.
+  if (isCodexMachine(meta)) appendCodexInput(meta, [{ type: "control", request: { subtype: "interrupt" } }]);
+  else appendClaudeInput(meta, [{ type: "control_request", request: { subtype: "interrupt" } }]);
 }
 function claudeMachineSeat(name: string): boolean {
-  return isClaudeMachine(tryLoadAgentMetadata(name));
+  const meta = tryLoadAgentMetadata(name);
+  return isClaudeMachine(meta) || isCodexMachine(meta);
 }
 export function sendKeyResult(name: string, key: string, o: { preserveAgentOperation?: boolean } = {}): PtyKeyResult {
   assertExecutionContext(name);
@@ -1419,7 +1429,7 @@ function sendKeyResultInNative(name: string, key: string, o: { preserveAgentOper
   const receipt = (): PtyKeyResult => ({ schema: "aiterm.pty-key-result.v1", session_id: name, key: k,
     outcome: "accepted", interruption: "unconfirmed", session_preserved: "unconfirmed" });
   const meta = tryLoadAgentMetadata(name);
-  if (meta && isClaudeMachine(meta)) {
+  if (meta && (isClaudeMachine(meta) || isCodexMachine(meta))) {
     // a471: a machine seat takes data, not keys: C-c / Escape stop the turn; everything else goes through stream_send.
     if (k !== "C-c" && k !== "Escape") throw new AitermError("STREAM_KEY_UNSUPPORTED: a machine seat takes data (stream_send), not keys; only C-c and Escape (interrupt) are accepted", 2);
     interruptClaudeMachine(name);
@@ -1557,7 +1567,7 @@ export function interruptExpectedAgentRun(input: ExecutionPoint): PtyKeyResult {
   });
   // This address came from the same expected-generation native stamp, rather
   // than a reusable name. Claude's operation marker is read, never cleared.
-  if (before.kind === "claude" && claudeMachineSeat(name)) interruptClaudeMachine(name);
+  if ((before.kind === "claude" || before.kind === "codex") && claudeMachineSeat(name)) interruptClaudeMachine(name);
   else {
     const result = tmux("send-keys", "-t", before.native.native_id, "Escape");
     if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
@@ -2253,7 +2263,7 @@ function observeNativeSession(name: string, cursor?: string): SessionObservation
   const { rows, root, subtree, meta, agent } = native;
   const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
   if (captured.code !== 0) throw new AitermError("paneの活動観測を取得できません", 2);
-  const screen = meta && isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : captured.stdout;
+  const screen = meta && isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : meta && isCodexMachine(meta) ? codexMachineObserverScreen(meta) : captured.stdout;
   result.token_hint = meta ? paneTokenHint(screen) : null;
   if (meta && agent) {
     const observation = agentPaneObservation(meta.kind, screen);
@@ -3535,6 +3545,31 @@ async function assertClaudeMachineCameUp(sid: string): Promise<void> {
   throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Claude Codeが機械の口（claude -p stream-json）で起動しませんでした（${reason}）。席は残していません。`, 2);
 }
 
+/** The launch receipt line of a Codex machine seat: where the data is, and the hooks Codex will not run (ruling c: listed, never a refusal). */
+function codexMachineLaunchHint(sid: string, meta: AgentMetadata): string {
+  const untrusted = readCodexMachineState(meta)?.untrusted_hooks ?? [];
+  const hooks = untrusted.length ? `\n未信頼のhook（Codexは実行しません。席のCODEX_HOMEで信頼してください）: ${untrusted.map(h => `${h.event}:${h.status}`).join(", ")}` : "";
+  return `機械の口（codex app-server）の席。出力はデータで、stream_read(${sid}) で読み、stream_send で答える（画面は無い）。承認と質問に時間切れも自動の答えもない。${hooks}`;
+}
+
+/**
+ * cm-aiterm-elegg: a fresh Codex machine seat is refused, and closed, unless its host reports a state (same protection as the Claude machine).
+ * The launch receipt note lists the hooks Codex will not run (hooks/list), ruling (c): listed, never a refusal.
+ */
+async function assertCodexMachineCameUp(sid: string): Promise<void> {
+  const meta = loadAgentMetadata(sid);
+  const deadline = performance.now() + AGENT_TUI_READY_TIMEOUT_MS;
+  let reason = "the host reported no state";
+  do {
+    const state = readCodexMachineState(meta);
+    if (state && (state.state === "idle" || state.state === "busy" || state.state === "blocked")) return;
+    if (state?.state === "exited") { reason = "codex exited before it was ready"; break; }
+    await sleep(200);
+  } while (performance.now() < deadline);
+  try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
+  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Codexが機械の口（codex app-server）で起動しませんでした（${reason}）。席は残していません。`, 2);
+}
+
 /** a471: model / effort / fast of a machine seat are control requests; the answer is read from the stream. */
 async function configureClaudeMachineSeat(name: string, want: { model: string | null; effort: string | null; fast: boolean | null }): Promise<void> {
   const meta = loadAgentMetadata(name);
@@ -4539,7 +4574,7 @@ function readManagedSeatTurn(meta: AgentMetadata): ManagedSeatTurn | null | type
     const look = (): ManagedSeatTurn | null => {
       const captured = tmux("capture-pane", "-p", "-J", "-t", proof ? nativePaneTarget(proof) : meta.aiterm_session);
       if (captured.code !== 0) return null;
-      const evidence = parentPaneEvidence(meta.kind, isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : captured.stdout);
+      const evidence = parentPaneEvidence(meta.kind, isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : isCodexMachine(meta) ? codexMachineObserverScreen(meta) : captured.stdout);
       const terminal = managedSeatTerminal(meta);
       const observedAfter = observeSessionNative(meta.aiterm_session), after = observedAfter.result;
       if (proof) verifyAgentResumeNative(meta, proof);
@@ -5442,7 +5477,20 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   const admit = async <T>(effect: () => T): Promise<T> =>
     o.admission === "native" ? withExecutionNativeAdmission(name, effect) : effect();
   // a471: a machine seat takes the text as one user message in its input file, not as typed keys.
-  const machine = kind === "claude" ? tryLoadAgentMetadata(name) : null;
+  const machine = kind === "claude" || kind === "codex" ? tryLoadAgentMetadata(name) : null;
+  if (machine && isCodexMachine(machine)) {
+    // cm-aiterm-elegg: the same, for a Codex machine seat: one user line; the host chooses turn/start or turn/steer.
+    const end = await admit(() => {
+      o.checkInput?.(false);
+      o.beforePaste?.();
+      if (o.inputMeta) recordAgentInput(o.inputMeta);
+      return appendCodexInput(machine, [{ type: "user", message: { role: "user", content: `${o.typedPreface ?? ""}${body}` } }])[0].input_cursor;
+    });
+    if (!(await waitCodexInputConsumed(machine, end)))
+      throw new AitermError(`vendor=codex session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席のcodexが終了している恐れ）。再送しないでください。`, 2);
+    o.checkInput?.(true);
+    return;
+  }
   if (machine && isClaudeMachine(machine)) {
     const end = await admit(() => {
       o.checkInput?.(false);
@@ -5777,6 +5825,8 @@ export interface AgentConfigureResult {
   reasoning_effort: string | null;
   /** 切り替えた後の、席のfastの状態。Aitermが確かめた事の無い席（前の版が起こした席）はnull。 */
   fast: boolean | null;
+  /** codex-machine席だけ: 設定は次のturnから効く（動いているturnは始めのmodelのまま）。 */
+  applies_from?: "next_turn";
 }
 
 async function waitForScreenText(name: string, text: string, timeoutMs = 3_000): Promise<string> {
@@ -6906,24 +6956,25 @@ async function submitClaudeMachineGoal(name: string, command: string): Promise<v
 function claudeStreamSeat(name: string, cursor?: string): { meta: AgentMetadata; seat: { aiterm_session: string; launch_id: string } } {
   assertSessionName(name);
   const meta = tryLoadAgentMetadata(name);
-  if (!meta || !isClaudeMachine(meta)) throw new AitermError("STREAM_UNSUPPORTED: the stream tools are for a seat of the claude-machine harness", 2);
+  if (!meta || !(isClaudeMachine(meta) || isCodexMachine(meta))) throw new AitermError("STREAM_UNSUPPORTED: the stream tools are for a seat of the claude-machine or codex-machine harness", 2);
   const old = cursor ? /^([a-f0-9]{32}):\d+$/.exec(cursor)?.[1] : undefined;
   if (old && old !== meta.launch_id) {
-    if (!fs.existsSync(agentClaudeMachineFilePath(name, old, "stream"))) throw new AitermError(`STREAM_CURSOR_STALE: that launch's stream is gone; read again from the start. launch_id=${meta.launch_id}`, 2);
+    if (!fs.existsSync(isCodexMachine(meta) ? agentCodexMachineFilePath(name, old, "stream") : agentClaudeMachineFilePath(name, old, "stream"))) throw new AitermError(`STREAM_CURSOR_STALE: that launch's stream is gone; read again from the start. launch_id=${meta.launch_id}`, 2);
     return { meta, seat: { aiterm_session: name, launch_id: old } };
   }
   return { meta, seat: meta };
 }
 export async function streamRead(name: string, o: { cursor?: string; max_lines?: number; wait_ms?: number }) {
   const { meta, seat } = claudeStreamSeat(name, o.cursor);
-  const read = await readClaudeStream(seat, o);
+  const read = isCodexMachine(meta) ? await readCodexStream(seat, o) : await readClaudeStream(seat, o);
   return { schema: "aiterm.stream-read.v1" as const, session_id: name, launch_id: seat.launch_id, current_launch_id: meta.launch_id, ...read };
 }
 export async function streamSend(name: string, lines: unknown[]) {
   assertExecutionContext(name);
   const { meta } = claudeStreamSeat(name);
-  const items = appendClaudeInput(meta, lines);
-  const consumed = await waitClaudeInputConsumed(meta, items[items.length - 1].input_cursor);
+  const codex = isCodexMachine(meta);
+  const items = codex ? appendCodexInput(meta, lines) : appendClaudeInput(meta, lines);
+  const consumed = await (codex ? waitCodexInputConsumed : waitClaudeInputConsumed)(meta, items[items.length - 1].input_cursor);
   return { schema: "aiterm.stream-send.v1" as const, session_id: name, launch_id: meta.launch_id, accepted: items.length, consumed, items };
 }
 
@@ -7081,7 +7132,7 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
     return {ui,rows:()=>{const text=read('updates.jsonl',true);return text===null?[]:text.split('\n').filter(line=>line.trim()).map(line=>JSON.parse(line));},state:()=>{const text=read('goal/state.json',true);return text===null?null:JSON.parse(text);}};
   };
   const harness = (await resolveShared())?.harness;
-  if (sendHeld && harness !== "codex-cli") throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  if (sendHeld && harness !== "codex-cli" && harness !== "codex-machine") throw new ExecutionError("EXECUTION_STALE_GENERATION");
   if(harness==='grok-cli'){
     // inspect reads the saved goal/state.json: no typing, no send lock. clear keeps the fresh UI status under the lock.
     const run=()=>manageGrokAgentGoal(input,{resolve:resolveShared,
@@ -7114,7 +7165,14 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
   }
   const run = () => manageAgentGoal(input, { resolve: resolveShared,
     ...(expectedGoal ? { beforeMutation: (current: import("./agent-goal.js").NativeGoal | null) => JSON.stringify(current) === JSON.stringify(expectedGoal) } : {}),
-    connect: (target, callback) => withCodexGoal(target, (request, supported, fields) => callback((method, params) => {
+    connect: (target, callback) => target.harness === "codex-machine" ? withCodexMachineGoal(loadAgentMetadata(input.session_id), (request, supported, fields) => callback((method, params) => {
+      if (method === "thread/goal/get") return request(method, params);
+      return withExecutionNativeAdmission(input.session_id, () => {
+        beforeExecutionEffect(input.session_id, () => { if (tryLoadAgentMetadata(input.session_id)?.launch_id !== target.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION"); });
+        return request(method, params);
+      });
+    }, supported, fields))
+    : withCodexGoal(target, (request, supported, fields) => callback((method, params) => {
     if (method !== "thread/goal/set" && method !== "thread/goal/clear") return request(method, params);
     return withExecutionNativeAdmission(input.session_id, () => {
       beforeExecutionEffect(input.session_id, () => {
@@ -7273,6 +7331,38 @@ async function claudeGoalActive(name: string, meta: AgentMetadata): Promise<bool
   } catch { return false; }
 }
 
+/**
+ * cm-aiterm-elegg (ruling a): model / effort / fast of a Codex machine seat are overrides the host attaches to the NEXT turn/start; a turn in
+ * flight keeps the model it began with (measured, docs/architecture/codex-machine-stream.md). No picker, no config.toml write, so no default to restore.
+ * The receipt says so (`applies_from`). Checked against the catalog first: a wrong model or effort would otherwise only fail at the next turn.
+ */
+async function configureCodexMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
+  beforeChange: () => void): Promise<AgentConfigureResult> {
+  const bin = meta.agent_executable ?? resolveAgentBin("codex");
+  const home = meta.codex_home ?? realCodexHome();
+  if ((model || effort) && bin) {
+    const catalog = await codexModelChoices(bin, true, home);
+    const target = catalog.models.find(item => item.id === (model ?? meta.model ?? catalog.default_model));
+    if (model && !target) throw new AitermError(`Codexのmodel ${model} はcatalogにありません。設定は変えていません。`, 2);
+    if (effort && target && !target.efforts.includes(effort))
+      throw new AitermError(`Codexの ${target.id} で選べるreasoning_effortは ${target.efforts.join("/")} です。設定は変えていません。`, 2);
+  }
+  if (fast === true) {
+    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Codex の CLI が見つからず、fastの対応を確かめられません。設定は変えていません。");
+    await assertCodexFastSupported(bin, home, model ?? meta.model ?? null, "設定は変えていません。");
+  }
+  if (model || effort || fast !== null) {
+    beforeChange();
+    const answer = await codexControlRequest(meta, { subtype: "set_overrides", ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+      ...(fast !== null ? { serviceTier: fast ? "priority" : "default" } : {}) });
+    if (answer.ok !== true) throw new AitermError(`CODEX_MODEL_SWITCH_REFUSED vendor=codex session=${name}\nhostが設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+  }
+  if (model) withExecutionPreparation(name, () => { meta.model = model; writeAgentMetadata(meta); });
+  if (fast !== null) recordAgentFast(meta, fast);
+  return { schema: "aiterm.agent-configure-result.v1", session_id: name, provider: meta.kind, harness: agentHarness(meta), model, reasoning_effort: effort,
+    fast: typeof meta.fast === "boolean" ? meta.fast : null, applies_from: "next_turn" };
+}
+
 /** 返りの null は、席の画面が番の最中を示していて、何も打っていない時。 */
 async function configureAgentInLock(
   name: string,
@@ -7284,6 +7374,7 @@ async function configureAgentInLock(
   // 席の控えは、行列の順番が来てから読む（前の送信が書いた分を、古い控えで上書きしない）。
   const meta = loadAgentMetadata(name);
   bindCompletedInitialPrompt(meta);
+  if (isCodexMachine(meta)) return configureCodexMachineSeat(name, meta, model, effort, fast, beforeChange);
   let seatEnv: NodeJS.ProcessEnv | null | undefined;
   const claudeSeatEnv = () => seatEnv === undefined ? (seatEnv = claudeSeatCatalogEnv(name, meta)) : seatEnv;
   // Codexは回答を流している間、動作中の行を出さない（ADR 0101）。送信と同じく記録の番の開始を見て、動いている席へ命令を打たない。
@@ -7962,14 +8053,16 @@ const CLAUDE_LOGIN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
  * only the Claude login). Without them (pty_send, dispatch, vanished adopt) a recipe naming a secret is refused before any effect.
  */
 /** a471: the recipe with the Claude harness of this wake applied (the same conversation resumes in either; none named keeps the saved). */
-function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" }>(recipe: T, want?: "claude-code" | "claude-machine"): T {
-  if (want === undefined || recipe.kind !== "claude") return recipe;
+function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" | "codex-machine" }>(recipe: T, want?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine"): T {
+  if (want === undefined) return recipe;
   const { harness: _saved, ...rest } = recipe;
-  return (want === "claude-machine" ? { ...rest, harness: "claude-machine" } : rest) as T;
+  if (recipe.kind === "claude" && (want === "claude-code" || want === "claude-machine")) return (want === "claude-machine" ? { ...rest, harness: "claude-machine" } : rest) as T;
+  if (recipe.kind === "codex" && (want === "codex-cli" || want === "codex-machine")) return (want === "codex-machine" ? { ...rest, harness: "codex-machine" } : rest) as T;
+  return recipe;
 }
 
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
-  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine"): Promise<AgentMetadata> {
+  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine"): Promise<AgentMetadata> {
   const previous = loadAgentMetadata(name);
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
@@ -8065,6 +8158,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       next.launch_operation_id = previous.launch_operation_id; next.launch_request_digest = previous.launch_request_digest;
       next.model = recipe.model; next.fast = false; next.agent_executable = recipe.executable;
       if (recipe.harness === "claude-machine") next.claude_harness = "claude-machine";
+      if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
       if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
       if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
       if (previous.codex_caller_prompt_file) next.codex_caller_prompt_file = previous.codex_caller_prompt_file;
@@ -8095,7 +8189,9 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       }
       if (registerSessionEnvironment(true, name, [...(registeredSessionEnvironment(name) ?? []), ...Object.keys(recipe.environment)]).code !== 0) throw uncertain();
       phase = "vendor_start";
+      if (isCodexMachine(next)) endOwnLeftoverTuiCodex(next.vendor_session_id);
       const cliArgv = isClaudeMachine(next) ? claudeMachineResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
+        : isCodexMachine(next) ? codexMachineResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
         : next.kind === "claude" ? claudeResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
         : codexResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next, recipe.cwd);
       const argv = [...(next.fork_of && !isWin ? writeBanPrefix(next.fork_of.write_ban) : []), ...cliArgv];
@@ -8779,6 +8875,7 @@ function buildAgentCmd(
   cursorFast = false,
 ): string {
   if (meta && isClaudeMachine(meta)) return buildClaudeMachineAgentCmd(bin, model, effort, prompt, meta);
+  if (meta && isCodexMachine(meta)) return buildCodexMachineAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "claude") return buildClaudeAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "codex") return buildCodexAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "cursor") return buildCursorAgentCmd(bin, model, effort, prompt, meta, cursorFast);
@@ -8934,6 +9031,7 @@ export function openAgent(
     mcp_config?: Record<string, unknown> | null;
     settings_env?: Record<string, string> | null;
     claude_harness?: "claude-code" | "claude-machine" | null;
+    codex_harness?: "codex-cli" | "codex-machine" | null;
     fork_of?: AgentForkOf;
   } = {},
 ): [string, string] {
@@ -9157,6 +9255,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
             }
             if (opts.fork_of) meta.fork_of = opts.fork_of;
             if (opts.claude_harness === "claude-machine" && meta.kind === "claude") meta.claude_harness = "claude-machine";
+            if (opts.codex_harness === "codex-machine" && meta.kind === "codex") meta.codex_harness = "codex-machine";
             if (isWin && ["claude", "codex", "grok", "antigravity"].includes(kind)) meta.windows_launch_exit_tracked = true;
             if (kind === "claude" || kind === "codex") meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
             // 席は通常の速度で始まる（Claude Code・Codexは起動の引数で明示する）。fast版のmodel IDで起こした時だけtrue。
@@ -9184,6 +9283,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         if (paneShell === "pwsh") {
           const prompt = opts.prompt ?? null;
           const argv = meta && isClaudeMachine(meta) ? claudeMachineAgentArgv(bin, model, effort, prompt, meta)
+            : meta && isCodexMachine(meta) ? codexMachineLaunchArgv(bin, model, effort, prompt, meta)
             : kind === "claude" ? claudeAgentArgv(bin, model, effort, prompt, meta)
             : kind === "codex" ? codexAgentArgv(bin, model, effort, prompt, meta)
             : kind === "cursor" ? cursorAgentArgv(bin, model, effort, prompt, meta, cursorFast)
@@ -9234,7 +9334,8 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
       if (launched) requestAgentIdleClock(sid, launched.launch_id);
       const driveHint =
         agentDone
-          ? (launched && isClaudeMachine(launched) ? "機械の口（claude -p stream-json）の席。出力はデータで、stream_read(" + sid + ") で読み、stream_send で答える（画面は無い）。" : `TUI の描画には数秒かかる。少し置いてから pty_read(${sid}, screen:true) で画面を読み、`) +
+          ? (launched && isClaudeMachine(launched) ? "機械の口（claude -p stream-json）の席。出力はデータで、stream_read(" + sid + ") で読み、stream_send で答える（画面は無い）。"
+            : launched && isCodexMachine(launched) ? codexMachineLaunchHint(sid, launched) : `TUI の描画には数秒かかる。少し置いてから pty_read(${sid}, screen:true) で画面を読み、`) +
             `turnはpty_send(${sid}, "...")で送る（自動で非ブロックdispatch。${autoDeliveryParent() ? `回答本文は${autoDeliveryParent()}親へ自動配送する` : "完了通知はaiterm-wait"}）。中断はpty_key(${sid}, "C-c")、` +
             `Stopが来ない場合の解除はpty_close(${sid})を使う。`
           : `TUI の描画には数秒かかる。少し置いてから pty_read(${sid}, screen:true) で画面を読み、` +
@@ -9268,7 +9369,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         else verifyCreatedNative(initialNative);
       }, create);
     } catch (error) {
-      throw freshLaunchFailure(error, opts.claude_harness === "claude-machine" ? "claude-machine" : agentHarness(kind));
+      throw freshLaunchFailure(error, opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind));
     } finally {
       if (initialAdmission) {
         const { name } = initialAdmission;
@@ -9367,9 +9468,10 @@ function ownMcpNames(meta: AgentMetadata, claudeEnv: NodeJS.ProcessEnv): Set<str
 /** Caller launch fields refused from the arguments alone, before any session or file exists (phase "input"). */
 function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: string | null; mcp_config?: Record<string, unknown> | null;
   prompt?: string | null; throughline_source_session?: string | null; env_vars?: string[]; settings_env?: Record<string, string> | null;
-  claude_harness?: "claude-code" | "claude-machine" | null }): void {
-  const harness = opts.claude_harness === "claude-machine" ? "claude-machine" as const : agentHarness(kind);
+  claude_harness?: "claude-code" | "claude-machine" | null; codex_harness?: "codex-cli" | "codex-machine" | null }): void {
+  const harness = opts.claude_harness === "claude-machine" ? "claude-machine" as const : opts.codex_harness === "codex-machine" ? "codex-machine" as const : agentHarness(kind);
   if (opts.claude_harness != null && kind !== "claude") throw launchInputRefusal(harness, "claude-machine harnessはClaude Codeだけです");
+  if (opts.codex_harness != null && kind !== "codex") throw launchInputRefusal(harness, "codex-machine harnessはCodexだけです");
   if (opts.settings_env != null) {
     if (kind !== "claude") throw launchInputRefusal(harness, "settings_envはClaude（claude-code・claude-machine）harnessだけで使えます。指定を外してください");
     try { checkSettingsEnv(opts.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
@@ -9410,6 +9512,7 @@ export async function openAgentWithInitialPrompt(
     mcp_config?: Record<string, unknown> | null;
     settings_env?: Record<string, string> | null;
     claude_harness?: "claude-code" | "claude-machine" | null;
+    codex_harness?: "codex-cli" | "codex-machine" | null;
     fork_from?: { session_id: string; fork_id?: string } | null;
   } = {},
 ): Promise<[string, string, number | null, boolean | null, InitialPromptDelivery, AgentStartupResult, AgentFastLaunchResult]> {
@@ -9504,7 +9607,7 @@ export async function openAgentWithInitialPrompt(
           (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, kept);
         }
         if (preparedLifecycle) commitWorkingAgentResume(previous, preparedLifecycle);
-        const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? undefined);
+        const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? undefined);
         return withAgentResumeTarget(resumed, async () => {
           const hint = `${agentLabel(kind)} を保存した同じ会話へ再開した。\n${attachHint(name)}`;
           const fastState: AgentFastLaunchResult = { fast: resumed.fast === true, fast_error: recipe.fast && resumed.fast !== true
@@ -9556,6 +9659,7 @@ export async function openAgentWithInitialPrompt(
     mcp_config: opts.mcp_config ?? null,
     settings_env: opts.settings_env ?? null,
     claude_harness: opts.claude_harness ?? null,
+    codex_harness: opts.codex_harness ?? null,
     ...(fork ? { fork_of: fork.fork_of } : {}),
   };
   // GrokとCursorは、起動の --model の値を利用者の既定へ書く（Cursorは版による）。起動の前後で、直前の値へ戻す。
@@ -9564,6 +9668,7 @@ export async function openAgentWithInitialPrompt(
       const create = prepareAgentLaunch(kind, openOptions);
       const created = await (opts.session_name ? withExecutionNativeAdmission(opts.session_name, create) : create());
       if (openOptions.claude_harness === "claude-machine") await assertClaudeMachineCameUp(created[0]);
+      if (openOptions.codex_harness === "codex-machine") await assertCodexMachineCameUp(created[0]);
       return created;
     };
     if (kind === "grok") {

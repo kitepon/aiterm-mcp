@@ -20,6 +20,8 @@ Codexの**停止本人性**は通常完了待ちより厳しい。候補全列�
 
 ## Claude machine harness（0.70.85、a471）
 
+Codexの完了・本人性・回答・上限・steerの置き場所は `codex-machine` harnessの席でも上の表のまま（rollout・hook。TUIとの違いは起動・入力・観測・設定・goal・中断の面だけ。[codex-machine-host](codex-machine-host.md)、[codex-machine-stream](codex-machine-stream.md)、[ADR 0146](../adr/0146-codex-machine-is-its-own-harness.md)）。承認と質問はserver requestで、`stream_send` の `response` が答え、時間切れも自動の答えも無い。設定は次のturnから（receiptの `applies_from`）。
+
 Claudeの完了・本人性・回答は `claude-machine` harnessの席でも上の表のまま（Stop hook・transcript・operation印）。違いは入力と観測の面だけ: 出力はデータ（[claude-machine-stream](claude-machine-stream.md)）で、状態はhostが事象から決めたstate file、承認は `pending` のcontrol_response（`claude_approval`）、中断はstate fileの `last_result` が `claudeInterruptedAfter` に渡す。画面は読まない。
 
 ## 呼び手の起動指示とMCP（agent_launch append_system_prompt / mcp_config）

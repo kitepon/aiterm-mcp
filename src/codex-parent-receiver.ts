@@ -6,6 +6,9 @@ import { readRelayConfig, parentRelaySocket } from "./codex-relay-config.js";
 import { withCodexRelay, verifyLoadedParent } from "./codex-relay-client.js";
 import { readCodexHookConfig } from "./codex-hook-state.js";
 import { AITERM_PROFILE } from "./steer-profile.js";
+import { findCodexMachineSeat, readCodexMachineState } from "./harnesses/codex-machine.js";
+import { appendCodexInput, waitCodexInputConsumed } from "./codex-machine-stream.js";
+import type { AgentMetadata } from "./agent-shared.js";
 export { CodexDeliveryError };
 
 export type CodexParent = steer.CodexParent;
@@ -14,6 +17,15 @@ export const codexParentFromRequest = steer.codexParentFromRequest;
 // testは実process境界をfixtureへ差し替える。MCPの公開パラメータには出さない。
 export interface CodexReceiverRuntime extends steer.CodexReceiverRuntime {
   socket_path?: string;
+}
+
+/** The codex-machine seat that holds the parent thread and is running, else null. A machine seat is never reached through a socket. */
+function machineParent(parent: CodexParent): AgentMetadata | null {
+  const seat = findCodexMachineSeat(parent.thread_id);
+  if (!seat) return null;
+  const state = readCodexMachineState(seat);
+  if (!state || state.exited) throw new CodexDeliveryError("CODEX_PARENT_UNAVAILABLE", "codex-machine親の席は動いていません（休止中か終了）");
+  return seat;
 }
 
 function relaySocket(runtime?: CodexReceiverRuntime): string | null {
@@ -33,6 +45,7 @@ export async function withCodexReceiver<T>(
 
 /** 子へ送る前に、同じstoreの宛先と公式キューの対応を確認する。本文は保存・表示しない。 */
 export async function verifyCodexParent(parent: CodexParent, runtime?: CodexReceiverRuntime): Promise<void> {
+  if (!runtime && machineParent(parent)) return;
   const socket = relaySocket(runtime);
   if (socket) {
     await withCodexRelay(socket, request => verifyLoadedParent(request, parent.thread_id), runtime?.timeout_ms);
@@ -53,6 +66,7 @@ export interface CodexParentCheck {
  * 確かめる中身は`verifyCodexParent`と同じ。hookが有効なのに未承認・親が導入前から動いている時は、今までどおり理由つきで断る。
  */
 export async function checkCodexParent(parent: CodexParent, runtime?: CodexReceiverRuntime): Promise<CodexParentCheck> {
+  if (!runtime && machineParent(parent)) return { thread: { thread_id: parent.thread_id, cwd: null, source: null }, steer: "enabled" };
   const socket = relaySocket(runtime);
   if (socket) {
     await withCodexRelay(socket, request => verifyLoadedParent(request, parent.thread_id), runtime?.timeout_ms);
@@ -69,6 +83,14 @@ export async function submitCodexParentAnswer(
   text: string,
   runtime?: CodexReceiverRuntime,
 ): Promise<{ queued_submission_id: string | null }> {
+  const machine = runtime ? null : machineParent(parent);
+  if (machine) {
+    // cm-aiterm-elegg: a codex-machine parent has no native socket; the answer is one user line for its host (turn/steer when a turn runs, else turn/start).
+    const [item] = appendCodexInput(machine, [{ type: "user", message: { role: "user", content: text }, uuid: deliveryId }]);
+    if (!(await waitCodexInputConsumed(machine, item.input_cursor)))
+      throw new CodexDeliveryError("CODEX_RECEIVER_TIMEOUT", "codex-machine親のhostが配送を受け取りませんでした", true);
+    return { queued_submission_id: null };
+  }
   const socket = relaySocket(runtime);
   if (socket) {
     return withCodexRelay(socket, async request => {

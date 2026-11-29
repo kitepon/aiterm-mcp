@@ -218,10 +218,13 @@ test("machine argv: host files and flags first, then codex's own -c overrides an
   assert.equal(machine[machine.indexOf("--mode") + 1], "new");
   assert.equal(machine[machine.indexOf("--model") + 1], "gpt-6-luna");
   const server = machine.slice(dash + 1);
-  assert.deepEqual([server[0], server.at(-1)], ["/bin/codex", "app-server"]);
+  // Windows runs a script wrapper through its shell (windowsAgentArgv), so only the tokens are compared there.
+  if (process.platform !== "win32") assert.equal(server[0], "/bin/codex");
+  assert.equal(server.at(-1), "app-server");
+  const has = text => server.some(token => token.includes(text));
   assert.ok(!server.includes("-m"));
-  assert.ok(server.includes("service_tier=default") && server.includes("model_reasoning_effort=low"));
-  for (let i = 1; i < tui.length; i++) if (tui[i - 1] === "-c") assert.ok(server.includes(tui[i]), tui[i]);
+  assert.ok(has("service_tier=default") && has("model_reasoning_effort=low"));
+  for (let i = 1; i < tui.length; i++) if (tui[i - 1] === "-c") assert.ok(has(tui[i]), tui[i]);
   const resumed = codexMachineResumeArgv("/bin/codex", "gpt-6-luna", "low", m);
   assert.equal(resumed[resumed.indexOf("--mode") + 1], "resume");
   assert.equal(resumed[resumed.indexOf("--thread") + 1], m.vendor_session_id);

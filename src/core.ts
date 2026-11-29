@@ -18,10 +18,11 @@ export type { AgentSubmitResidueResult, CursorPromptVisibleResult } from "./agen
 import { parseClaudeOperationMarker, type ClaudeOperationMarker } from "./claude-operation-marker.js";
 import { claudeMachineMarker } from "./claude-machine.js";
 import { settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
-import { agentClaudeMachineFilePath, claudeMachineAgentArgv, buildClaudeMachineAgentCmd, claudeMachineResumeArgv, isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings } from "./harnesses/claude-machine.js";
-import { isCodexMachine, agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachineResumeArgv, codexMachineInterruptedAfter, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
-import { withCodexMachineGoal, appendCodexInput, readCodexStream, codexControlRequest, codexMachineObserverScreen, codexMachineView, readCodexStreamLine, waitCodexInputConsumed } from "./codex-machine-stream.js";
-import { appendClaudeInput, readClaudeStream, claudeControlRequest, claudeMachineObserverScreen, claudeMachineView, readClaudeStreamLine, waitClaudeInputConsumed } from "./claude-machine-stream.js";
+import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings } from "./harnesses/claude-machine.js";
+import { isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
+import { withCodexMachineGoal, codexControlRequest } from "./codex-machine-stream.js";
+import { appendClaudeInput, claudeControlRequest, claudeMachineView, readClaudeStreamLine, waitClaudeInputConsumed } from "./claude-machine-stream.js";
+import { isMachineSeat, isMachineSeatArtifact, machineSeatDriver, type MachineSeatDriver } from "./machine-seat.js";
 import { harnessBackgroundTasks, type BackgroundTask } from "./background-tasks.js";
 import { withManagedSpan, observeManagedSpan, closeManagedSpan, managedSpanSettling, MANAGED_SPAN_SETTLE_MS, SPAN_HELD, type ManagedSeatTurn } from "./managed-seat-turn.js";
 /**
@@ -738,14 +739,7 @@ function cleanupAgentState(name: string): void {
           f.endsWith(".idle-clock.json") ||
           f.endsWith(".wait.lock") ||
           f.endsWith(".claude-settings.json") ||
-          f.endsWith(".claude-stream.jsonl") ||
-          f.endsWith(".claude-input.jsonl") ||
-          f.endsWith(".claude-machine-state.json") ||
-          f.endsWith(".claude-machine-end.json") ||
-          f.endsWith(".codex-stream.jsonl") ||
-          f.endsWith(".codex-input.jsonl") ||
-          f.endsWith(".codex-machine-state.json") ||
-          f.endsWith(".codex-machine-state.json.first-prompt") ||
+          isMachineSeatArtifact(f) ||
           f.endsWith(".claude-mcp.json") ||
           f.endsWith(".claude-caller-prompt.md") ||
           f.endsWith(".claude-caller-mcp.json") ||
@@ -865,7 +859,7 @@ function nonceName(): string {
 /** a471: a machine seat has no screen; its observers read the state the host derived from the events, in the one-line form they know. */
 function machineSeatObserverScreen(name: string): string | null {
   const meta = tryLoadAgentMetadata(name);
-  return meta && isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : meta && isCodexMachine(meta) ? codexMachineObserverScreen(meta) : null;
+  return machineSeatDriver(meta)?.observerScreen(meta!) ?? null;
 }
 function captureScreen(name: string, lines: number): string {
   const machine = machineSeatObserverScreen(name);
@@ -1396,15 +1390,12 @@ export function sendKey(name: string, key: string, o: { preserveAgentOperation?:
  * a launch/conversation identity, or permission to retry a failed delivery.
  */
 /** a471: the stop button of a machine seat is the interrupt control request (no key, no signal: the same on every OS). */
-function interruptClaudeMachine(name: string): void {
+function interruptMachineSeat(name: string): void {
   const meta = loadAgentMetadata(name);
-  // cm-aiterm-elegg: a Codex machine seat stops the same way: one control line, the host sends turn/interrupt.
-  if (isCodexMachine(meta)) appendCodexInput(meta, [{ type: "control", request: { subtype: "interrupt" } }]);
-  else appendClaudeInput(meta, [{ type: "control_request", request: { subtype: "interrupt" } }]);
+  machineSeatDriver(meta)?.interrupt(meta);
 }
-function claudeMachineSeat(name: string): boolean {
-  const meta = tryLoadAgentMetadata(name);
-  return isClaudeMachine(meta) || isCodexMachine(meta);
+function isMachineSeatByName(name: string): boolean {
+  return isMachineSeat(tryLoadAgentMetadata(name));
 }
 export function sendKeyResult(name: string, key: string, o: { preserveAgentOperation?: boolean } = {}): PtyKeyResult {
   assertExecutionContext(name);
@@ -1429,10 +1420,10 @@ function sendKeyResultInNative(name: string, key: string, o: { preserveAgentOper
   const receipt = (): PtyKeyResult => ({ schema: "aiterm.pty-key-result.v1", session_id: name, key: k,
     outcome: "accepted", interruption: "unconfirmed", session_preserved: "unconfirmed" });
   const meta = tryLoadAgentMetadata(name);
-  if (meta && (isClaudeMachine(meta) || isCodexMachine(meta))) {
+  if (isMachineSeat(meta)) {
     // a471: a machine seat takes data, not keys: C-c / Escape stop the turn; everything else goes through stream_send.
     if (k !== "C-c" && k !== "Escape") throw new AitermError("STREAM_KEY_UNSUPPORTED: a machine seat takes data (stream_send), not keys; only C-c and Escape (interrupt) are accepted", 2);
-    interruptClaudeMachine(name);
+    interruptMachineSeat(name);
     return receipt();
   }
   if (meta?.kind === "cursor" && k === "Enter") {
@@ -1501,7 +1492,7 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
   }, () => {
     bindExecutionNativeTarget(name, native.native_id);
     beforeExecutionEffect(name);
-    if (claudeMachineSeat(name)) interruptClaudeMachine(name);
+    if (isMachineSeatByName(name)) interruptMachineSeat(name);
     else {
       const result = tmux("send-keys", "-t", native.native_id, key);
       if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
@@ -1567,7 +1558,7 @@ export function interruptExpectedAgentRun(input: ExecutionPoint): PtyKeyResult {
   });
   // This address came from the same expected-generation native stamp, rather
   // than a reusable name. Claude's operation marker is read, never cleared.
-  if ((before.kind === "claude" || before.kind === "codex") && claudeMachineSeat(name)) interruptClaudeMachine(name);
+  if (isMachineSeatByName(name)) interruptMachineSeat(name);
   else {
     const result = tmux("send-keys", "-t", before.native.native_id, "Escape");
     if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
@@ -1773,7 +1764,7 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
   const timeout = o.timeout ?? DEFAULT_TIMEOUT;
   if (!sessionExists(name) && !fs.existsSync(logpath(name))) throw new AitermError(`session '${name}' が無い`, 2);
   // a471: a machine seat's output is data in files; the pane is not an interface.
-  if (claudeMachineSeat(name)) return "machine seat: no screen. Its output is data: read it with stream_read, answer with stream_send.\n";
+  if (isMachineSeatByName(name)) return "machine seat: no screen. Its output is data: read it with stream_read, answer with stream_send.\n";
 
   // wait は screen より先に処理する。従来 screen は wait ブロックの手前で return し、screen+wait で
   // 完了検出が黙殺されていた（B11）。先に待ってから最終スクリーンを撮る＝TUI の描画完了後に読める。
@@ -2263,7 +2254,7 @@ function observeNativeSession(name: string, cursor?: string): SessionObservation
   const { rows, root, subtree, meta, agent } = native;
   const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
   if (captured.code !== 0) throw new AitermError("paneの活動観測を取得できません", 2);
-  const screen = meta && isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : meta && isCodexMachine(meta) ? codexMachineObserverScreen(meta) : captured.stdout;
+  const screen = machineSeatDriver(meta)?.observerScreen(meta!) ?? captured.stdout;
   result.token_hint = meta ? paneTokenHint(screen) : null;
   if (meta && agent) {
     const observation = agentPaneObservation(meta.kind, screen);
@@ -4574,7 +4565,7 @@ function readManagedSeatTurn(meta: AgentMetadata): ManagedSeatTurn | null | type
     const look = (): ManagedSeatTurn | null => {
       const captured = tmux("capture-pane", "-p", "-J", "-t", proof ? nativePaneTarget(proof) : meta.aiterm_session);
       if (captured.code !== 0) return null;
-      const evidence = parentPaneEvidence(meta.kind, isClaudeMachine(meta) ? claudeMachineObserverScreen(meta) : isCodexMachine(meta) ? codexMachineObserverScreen(meta) : captured.stdout);
+      const evidence = parentPaneEvidence(meta.kind, machineSeatDriver(meta)?.observerScreen(meta) ?? captured.stdout);
       const terminal = managedSeatTerminal(meta);
       const observedAfter = observeSessionNative(meta.aiterm_session), after = observedAfter.result;
       if (proof) verifyAgentResumeNative(meta, proof);
@@ -5478,28 +5469,16 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     o.admission === "native" ? withExecutionNativeAdmission(name, effect) : effect();
   // a471: a machine seat takes the text as one user message in its input file, not as typed keys.
   const machine = kind === "claude" || kind === "codex" ? tryLoadAgentMetadata(name) : null;
-  if (machine && isCodexMachine(machine)) {
-    // cm-aiterm-elegg: the same, for a Codex machine seat: one user line; the host chooses turn/start or turn/steer.
+  const driver = machineSeatDriver(machine);
+  if (machine && driver) {
     const end = await admit(() => {
       o.checkInput?.(false);
       o.beforePaste?.();
       if (o.inputMeta) recordAgentInput(o.inputMeta);
-      return appendCodexInput(machine, [{ type: "user", message: { role: "user", content: `${o.typedPreface ?? ""}${body}` } }])[0].input_cursor;
+      return driver.appendInput(machine, [{ type: "user", message: { role: "user", content: `${o.typedPreface ?? ""}${body}` } }])[0].input_cursor;
     });
-    if (!(await waitCodexInputConsumed(machine, end)))
-      throw new AitermError(`vendor=codex session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席のcodexが終了している恐れ）。再送しないでください。`, 2);
-    o.checkInput?.(true);
-    return;
-  }
-  if (machine && isClaudeMachine(machine)) {
-    const end = await admit(() => {
-      o.checkInput?.(false);
-      o.beforePaste?.();
-      if (o.inputMeta) recordAgentInput(o.inputMeta);
-      return appendClaudeInput(machine, [{ type: "user", message: { role: "user", content: `${o.typedPreface ?? ""}${body}` } }])[0].input_cursor;
-    });
-    if (!(await waitClaudeInputConsumed(machine, end)))
-      throw new AitermError(`vendor=claude session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席のclaudeが終了している恐れ）。再送しないでください。`, 2);
+    if (!(await driver.waitInputConsumed(machine, end)))
+      throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
     o.checkInput?.(true);
     return;
   }
@@ -6952,29 +6931,29 @@ async function submitClaudeMachineGoal(name: string, command: string): Promise<v
   if (!(await waitClaudeInputConsumed(meta, item.input_cursor))) throw new Error("native_goal_set_command_unconfirmed");
 }
 
-/** a471 (ruling 13): the seat for a stream tool: a Claude machine seat, and a cursor of an earlier launch is read from that launch's files while they exist. */
-function claudeStreamSeat(name: string, cursor?: string): { meta: AgentMetadata; seat: { aiterm_session: string; launch_id: string } } {
+/** a471 (ruling 13): the seat for a stream tool: any machine seat, and a cursor of an earlier launch is read from that launch's files while they exist. */
+function machineStreamSeat(name: string, cursor?: string): { meta: AgentMetadata; seat: { aiterm_session: string; launch_id: string }; driver: MachineSeatDriver } {
   assertSessionName(name);
   const meta = tryLoadAgentMetadata(name);
-  if (!meta || !(isClaudeMachine(meta) || isCodexMachine(meta))) throw new AitermError("STREAM_UNSUPPORTED: the stream tools are for a seat of the claude-machine or codex-machine harness", 2);
+  const driver = machineSeatDriver(meta);
+  if (!meta || !driver) throw new AitermError("STREAM_UNSUPPORTED: the stream tools are for a seat of the claude-machine or codex-machine harness", 2);
   const old = cursor ? /^([a-f0-9]{32}):\d+$/.exec(cursor)?.[1] : undefined;
   if (old && old !== meta.launch_id) {
-    if (!fs.existsSync(isCodexMachine(meta) ? agentCodexMachineFilePath(name, old, "stream") : agentClaudeMachineFilePath(name, old, "stream"))) throw new AitermError(`STREAM_CURSOR_STALE: that launch's stream is gone; read again from the start. launch_id=${meta.launch_id}`, 2);
-    return { meta, seat: { aiterm_session: name, launch_id: old } };
+    if (!fs.existsSync(driver.filePath(name, old, "stream"))) throw new AitermError(`STREAM_CURSOR_STALE: that launch's stream is gone; read again from the start. launch_id=${meta.launch_id}`, 2);
+    return { meta, seat: { aiterm_session: name, launch_id: old }, driver };
   }
-  return { meta, seat: meta };
+  return { meta, seat: meta, driver };
 }
 export async function streamRead(name: string, o: { cursor?: string; max_lines?: number; wait_ms?: number }) {
-  const { meta, seat } = claudeStreamSeat(name, o.cursor);
-  const read = isCodexMachine(meta) ? await readCodexStream(seat, o) : await readClaudeStream(seat, o);
+  const { meta, seat, driver } = machineStreamSeat(name, o.cursor);
+  const read = await driver.readStream(seat, o);
   return { schema: "aiterm.stream-read.v1" as const, session_id: name, launch_id: seat.launch_id, current_launch_id: meta.launch_id, ...read };
 }
 export async function streamSend(name: string, lines: unknown[]) {
   assertExecutionContext(name);
-  const { meta } = claudeStreamSeat(name);
-  const codex = isCodexMachine(meta);
-  const items = codex ? appendCodexInput(meta, lines) : appendClaudeInput(meta, lines);
-  const consumed = await (codex ? waitCodexInputConsumed : waitClaudeInputConsumed)(meta, items[items.length - 1].input_cursor);
+  const { meta, driver } = machineStreamSeat(name);
+  const items = driver.appendInput(meta, lines);
+  const consumed = await driver.waitInputConsumed(meta, items[items.length - 1].input_cursor);
   return { schema: "aiterm.stream-send.v1" as const, session_id: name, launch_id: meta.launch_id, accepted: items.length, consumed, items };
 }
 
@@ -7156,8 +7135,8 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
         return observeClaudeGoalRows(rows,target.vendor_session_id!);
       },
       // a471: a machine seat has no composer to read; its goal command is the same `/goal ...` line pasted into the host.
-      clear: target => claudeMachineSeat(input.session_id) ? submitClaudeMachineGoal(input.session_id, "/goal clear") : clearClaudeGoal(goalUi(target)),
-      setObjective: (target,objective) => claudeMachineSeat(input.session_id)
+      clear: target => isClaudeMachine(tryLoadAgentMetadata(input.session_id)) ? submitClaudeMachineGoal(input.session_id, "/goal clear") : clearClaudeGoal(goalUi(target)),
+      setObjective: (target,objective) => isClaudeMachine(tryLoadAgentMetadata(input.session_id))
         ? (validateClaudeMachineGoalObjective(objective), submitClaudeMachineGoal(input.session_id, `/goal ${objective}`))
         : setClaudeGoalObjective(goalUi(target),objective),
     }, origin);
@@ -8190,8 +8169,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       if (registerSessionEnvironment(true, name, [...(registeredSessionEnvironment(name) ?? []), ...Object.keys(recipe.environment)]).code !== 0) throw uncertain();
       phase = "vendor_start";
       if (isCodexMachine(next)) endOwnLeftoverTuiCodex(next.vendor_session_id);
-      const cliArgv = isClaudeMachine(next) ? claudeMachineResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
-        : isCodexMachine(next) ? codexMachineResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
+      const resumeDriver = machineSeatDriver(next);
+      const cliArgv = resumeDriver ? resumeDriver.resumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
         : next.kind === "claude" ? claudeResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
         : codexResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next, recipe.cwd);
       const argv = [...(next.fork_of && !isWin ? writeBanPrefix(next.fork_of.write_ban) : []), ...cliArgv];
@@ -8874,8 +8853,8 @@ function buildAgentCmd(
   meta: AgentMetadata | null = null,
   cursorFast = false,
 ): string {
-  if (meta && isClaudeMachine(meta)) return buildClaudeMachineAgentCmd(bin, model, effort, prompt, meta);
-  if (meta && isCodexMachine(meta)) return buildCodexMachineAgentCmd(bin, model, effort, prompt, meta);
+  const machineDriver = machineSeatDriver(meta);
+  if (meta && machineDriver) return machineDriver.buildLaunchCmd(bin, model, effort, prompt, meta);
   if (kind === "claude") return buildClaudeAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "codex") return buildCodexAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "cursor") return buildCursorAgentCmd(bin, model, effort, prompt, meta, cursorFast);
@@ -9282,8 +9261,8 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         let full: string;
         if (paneShell === "pwsh") {
           const prompt = opts.prompt ?? null;
-          const argv = meta && isClaudeMachine(meta) ? claudeMachineAgentArgv(bin, model, effort, prompt, meta)
-            : meta && isCodexMachine(meta) ? codexMachineLaunchArgv(bin, model, effort, prompt, meta)
+          const launchDriver = machineSeatDriver(meta);
+          const argv = meta && launchDriver ? launchDriver.launchArgv(bin, model, effort, prompt, meta)
             : kind === "claude" ? claudeAgentArgv(bin, model, effort, prompt, meta)
             : kind === "codex" ? codexAgentArgv(bin, model, effort, prompt, meta)
             : kind === "cursor" ? cursorAgentArgv(bin, model, effort, prompt, meta, cursorFast)

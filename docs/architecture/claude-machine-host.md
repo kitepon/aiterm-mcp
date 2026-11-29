@@ -1,6 +1,6 @@
 # Claude machine launch mode（a471、0.70.84）
 
-> 現在図。Aitermの harness `claude-machine`（機械Claude、`agent_launch(harness: "claude-machine")`）で起こしたClaude席の構造。0.70.82・0.70.83は、hostがstreamを画面へ描き、Aitermがpaneから読み戻す形だったが、オーナーの裁き（2026-11-20 20:0x JST、ruling 13）で**データの素通し**へ替えた（[ADR 0143](../adr/0143-machine-seat-stream-is-data.md)）。データの契約は [claude-machine-stream](claude-machine-stream.md)。採用理由の元は [ADR 0142](../adr/0142-claude-machine-launch-mode.md)。実装は `src/claude-machine.ts`、`src/claude-machine-host.ts`、`src/claude-machine-stream.ts`、`src/harnesses/claude.ts`、`src/core.ts`、`src/index.ts`。
+> 現在図。Aitermの harness `claude-machine`（機械Claude、`agent_launch(harness: "claude-machine")`）で起こしたClaude席の構造。0.70.82・0.70.83は、hostがstreamを画面へ描き、Aitermがpaneから読み戻す形だったが、オーナーの裁き（2026-11-20 20:0x JST、ruling 13）で**データの素通し**へ替えた（[ADR 0143](../adr/0143-machine-seat-stream-is-data.md)）。データの契約は [claude-machine-stream](claude-machine-stream.md)。採用理由の元は [ADR 0142](../adr/0142-claude-machine-launch-mode.md)。実装は `src/claude-machine.ts`、`src/claude-machine-host.ts`、`src/claude-machine-stream.ts`、`src/machine-seat.ts`（`core.ts` からの機械席共通ディスパッチ）、`src/harnesses/claude.ts`、`src/core.ts`、`src/index.ts`。
 
 ## 分けた物（ruling 14、[ADR 0144](../adr/0144-claude-machine-is-its-own-harness.md)）
 

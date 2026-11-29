@@ -155,6 +155,18 @@ export class AcpMachineHost {
       const loadSession = caps.loadSession === true || caps.load_session === true;
       const imageCapable = caps.promptCapabilities?.image === true;
 
+      const sanitizeOpenError = (stage: "session/new" | "session/load", err: unknown): Json => {
+        const rec = err && typeof err === "object" ? (err as Json) : {};
+        const code = typeof rec.code === "number" ? rec.code : null;
+        const rawDataCode = typeof rec.data?.code === "string" ? rec.data.code : null;
+        const dataCode = rawDataCode && /^[A-Za-z0-9_.-]{1,64}$/.test(rawDataCode) ? rawDataCode : null;
+        return {
+          code,
+          ...(dataCode ? { data_code: dataCode } : {}),
+          message: `${stage} failed`,
+        };
+      };
+
       const openSession = () => {
         const mcpServers = this.options.mcpServers ?? [];
         if (this.options.mode === "load") {
@@ -167,20 +179,22 @@ export class AcpMachineHost {
           // Mark loading=true so historical session/update replay is never mistaken for a live turn.
           this.loading = true;
           this.publish();
+          // Redact raw session/load replies and sanitize failure diagnostics: mcpServers may carry resolved auth headers.
           this.call("session/load", { sessionId: targetId, cwd: this.options.cwd, mcpServers }, reply => {
             this.loading = false;
-            if (reply.error) { this.failOpen("session/load", reply.error); return; }
+            if (reply.error) { this.failOpen("session/load", sanitizeOpenError("session/load", reply.error)); return; }
             this.finishOpen(targetId, reply.result ?? {}, loadSession, imageCapable);
-          });
+          }, { redactStream: true });
           return;
         }
+        // Redact raw session/new replies and sanitize failure diagnostics: mcpServers may carry resolved auth headers.
         this.call("session/new", { cwd: this.options.cwd, mcpServers }, reply => {
           if (reply.error || typeof reply.result?.sessionId !== "string" || !reply.result.sessionId) {
-            this.failOpen("session/new", reply.error ?? { message: "session/new returned no sessionId" });
+            this.failOpen("session/new", reply.error ? sanitizeOpenError("session/new", reply.error) : { code: null, message: "session/new returned no sessionId" });
             return;
           }
           this.finishOpen(reply.result.sessionId, reply.result, loadSession, imageCapable);
-        });
+        }, { redactStream: true });
       };
 
       if (this.options.authMethod) {

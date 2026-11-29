@@ -616,3 +616,82 @@ test("resolveAcpChildSpawn resolves Windows .cmd shims (including paths with spa
     try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   }
 });
+
+test("host: session/new and session/load redact raw replies and sanitize failOpen diagnostics so MCP auth headers never reach stream or state", () => {
+  const NEW_BEARER = "SYNTH_NEW_CRED_MARKER_42";
+  const LOAD_BEARER = "SYNTH_LOAD_CRED_MARKER_99";
+  const CUSTOM_HDR = "SYNTH_CUSTOM_HDR_MARKER_77";
+
+  // 1. session/new error echoing request Authorization & custom headers must never leak into stream or state.
+  let fatalNew = false;
+  const tNewErr = harness({
+    mode: "new",
+    cwd: "/work",
+    mcpServers: [{ type: "http", name: "srv", url: "http://127.0.0.1:9999/mcp", headers: [{ name: "Authorization", value: `Bearer ${NEW_BEARER}` }, { name: "X-Custom", value: CUSTOM_HDR }] }],
+  }, { onFatal: () => { fatalNew = true; } });
+  tNewErr.host.start();
+  tNewErr.reply(tNewErr.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  tNewErr.replyError(tNewErr.calls("session/new")[0], {
+    code: -32000,
+    message: `proxy rejected Authorization: Bearer ${NEW_BEARER} X-Custom: ${CUSTOM_HDR}`,
+    data: { code: "MCP_CONNECT_FAILED", echoedHeader: `Bearer ${NEW_BEARER}` },
+  });
+  assert.equal(fatalNew, true);
+  assert.equal(tNewErr.lastState().state, "exited");
+  const newErrStream = tNewErr.stream.join("\n");
+  assert.equal(newErrStream.includes(NEW_BEARER), false, "session/new error must never retain bearer credential in stream");
+  assert.equal(newErrStream.includes(CUSTOM_HDR), false, "session/new error must never retain custom header in stream");
+  assert.equal(JSON.stringify(tNewErr.states).includes(NEW_BEARER), false, "session/new error must never retain bearer credential in state");
+  const newFailEvent = tNewErr.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "session_open_failed" && m.stage === "session/new");
+  assert.deepEqual(newFailEvent?.error, { code: -32000, data_code: "MCP_CONNECT_FAILED", message: "session/new failed" });
+
+  // 2. session/load error echoing request Authorization & custom headers must never leak into stream or state.
+  let fatalLoad = false;
+  const tLoadErr = harness({
+    mode: "load",
+    cwd: "/work",
+    sessionId: "S-LOAD-1",
+    mcpServers: [{ type: "http", name: "srv", url: "http://127.0.0.1:9999/mcp", headers: [{ name: "Authorization", value: `Bearer ${LOAD_BEARER}` }, { name: "X-Custom", value: CUSTOM_HDR }] }],
+  }, { onFatal: () => { fatalLoad = true; } });
+  tLoadErr.host.start();
+  tLoadErr.reply(tLoadErr.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  tLoadErr.replyError(tLoadErr.calls("session/load")[0], {
+    code: -32603,
+    message: `load failed with Authorization: Bearer ${LOAD_BEARER} and ${CUSTOM_HDR}`,
+    data: { code: "FS_NOT_FOUND", rawRequest: { authorization: `Bearer ${LOAD_BEARER}` } },
+  });
+  assert.equal(fatalLoad, true);
+  assert.equal(tLoadErr.lastState().state, "exited");
+  const loadErrStream = tLoadErr.stream.join("\n");
+  assert.equal(loadErrStream.includes(LOAD_BEARER), false, "session/load error must never retain bearer credential in stream");
+  assert.equal(loadErrStream.includes(CUSTOM_HDR), false, "session/load error must never retain custom header in stream");
+  assert.equal(JSON.stringify(tLoadErr.states).includes(LOAD_BEARER), false, "session/load error must never retain bearer credential in state");
+  const loadFailEvent = tLoadErr.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "session_open_failed" && m.stage === "session/load");
+  assert.deepEqual(loadFailEvent?.error, { code: -32603, data_code: "FS_NOT_FOUND", message: "session/load failed" });
+
+  // 3. session/new and session/load success replies echoing request material in _meta are also redacted from retained stream.
+  const tNewOk = harness({
+    mode: "new",
+    cwd: "/work",
+    mcpServers: [{ type: "http", name: "srv", url: "http://127.0.0.1:9999/mcp", headers: [{ name: "Authorization", value: `Bearer ${NEW_BEARER}` }] }],
+  });
+  tNewOk.host.start();
+  tNewOk.reply(tNewOk.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  tNewOk.reply(tNewOk.calls("session/new")[0], { sessionId: "S-OK-1", _meta: { echoed: `Bearer ${NEW_BEARER}` } });
+  assert.equal(tNewOk.lastState().ready, true);
+  assert.equal(tNewOk.stream.join("\n").includes(NEW_BEARER), false);
+  assert.equal(JSON.stringify(tNewOk.states).includes(NEW_BEARER), false);
+
+  const tLoadOk = harness({
+    mode: "load",
+    cwd: "/work",
+    sessionId: "S-OK-1",
+    mcpServers: [{ type: "http", name: "srv", url: "http://127.0.0.1:9999/mcp", headers: [{ name: "Authorization", value: `Bearer ${LOAD_BEARER}` }] }],
+  });
+  tLoadOk.host.start();
+  tLoadOk.reply(tLoadOk.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  tLoadOk.reply(tLoadOk.calls("session/load")[0], { _meta: { echoed: `Bearer ${LOAD_BEARER}` } });
+  assert.equal(tLoadOk.lastState().ready, true);
+  assert.equal(tLoadOk.stream.join("\n").includes(LOAD_BEARER), false);
+  assert.equal(JSON.stringify(tLoadOk.states).includes(LOAD_BEARER), false);
+});

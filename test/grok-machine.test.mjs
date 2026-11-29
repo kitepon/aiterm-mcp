@@ -318,6 +318,7 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
   const prevGrokBin = process.env.GROK_BIN;
   const prevSecret = process.env.GROK_TEST_MCP_TOKEN;
   const SECRET = "GROK_BEARER_SECRET_987654321";
+  const RESUMED_SECRET = "GROK_BEARER_SECRET_ROTATED";
   process.env.GROK_BIN = fakeBin;
   process.env.GROK_TEST_MCP_TOKEN = SECRET;
   const grokHome = path.join(process.env.HOME, ".grok");
@@ -359,6 +360,7 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
             headers: {
               Authorization: "Bearer ${GROK_TEST_MCP_TOKEN}",
               "X-Custom": "v1",
+              "X-Launch": "${AITERM_AGENT_LAUNCH_ID}",
             },
           },
         },
@@ -375,6 +377,7 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
       url: "http://127.0.0.1:19876/mcp",
       headers: [
         { name: "X-Custom", value: "v1" },
+        { name: "X-Launch", value: meta1.launch_id },
         { name: "Authorization", value: `Bearer ${SECRET}` },
       ],
     }];
@@ -393,6 +396,7 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
     const hib = await hibernateAgentSession(sidMcp);
     assert.equal(hib.outcome, "hibernated");
     const logCountBeforeResume = eventsAfterFresh.length;
+    process.env.GROK_TEST_MCP_TOKEN = RESUMED_SECRET;
 
     await openAgentWithInitialPrompt("grok", {
       session_name: sidMcp,
@@ -407,10 +411,17 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
 
     const eventsAfterResume = fs.readFileSync(logFile, "utf8").trim().split("\n").slice(logCountBeforeResume).map(l => JSON.parse(l));
     const loadCall = eventsAfterResume.find(e => e.method === "session/load");
-    assert.deepEqual(loadCall?.params?.mcpServers, expectedMcp, "resumed session/load must carry pure ACP v1 HTTP mcpServers with resolved Bearer header");
+    assert.deepEqual(loadCall?.params?.mcpServers, [{
+      ...expectedMcp[0],
+      headers: [
+        { name: "X-Custom", value: "v1" },
+        { name: "X-Launch", value: meta2.launch_id },
+        { name: "Authorization", value: `Bearer ${RESUMED_SECRET}` },
+      ],
+    }]);
 
     const sr2 = await streamRead(sidMcp, { max_lines: 200 });
-    assert.equal(sr2.lines.join("\n").includes(SECRET), false, "resumed stream must not contain secret");
+    assert.equal(sr2.lines.join("\n").includes(RESUMED_SECRET), false, "resumed stream must not contain secret");
     assert.equal(fs.readFileSync(agentAcpMachineFilePath(sidMcp, meta2.launch_id, "state"), "utf8").includes(SECRET), false, "resumed state must not contain secret");
   } finally {
     try { closeSession(sidRefused); } catch { /* ignore */ }

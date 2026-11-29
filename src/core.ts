@@ -8488,6 +8488,11 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
         ...(next.kind === "codex" ? [["CODEX_HOME", recipe.configuration_root] as [string, string]] : []),
         ...(next.kind === "grok" ? grokEnvEntries(next) : []),
         ...agentEnvEntries(next, name)];
+      if (recipe.caller_mcp_template && (next.kind === "grok" || next.kind === "antigravity")) {
+        const seatEnv = new Map(environment);
+        const write = next.kind === "grok" ? writeGrokCallerFiles : writeAntigravityCallerFiles;
+        write(next, null, recipe.caller_mcp_template, key => seatEnv.get(key) ?? undefined);
+      }
       for (const [key, value] of environment) {
         // Secret values never go on a multiplexer argv or into pty_list; the launch reads them from the 0600 file.
         if (value !== null && secretNames.includes(key)) continue;
@@ -9617,7 +9622,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
               : kind === "grok" ? meta.grok_home!
               : kind === "antigravity" ? meta.antigravity_home!
               : meta.codex_home!;
-            try { captureAgentResumeTemplate(meta, effort, envVars, resumeRoot, claudeEnv, opts.settings_env ?? null); }
+            try { captureAgentResumeTemplate(meta, effort, envVars, resumeRoot, claudeEnv, opts.settings_env ?? null, callerMcp); }
             catch { process.stderr.write("aiterm: resume_template_unconfirmed\n"); }
             agentMetadataNegativeCache.delete(sid);
           }

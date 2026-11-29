@@ -26,3 +26,10 @@ flowchart LR
 - **Unsupported on `grok-machine`**:
   - `write_scope` (including `read-only`): live probing on `grok 1.0.92` proved `grok agent stdio` ignores both `--sandbox read-only` and `GROK_SANDBOX=read-only` (silently writing files to disk) and advertises no ACP `modes`. `agent_launch(harness: "grok-machine", write_scope: ...)` therefore returns an explicit typed refusal (`AGENT_LAUNCH_NOT_STARTED` / `aiterm.agent-launch-error.v1`, phase `"input"`) before creating a seat.
   - TUI screen `agent_approval`, `session/set_mode`, `fork_from`, and `configuration_root`.
+
+## Caller MCP on a new launch of a saved session
+
+    Caller MCP template (header references) → Aiterm resume recipe
+    Resume recipe + new launch environment → vendor caller config → vendor process
+
+The resume recipe retains the validated caller configuration with environment references intact. Before starting the resumed process, the adapter regenerates its caller config from the new seat environment. Seat and launch headers then describe the new Aiterm launch while the vendor session stays the same. Resolved environment values are excluded from the recipe and the ACP event stream.

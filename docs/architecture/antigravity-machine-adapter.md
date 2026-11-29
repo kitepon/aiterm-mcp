@@ -35,3 +35,10 @@ To enforce Aiterm's fail-closed resume contract (never silently start a fresh co
   - `settings_env` / `configuration_root`: Claude-only.
   - `fast`: Antigravity CLI has no fast-mode contract.
   - TUI screen capture (`pty_read(screen: true)`) and TUI `agent_approval` (use `stream_read` / `stream_send`).
+
+## Caller MCP on a new launch of a saved session
+
+    Caller MCP template (header references) → Aiterm resume recipe
+    Resume recipe + new launch environment → vendor caller config → vendor process
+
+The resume recipe retains the validated caller configuration with environment references intact. Before starting the resumed process, the adapter regenerates its caller config from the new seat environment. Seat and launch headers then describe the new Aiterm launch while the vendor session stays the same. Resolved environment values are excluded from the recipe and the ACP event stream.

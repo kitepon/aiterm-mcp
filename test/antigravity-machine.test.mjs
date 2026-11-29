@@ -244,12 +244,17 @@ test("antigravity-machine public launch, thought_level, image send, hibernate/re
       antigravity_harness: "antigravity-machine",
       model: "gemini-3.5-pro",
       reasoning_effort: "high",
+      mcp_config: { mcpServers: { fixture: { url: "http://127.0.0.1:19876/mcp",
+        headers: { "X-Launch": "${AITERM_AGENT_LAUNCH_ID}" } } } },
       prompt: "AGY_T1",
     });
     assert.equal(openedSid, sid);
     const meta1 = loadAgentMetadata(sid);
     assert.equal(meta1.antigravity_harness, "antigravity-machine");
     assert.ok(meta1.vendor_session_id, "vendor_session_id must be bound from agy session/new");
+    const callerLaunch = meta => JSON.parse(fs.readFileSync(path.join(meta.antigravity_caller_mcp_dir,
+      ".agents", "mcp_config.json"), "utf8")).mcpServers.fixture.headers["X-Launch"];
+    assert.equal(callerLaunch(meta1), meta1.launch_id);
 
     const done1 = await observeAgentDone(sid, { timeout: 15, cursor: cursor1 ?? 0 });
     assert.equal(done1.outcome, "done");
@@ -283,6 +288,7 @@ test("antigravity-machine public launch, thought_level, image send, hibernate/re
     const sendResumed = await sendAgentMessage(sid, "AGY_T3_RESUMED");
     const meta2 = loadAgentMetadata(sid);
     assert.notEqual(meta2.launch_id, meta1.launch_id);
+    assert.equal(callerLaunch(meta2), meta2.launch_id);
     assert.equal(meta2.vendor_session_id, meta1.vendor_session_id);
     const done3 = await observeAgentDone(sid, { timeout: 15, cursor: sendResumed.event_cursor });
     assert.equal(done3.outcome, "done");

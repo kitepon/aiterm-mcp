@@ -22,6 +22,8 @@ export const agentResumeRecipeSchema = z.object({
   secret_environment: z.array(envName).optional(),
   // a442f: values the launch caller put in the Claude settings env block; a resume writes the same block.
   settings_env: z.record(envName, z.string().refine(value => !value.includes("\0"))).optional(),
+  // ACP adapters with native caller config files bind header references to the new launch.
+  caller_mcp_template: z.record(z.string(), z.unknown()).optional(),
   // a471 (ruling 14): the machine harness of the seat; absent = TUI harness. A wake takes it from here unless the launch names the other.
   harness: z.enum(["claude-machine", "codex-machine", "cursor-machine", "grok-machine", "antigravity-machine"]).optional(),
 }).strict();
@@ -173,7 +175,7 @@ export function writeAgentResumeTemplate(meta: AgentMetadata, input: AgentResume
   writeJson0600(file(meta, ".resume-template.json"), value);
 }
 export function captureAgentResumeTemplate(meta: AgentMetadata, effort: string | null, envNames: string[], configurationRoot: string, env = process.env,
-  settingsEnv: Record<string, string> | null = null): void {
+  settingsEnv: Record<string, string> | null = null, callerMcpTemplate: Record<string, unknown> | null = null): void {
   if (meta.kind !== "claude" && meta.kind !== "codex"
     && !(meta.kind === "cursor" && meta.cursor_harness === "cursor-machine")
     && !(meta.kind === "grok" && meta.grok_harness === "grok-machine")
@@ -191,6 +193,7 @@ export function captureAgentResumeTemplate(meta: AgentMetadata, effort: string |
     ...(secrets.length ? { secret_environment: secrets } : {}), ...(settingsEnv && meta.kind === "claude" ? { settings_env: settingsEnv } : {}),
     ...(meta.kind === "claude" && meta.claude_harness === "claude-machine" ? { harness: "claude-machine" as const } : {}),
     ...(meta.kind === "codex" && meta.codex_harness === "codex-machine" ? { harness: "codex-machine" as const } : {}),
+    ...((isGrokMachine || isAntigravityMachine) && callerMcpTemplate ? { caller_mcp_template: callerMcpTemplate } : {}),
     ...(isCursorMachine ? { harness: "cursor-machine" as const } : {}),
     ...(isGrokMachine ? { harness: "grok-machine" as const } : {}),
     ...(isAntigravityMachine ? { harness: "antigravity-machine" as const } : {}), state: "confirmed" });

@@ -187,6 +187,7 @@ export class AcpMachineHost {
             const seenCursors = new Set<string>();
             const checkListPage = (cursor?: string) => {
               const params: Json = cursor ? { cwd: this.options.cwd, cursor } : { cwd: this.options.cwd };
+              // Redact raw session/list replies: internal resume evidence may contain unrelated session metadata or error details.
               this.call("session/list", params, listReply => {
                 if (listReply.error) { this.failOpen("session/load", sanitizeOpenError("session/load", listReply.error)); return; }
                 const sessions = Array.isArray(listReply.result?.sessions) ? listReply.result.sessions : [];
@@ -203,7 +204,7 @@ export class AcpMachineHost {
                   return;
                 }
                 this.failOpen("session/load", { message: `session ${targetId} not found in session/list` });
-              });
+              }, { redactStream: true });
             };
             checkListPage();
             return;

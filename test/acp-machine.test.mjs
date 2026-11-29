@@ -697,22 +697,24 @@ test("host: session/new and session/load redact raw replies and sanitize failOpe
 });
 
 test("host: verifyLoadViaList follows session/list nextCursor pagination to a later-page match and fails closed on absence without session/load", () => {
-  // 1. Later-page match: page 1 has unrelated sessions + nextCursor, page 2 contains target -> calls session/load and succeeds.
+  // 1. Later-page match: page 1 has unrelated sessions + nextCursor, page 2 contains target -> calls session/load and succeeds; list payloads never enter stream.
   const t1 = harness({ mode: "load", cwd: "/work", sessionId: "S-OLD-PAGE2", verifyLoadViaList: true });
   t1.host.start();
   t1.reply(t1.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } });
   assert.equal(t1.calls("session/list").length, 1);
   assert.deepEqual(t1.calls("session/list")[0].params, { cwd: "/work" });
-  t1.reply(t1.calls("session/list")[0], { sessions: [{ sessionId: "S-OTHER-1" }], nextCursor: "cur-2" });
+  t1.reply(t1.calls("session/list")[0], { sessions: [{ sessionId: "S-OTHER-1", title: "UNRELATED_PRIVATE_SESSION_TITLE" }], nextCursor: "cur-2" });
   assert.equal(t1.calls("session/list").length, 2);
   assert.deepEqual(t1.calls("session/list")[1].params, { cwd: "/work", cursor: "cur-2" });
   assert.equal(t1.calls("session/load").length, 0);
-  t1.reply(t1.calls("session/list")[1], { sessions: [{ sessionId: "S-OLD-PAGE2" }], nextCursor: "cur-3" });
+  t1.reply(t1.calls("session/list")[1], { sessions: [{ sessionId: "S-OLD-PAGE2", title: "TARGET_LIST_META" }], nextCursor: "cur-3" });
   assert.equal(t1.calls("session/load").length, 1, "must stop paginating and call session/load immediately on match");
   t1.reply(t1.calls("session/load")[0], {});
   assert.equal(t1.lastState().ready, true);
   assert.equal(t1.lastState().state, "idle");
   assert.equal(t1.lastState().session_id, "S-OLD-PAGE2");
+  assert.equal(t1.stream.join("\n").includes("UNRELATED_PRIVATE_SESSION_TITLE"), false, "session/list success payload must never be retained in stream");
+  assert.equal(t1.stream.join("\n").includes("TARGET_LIST_META"), false, "session/list metadata must never be retained in stream");
 
   // 2. Exhausted pagination with absence: consumes all pages, then fails closed with ZERO session/load and ZERO session/new calls.
   let fatal2 = false;
@@ -736,4 +738,18 @@ test("host: verifyLoadViaList follows session/list nextCursor pagination to a la
   assert.equal(fatal3, true);
   assert.equal(t3.calls("session/list").length, 2);
   assert.equal(t3.calls("session/load").length, 0);
+
+  // 4. session/list error reply is also redacted and sanitized so private details/credentials never enter stream or state.
+  let fatal4 = false;
+  const LIST_ERR_MARKER = "SYNTH_LIST_ERR_MARKER_55";
+  const t4 = harness({ mode: "load", cwd: "/work", sessionId: "S-ERR", verifyLoadViaList: true }, { onFatal: () => { fatal4 = true; } });
+  t4.host.start();
+  t4.reply(t4.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } });
+  t4.replyError(t4.calls("session/list")[0], { code: -32001, message: `list denied ${LIST_ERR_MARKER}`, data: { code: LIST_ERR_MARKER } });
+  assert.equal(fatal4, true);
+  assert.equal(t4.calls("session/load").length, 0);
+  assert.equal(t4.stream.join("\n").includes(LIST_ERR_MARKER), false, "session/list error payload must never be retained in stream");
+  assert.equal(JSON.stringify(t4.states).includes(LIST_ERR_MARKER), false, "session/list error payload must never be retained in state");
+  const listFailEvent = t4.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "session_open_failed" && m.stage === "session/load");
+  assert.deepEqual(listFailEvent?.error, { code: -32001, message: "session/load failed" });
 });

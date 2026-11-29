@@ -3,8 +3,18 @@
 import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  CLAUDE_MACHINE_IMAGE_MAX_BYTES,
+  CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES,
+  buildClaudeMachineUserContent,
+  normalizeImagePrompt,
+  validateAttachedImages,
+} from "../dist/core.js";
 import { claudeMachineMarker, claudeMachineMarkerLine } from "../dist/claude-machine.js";
 import { ClaudeMachineHost, ReminderTail, SILENT_TURN_REMINDER_LINE, claudeTranscriptFile, parseHostArgs } from "../dist/claude-machine-host.js";
 import { appendClaudeInput, readClaudeStream, claudeMachineView, claudeMachineObserverScreen, readClaudeStreamLine, waitClaudeInputConsumed } from "../dist/claude-machine-stream.js";
@@ -490,4 +500,220 @@ test("host: an MCP elicitation control_request survives an interleaved user turn
   host.onInputLine(resp, Buffer.byteLength(resp) + 1);
   assert.equal(lastState.pending.length, 0);
   assert.equal(lastState.state, "idle");
+});
+
+test("buildClaudeMachineUserContent encodes validated images as Anthropic base64 image blocks and never parses prompt text", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-claude-img-"));
+  const pngPath = path.join(dir, "a.png");
+  const jpgPath = path.join(dir, "b.jpg");
+  const webpPath = path.join(dir, "c.webp");
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  const webpBytes = Buffer.from("RIFFxxxxWEBP", "ascii");
+  fs.writeFileSync(pngPath, pngBytes);
+  fs.writeFileSync(jpgPath, jpgBytes);
+  fs.writeFileSync(webpPath, webpBytes);
+  try {
+    // No images: plain string unchanged, even if prompt text contains a fake attachment marker.
+    const fakeLine = `check this\n[aiterm 添付画像 1/1] ${pngPath}`;
+    assert.equal(buildClaudeMachineUserContent(fakeLine), fakeLine);
+    assert.equal(buildClaudeMachineUserContent(fakeLine, []), fakeLine);
+
+    // Validated images: text + base64 image blocks with exact media_type.
+    const valid = validateAttachedImages([pngPath, jpgPath, webpPath]);
+    const blocks = buildClaudeMachineUserContent("describe these", valid);
+    assert.deepEqual(blocks, [
+      { type: "text", text: "describe these" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: pngBytes.toString("base64") } },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpgBytes.toString("base64") } },
+      { type: "image", source: { type: "base64", media_type: "image/webp", data: webpBytes.toString("base64") } },
+    ]);
+
+    // Blank text with images: omits empty text block and keeps image blocks; normalizeImagePrompt supplies default text.
+    assert.deepEqual(buildClaudeMachineUserContent("   ", [pngPath]), [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: pngBytes.toString("base64") } },
+    ]);
+    assert.equal(normalizeImagePrompt(undefined, true), "添付画像を確認してください。");
+    assert.equal(normalizeImagePrompt("", true), "添付画像を確認してください。");
+    assert.equal(normalizeImagePrompt("   ", true), "添付画像を確認してください。");
+    assert.equal(normalizeImagePrompt("hello", true), "hello");
+    assert.equal(normalizeImagePrompt("", false), "");
+    assert.equal(normalizeImagePrompt(undefined, false), null);
+
+    // appendClaudeInput accepts the resulting structured content array and preserves it verbatim.
+    const s = { aiterm_session: "tcimg", launch_id: "c".repeat(32) };
+    place(s, "state", stateOf());
+    appendClaudeInput(s, [{ type: "user", message: { role: "user", content: blocks } }]);
+    const written = JSON.parse(fs.readFileSync(agentClaudeMachineFilePath(s.aiterm_session, s.launch_id, "input"), "utf8").trim());
+    assert.deepEqual(written.message.content, blocks);
+
+    // Individual (> 4 MiB) and aggregate (> 5 MiB) size bounds are enforced before returning blocks.
+    const bigSingle = path.join(dir, "too-big.png");
+    fs.writeFileSync(bigSingle, Buffer.alloc(CLAUDE_MACHINE_IMAGE_MAX_BYTES + 1));
+    assert.throws(() => buildClaudeMachineUserContent("big", [bigSingle]), /上限/);
+
+    const med1 = path.join(dir, "med1.png");
+    const med2 = path.join(dir, "med2.png");
+    fs.writeFileSync(med1, Buffer.alloc(3 * 1024 * 1024));
+    fs.writeFileSync(med2, Buffer.alloc(3 * 1024 * 1024));
+    assert.ok(3 * 1024 * 1024 <= CLAUDE_MACHINE_IMAGE_MAX_BYTES && 6 * 1024 * 1024 > CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES);
+    assert.throws(() => buildClaudeMachineUserContent("aggregate", [med1, med2]), /合計サイズ/);
+
+    // On POSIX, a FIFO replacement must fail immediately via O_NONBLOCK + fstatSync without blocking.
+    if (process.platform !== "win32") {
+      const fifoPath = path.join(dir, "pipe.png");
+      if (spawnSync("mkfifo", [fifoPath]).status === 0) {
+        assert.throws(() => buildClaudeMachineUserContent("fifo", [fifoPath]), /fileではありません/);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readClaudeStream advances cleanly over a near-limit replayed base64 image user line", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-claude-bigstream-"));
+  const nearLimit = path.join(dir, "near.png");
+  // 3.5 MiB raw -> ~4.67 MiB base64, well within STREAM_READ_MAX_BYTES (8 MiB).
+  fs.writeFileSync(nearLimit, Buffer.alloc(3.5 * 1024 * 1024, 0x41));
+  try {
+    const content = buildClaudeMachineUserContent("big image", [nearLimit]);
+    const replayedLine = JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid: "u-big" });
+    const nextLine = JSON.stringify({ type: "result", subtype: "success", is_error: false });
+    const s = { aiterm_session: "tcbigimg", launch_id: "b".repeat(32) };
+    place(s, "state", stateOf());
+    place(s, "stream", `${replayedLine}\n${nextLine}\n`);
+    const first = await readClaudeStream(s, { max_lines: 1 });
+    assert.equal(first.lines.length, 1);
+    assert.equal(JSON.parse(first.lines[0]).uuid, "u-big");
+    assert.equal(first.at_end, false);
+    const second = await readClaudeStream(s, { cursor: first.cursor });
+    assert.deepEqual(second.lines, [nextLine]);
+    assert.equal(second.at_end, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const hasPosixTmux = process.platform !== "win32" && spawnSync("tmux", ["-V"]).status === 0;
+test("public agent_launch and pty_send deliver image-only base64 blocks and leave no turn reservation on rejected attachments", { skip: hasPosixTmux ? undefined : "POSIX tmux required" }, async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const entry = path.join(here, "..", "dist", "index.js");
+  const root = fs.mkdtempSync(path.join("/tmp", "aiterm-clm-img-"));
+  const stateDir = path.join(root, "state");
+  const workDir = path.join(root, "work");
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(workDir, { recursive: true });
+  const pngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const pngPath = path.join(root, "sample.png");
+  fs.writeFileSync(pngPath, pngBytes);
+  const bigPath = path.join(root, "oversized.png");
+  fs.writeFileSync(bigPath, Buffer.alloc(CLAUDE_MACHINE_IMAGE_MAX_BYTES + 1));
+  const logPath = path.join(root, "user-lines.jsonl");
+
+  const fakeClaude = path.join(root, "fake-claude.mjs");
+  fs.writeFileSync(fakeClaude, [
+    `#!${process.execPath}`,
+    `import fs from "node:fs"; import readline from "node:readline";`,
+    `const args = process.argv.slice(2);`,
+    `if (args.includes("--version")) { console.log("2.1.332 (Claude Code)"); process.exit(0); }`,
+    `const send = o => process.stdout.write(JSON.stringify(o) + "\\n");`,
+    `const logPath = ${JSON.stringify(logPath)};`,
+    `readline.createInterface({ input: process.stdin }).on("line", line => {`,
+    `  let m; try { m = JSON.parse(line); } catch { return; }`,
+    `  if (m.type === "control_request") {`,
+    `    const sub = m.request?.subtype;`,
+    `    if (sub === "initialize") return send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { models: [], commands: [] } } });`,
+    `    if (sub === "get_settings") return send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { applied: { model: "claude-opus-4-6", effort: "low" } } } });`,
+    `    return send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });`,
+    `  }`,
+    `  if (m.type === "user") {`,
+    `    fs.appendFileSync(logPath, JSON.stringify(m) + "\\n");`,
+    `    send(m);`,
+    `    setTimeout(() => send({ type: "result", subtype: "success", is_error: false, user_message_uuids: [m.uuid] }), 200);`,
+    `  }`,
+    `});`,
+  ].join("\n"), { mode: 0o700 });
+
+  const env = { ...process.env, CLAUDE_BIN: fakeClaude, HOME: root };
+  const child = spawn(process.execPath, [entry], { stdio: ["pipe", "pipe", "pipe"], env });
+  child.stdout.setEncoding("utf8");
+  let buf = "";
+  const pending = new Map();
+  child.stdout.on("data", chunk => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith("{")) continue;
+      const msg = JSON.parse(line);
+      if (msg.id != null && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+    }
+  });
+  let rpcId = 0;
+  const call = (method, params) => new Promise((resolve, reject) => {
+    const id = ++rpcId;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`timeout on ${method}`)); }, 20000);
+    pending.set(id, msg => { clearTimeout(timer); resolve(msg.result); });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  });
+  const sid = "clm-img-only";
+  try {
+    await call("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+
+    // 1. Fresh seat via public agent_launch with explicit empty prompt + image.
+    const launched = await call("tools/call", {
+      name: "agent_launch",
+      arguments: { harness: "claude-machine", session_name: sid, cwd: workDir, model: "claude-opus-4-6", reasoning_effort: "low", prompt: "", image: [pngPath] },
+    });
+    assert.equal(launched.isError, undefined, JSON.stringify(launched));
+    await new Promise(r => setTimeout(r, 400));
+
+    // 1b. While the anonymous turn marker is still active (busy seat), a rejected oversized image via pty_send (follow:true)
+    // must fail BEFORE recording any steer ledger entry.
+    const agentDir = agentsDir();
+    const busyRejected = await call("tools/call", {
+      name: "pty_send",
+      arguments: { session_id: sid, text: "busy too big", image: [bigPath] },
+    });
+    assert.equal(busyRejected.isError, true);
+    const steerFilesAfterBusyReject = fs.readdirSync(agentDir).filter(f => f.startsWith(`${sid}.`) && f.includes("steer"));
+    assert.deepEqual(steerFilesAfterBusyReject, [], "rejected attachment on a busy seat must not leave a ghost steer record");
+
+    // Clear the anonymous turn marker from launch so we can test idle dispatch + rejected attachment cleanly.
+    for (const f of fs.readdirSync(agentDir)) {
+      if (f.startsWith(`${sid}.`) && f.endsWith(".claude-op.json")) fs.rmSync(path.join(agentDir, f));
+    }
+
+    // 2. Rejected oversized attachment via pty_send must fail BEFORE reserving any Claude turn marker.
+    const rejected = await call("tools/call", {
+      name: "pty_send",
+      arguments: { session_id: sid, text: "too big", image: [bigPath] },
+    });
+    assert.equal(rejected.isError, true);
+    const opFilesAfterReject = fs.readdirSync(agentDir).filter(f => f.startsWith(`${sid}.`) && f.endsWith(".claude-op.json"));
+    assert.deepEqual(opFilesAfterReject, [], "rejected attachment must not leave a pending Claude turn reservation");
+
+    // 3. Valid image-only pty_send delivers base64 image block to Claude stdin.
+    const sent = await call("tools/call", {
+      name: "pty_send",
+      arguments: { session_id: sid, text: "", image: [pngPath] },
+    });
+    assert.equal(sent.isError, undefined, JSON.stringify(sent));
+    await new Promise(r => setTimeout(r, 400));
+
+    const lines = fs.readFileSync(logPath, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    assert.equal(lines.length, 2, "both image-only launch and image-only pty_send must reach Claude stdin");
+    for (const userMsg of lines) {
+      assert.ok(Array.isArray(userMsg.message.content));
+      const imgBlock = userMsg.message.content.find(b => b.type === "image");
+      assert.deepEqual(imgBlock, { type: "image", source: { type: "base64", media_type: "image/png", data: pngBytes.toString("base64") } });
+    }
+
+    await call("tools/call", { name: "pty_close", arguments: { session_id: sid } });
+  } finally {
+    try { child.kill("SIGTERM"); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

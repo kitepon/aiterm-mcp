@@ -1,0 +1,29 @@
+# ACP machine seat: the stream as data
+
+> 契約（draft）。[claude-machine-stream](claude-machine-stream.md)・[codex-machine-stream](codex-machine-stream.md) と同じ cursor・state・pending の形。中身は ACP v1（JSON-RPC 2.0 over stdio）の行。
+
+## データの置き場（席の起動ごと、state root の `agents/`）
+
+| file | 書く人 | 中身 |
+| --- | --- | --- |
+| `<session>.<launch>.acp-stream.jsonl` | host | ACP 子プロセスの stdout 行（認証応答を除く）を改変せず 1 行＝1 JSON で追記（0600）。host が足す行は `{"aiterm":"control_response",…}`・`session_open_failed`・`input_invalid` の 3 種のみ |
+| `<session>.<launch>.acp-input.jsonl` | Aiterm | host へ渡す JSON 行。host が先頭から順に 1 度だけ読む |
+| `<session>.<launch>.acp-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.acp-machine-state.v1", state, reason, pending:[{request_id, method, stream_offset, stream_end}], input_bytes_consumed, session_id, active_prompt_id, loading, last_result:{at,prompt_id,session_id,stop_reason,error,is_error,transport_error,stream_cursor}, started?, exited, at}` |
+
+## 入力の 3 つの形（`appendAcpInput`）
+
+| `type` | 許す中身 | host がすること |
+| --- | --- | --- |
+| `user` | `message {role:"user", content}`（文字列または ACP content block 配列）、`uuid`（任意） | 空いていれば `session/prompt`、実行中ならキューへ積み終端応答後に送る |
+| `control` | `request.subtype`: `cancel`（`session/cancel`＋未回答 `session/request_permission` へ `cancelled` 応答）、`set_mode` `{modeId}`（`session/set_mode`）、`set_config_option` `{configId, value}`（`session/set_config_option`）、`set_model` `{modelId}`（`session/set_model`）。全 method はこの host の `sessionId` に固定 | 答えは `{"aiterm":"control_response","request_id","ok","result"\|"error"}` で stream へ出す |
+| `response` | `request_id`（`state.pending` にある時だけ）と `result` または `error` | server request（`session/request_permission` 等）への JSON-RPC 応答 |
+
+## 状態遷移
+
+| 状態 | 入る事象 | 出る事象 |
+| --- | --- | --- |
+| starting | host 起動 | `initialize`（＋任意 `authenticate`）＋`session/new` / `session/load` 成功 → `idle`。失敗 → `exited` |
+| idle | session open 完了、`session/prompt` 終端応答（`pending` 空） | `user` 送信 → `busy` |
+| busy | `session/prompt` 送信中 | server request 受信 → `blocked`。`session/prompt` 終端応答 → `last_result` コミット後に `idle`（またはキューの次ターン） |
+| blocked | server request（`pending` 先行公開） | `response` 受信または `cancel` による permission 取消 → `busy`（ターン中）または `idle` |
+| exited | open 失敗、または子プロセス終了（実行中 prompt があれば `transport_error: true` を記録） | 次回 wake で新起動 |

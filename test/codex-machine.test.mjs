@@ -10,7 +10,7 @@ import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machin
 import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
 import { agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineResumeArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachinePaneObservation, isCodexMachine, endOwnLeftoverTuiCodex } from "../dist/harnesses/codex-machine.js";
-import { codexAgentArgv, codexBoundTranscript, codexCursorAt, codexPaneObservation, observeCodexDone } from "../dist/harnesses/codex.js";
+import { codexAgentArgv, codexBoundTranscript, codexCursorAt, codexPaneObservation, codexResolveCursor, observeCodexDone } from "../dist/harnesses/codex.js";
 import { observeSteerDone } from "../dist/steer-follow.js";
 import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
 import { agentHarness, agentMetadataPath, agentsDir } from "../dist/agent-shared.js";
@@ -495,8 +495,11 @@ test("in-flight revert during observeCodexDone and observeSteerDone keeps explic
   };
   fs.mkdirSync(agentsDir(), { recursive: true });
   fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
-  // Start with NO reverted_rollout published yet, so both waiters open while prevRollout is the active generation (pinned === false).
+  // Start with NO reverted_rollout published yet: an explicit codex-machine cursor is pinned from wait start (zero TOCTOU window),
+  // whereas an equivalent TUI seat keeps pinned=false so TUI /new conversation-switch behavior is preserved.
   place(s, "state", stateOf({ state: "busy", thread_id: tid, turn_id: "turn-pre" }));
+  assert.deepEqual(codexResolveCursor(m, preCursor), { transcript: prevRollout, offset: preCursor, pinned: true });
+  assert.deepEqual(codexResolveCursor({ ...m, codex_harness: undefined }, preCursor), { transcript: prevRollout, offset: preCursor, pinned: false });
 
   const steerEntry = {
     schema: "aiterm.agent-steer.v1",

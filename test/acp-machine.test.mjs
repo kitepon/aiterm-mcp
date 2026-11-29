@@ -142,12 +142,16 @@ test("host: session/prompt correlates result, queues overlapping user lines, and
   assert.equal(t.calls("session/prompt").length, 2, "queued u-2 starts after u-1 completes");
   assert.equal(t.lastState().active_prompt_id, "u-2");
 
-  // Child EOF during active u-2 records transport_error=true, never successful completion.
+  // Child EOF during active u-2 records transport_error=true in BOTH state and durable stream prompt_completed record.
   t.host.onChildExit();
   assert.equal(t.lastState().state, "exited");
   assert.equal(t.lastState().last_result.prompt_id, "u-2");
   assert.equal(t.lastState().last_result.is_error, true);
   assert.equal(t.lastState().last_result.transport_error, true);
+  const eofRecord = t.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "prompt_completed" && m.prompt_id === "u-2");
+  assert.ok(eofRecord, "EOF during active prompt must also persist a correlated prompt_completed stream record");
+  assert.equal(eofRecord.is_error, true);
+  assert.equal(eofRecord.transport_error, true);
 });
 
 test("host: session/request_permission is published before its stream line (N102), waits for caller, and receives cancelled outcome on explicit session/cancel", () => {
@@ -366,16 +370,47 @@ test("cli: spawned acp-machine-host drains stdout on immediate child exit, stops
     assert.equal(JSON.parse(fs.readFileSync(st2, "utf8")).state, "exited");
     assert.ok(fs.readFileSync(s2, "utf8").includes('"aiterm":"session_open_failed"'));
 
-    // 3. Invalid --mcp-servers-file: fails explicitly without deleting file or starting with empty list.
+    // 3. Invalid --mcp-servers-file: fails explicitly without deleting file, starting with empty list, or leaking file contents.
     const s3 = path.join(root, "3.stream.jsonl"), i3 = path.join(root, "3.input.jsonl"), st3 = path.join(root, "3.state.json");
     const badMcp = path.join(root, "bad-mcp.json");
-    fs.writeFileSync(badMcp, "{not-an-array}");
+    fs.writeFileSync(badMcp, "{SECRET_MCP_HEADER_TOKEN_999");
     const r3 = spawnSync(process.execPath, [hostEntry, "--stream-file", s3, "--input-file", i3, "--state-file", st3, "--cwd", root, "--mcp-servers-file", badMcp, "--", process.execPath, fakeAcp, "ok"], { timeout: 10000 });
     assert.notEqual(r3.status, 0);
     assert.equal(fs.existsSync(badMcp), true, "invalid --mcp-servers-file must not be silently deleted");
     assert.equal(JSON.parse(fs.readFileSync(st3, "utf8")).state, "exited");
-    assert.ok(fs.readFileSync(s3, "utf8").includes('"stage":"mcp_servers_file"'));
+    const stream3 = fs.readFileSync(s3, "utf8");
+    assert.ok(stream3.includes('"stage":"mcp_servers_file"'));
+    assert.equal(stream3.includes("SECRET_MCP_HEADER_TOKEN_999"), false, "malformed MCP file content must never leak into stream");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("host: startup pending requests gate firstPrompt and never publish idle before session open completes", () => {
+  // Ordering A: startup server request arrives before session/new finishes -> finishOpen keeps blocked and holds firstPrompt until answered.
+  const t1 = harness({ mode: "new", cwd: "/work" });
+  t1.host.firstPrompt = "hello first";
+  t1.host.start();
+  t1.reply(t1.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t1.child({ jsonrpc: "2.0", id: 70, method: "session/request_permission", params: { title: "startup check" } });
+  assert.equal(t1.lastState().state, "blocked");
+  t1.reply(t1.calls("session/new")[0], { sessionId: "S-START-A" });
+  assert.equal(t1.lastState().state, "blocked", "finishOpen must stay blocked while startup request is pending");
+  assert.equal(t1.calls("session/prompt").length, 0, "firstPrompt must wait behind pending startup request");
+  t1.input({ type: "response", request_id: "70", result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  assert.equal(t1.calls("session/prompt").length, 1, "firstPrompt dispatches once startup request is answered");
+  assert.equal(t1.lastState().state, "busy");
+
+  // Ordering B: startup server request arrives AND is answered BEFORE session/new completes -> returns to starting (never idle with session_id=null).
+  const t2 = harness({ mode: "new", cwd: "/work" });
+  t2.host.start();
+  t2.reply(t2.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t2.child({ jsonrpc: "2.0", id: 71, method: "session/request_permission", params: { title: "startup check" } });
+  assert.equal(t2.lastState().state, "blocked");
+  t2.input({ type: "response", request_id: "71", result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  assert.equal(t2.lastState().state, "starting", "answering startup request before session open must return to starting, not idle");
+  assert.equal(t2.lastState().session_id, null);
+  t2.reply(t2.calls("session/new")[0], { sessionId: "S-START-B" });
+  assert.equal(t2.lastState().state, "idle");
+  assert.equal(t2.lastState().session_id, "S-START-B");
 });

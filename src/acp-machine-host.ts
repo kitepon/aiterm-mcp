@@ -214,12 +214,13 @@ export class AcpMachineHost {
       config_option_ids: configOptions.map((c: Json) => String(c.id ?? "")).filter(Boolean),
       available_modes: availableModes,
     };
-    this.set("idle");
     if (this.firstPrompt !== null) {
       const text = this.firstPrompt;
       this.firstPrompt = null;
-      this.sendPrompt({ type: "user", message: { role: "user", content: text }, uuid: this.id() });
+      this.queue.unshift({ type: "user", message: { role: "user", content: text }, uuid: this.id() });
     }
+    this.settle();
+    this.publish();
     this.drain();
   }
 
@@ -365,6 +366,10 @@ export class AcpMachineHost {
       this.set("blocked", next.method === "session/request_permission" ? "tool_approval" : "unknown_dialog");
       return;
     }
+    if (this.sessionId === null) {
+      this.set("starting");
+      return;
+    }
     this.set(this.activePromptId !== null ? "busy" : "idle");
   }
 
@@ -372,6 +377,10 @@ export class AcpMachineHost {
     if (this.pending.length > 0) {
       const next = this.pending[0];
       this.set("blocked", next.method === "session/request_permission" ? "tool_approval" : "unknown_dialog");
+      return;
+    }
+    if (this.sessionId === null) {
+      this.set("starting");
       return;
     }
     if (this.activePromptId !== null) {
@@ -427,7 +436,7 @@ export class AcpMachineHost {
     this.exited = true;
     this.loading = false;
     if (this.activePromptId !== null) {
-      this.lastResult = {
+      const record: AcpMachineTurnResult = {
         at: this.now(),
         prompt_id: this.activePromptId,
         session_id: this.sessionId,
@@ -437,6 +446,8 @@ export class AcpMachineHost {
         transport_error: true,
         stream_cursor: this.streamBytes,
       };
+      this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: this.activePromptRpcId, ...record }));
+      this.lastResult = { ...record, stream_cursor: this.streamBytes };
       this.activePromptId = null;
       this.activePromptRpcId = null;
     }
@@ -479,7 +490,9 @@ function main(): void {
     try {
       parsed = JSON.parse(fs.readFileSync(mcpFile, "utf8"));
     } catch (err) {
-      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { message: `could not read --mcp-servers-file: ${(err as Error).message}` } })}\n`);
+      // Never copy raw JSON parser error messages (which may quote file snippets containing secrets) into the retained stream.
+      const code = typeof (err as NodeJS.ErrnoException)?.code === "string" ? (err as NodeJS.ErrnoException).code : "JSON_PARSE_ERROR";
+      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { code, message: "invalid or unreadable --mcp-servers-file" } })}\n`);
       writeState({
         schema: "aiterm.acp-machine-state.v1",
         state: "exited",

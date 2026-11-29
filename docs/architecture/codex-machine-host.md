@@ -1,6 +1,6 @@
 # Codex machine launch mode（cm-aiterm-elegg、0.70.124）
 
-> 現在図。Aitermの harness `codex-machine`（機械Codex、`agent_launch(harness: "codex-machine")`）で起こしたCodex席の構造。オーナー裁き（2026-11-29）: T3 Codexと同じく `codex app-server`（JSON-RPC）を機械の口にし、BellTeamの機能は全て保つ。形は [claude-machine-host](claude-machine-host.md)（a471）と同じ。実測の事実表は `docs/cm-spike-facts-20261129.md`（エレグ席のdocs）、トロニー氏の裁定は Lattice `cm-rule-tronie`。データの契約は [codex-machine-stream](codex-machine-stream.md)、採用理由は [ADR 0146](../adr/0146-codex-machine-is-its-own-harness.md)。実装は `src/codex-machine.ts`、`src/codex-machine-host.ts`、`src/codex-machine-stream.ts`、`src/harnesses/codex-machine.ts`、`src/core.ts`、`src/codex-parent-receiver.ts`、`src/index.ts`。
+> 現在図。Aitermの harness `codex-machine`（機械Codex、`agent_launch(harness: "codex-machine")`）で起こしたCodex席の構造。オーナー裁き（2026-11-29）: T3 Codexと同じく `codex app-server`（JSON-RPC）を機械の口にし、BellTeamの機能は全て保つ。形は [claude-machine-host](claude-machine-host.md)（a471）と同じ。実測の事実表は `docs/cm-spike-facts-20261129.md`（エレグ席のdocs）、トロニー氏の裁定は Lattice `cm-rule-tronie`。データの契約は [codex-machine-stream](codex-machine-stream.md)、採用理由は [ADR 0146](../adr/0146-codex-machine-is-its-own-harness.md)。実装は `src/codex-machine.ts`、`src/codex-machine-host.ts`、`src/codex-machine-stream.ts`、`src/machine-seat.ts`（`core.ts` からの機械席共通ディスパッチ）、`src/harnesses/codex-machine.ts`、`src/core.ts`、`src/codex-parent-receiver.ts`、`src/index.ts`。
 
 ## 分けた物
 

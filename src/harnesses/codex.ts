@@ -730,7 +730,7 @@ export async function observeCodexDone(
     session_id: meta.aiterm_session,
     launch_id: meta.launch_id,
     vendor: "codex",
-    harness: agentHarness("codex"),
+    harness: agentHarness(meta),
     outcome,
     operation_id: null,
     vendor_session_id: ev?.vendor_session_id ?? meta.vendor_session_id ?? null,

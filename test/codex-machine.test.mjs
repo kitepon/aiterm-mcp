@@ -8,7 +8,7 @@ import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machin
 import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
 import { agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineResumeArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachinePaneObservation, isCodexMachine, endOwnLeftoverTuiCodex } from "../dist/harnesses/codex-machine.js";
-import { codexAgentArgv, codexPaneObservation } from "../dist/harnesses/codex.js";
+import { codexAgentArgv, codexPaneObservation, observeCodexDone } from "../dist/harnesses/codex.js";
 import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
 import { agentHarness, agentsDir } from "../dist/agent-shared.js";
 import { agentResumeRecipeSchema } from "../dist/agent-lifecycle.js";
@@ -301,4 +301,26 @@ test("stream_send accepts only the three input shapes, fills a missing uuid / re
   place(s, "state", stateOf({ input_bytes_consumed: 100 }));
   assert.equal(await waitCodexInputConsumed(s, 100, 20), true);
   assert.equal(await waitCodexInputConsumed(s, 200, 20), false);
+});
+
+test("observeCodexDone reports harness codex-machine for machine seats and codex-cli for TUI seats", async () => {
+  const base = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: "tcwait-absent",
+    launch_id: "e".repeat(32),
+    kind: "codex",
+    cwd: "/w",
+    started_at: "2026-11-29T00:00:00.000Z",
+    codex_home: "/tmp/nonexistent-codex-home",
+  };
+  const machineObs = await observeCodexDone({ ...base, codex_harness: "codex-machine" }, 0, 0);
+  assert.equal(machineObs.schema, "aiterm.agent-wait-result.v1");
+  assert.equal(machineObs.vendor, "codex");
+  assert.equal(machineObs.harness, "codex-machine");
+  assert.equal(machineObs.outcome, "closed");
+
+  const tuiObs = await observeCodexDone(base, 0, 0);
+  assert.equal(tuiObs.vendor, "codex");
+  assert.equal(tuiObs.harness, "codex-cli");
+  assert.equal(tuiObs.outcome, "closed");
 });

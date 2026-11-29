@@ -11,6 +11,7 @@ import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
 import { agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineResumeArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachinePaneObservation, isCodexMachine, endOwnLeftoverTuiCodex } from "../dist/harnesses/codex-machine.js";
 import { codexAgentArgv, codexBoundTranscript, codexCursorAt, codexPaneObservation, observeCodexDone } from "../dist/harnesses/codex.js";
+import { observeSteerDone } from "../dist/steer-follow.js";
 import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
 import { agentHarness, agentMetadataPath, agentsDir } from "../dist/agent-shared.js";
 import { agentResumeRecipeSchema } from "../dist/agent-lifecycle.js";
@@ -457,6 +458,91 @@ test("reverted_rollout validates successor session header, keeps pre-revert curs
     assert.equal(postObs.outcome, "done");
     assert.equal(postObs.turn_id, "turn-post");
     assert.equal(postObs.vendor, "codex");
+  } finally {
+    try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("in-flight revert during observeCodexDone and observeSteerDone keeps explicit pre-revert cursors on the original rollout past the switch interval", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-codex-inflight-rev-"));
+  const sessionsDir = path.join(root, "sessions", "2026", "11", "29");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const tid = "01a22600-0000-7000-8000-000000000001";
+  const prevRollout = path.join(sessionsDir, `rollout-2026-11-29T10-00-00-${tid}.jsonl`);
+  const successor = path.join(sessionsDir, `rollout-2026-11-29T10-02-00-${tid}_rev1.jsonl`);
+
+  const header = id => JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "aiterm_codex_machine", cli_version: "0.172.0" } }) + "\n";
+  const startedLine = turnId => JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: turnId } }) + "\n";
+  const doneLine = (turnId, msg) => JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: msg } }) + "\n";
+
+  fs.writeFileSync(prevRollout, header(tid) + startedLine("turn-pre"));
+  const preCursor = fs.statSync(prevRollout).size;
+
+  const s = { aiterm_session: "tcifrev", launch_id: "b".repeat(32) };
+  const m = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: s.aiterm_session,
+    launch_id: s.launch_id,
+    kind: "codex",
+    codex_harness: "codex-machine",
+    hook_route: "shared_codex_home",
+    cwd: root,
+    created_at: "2026-11-29T00:00:00.000Z",
+    started_at: "2026-11-29T00:00:00.000Z",
+    codex_home: root,
+    vendor_session_id: tid,
+  };
+  fs.mkdirSync(agentsDir(), { recursive: true });
+  fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
+  // Start with NO reverted_rollout published yet, so both waiters open while prevRollout is the active generation (pinned === false).
+  place(s, "state", stateOf({ state: "busy", thread_id: tid, turn_id: "turn-pre" }));
+
+  const steerEntry = {
+    schema: "aiterm.agent-steer.v1",
+    steer_id: "s".repeat(32),
+    session_id: m.aiterm_session,
+    launch_id: m.launch_id,
+    at: new Date().toISOString(),
+    event_cursor: preCursor,
+    boundary: preCursor,
+    unit: "byte",
+    needle: "inflight steer",
+  };
+  let plainCalled = false;
+
+  try {
+    const doneWait = observeCodexDone(m, 3.4, preCursor);
+    const steerWait = observeSteerDone(m, steerEntry, 5.4, {
+      plain: async (cursor, remaining) => {
+        plainCalled = true;
+        return observeCodexDone(m, remaining, cursor);
+      },
+    });
+
+    // While both waits are in flight, publish the revert and append a completion to the successor rollout.
+    await new Promise(resolve => setTimeout(resolve, 200));
+    fs.writeFileSync(successor, header(tid) + doneLine("turn-post-inflight", "POST_INFLIGHT"));
+    const future = new Date("2026-11-29T10:10:00.000Z");
+    fs.utimesSync(successor, future, future);
+    place(s, "state", stateOf({
+      state: "idle",
+      thread_id: tid,
+      turn_id: null,
+      reverted_rollout: {
+        path: successor,
+        prev_path: prevRollout,
+        thread_id: tid,
+        base_cursor: preCursor + 1,
+        history: [{ path: prevRollout, base_cursor: 0, end_cursor: preCursor }],
+        at: "t-inflight",
+      },
+    }));
+
+    const [doneObs, steerObs] = await Promise.all([doneWait, steerWait]);
+    assert.equal(doneObs.outcome, "timeout", "in-flight observeCodexDone must not switch to successor after mid-flight revert");
+    assert.equal(steerObs.outcome, "timeout", "in-flight observeSteerDone must not switch to successor after mid-flight revert");
+    assert.equal(plainCalled, false, "in-flight observeSteerDone must not delegate to plain on successor rollout");
   } finally {
     try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
     fs.rmSync(root, { recursive: true, force: true });

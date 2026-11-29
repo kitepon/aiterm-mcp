@@ -811,10 +811,15 @@ export async function observeCodexDone(
   // 読み位置（cursor）は、送った時に結び付いていた会話のrolloutの位置。結び付けが済んだ席は、そのrolloutから読み始める。
   // Resolve logical cursor to its exact rollout generation; sealed pre-revert cursors stay pinned and never switch to a successor.
   const resolved = codexResolveCursor(meta, requestedCursor);
-  const pinned = resolved.pinned;
-  const anchored = (): string | null => pinned
-    ? resolved.transcript
-    : (meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta));
+  let pinned = resolved.pinned;
+  const anchored = (): string | null => {
+    if (pinned) return resolved.transcript;
+    if (requestedCursor != null) {
+      const next = codexResolveCursor(meta, requestedCursor);
+      if (next.pinned) { pinned = true; return next.transcript; }
+    }
+    return meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta);
+  };
   let transcript = resolved.transcript;
   let startOffset = Math.max(resolved.offset, transcript ? codexResumeCursor(meta, transcript) : 0);
   let cursor = startOffset;
@@ -862,23 +867,28 @@ export async function observeCodexDone(
     }
     if (!pinned && transcript && meta.vendor_session_id && cursor === startOffset && performance.now() >= switchCheckAt) {
       switchCheckAt = performance.now() + CODEX_SWITCH_CHECK_MS;
-      let current: string | null = null;
-      try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今のrolloutを見続ける */ }
-      if (current && current !== transcript && safeStatSize(transcript) === cursor) {
-        // 送った後に、同じprocessの新しい会話へ移っていた。送る時に無かった会話なので、前の会話の最後の書き込みより後の記録が今回の分。
-        // 読み位置を指定せずに待ち始めた時は、今までどおり、今より後の完了を待つ。
-        const size = safeStatSize(current);
-        if (requestedCursor == null) {
-          cursor = size;
-        } else {
-          try { completedAfter = fs.statSync(transcript).mtimeMs; } catch { completedAfter = null; }
-          cursor = Math.max(0, size - CODEX_TRANSCRIPT_INCREMENT_MAX_BYTES);
+      if (requestedCursor != null && codexResolveCursor(meta, requestedCursor).pinned) {
+        // A revert sealed this cursor's generation while the wait was in flight; stay pinned to the original rollout.
+        pinned = true;
+      } else {
+        let current: string | null = null;
+        try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今のrolloutを見続ける */ }
+        if (current && current !== transcript && safeStatSize(transcript) === cursor) {
+          // 送った後に、同じprocessの新しい会話へ移っていた。送る時に無かった会話なので、前の会話の最後の書き込みより後の記録が今回の分。
+          // 読み位置を指定せずに待ち始めた時は、今までどおり、今より後の完了を待つ。
+          const size = safeStatSize(current);
+          if (requestedCursor == null) {
+            cursor = size;
+          } else {
+            try { completedAfter = fs.statSync(transcript).mtimeMs; } catch { completedAfter = null; }
+            cursor = Math.max(0, size - CODEX_TRANSCRIPT_INCREMENT_MAX_BYTES);
+          }
+          transcript = current;
+          startOffset = cursor;
+          carry = Buffer.alloc(0);
+          initializedBoundary = false;
+          discardLeadingFragment = false;
         }
-        transcript = current;
-        startOffset = cursor;
-        carry = Buffer.alloc(0);
-        initializedBoundary = false;
-        discardLeadingFragment = false;
       }
     }
     if (transcript) {

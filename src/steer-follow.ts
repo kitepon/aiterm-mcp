@@ -330,7 +330,8 @@ async function observeCodexSteerDone(
   const resolved = (() => {
     try { return codexResolveCursor(meta, entry.event_cursor); } catch { return { transcript: null, offset: entry.event_cursor, pinned: false }; }
   })();
-  const { transcript, pinned } = resolved;
+  const { transcript } = resolved;
+  let pinned = resolved.pinned;
   if (!transcript) return { ...await deps.plain(entry.event_cursor, timeoutSeconds), steer: fate("unknown") };
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   const harnessSessionId = meta.vendor_session_id ? codexRolloutSessionId(meta, transcript) : codexTranscriptSessionId(transcript);
@@ -420,11 +421,18 @@ async function observeCodexSteerDone(
       // 待っている間に、同じprocessの新しい会話へ移っていた時（/new など。ADR 0105）は、文の行をこの記録では追えない。今までの待ちへ渡す。
       if (!pinned && performance.now() - quietSince >= STEER_RUNNING_CHECK_MS) {
         quietSince = performance.now();
-        let current: string | null = null;
-        try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今の記録を見続ける */ }
-        if (current && current !== transcript) {
-          const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
-          return { ...await deps.plain(entry.event_cursor, remaining), steer: fate("unknown") };
+        let sealed = false;
+        try { sealed = codexResolveCursor(meta, entry.event_cursor).pinned; } catch { /* ignore */ }
+        if (sealed) {
+          // A revert sealed this steer cursor's generation while the wait was in flight; stay pinned to the original rollout.
+          pinned = true;
+        } else {
+          let current: string | null = null;
+          try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今の記録を見続ける */ }
+          if (current && current !== transcript) {
+            const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+            return { ...await deps.plain(entry.event_cursor, remaining), steer: fate("unknown") };
+          }
         }
       }
     }

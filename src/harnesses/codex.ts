@@ -288,7 +288,12 @@ function codexLaunchOthersFor(launchId: string): Set<string> {
 export function codexBoundTranscript(meta: AgentMetadata): string | null {
   if (meta.kind !== "codex" || !meta.codex_home || !meta.vendor_session_id) return null;
   const origin = codexResumedProof(meta);
-  if (origin?.session_id === meta.vendor_session_id) return origin.file;
+  if (origin?.session_id === meta.vendor_session_id) {
+    // thread/revert on a resumed paginated thread switches to a new rollout named ...-<threadId>_<revertId>.jsonl.
+    const latest = findLatestCodexTranscript(meta.codex_home, meta.vendor_session_id);
+    if (latest && latest !== origin.file && path.basename(latest).includes(`${meta.vendor_session_id}_`)) return latest;
+    return origin.file;
+  }
   const file = findLatestCodexTranscript(meta.codex_home, meta.vendor_session_id);
   if (origin && (!file || codexTranscriptSessionId(file) !== meta.vendor_session_id
     || codexLaunchVerdict(file, meta).verdict !== "match" || (codexLaunchVerdict(file, meta).forked && !meta.fork_of))) throw resumeProofUnavailable();

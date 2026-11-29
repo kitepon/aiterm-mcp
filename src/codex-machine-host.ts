@@ -47,7 +47,8 @@ const QUERY_METHODS = new Set([
   "account/rateLimits/read",
   "hooks/list",
 ]);
-const THREAD_SCOPED_QUERY_METHODS = new Set(["thread/read", "thread/turns/list"]);
+const THREAD_SCOPED_QUERY_METHODS = new Set(["thread/read", "thread/turns/list", "hooks/list", "mcpServerStatus/list"]);
+const CWD_SCOPED_QUERY_METHODS = new Set(["skills/list"]);
 
 export class CodexMachineHost {
   private state: CodexMachineState = "starting";
@@ -229,17 +230,27 @@ export class CodexMachineHost {
       case "review": {
         if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
         const params: Json = { ...((request.params as Json | undefined) ?? {}), ...(request.target !== undefined ? { target: request.target } : {}), threadId: this.threadId };
-        forward("review/start", params); return;
+        this.call("review/start", params, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          const tid = message.result?.turn?.id;
+          if (typeof tid === "string" && this.turnId === null) {
+            this.turnId = tid;
+            if (this.pending.length === 0) this.set("busy");
+          }
+          reply(true, { result: message.result ?? {} });
+          this.publish();
+        });
+        return;
       }
       case "query": {
         const method = String(request.method);
         if (!QUERY_METHODS.has(method)) { reply(false, { error: { message: `query method not allowed: ${method}` } }); return; }
+        if (THREAD_SCOPED_QUERY_METHODS.has(method) && this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
         const rawParams = ((request.params as Json | undefined) ?? {});
-        const params: Json = THREAD_SCOPED_QUERY_METHODS.has(method)
-          ? { ...rawParams, threadId: this.threadId }
-          : (method === "skills/list" || method === "hooks/list") && rawParams.cwds === undefined
-            ? { ...rawParams, cwds: [this.options.cwd] }
-            : rawParams;
+        const params: Json = { ...rawParams };
+        if (THREAD_SCOPED_QUERY_METHODS.has(method)) params.threadId = this.threadId;
+        if (method === "hooks/list") delete params.cwds;
+        if (CWD_SCOPED_QUERY_METHODS.has(method)) params.cwds = [this.options.cwd];
         forward(method, params); return;
       }
       default: reply(false, { error: { message: `unknown control subtype ${String(request.subtype)}` } });
@@ -279,8 +290,12 @@ export class CodexMachineHost {
     }
     switch (event.method) {
       case "turn/started": {
+        if (typeof event.params?.threadId === "string" && event.params.threadId !== this.threadId) return;
         const id = event.params?.turn?.id;
-        if (typeof id === "string") { this.turnId = id; if (this.pending.length === 0) this.set("busy"); }
+        if (typeof id === "string") {
+          if (this.turnId === null) this.turnId = id;
+          if (this.pending.length === 0) this.set("busy");
+        }
         return;
       }
       case "turn/completed": {

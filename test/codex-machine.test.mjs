@@ -323,18 +323,27 @@ test("host: revert, compact, review and read-only query controls forward on this
   t.reply(cp, {});
   assert.equal(JSON.parse(t.stream.at(-1)).ok, true);
 
-  // review pins threadId
+  // review pins threadId, marks seat busy, and preserves its turnId across nested/other-thread turn/started so turn/completed settles idle
   t.input({ type: "control", request_id: "rw-ok", request: { subtype: "review", target: { type: "uncommittedChanges" }, params: { threadId: "OTHER" } } });
   const rw = t.calls("review/start").at(-1);
   assert.deepEqual(rw.params, { threadId: "T1", target: { type: "uncommittedChanges" } });
-  t.reply(rw, { reviewThreadId: "R1" });
+  t.reply(rw, { reviewThreadId: "R1", turn: { id: "rev-1" } });
   assert.equal(JSON.parse(t.stream.at(-1)).result.reviewThreadId, "R1");
+  assert.equal(t.last().state, "busy");
+  t.child({ method: "turn/started", params: { threadId: "SUB-THREAD", turn: { id: "sub-turn" } } });
+  t.child({ method: "turn/started", params: { threadId: "T1", turn: { id: "rev-inner" } } });
+  t.child({ method: "turn/completed", params: { threadId: "T1", turn: { id: "rev-1", status: "completed" } } });
+  assert.equal(t.last().state, "idle");
 
-  // query allow-list, threadId pinning, cwd default, and refusal
+  // query allow-list, threadId pinning (including hooks/list without cwds & mcpServerStatus/list), cwd pinning, and refusal
   t.input({ type: "control", request_id: "q-tr", request: { subtype: "query", method: "thread/read", params: { threadId: "OTHER" } } });
   assert.equal(t.calls("thread/read").at(-1).params.threadId, "T1");
-  t.input({ type: "control", request_id: "q-sk", request: { subtype: "query", method: "skills/list" } });
+  t.input({ type: "control", request_id: "q-sk", request: { subtype: "query", method: "skills/list", params: { cwds: ["/other"] } } });
   assert.deepEqual(t.calls("skills/list").at(-1).params, { cwds: ["/w"] });
+  t.input({ type: "control", request_id: "q-hk", request: { subtype: "query", method: "hooks/list", params: { threadId: "OTHER", cwds: ["/other"] } } });
+  assert.deepEqual(t.calls("hooks/list").at(-1).params, { threadId: "T1" });
+  t.input({ type: "control", request_id: "q-mcp", request: { subtype: "query", method: "mcpServerStatus/list", params: { threadId: "OTHER" } } });
+  assert.deepEqual(t.calls("mcpServerStatus/list").at(-1).params, { threadId: "T1" });
   t.input({ type: "control", request_id: "q-ml", request: { subtype: "query", method: "model/list" } });
   assert.equal(t.calls("model/list").length, 1);
   t.input({ type: "control", request_id: "q-deny", request: { subtype: "query", method: "thread/delete" } });

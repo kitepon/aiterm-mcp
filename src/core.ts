@@ -3562,7 +3562,13 @@ async function assertCodexMachineCameUp(sid: string): Promise<void> {
   let reason = "the host reported no state";
   do {
     const state = readCodexMachineState(meta);
-    if (state && (state.state === "idle" || state.state === "busy" || state.state === "blocked")) return;
+    if (state && (state.state === "idle" || state.state === "busy" || state.state === "blocked")) {
+      if (!meta.vendor_session_id && state.thread_id) {
+        meta.vendor_session_id = state.thread_id;
+        writeAgentMetadata(meta);
+      }
+      return;
+    }
     if (state?.state === "exited") { reason = "codex exited before it was ready"; break; }
     await sleep(200);
   } while (performance.now() < deadline);

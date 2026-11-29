@@ -109,6 +109,8 @@ test('Public Antigravity relogin confirms once and proves sign-out before starti
       const account = path.join(cwd, 'fake-account');
       const logoutLog = path.join(cwd, 'logout-log');
       fs.writeFileSync(account, 'old');
+      const requireTrust = path.join(cwd, 'trust-required');
+      const trustLog = path.join(cwd, 'trust-log');
       fs.writeFileSync(bin, `#!/bin/bash
 if [ "$1" = models ]; then
   if [ -f fake-account ]; then printf 'fixture\\tFixture model\\n'; exit 0; fi
@@ -116,6 +118,14 @@ if [ "$1" = models ]; then
   exit 1
 fi
 if [ -f fake-account ]; then
+  if [ -f trust-required ]; then
+    printf '%s\\n\\nDo you trust the contents of this project?\\n> Yes, I trust this folder\\n  No, exit\\n' "$PWD"
+    IFS= read -r selection || exit 1
+    [ -z "$selection" ] || exit 2
+    printf 'trusted\\n' >> trust-log
+    rm trust-required
+    printf '\\033[2J\\033[H'
+  fi
   printf '>\\n? for shortcuts\\n'
   IFS= read -r command || exit 1
   [ "$command" = /logout ] || exit 2
@@ -138,25 +148,55 @@ exit 0
         }));
         const plain = (await auth({ action: 'start', cwd })).structuredContent;
         assert.deepEqual([plain.status, plain.session_id], ['authenticated', null]);
-        const begin = async () => {
+        const answer = (receipt, id = 'option-1', expected_prompt_digest = receipt.auth_ui.prompt_digest) => auth({
+          action: 'respond', session_id: receipt.session_id, expected_binding: receipt.auth_ui.binding,
+          expected_prompt_digest, response: { kind: 'choice', id },
+        });
+        fs.writeFileSync(requireTrust, '');
+        const startTrust = async () => {
           const reply = await auth({ action: 'start', cwd, relogin: true });
           assert.ok(!reply.isError, JSON.stringify(reply));
           const receipt = reply.structuredContent;
           sessions.add(receipt.session_id);
-          assert.equal(receipt.auth_ui.title, 'Antigravityの再認証');
+          assert.equal(receipt.status, 'blocked');
+          assert.equal(receipt.auth_ui.title, 'Antigravityの作業フォルダーの信頼確認');
+          assert.equal(receipt.auth_ui.input, 'choice');
+          assert.deepEqual(receipt.auth_ui.choices.map(choice => choice.id), ['option-2']);
           assert.ok(receipt.auth_ui.binding);
+          assert.ok(receipt.auth_ui.message.includes(JSON.stringify(cwd)));
           return receipt;
         };
-        const cancelled = await begin();
-        await auth({ action: 'cancel', session_id: cancelled.session_id });
+        const trust = await startTrust();
+        const trustPoll = (await auth({ action: 'status', session_id: trust.session_id })).structuredContent;
+        assert.equal(trustPoll.auth_ui.prompt_digest, trust.auth_ui.prompt_digest);
+        assert.equal((await answer(trust)).structuredContent.effect, 'not_issued');
+        await auth({ action: 'cancel', session_id: trust.session_id });
+        assert.equal((await auth({ action: 'status', cwd })).structuredContent.status, 'authenticated');
         assert.equal(fs.readFileSync(account, 'utf8'), 'old');
+        assert.equal(fs.existsSync(trustLog), false);
         assert.equal(fs.existsSync(logoutLog), false);
-        const confirmed = await begin();
-        const answer = (receipt, expected_prompt_digest = receipt.auth_ui.prompt_digest) => auth({
-          action: 'respond', session_id: receipt.session_id, expected_binding: receipt.auth_ui.binding,
-          expected_prompt_digest, response: { kind: 'choice', id: 'option-1' },
-        });
-        const stale = await answer(confirmed, '0'.repeat(64));
+
+        const trustForCancel = await startTrust();
+        const trustedForCancel = await answer(trustForCancel, 'option-2');
+        assert.ok(!trustedForCancel.isError, JSON.stringify(trustedForCancel));
+        assert.equal(trustedForCancel.structuredContent.auth_ui.title, 'Antigravityの再認証');
+        await auth({ action: 'cancel', session_id: trustForCancel.session_id });
+        assert.equal((await auth({ action: 'status', cwd })).structuredContent.status, 'authenticated');
+        assert.equal(fs.readFileSync(account, 'utf8'), 'old');
+        assert.equal(fs.readFileSync(trustLog, 'utf8'), 'trusted\n');
+        assert.equal(fs.existsSync(logoutLog), false);
+
+        fs.writeFileSync(requireTrust, '');
+        const freshTrust = await startTrust();
+        const trusted = await answer(freshTrust, 'option-2');
+        assert.ok(!trusted.isError, JSON.stringify(trusted));
+        const confirmed = trusted.structuredContent;
+        assert.equal(confirmed.auth_ui.title, 'Antigravityの再認証');
+        assert.deepEqual(confirmed.auth_ui.binding, freshTrust.auth_ui.binding);
+        assert.notEqual(confirmed.auth_ui.prompt_digest, freshTrust.auth_ui.prompt_digest);
+        assert.equal((await answer(freshTrust, 'option-2')).structuredContent.effect, 'not_issued');
+        assert.equal(fs.existsSync(logoutLog), false);
+        const stale = await answer(confirmed, 'option-1', '0'.repeat(64));
         assert.equal(stale.structuredContent.effect, 'not_issued');
         assert.equal(fs.existsSync(logoutLog), false);
         const submitted = await answer(confirmed);

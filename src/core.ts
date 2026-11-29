@@ -6086,7 +6086,7 @@ function authPane(meta: AgentAuthMetadata, screen: string): AgentAuthPane {
     case "codex": return codexAuthPane(screen);
     case "grok": return grokAuthPane(screen);
     case "cursor": return cursorAuthPane(screen);
-    case "antigravity": return antigravityAuthPane(screen, meta.antigravity_relogin === "confirm");
+    case "antigravity": return antigravityAuthPane(screen, meta.antigravity_relogin === "confirm" ? meta.cwd : null);
   }
 }
 
@@ -6178,6 +6178,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
   const release = acquireSessionSendFileLock(name);
   let issued = false;
   let logout = false;
+  let workspaceTrust = false;
   try {
     const check = (metadataUpdated = false) => {
       const binding = readAuthBinding(name, kind);
@@ -6207,7 +6208,8 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 表示された選択肢と一致しません。", 2);
     disableAuthLogging(binding.pane_id);
     check();
-    if (meta.antigravity_relogin === "confirm") {
+    workspaceTrust = pane.native_input?.kind === "workspace_trust";
+    if (meta.antigravity_relogin === "confirm" && !workspaceTrust) {
       const current = authPane(meta, stripControl(captureScreen(name, 0)));
       if (answer.kind !== "choice" || answer.id !== "option-1" || current.native_input
         || authPromptDigest(current) !== options.expected_prompt_digest)
@@ -6242,10 +6244,13 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
         const screen = stripControl(captureScreen(name, 0));
         pane = authPane(meta, screen);
         if (authPromptDigest(pane) !== options.expected_prompt_digest || !pane.ui?.choices.some(choice => choice.id === answer.id)) throw new Error("native choice changed");
-        const current = pane.native_input?.kind === "choice" ? pane.native_input.selected_id : null;
-        if (!current) throw new Error("native selection unknown");
+        const native = pane.native_input;
+        if (!native || native.kind === "authorization_code") throw new Error("native selection unknown");
+        const current = native.selected_id;
+        const key = meta.kind === "antigravity" ? antigravityAuthChoiceKey(screen, answer.id, workspaceTrust ? meta.cwd : null)
+          : current === answer.id ? "Enter" : "Down";
         issued = true;
-        if (tmux("send-keys", "-t", binding.pane_id, meta.kind === "antigravity" ? antigravityAuthChoiceKey(screen, answer.id) : current === answer.id ? "Enter" : "Down").code !== 0)
+        if (tmux("send-keys", "-t", binding.pane_id, key).code !== 0)
           throw new Error("native choice unconfirmed");
         if (current === answer.id) break;
         if (step === 7) throw new Error("native choice unconfirmed");
@@ -6284,6 +6289,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       checkReadbackGeneration();
       const result = await authenticateAgent(kind, { action: "status", session_id: name });
       checkReadbackGeneration(result);
+      if (workspaceTrust && result.auth_ui?.prompt_digest === options.expected_prompt_digest) continue;
       if (result.auth_ui?.input !== "authorization_code" || response.data.kind !== "authorization_code") return result;
       // Native input and its redraw are asynchronous; observe without submitting again.
     } while (performance.now() < deadline);
@@ -6509,7 +6515,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (dead !== "0") return result("failed", session, "認証processの生存状態の形式を認識できません。");
     if (pane.failed) return result("failed", session, null, pane);
     if (pane.onboarding_complete && meta.antigravity_relogin === "confirm") {
-      return result("blocked", session, "Antigravityの入力欄を確認できません。既に信頼されている作業ディレクトリで再認証を開始してください。");
+      return result("blocked", session, pane.message ?? "Antigravityの入力欄を確認できません。公式CLIの画面を確認してください。", pane);
     }
     if (pane.onboarding_complete && !meta.antigravity_relogin) {
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
@@ -8352,7 +8358,8 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
     const native = observeExecutionNativeSessions();
     if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   };
-  if ((meta.kind !== "claude" && meta.kind !== "codex") || readAgentResumeAttempt(meta)) throw unavailable();
+  const machineAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
+  if ((meta.kind !== "claude" && meta.kind !== "codex" && !machineAntigravity) || readAgentResumeAttempt(meta)) throw unavailable();
   absent();
   const template = readAgentResumeTemplate(meta);
   if (meta.kind === "codex" && (!meta.vendor_session_id || !template?.model || !template.reasoning_effort)) {
@@ -10102,6 +10109,7 @@ export async function openAgentWithInitialPrompt(
         const expectedEnv = [...Object.keys(recipe.environment), ...recipeSecretNames(recipe).filter(key => !retiredHeaders.has(key)),
           ...(opts.env_vars ?? []).filter(key => newHeaderSecrets.has(key))];
         if (kind !== previous.kind || sourceSessionId !== null
+          || (recipe.harness === "antigravity-machine" && opts.antigravity_harness === "antigravity-cli")
           || (opts.model != null && opts.model.trim() !== recipe.model)
           || (opts.reasoning_effort != null && opts.reasoning_effort.trim() !== recipe.reasoning_effort)
           || (opts.fast != null && opts.fast !== recipe.fast)

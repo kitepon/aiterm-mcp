@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.124] - 2026-11-29
+
 - New harness `codex-machine` (機械Codex, cm-aiterm-elegg, Owner ruling 2026-11-29): `agent_launch(harness: "codex-machine")` runs one resident `codex app-server` (JSON-RPC over stdio) under `codex-machine-host` in the seat's pane, and the same public tools answer as for a TUI Codex seat. `stream_read` / `stream_send` carry app-server's lines as data (user, control, response); `pty_send` / steer become `turn/start` or `turn/steer` (receipt `agent_dispatch` / `agent_steer`), interrupt is `turn/interrupt`, `agent_goal` goes through `thread/goal/*`, hibernate, wake, fork and a parent delivery to a machine parent work as for the TUI. Model, effort and fast apply from the next turn and `agent_configure` says so (`applies_from: "next_turn"`). Approvals and questions wait for the caller (`blocked`); nothing answers or times them out. Hooks Codex will not run (untrusted) are listed in the launch receipt, never a refusal. A machine resume first ends this seat's own leftover TUI codex that names the same thread. Completion, limits and the steer placement still come from the rollout and hooks. Contract: `docs/architecture/codex-machine-host.md`, `codex-machine-stream.md`, ADR 0146. A remote below 0.70.124 refuses `codex-machine` by name.
 
 ## [0.70.123] - 2026-11-28
@@ -3754,7 +3756,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.123...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.124...HEAD
+[0.70.124]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.123...v0.70.124
 [0.70.123]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.122...v0.70.123
 [0.70.122]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.121...v0.70.122
 [0.70.121]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.120...v0.70.121

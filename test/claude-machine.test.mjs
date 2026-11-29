@@ -418,34 +418,34 @@ test("stream_send accepts the extended Claude control_request subtypes and valid
     { type: "control_request", request: { subtype: "mcp_status" } },
     { type: "control_request", request: { subtype: "mcp_reconnect", serverName: "sentry" } },
     { type: "control_request", request: { subtype: "mcp_toggle", serverName: "sentry", enabled: true } },
-    { type: "control_request", request: { subtype: "mcp_authenticate", serverName: "sentry" } },
-    { type: "control_request", request: { subtype: "mcp_clear_auth", serverName: "sentry" } },
-    { type: "control_request", request: { subtype: "rewind_files", user_message_id: "msg-1", dry_run: true } },
     { type: "control_request", request: { subtype: "stop_task", task_id: "task-1" } },
     { type: "control_request", request: { subtype: "reload_plugins" } },
   ]);
-  assert.equal(accepted.length, 10);
+  assert.equal(accepted.length, 7);
   for (const item of accepted) {
     assert.equal(item.type, "control_request");
     assert.ok(typeof item.request_id === "string" && item.request_id.startsWith("aiterm-"));
   }
 
-  // Missing required fields and disallowed subtypes are rejected.
-  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "rewind_files" } }]), /STREAM_INPUT_INVALID/);
+  // Missing required fields and out-of-scope mutating subtypes are rejected.
   assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_reconnect" } }]), /STREAM_INPUT_INVALID/);
   assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_toggle", serverName: "sentry" } }]), /STREAM_INPUT_INVALID/);
   assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "stop_task", task_id: "  " } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "rewind_files", user_message_id: "msg-1" } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_clear_auth", serverName: "sentry" } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_authenticate", serverName: "sentry" } }]), /STREAM_INPUT_INVALID/);
   assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_set_servers", servers: {} } }]), /STREAM_INPUT_INVALID/);
 });
 
-test("host: an MCP elicitation control_request is listed in state.pending before its line reaches the stream and is never auto-answered", () => {
+test("host: an MCP elicitation control_request survives an interleaved user turn result and stays answerable via stream_send", () => {
+  const s = { aiterm_session: "tcelicit", launch_id: "e".repeat(32) };
   const order = [];
   const toClaude = [];
   let lastState = null;
   const host = new ClaudeMachineHost({
     toClaude: l => toClaude.push(JSON.parse(l)),
     appendStream: l => { order.push("stream"); void l; },
-    writeState: st => { lastState = st; if (st.pending.length > 0) order.push("pending"); },
+    writeState: st => { lastState = st; place(s, "state", JSON.stringify(st)); if (st.pending.length > 0) order.push("pending"); },
     id: () => "e1",
     now: () => "t",
   }, { denyQuestions: true });
@@ -472,8 +472,21 @@ test("host: an MCP elicitation control_request is listed in state.pending before
   assert.equal(lastState.pending[0].subtype, "elicitation");
   assert.equal(lastState.pending[0].tool_name, "linear");
 
-  // Caller response clears pending and settles state.
-  const resp = JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "elicit-1", response: { action: "accept", content: { key: "ENG" } } } });
+  // Interleave an unrelated user turn and its result while elicitation is still open: blocked state and pending elicitation must persist.
+  const userLine = JSON.stringify({ type: "user", message: { role: "user", content: "unrelated turn" }, parent_tool_use_id: null, uuid: "u-1" });
+  host.onInputLine(userLine, Buffer.byteLength(userLine) + 1);
+  assert.equal(lastState.state, "blocked", "forwarding a user line while elicitation is open must keep blocked state");
+  host.onChildLine(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "ok" }] } }));
+  host.onChildLine(JSON.stringify({ type: "result", subtype: "success", is_error: false, user_message_uuids: ["u-1"] }));
+  assert.equal(lastState.state, "blocked", "unrelated turn result must not clear blocked state while elicitation is open");
+  assert.equal(lastState.pending.length, 1);
+  assert.equal(lastState.pending[0].request_id, "elicit-1");
+
+  // Caller answers the elicitation over stream_send (appendClaudeInput), then host forwards it and transitions to idle.
+  const answerObj = { type: "control_response", response: { subtype: "success", request_id: "elicit-1", response: { action: "accept", content: { key: "ENG" } } } };
+  const sent = appendClaudeInput(s, [answerObj]);
+  assert.equal(sent[0].request_id, "elicit-1");
+  const resp = JSON.stringify(answerObj);
   host.onInputLine(resp, Buffer.byteLength(resp) + 1);
   assert.equal(lastState.pending.length, 0);
   assert.equal(lastState.state, "idle");

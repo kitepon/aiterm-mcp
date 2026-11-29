@@ -25,9 +25,6 @@ const CONTROL_SUBTYPES = new Set([
   "mcp_status",
   "mcp_reconnect",
   "mcp_toggle",
-  "mcp_authenticate",
-  "mcp_clear_auth",
-  "rewind_files",
   "stop_task",
   "reload_plugins",
 ]);
@@ -125,10 +122,8 @@ function checkStreamInput(line: unknown, pending: ClaudeMachinePending[]): { jso
     if (!request || typeof request.subtype !== "string" || !CONTROL_SUBTYPES.has(request.subtype))
       throw sendError("STREAM_INPUT_INVALID", `control_request subtype is one of ${[...CONTROL_SUBTYPES].join(", ")}`);
     const nonEmptyStr = (v: unknown) => typeof v === "string" && v.trim().length > 0;
-    if (request.subtype === "rewind_files" && !nonEmptyStr(request.user_message_id))
-      throw sendError("STREAM_INPUT_INVALID", "rewind_files requires non-empty string user_message_id");
-    if ((request.subtype === "mcp_reconnect" || request.subtype === "mcp_authenticate" || request.subtype === "mcp_clear_auth") && !nonEmptyStr(request.serverName))
-      throw sendError("STREAM_INPUT_INVALID", `${request.subtype} requires non-empty string serverName`);
+    if (request.subtype === "mcp_reconnect" && !nonEmptyStr(request.serverName))
+      throw sendError("STREAM_INPUT_INVALID", "mcp_reconnect requires non-empty string serverName");
     if (request.subtype === "mcp_toggle" && (!nonEmptyStr(request.serverName) || typeof request.enabled !== "boolean"))
       throw sendError("STREAM_INPUT_INVALID", "mcp_toggle requires non-empty string serverName and boolean enabled");
     if (request.subtype === "stop_task" && !nonEmptyStr(request.task_id))

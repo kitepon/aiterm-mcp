@@ -167,12 +167,21 @@ export class ClaudeMachineHost {
     const lineStart = this.streamBytes;
     // A request that waits is listed in the state before its line reaches the stream: a reader that sees the line (stream first, then
     // state) always finds it pending (N102). The offsets are where the line will sit.
-    const request = event?.type === "control_request" && event.request?.subtype === "can_use_tool" ? event.request as Json : null;
-    if (request && !this.autoAnswer(request)) {
-      const tool = String(request.tool_name ?? "");
+    const ctrlReq = event?.type === "control_request" ? (event.request as Json | undefined) : undefined;
+    const isCanUseTool = ctrlReq?.subtype === "can_use_tool";
+    const isElicitation = ctrlReq?.subtype === "elicitation";
+    if (isCanUseTool && !this.autoAnswer(ctrlReq!)) {
+      const tool = String(ctrlReq!.tool_name ?? "");
       this.pending = [...this.pending, { request_id: String(event!.request_id), subtype: "can_use_tool", tool_name: tool || null,
         stream_offset: lineStart, stream_end: lineStart + Buffer.byteLength(raw) + 1 }];
       this.set("blocked", tool === "AskUserQuestion" ? "unknown_dialog" : "tool_approval");
+      this.publish();
+    } else if (isElicitation) {
+      // MCP elicitation requests require caller input; never auto-answer them.
+      const server = String(ctrlReq!.mcp_server_name ?? ctrlReq!.server_name ?? "");
+      this.pending = [...this.pending, { request_id: String(event!.request_id), subtype: "elicitation", tool_name: server || null,
+        stream_offset: lineStart, stream_end: lineStart + Buffer.byteLength(raw) + 1 }];
+      this.set("blocked", "unknown_dialog");
       this.publish();
     }
     this.append(raw);

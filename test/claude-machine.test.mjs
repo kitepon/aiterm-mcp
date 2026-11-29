@@ -408,3 +408,73 @@ test("host: a silent_turn_reminder in the transcript puts one marker line before
   assert.equal(claudeTranscriptFile("sid", "/a", { HOME: "/h", CLAUDE_CONFIG_DIR: "/c" }), path.join("/c", "projects", "-a", "sid.jsonl"));
   fs.rmSync(dir, { recursive: true });
 });
+
+test("stream_send accepts the extended Claude control_request subtypes and validates required arguments", () => {
+  const s = { aiterm_session: "tcctrl", launch_id: "f".repeat(32) };
+  place(s, "state", stateOf());
+  const accepted = appendClaudeInput(s, [
+    { type: "control_request", request: { subtype: "get_settings" } },
+    { type: "control_request", request: { subtype: "get_context_usage" } },
+    { type: "control_request", request: { subtype: "mcp_status" } },
+    { type: "control_request", request: { subtype: "mcp_reconnect", serverName: "sentry" } },
+    { type: "control_request", request: { subtype: "mcp_toggle", serverName: "sentry", enabled: true } },
+    { type: "control_request", request: { subtype: "mcp_authenticate", serverName: "sentry" } },
+    { type: "control_request", request: { subtype: "mcp_clear_auth", serverName: "sentry" } },
+    { type: "control_request", request: { subtype: "rewind_files", user_message_id: "msg-1", dry_run: true } },
+    { type: "control_request", request: { subtype: "stop_task", task_id: "task-1" } },
+    { type: "control_request", request: { subtype: "reload_plugins" } },
+  ]);
+  assert.equal(accepted.length, 10);
+  for (const item of accepted) {
+    assert.equal(item.type, "control_request");
+    assert.ok(typeof item.request_id === "string" && item.request_id.startsWith("aiterm-"));
+  }
+
+  // Missing required fields and disallowed subtypes are rejected.
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "rewind_files" } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_reconnect" } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_toggle", serverName: "sentry" } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "stop_task", task_id: "  " } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendClaudeInput(s, [{ type: "control_request", request: { subtype: "mcp_set_servers", servers: {} } }]), /STREAM_INPUT_INVALID/);
+});
+
+test("host: an MCP elicitation control_request is listed in state.pending before its line reaches the stream and is never auto-answered", () => {
+  const order = [];
+  const toClaude = [];
+  let lastState = null;
+  const host = new ClaudeMachineHost({
+    toClaude: l => toClaude.push(JSON.parse(l)),
+    appendStream: l => { order.push("stream"); void l; },
+    writeState: st => { lastState = st; if (st.pending.length > 0) order.push("pending"); },
+    id: () => "e1",
+    now: () => "t",
+  }, { denyQuestions: true });
+  host.start();
+  host.onChildLine(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "host-e1", response: {} } }));
+  host.onChildLine(JSON.stringify({ type: "system", subtype: "status", permissionMode: "plan" }));
+  toClaude.length = 0;
+  order.length = 0;
+
+  const elicitLine = JSON.stringify({
+    type: "control_request",
+    request_id: "elicit-1",
+    request: { subtype: "elicitation", mcp_server_name: "linear", message: "Enter project key" },
+  });
+  host.onChildLine(elicitLine);
+
+  assert.equal(order[0], "pending", "pending state is published before the stream line (N102)");
+  assert.ok(order.indexOf("pending") < order.indexOf("stream"));
+  assert.equal(toClaude.length, 0, "elicitation is never auto-answered even in plan mode with denyQuestions");
+  assert.equal(lastState.state, "blocked");
+  assert.equal(lastState.reason, "unknown_dialog");
+  assert.equal(lastState.pending.length, 1);
+  assert.equal(lastState.pending[0].request_id, "elicit-1");
+  assert.equal(lastState.pending[0].subtype, "elicitation");
+  assert.equal(lastState.pending[0].tool_name, "linear");
+
+  // Caller response clears pending and settles state.
+  const resp = JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "elicit-1", response: { action: "accept", content: { key: "ENG" } } } });
+  host.onInputLine(resp, Buffer.byteLength(resp) + 1);
+  assert.equal(lastState.pending.length, 0);
+  assert.equal(lastState.state, "idle");
+});

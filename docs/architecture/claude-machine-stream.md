@@ -50,8 +50,8 @@
 | `type` | 許す中身 | 用途 |
 | --- | --- | --- |
 | `user` | `message`（role user、content）、`parent_tool_use_id`（null）、`uuid`・`priority`（任意） | 発話・steer（実行中なら同じturnへ入る）。`/goal …` もここ |
-| `control_request` | `request.subtype` が `interrupt`・`set_model`・`apply_flag_settings`・`set_permission_mode`・`set_max_thinking_tokens` | 中断、model／effort／fastの変更 |
-| `control_response` | `response: {subtype:"success"|"error", request_id, response}`。`request_id` が `state.pending` にある時だけ | can_use_tool（Bash許可、AskUserQuestionの選択＝`updatedInput.answers`、ExitPlanMode）への答え |
+| `control_request` | `request.subtype` が `interrupt`・`set_model`・`apply_flag_settings`・`set_permission_mode`・`set_max_thinking_tokens`・`get_settings`・`get_context_usage`・`mcp_status`・`mcp_reconnect`・`mcp_toggle`・`mcp_authenticate`・`mcp_clear_auth`・`rewind_files`・`stop_task`・`reload_plugins` | 中断、model／effort／fast変更、設定・コンテキスト・MCP 状態取得、MCP 再接続／切替／認証、ファイル巻き戻し（`rewind_files`）、タスク停止、plugin 再読込 |
+| `control_response` | `response: {subtype:"success"|"error", request_id, response}`。`request_id` が `state.pending` にある時だけ | `can_use_tool`（Bash許可、AskUserQuestionの選択＝`updatedInput.answers`、ExitPlanMode）および MCP `elicitation` への答え |
 
 出力: `{ accepted, items:[{ type, uuid|request_id, input_cursor }] }`。hostがstdinへ書き終えるまでの受付は、state fileの `input_bytes_consumed` で分かる（Aitermの待ち `waitClaudeInputConsumed` は5秒の期限の後にもう1度だけ読む。serverのevent loopが期限を越えて止まっても、hostが受け取った入力を「受け取らなかった」と返さない）（`stream_read` の `state` には出さない。`wait_ms` つきの読みで足りる）。待っていない `request_id` の答えは `STREAM_REQUEST_NOT_PENDING`。
 

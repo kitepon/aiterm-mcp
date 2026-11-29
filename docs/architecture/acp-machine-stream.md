@@ -6,7 +6,7 @@
 
 | file | 書く人 | 中身 |
 | --- | --- | --- |
-| `<session>.<launch>.acp-stream.jsonl` | host | ACP 子プロセスの stdout 行（認証応答を除く）を改変せず 1 行＝1 JSON で追記（0600）。host が足す行は `{"aiterm":"control_response",…}`・`session_open_failed`・`input_invalid` の 3 種のみ |
+| `<session>.<launch>.acp-stream.jsonl` | host | ACP 子プロセスの stdout 行（認証応答を除く）を改変せず 1 行＝1 JSON で追記（0600）。host が足す行は `{"aiterm":"prompt_completed",…}`・`{"aiterm":"control_response",…}`・`{"aiterm":"response_not_pending",…}`・`session_open_failed`・`input_invalid` の 5 種のみ |
 | `<session>.<launch>.acp-input.jsonl` | Aiterm | host へ渡す JSON 行。host が先頭から順に 1 度だけ読む |
 | `<session>.<launch>.acp-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.acp-machine-state.v1", state, reason, pending:[{request_id, method, stream_offset, stream_end}], input_bytes_consumed, session_id, active_prompt_id, loading, last_result:{at,prompt_id,session_id,stop_reason,error,is_error,transport_error,stream_cursor}, started?, exited, at}` |
 
@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | `user` | `message {role:"user", content}`（文字列または ACP content block 配列）、`uuid`（任意） | 空いていれば `session/prompt`、実行中ならキューへ積み終端応答後に送る |
 | `control` | `request.subtype`: `cancel`（`session/cancel`＋未回答 `session/request_permission` へ `cancelled` 応答）、`set_mode` `{modeId}`（`session/set_mode`）、`set_config_option` `{configId, value}`（`session/set_config_option`）、`set_model` `{modelId}`（`session/set_model`）。全 method はこの host の `sessionId` に固定 | 答えは `{"aiterm":"control_response","request_id","ok","result"\|"error"}` で stream へ出す |
-| `response` | `request_id`（`state.pending` にある時だけ）と `result` または `error` | server request（`session/request_permission` 等）への JSON-RPC 応答 |
+| `response` | `request_id`（`state.pending` にある時だけ）と `result` または `error` の**どちらか一方のみ** | server request（`session/request_permission` 等）への JSON-RPC 応答（消費時点で消えていた場合は `response_not_pending` を stream へ出す） |
 
 ## 状態遷移
 

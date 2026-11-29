@@ -2,7 +2,11 @@
 import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { acpMachineMarker, acpMachineMarkerLine } from "../dist/acp-machine.js";
 import { AcpMachineHost, parseAcpHostArgs } from "../dist/acp-machine-host.js";
 import {
@@ -253,4 +257,125 @@ test("stream/input/state helpers enforce cursor, pending responses, observer mar
     input_bytes_consumed: items[2].input_cursor,
   }), { mode: 0o600 });
   assert.equal(await waitAcpInputConsumed(seat, items[2].input_cursor, 500), true);
+
+  // Response must carry exactly one of result or error.
+  assert.throws(() => appendAcpInput(seat, [{ type: "response", request_id: "7", result: {}, error: { code: -1 } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendAcpInput(seat, [{ type: "response", request_id: "7" }]), /STREAM_INPUT_INVALID/);
+});
+
+test("host: durable per-prompt completions, protocolVersion/stopReason validation, safe auth errors, stale responses, and blocked queue guard", () => {
+  // 1. Unsupported protocolVersion -> failOpen + onFatal.
+  let fatalCalled = false;
+  const badVer = harness({ mode: "new", cwd: "/work" });
+  badVer.host.start();
+  badVer.reply(badVer.calls("initialize")[0], { protocolVersion: 2, agentCapabilities: {} });
+  assert.equal(badVer.lastState().state, "exited");
+
+  // 2. Auth error never leaks raw authReply.error.message to retained stream.
+  const badAuth = new AcpMachineHost({
+    toChild: l => {
+      const m = JSON.parse(l);
+      if (m.method === "initialize") badAuth.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } }));
+      if (m.method === "authenticate") badAuth.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: 401, message: "SECRET_OAUTH_TOKEN_XYZ" } }));
+    },
+    appendStream: l => { assert.equal(l.includes("SECRET_OAUTH_TOKEN_XYZ"), false, "auth error text must never leak into stream"); },
+    writeState: () => {},
+    onFatal: () => { fatalCalled = true; },
+  }, { mode: "new", cwd: "/work", authMethod: "cursor_login" });
+  badAuth.start();
+  assert.equal(fatalCalled, true);
+
+  // 3. Two back-to-back completions before first waiter reads both remain durably correlated in stream; invalid stopReason is protocol error.
+  const t = harness({ mode: "new", cwd: "/work" });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t.reply(t.calls("session/new")[0], { sessionId: "S2" });
+
+  t.input({ type: "user", uuid: "p-1", message: { role: "user", content: "first" } });
+  t.input({ type: "user", uuid: "p-2", message: { role: "user", content: "second" } });
+  t.reply(t.calls("session/prompt")[0], { stopReason: "end_turn" });
+  t.reply(t.calls("session/prompt")[1], { stopReason: "not_a_valid_reason" });
+
+  const completions = t.stream.map(l => JSON.parse(l)).filter(m => m.aiterm === "prompt_completed");
+  assert.equal(completions.length, 2, "both back-to-back completions must be durably preserved in stream");
+  assert.equal(completions[0].prompt_id, "p-1");
+  assert.equal(completions[0].stop_reason, "end_turn");
+  assert.equal(completions[0].is_error, false);
+  assert.equal(completions[1].prompt_id, "p-2");
+  assert.equal(completions[1].stop_reason, null);
+  assert.equal(completions[1].is_error, true);
+
+  // 4. Stale response emits response_not_pending instead of silently dropping.
+  t.input({ type: "response", request_id: "stale-99", result: {} });
+  assert.ok(t.stream.some(l => l.includes('"aiterm":"response_not_pending"') && l.includes('"stale-99"')));
+
+  // 5. Unresolved permission + queued user prompt: stays blocked and does NOT dispatch queued prompt until resolved.
+  t.input({ type: "user", uuid: "p-3", message: { role: "user", content: "third" } });
+  t.child({ jsonrpc: "2.0", id: 55, method: "session/request_permission", params: { sessionId: "S2" } });
+  t.input({ type: "user", uuid: "p-4", message: { role: "user", content: "fourth" } });
+  assert.equal(t.lastState().state, "blocked");
+  assert.equal(t.lastState().pending[0].request_id, "55");
+  assert.equal(t.calls("session/prompt").length, 3, "queued p-4 must not dispatch into blocked session");
+  t.input({ type: "response", request_id: "55", result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  t.reply(t.calls("session/prompt")[2], { stopReason: "end_turn" });
+  assert.equal(t.calls("session/prompt").length, 4, "p-4 dispatches once permission and p-3 finish");
+});
+
+test("cli: spawned acp-machine-host drains stdout on immediate child exit, stops on failed init, and rejects invalid --mcp-servers-file", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const hostEntry = path.join(here, "..", "dist", "acp-machine-host.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-acp-cli-"));
+
+  const fakeAcp = path.join(root, "fake-acp.mjs");
+  fs.writeFileSync(fakeAcp, [
+    `import readline from "node:readline";`,
+    `const mode = process.argv[2] || "ok";`,
+    `const send = o => process.stdout.write(JSON.stringify(o) + "\\n");`,
+    `readline.createInterface({ input: process.stdin }).on("line", line => {`,
+    `  let m; try { m = JSON.parse(line); } catch { return; }`,
+    `  if (m.method === "initialize") {`,
+    `    if (mode === "fail_init") return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "init refused" } });`,
+    `    return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });`,
+    `  }`,
+    `  if (m.method === "session/new") return send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "S-CLI" } });`,
+    `  if (m.method === "session/prompt") {`,
+    `    send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });`,
+    `    // Exit immediately after writing terminal response to verify stdout drains to EOF before exit.`,
+    `    process.exit(0);`,
+    `  }`,
+    `});`,
+  ].join("\n"));
+
+  try {
+    // 1. Prompt reply followed immediately by child exit: stdout must drain so last_result is end_turn (not transport_error).
+    const s1 = path.join(root, "1.stream.jsonl"), i1 = path.join(root, "1.input.jsonl"), st1 = path.join(root, "1.state.json");
+    const fp1 = path.join(root, "1.first-prompt");
+    fs.writeFileSync(fp1, "hello");
+    const r1 = spawnSync(process.execPath, [hostEntry, "--stream-file", s1, "--input-file", i1, "--state-file", st1, "--cwd", root, "--first-prompt-file", fp1, "--", process.execPath, fakeAcp, "ok"], { timeout: 10000 });
+    assert.equal(r1.status, 0);
+    const state1 = JSON.parse(fs.readFileSync(st1, "utf8"));
+    assert.equal(state1.last_result?.stop_reason, "end_turn");
+    assert.equal(state1.last_result?.transport_error, false);
+    const stream1 = fs.readFileSync(s1, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    assert.ok(stream1.some(m => m.aiterm === "prompt_completed" && m.stop_reason === "end_turn"));
+
+    // 2. Failed initialization: host emits session_open_failed, kills child, and exits non-zero.
+    const s2 = path.join(root, "2.stream.jsonl"), i2 = path.join(root, "2.input.jsonl"), st2 = path.join(root, "2.state.json");
+    const r2 = spawnSync(process.execPath, [hostEntry, "--stream-file", s2, "--input-file", i2, "--state-file", st2, "--cwd", root, "--", process.execPath, fakeAcp, "fail_init"], { timeout: 10000 });
+    assert.notEqual(r2.status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(st2, "utf8")).state, "exited");
+    assert.ok(fs.readFileSync(s2, "utf8").includes('"aiterm":"session_open_failed"'));
+
+    // 3. Invalid --mcp-servers-file: fails explicitly without deleting file or starting with empty list.
+    const s3 = path.join(root, "3.stream.jsonl"), i3 = path.join(root, "3.input.jsonl"), st3 = path.join(root, "3.state.json");
+    const badMcp = path.join(root, "bad-mcp.json");
+    fs.writeFileSync(badMcp, "{not-an-array}");
+    const r3 = spawnSync(process.execPath, [hostEntry, "--stream-file", s3, "--input-file", i3, "--state-file", st3, "--cwd", root, "--mcp-servers-file", badMcp, "--", process.execPath, fakeAcp, "ok"], { timeout: 10000 });
+    assert.notEqual(r3.status, 0);
+    assert.equal(fs.existsSync(badMcp), true, "invalid --mcp-servers-file must not be silently deleted");
+    assert.equal(JSON.parse(fs.readFileSync(st3, "utf8")).state, "exited");
+    assert.ok(fs.readFileSync(s3, "utf8").includes('"stage":"mcp_servers_file"'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

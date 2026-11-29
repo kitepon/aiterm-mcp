@@ -28,6 +28,8 @@ import type {
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type PendingEntry = AcpMachinePending & { rpcId: string | number };
 
+const VALID_STOP_REASONS = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
+
 export interface AcpMachineHostPorts {
   /** One JSON-RPC line to the ACP child's stdin. */
   toChild(line: string): void;
@@ -35,6 +37,8 @@ export interface AcpMachineHostPorts {
   appendStream(line: string): void;
   /** The state file, replaced atomically. */
   writeState(state: AcpMachineStateFile): void;
+  /** Called on unrecoverable startup failure so the CLI entry point stops polling and terminates the child. */
+  onFatal?(): void;
   now?: () => string;
   id?: () => string;
 }
@@ -123,6 +127,7 @@ export class AcpMachineHost {
     this.append(JSON.stringify({ aiterm: "session_open_failed", stage, error: detail }));
     this.exited = true;
     this.set("exited");
+    this.ports.onFatal?.();
   }
 
   /** ACP v1 handshake: initialize (advertising no unowned fs/terminal capabilities) -> optional authenticate -> session/new or session/load. */
@@ -134,6 +139,10 @@ export class AcpMachineHost {
       clientInfo: { name: "aiterm-acp-machine", version: "1.0.0" },
     }, initReply => {
       if (initReply.error) { this.failOpen("initialize", initReply.error); return; }
+      if (initReply.result?.protocolVersion !== 1) {
+        this.failOpen("initialize", { message: `unsupported ACP protocolVersion: ${String(initReply.result?.protocolVersion)}` });
+        return;
+      }
       const caps = (initReply.result?.agentCapabilities ?? {}) as Json;
       const loadSession = caps.loadSession === true || caps.load_session === true;
       const imageCapable = caps.promptCapabilities?.image === true;
@@ -167,9 +176,13 @@ export class AcpMachineHost {
       };
 
       if (this.options.authMethod) {
-        // Keep sensitive auth exchange out of the retained stream file.
+        // Keep sensitive auth exchange and raw error text out of the retained stream file.
         this.call("authenticate", { methodId: this.options.authMethod }, authReply => {
-          if (authReply.error) { this.failOpen("authenticate", { message: authReply.error.message ?? "authentication failed" }); return; }
+          if (authReply.error) {
+            const code = typeof authReply.error?.code === "number" ? authReply.error.code : null;
+            this.failOpen("authenticate", { code, message: "authentication failed" });
+            return;
+          }
           openSession();
         }, { redactStream: true });
       } else {
@@ -220,7 +233,7 @@ export class AcpMachineHost {
       return;
     }
     if (line.type === "user") {
-      if (this.sessionId === null || this.activePromptId !== null) this.queue.push(line);
+      if (this.sessionId === null || this.activePromptId !== null || this.pending.length > 0) this.queue.push(line);
       else this.sendPrompt(line);
     } else if (line.type === "control") {
       this.control(line);
@@ -245,22 +258,30 @@ export class AcpMachineHost {
     const rpcId = this.call("session/prompt", { sessionId: sentSessionId, prompt }, reply => {
       // Only commit completion for the correlated active prompt request.
       if (this.activePromptRpcId !== rpcId) return;
-      const stopReason = typeof reply.result?.stopReason === "string" ? reply.result.stopReason : null;
-      const errMsg = reply.error ? String(reply.error.message ?? JSON.stringify(reply.error)) : null;
-      const isError = Boolean(reply.error);
+      const rawStopReason = typeof reply.result?.stopReason === "string" ? reply.result.stopReason : null;
+      const validStopReason = rawStopReason !== null && VALID_STOP_REASONS.has(rawStopReason) ? rawStopReason : null;
+      const protocolError = !reply.error && validStopReason === null
+        ? `ACP protocol error: missing or invalid stopReason (${String(reply.result?.stopReason)})`
+        : null;
+      const errMsg = reply.error ? String(reply.error.message ?? JSON.stringify(reply.error)) : protocolError;
+      const isError = Boolean(reply.error || protocolError);
       this.activePromptId = null;
       this.activePromptRpcId = null;
-      // Commit turn result and stream cursor BEFORE transitioning to idle and publishing state.
-      this.lastResult = {
-        at: this.now(),
+      const completedAt = this.now();
+      // Persist durable per-prompt correlation in the stream BEFORE advancing state or draining the next queued prompt.
+      const terminalCursor = this.streamBytes;
+      const record: AcpMachineTurnResult = {
+        at: completedAt,
         prompt_id: promptId,
         session_id: sentSessionId,
-        stop_reason: stopReason,
+        stop_reason: validStopReason,
         error: errMsg,
         is_error: isError,
         transport_error: false,
-        stream_cursor: this.streamBytes,
+        stream_cursor: terminalCursor,
       };
+      this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: rpcId, ...record }));
+      this.lastResult = { ...record, stream_cursor: this.streamBytes };
       this.settle();
       this.publish();
       this.drain();
@@ -324,12 +345,18 @@ export class AcpMachineHost {
   }
 
   private answerPending(line: Json): void {
-    const index = this.pending.findIndex(p => p.request_id === String(line.request_id));
-    if (index < 0) return;
+    const reqId = String(line.request_id);
+    const index = this.pending.findIndex(p => p.request_id === reqId);
+    if (index < 0) {
+      // Emit a correlated stream notice so a caller never mistakes input_bytes_consumed for an accepted answer.
+      this.append(JSON.stringify({ aiterm: "response_not_pending", request_id: reqId }));
+      return;
+    }
     const [entry] = this.pending.splice(index, 1);
     const body = line.error !== undefined ? { error: line.error } : { result: line.result ?? {} };
     this.ports.toChild(JSON.stringify({ jsonrpc: "2.0", id: entry.rpcId, ...body }));
     this.settleAfterPendingChange();
+    this.drain();
   }
 
   private settleAfterPendingChange(): void {
@@ -355,7 +382,7 @@ export class AcpMachineHost {
   }
 
   private drain(): void {
-    if (this.sessionId === null || this.activePromptId !== null || this.queue.length === 0) return;
+    if (this.sessionId === null || this.activePromptId !== null || this.pending.length > 0 || this.queue.length === 0) return;
     this.sendPrompt(this.queue.shift()!);
   }
 
@@ -441,20 +468,76 @@ function main(): void {
   }
   const streamFd = fs.openSync(streamFile, "a", 0o600);
   fs.closeSync(fs.openSync(inputFile, "a", 0o600));
-  const child: ChildProcess = spawn(command, commandArgs, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+  const writeState = (state: AcpMachineStateFile) => {
+    fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state), { mode: 0o600 });
+    fs.renameSync(`${stateFile}.tmp`, stateFile);
+  };
   let mcpServers: Json[] = [];
   const mcpFile = args.flag("--mcp-servers-file");
   if (mcpFile) {
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(fs.readFileSync(mcpFile, "utf8"));
-      if (Array.isArray(parsed)) mcpServers = parsed;
-    } catch { /* ignore invalid */ }
-    try { fs.unlinkSync(mcpFile); } catch { /* best effort */ }
+      parsed = JSON.parse(fs.readFileSync(mcpFile, "utf8"));
+    } catch (err) {
+      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { message: `could not read --mcp-servers-file: ${(err as Error).message}` } })}\n`);
+      writeState({
+        schema: "aiterm.acp-machine-state.v1",
+        state: "exited",
+        reason: null,
+        pending: [],
+        input_bytes_consumed: 0,
+        session_id: null,
+        active_prompt_id: null,
+        loading: false,
+        last_result: null,
+        exited: true,
+        at: new Date().toISOString(),
+      });
+      process.exit(2);
+    }
+    if (!Array.isArray(parsed)) {
+      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { message: "--mcp-servers-file must contain a JSON array" } })}\n`);
+      writeState({
+        schema: "aiterm.acp-machine-state.v1",
+        state: "exited",
+        reason: null,
+        pending: [],
+        input_bytes_consumed: 0,
+        session_id: null,
+        active_prompt_id: null,
+        loading: false,
+        last_result: null,
+        exited: true,
+        at: new Date().toISOString(),
+      });
+      process.exit(2);
+    }
+    mcpServers = parsed;
+    try { fs.unlinkSync(mcpFile); } catch { /* best effort after successful read */ }
   }
+  // Inherit stderr so child diagnostics drain cleanly without blocking a piped stderr buffer.
+  const child: ChildProcess = spawn(command, commandArgs, { cwd, stdio: ["pipe", "pipe", "inherit"] });
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let rlClosed = false;
+  let childClosed = false;
+  let exitCode: number | null = null;
+  let fatal = false;
+  const finalizeExit = () => {
+    if (!rlClosed || !childClosed) return;
+    if (timer) { clearInterval(timer); timer = null; }
+    host.onChildExit();
+    try { fs.closeSync(streamFd); } catch { /* ignore */ }
+    process.exit(fatal ? 1 : (exitCode ?? 1));
+  };
   const host = new AcpMachineHost({
-    toChild: line => { child.stdin!.write(`${line}\n`); },
+    toChild: line => { if (!child.killed && child.stdin && !child.stdin.destroyed) child.stdin.write(`${line}\n`); },
     appendStream: line => { fs.writeSync(streamFd, `${line}\n`); },
-    writeState: state => { fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state), { mode: 0o600 }); fs.renameSync(`${stateFile}.tmp`, stateFile); },
+    writeState,
+    onFatal: () => {
+      fatal = true;
+      if (timer) { clearInterval(timer); timer = null; }
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+    },
   }, {
     mode,
     cwd,
@@ -467,9 +550,18 @@ function main(): void {
     host.firstPrompt = fs.readFileSync(firstPrompt, "utf8");
     try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ }
   }
-  createInterface({ input: child.stdout! }).on("line", line => host.onChildLine(line));
-  child.on("exit", code => { host.onChildExit(); process.exit(code ?? 1); });
-  child.on("error", error => { process.stderr.write(`acp child did not start: ${error.message}\n`); host.onChildExit(); process.exit(127); });
+  // Drain stdout through readline to EOF before finalizing child exit so no terminal JSON-RPC reply is lost.
+  const rl = createInterface({ input: child.stdout! });
+  rl.on("line", line => host.onChildLine(line));
+  rl.on("close", () => { rlClosed = true; finalizeExit(); });
+  child.on("close", code => { exitCode = code; childClosed = true; finalizeExit(); });
+  child.on("error", error => {
+    process.stderr.write(`acp child did not start: ${error.message}\n`);
+    if (timer) { clearInterval(timer); timer = null; }
+    host.onChildExit();
+    try { fs.closeSync(streamFd); } catch { /* ignore */ }
+    process.exit(127);
+  });
   let offset = 0;
   let carry: Buffer = Buffer.alloc(0);
   const pollInput = () => {
@@ -492,9 +584,9 @@ function main(): void {
     }
     carry = joined.subarray(start);
   };
-  const timer = setInterval(pollInput, 50);
+  timer = setInterval(pollInput, 50);
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
-    process.on(sig, () => { clearInterval(timer); child.kill(sig); });
+    process.on(sig, () => { if (timer) { clearInterval(timer); timer = null; } child.kill(sig); });
   }
   host.start();
 }

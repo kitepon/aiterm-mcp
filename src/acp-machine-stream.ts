@@ -126,8 +126,10 @@ function checkAcpInput(line: unknown, pending: AcpMachinePending[]): { json: Rec
   }
   if (json.type === "response") {
     const reqId = typeof json.request_id === "string" || typeof json.request_id === "number" ? String(json.request_id) : null;
-    if (!reqId || (json.result === undefined && json.error === undefined))
-      throw sendError("STREAM_INPUT_INVALID", "response needs request_id and result or error");
+    const hasResult = json.result !== undefined;
+    const hasError = json.error !== undefined;
+    if (!reqId || hasResult === hasError)
+      throw sendError("STREAM_INPUT_INVALID", "response needs request_id and exactly one of result or error");
     if (!pending.some(p => p.request_id === reqId))
       throw sendError("STREAM_REQUEST_NOT_PENDING", `no request ${reqId} is waiting for an answer`);
     return { json: { ...json, request_id: reqId }, item: { type: "response", request_id: reqId } };

@@ -119,7 +119,7 @@ export class ClaudeMachineHost {
     let line: Json | null = null;
     try { line = JSON.parse(raw); } catch { /* claude answers a malformed line itself */ }
     this.ports.toClaude(raw);
-    if (line?.type === "user") { this.beginTurn(); this.awaiting++; this.turnOpen = true; this.set("busy"); }
+    if (line?.type === "user") { this.beginTurn(); this.awaiting++; this.turnOpen = true; if (this.pending.length === 0) this.set("busy"); }
     else if (line?.type === "control_response") {
       const before = this.pending.length;
       this.pending = this.pending.filter(p => p.request_id !== line!.response?.request_id);
@@ -133,7 +133,12 @@ export class ClaudeMachineHost {
   private beginTurn(): void { if (!this.turnOpen) this.stopHooks.clear(); }
 
   private settleAfterAnswer(): void {
-    if (this.pending.length === 0) this.set(this.turnOpen ? "busy" : "idle");
+    if (this.pending.length > 0) {
+      const next = this.pending[0];
+      this.set("blocked", next.subtype === "elicitation" || next.tool_name === "AskUserQuestion" ? "unknown_dialog" : "tool_approval");
+      return;
+    }
+    this.set(this.turnOpen || this.stopHooks.size > 0 ? "busy" : "idle");
   }
 
   private append(line: string): void {
@@ -167,12 +172,21 @@ export class ClaudeMachineHost {
     const lineStart = this.streamBytes;
     // A request that waits is listed in the state before its line reaches the stream: a reader that sees the line (stream first, then
     // state) always finds it pending (N102). The offsets are where the line will sit.
-    const request = event?.type === "control_request" && event.request?.subtype === "can_use_tool" ? event.request as Json : null;
-    if (request && !this.autoAnswer(request)) {
-      const tool = String(request.tool_name ?? "");
+    const ctrlReq = event?.type === "control_request" ? (event.request as Json | undefined) : undefined;
+    const isCanUseTool = ctrlReq?.subtype === "can_use_tool";
+    const isElicitation = ctrlReq?.subtype === "elicitation";
+    if (isCanUseTool && !this.autoAnswer(ctrlReq!)) {
+      const tool = String(ctrlReq!.tool_name ?? "");
       this.pending = [...this.pending, { request_id: String(event!.request_id), subtype: "can_use_tool", tool_name: tool || null,
         stream_offset: lineStart, stream_end: lineStart + Buffer.byteLength(raw) + 1 }];
       this.set("blocked", tool === "AskUserQuestion" ? "unknown_dialog" : "tool_approval");
+      this.publish();
+    } else if (isElicitation) {
+      // MCP elicitation requests require caller input; never auto-answer them.
+      const server = String(ctrlReq!.mcp_server_name ?? ctrlReq!.server_name ?? "");
+      this.pending = [...this.pending, { request_id: String(event!.request_id), subtype: "elicitation", tool_name: server || null,
+        stream_offset: lineStart, stream_end: lineStart + Buffer.byteLength(raw) + 1 }];
+      this.set("blocked", "unknown_dialog");
       this.publish();
     }
     this.append(raw);
@@ -231,8 +245,10 @@ export class ClaudeMachineHost {
         this.lastResult = { at: this.now(), subtype: event.subtype ?? null, terminal_reason: event.terminal_reason ?? null, is_error: event.is_error === true };
         this.awaiting = Math.max(0, this.awaiting - Math.max(1, Array.isArray(event.user_message_uuids) ? event.user_message_uuids.length : 1));
         this.turnOpen = this.awaiting > 0;
-        this.pending = [];
-        this.settle();
+        // Independent MCP elicitations can outlive an unrelated user turn; keep them pending until answered, cancelled, or exit.
+        this.pending = this.pending.filter(p => p.subtype === "elicitation");
+        if (this.pending.length > 0) this.set("blocked", "unknown_dialog");
+        else this.settle();
         this.publish();
         return;
       }

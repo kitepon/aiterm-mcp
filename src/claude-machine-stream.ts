@@ -14,7 +14,20 @@ export const STREAM_READ_MAX_LINES = 1000;
 export const STREAM_READ_MAX_WAIT_MS = 30_000;
 const STREAM_READ_MAX_BYTES = 8 * 1024 * 1024;
 const SEND_MAX_LINES = 20;
-const CONTROL_SUBTYPES = new Set(["interrupt", "set_model", "apply_flag_settings", "set_permission_mode", "set_max_thinking_tokens"]);
+const CONTROL_SUBTYPES = new Set([
+  "interrupt",
+  "set_model",
+  "apply_flag_settings",
+  "set_permission_mode",
+  "set_max_thinking_tokens",
+  "get_settings",
+  "get_context_usage",
+  "mcp_status",
+  "mcp_reconnect",
+  "mcp_toggle",
+  "stop_task",
+  "reload_plugins",
+]);
 
 export interface ClaudeMachineView { state: ClaudeMachineState; reason: ClaudeMachineReason | null; pending: ClaudeMachinePending[] }
 
@@ -105,9 +118,16 @@ function checkStreamInput(line: unknown, pending: ClaudeMachinePending[]): { jso
     return { json, item: { type: "user", uuid: json.uuid as string } };
   }
   if (json.type === "control_request") {
-    const request = json.request as { subtype?: unknown } | undefined;
+    const request = json.request as Record<string, unknown> | undefined;
     if (!request || typeof request.subtype !== "string" || !CONTROL_SUBTYPES.has(request.subtype))
       throw sendError("STREAM_INPUT_INVALID", `control_request subtype is one of ${[...CONTROL_SUBTYPES].join(", ")}`);
+    const nonEmptyStr = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+    if (request.subtype === "mcp_reconnect" && !nonEmptyStr(request.serverName))
+      throw sendError("STREAM_INPUT_INVALID", "mcp_reconnect requires non-empty string serverName");
+    if (request.subtype === "mcp_toggle" && (!nonEmptyStr(request.serverName) || typeof request.enabled !== "boolean"))
+      throw sendError("STREAM_INPUT_INVALID", "mcp_toggle requires non-empty string serverName and boolean enabled");
+    if (request.subtype === "stop_task" && !nonEmptyStr(request.task_id))
+      throw sendError("STREAM_INPUT_INVALID", "stop_task requires non-empty string task_id");
     if (typeof json.request_id !== "string") json.request_id = `aiterm-${randomUUID()}`;
     return { json, item: { type: "control_request", request_id: json.request_id as string } };
   }

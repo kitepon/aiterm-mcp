@@ -37,7 +37,7 @@ claude ─ system/hook_started·hook_response (Stop) ─> host (the set of Stop 
 
 ## 状態遷移・失敗の扱い
 
-[claude-machine-stream](claude-machine-stream.md) の「状態遷移」「失敗の扱い」。要点: idleは `result` と、今のturnで始まったStop hookの応答がそろってから（次のturnが始まったら、前のturnの未応答のStop hookは捨てる）。blockedは `can_use_tool` の待ち（`pending`）。host／claudeが落ちたら `exited`、次のdeliveryで同じ会話IDからwake。起動に失敗した新規launchは席を閉じて `AGENT_MACHINE_UNAVAILABLE`。
+[claude-machine-stream](claude-machine-stream.md) の「状態遷移」「失敗の扱い」。要点: idleは `result` と、今のturnで始まったStop hookの応答がそろってから（次のturnが始まったら、前のturnの未応答のStop hookは捨てる）。blockedは `can_use_tool` または MCP `elicitation` の待ち（`pending`）。host／claudeが落ちたら `exited`、次のdeliveryで同じ会話IDからwake。起動に失敗した新規launchは席を閉じて `AGENT_MACHINE_UNAVAILABLE`。
 
 ## 範囲外・未測定
 

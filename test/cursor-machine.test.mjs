@@ -301,7 +301,7 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
       assert.throws(() => buildAcpMachineUserContent("fifo", [fifo]), /通常ファイル/);
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });
 
@@ -414,7 +414,7 @@ test("cursor-machine public launch, image send, stream fence, cancel+permission,
     try { closeSession(sid); } catch { /* already closed/hibernated */ }
     if (prevCursorBin === undefined) delete process.env.CURSOR_AGENT_BIN;
     else process.env.CURSOR_AGENT_BIN = prevCursorBin;
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });
 
@@ -497,7 +497,7 @@ test("cursor-machine public read-only stream enforcement stays in force on fresh
     try { closeSession(sid); } catch { /* ignore */ }
     if (prevCursorBin === undefined) delete process.env.CURSOR_AGENT_BIN;
     else process.env.CURSOR_AGENT_BIN = prevCursorBin;
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });
 
@@ -580,7 +580,7 @@ test("cursor-machine startup settings rejection fails without prompt, and startu
     else process.env.FAKE_CURSOR_REJECT_MODE = prevReject;
     if (prevPerm === undefined) delete process.env.FAKE_CURSOR_STARTUP_PERM;
     else process.env.FAKE_CURSOR_STARTUP_PERM = prevPerm;
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });
 
@@ -673,6 +673,6 @@ test("ACP transcript extraction binds to selected prompt_id across a concurrent 
   } finally {
     try { fs.rmSync(agentAcpMachineFilePath(sid, launchId, "stream"), { force: true }); } catch { /* ignore */ }
     try { fs.rmSync(agentAcpMachineFilePath(sid, launchId, "state"), { force: true }); } catch { /* ignore */ }
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });

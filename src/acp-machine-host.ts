@@ -14,8 +14,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import type {
   AcpMachinePending,
   AcpMachineReason,
@@ -554,6 +554,80 @@ export function parseAcpHostArgs(argv: string[]): { flag(name: string): string |
   };
 }
 
+function tokenizeCmdInvocation(line: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "\"") {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && /\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+/**
+ * Resolve the ACP child command and argv without ever invoking `cmd.exe` / `{ shell: true }`.
+ * On Windows, npm and wrapper `.cmd`/`.bat` shims are resolved to their underlying direct executable
+ * (e.g. `node.exe` + script or native `.exe`) so caller-supplied arguments and paths with spaces or
+ * shell metacharacters are passed verbatim via CreateProcess argv.
+ */
+export function resolveAcpChildSpawn(
+  command: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath,
+): { command: string; args: string[] } {
+  if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(command)) {
+    return { command, args };
+  }
+  let text: string;
+  try {
+    text = fs.readFileSync(command, "utf8");
+  } catch {
+    throw new Error(`Windows shim could not be read: ${command}`);
+  }
+  const shimDir = path.dirname(command);
+  const expandToken = (token: string): string => {
+    if (/^%_prog%$/i.test(token) || /^node(?:\.exe)?$/i.test(token)) return execPath;
+    if (/^%(?:~?dp0)%[\\/]?/i.test(token)) {
+      const rest = token.replace(/^%(?:~?dp0)%[\\/]?/i, "");
+      const parts = rest.split(/[\\/]+/).filter(Boolean);
+      return path.join(shimDir, ...parts);
+    }
+    return token;
+  };
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^(?:@?echo\b|rem\b|::|@?setlocal\b|@?if\b|@?set\b)/i.test(trimmed)) continue;
+    // Standard npm cmd-shim v4 puts the real invocation after `&` on the final `endLocal & ... %*` line.
+    const candidates = trimmed.includes("&") ? trimmed.split("&").map(s => s.trim()).reverse() : [trimmed];
+    for (const candidate of candidates) {
+      if (!/(?:^|\s)%\*(?:\s|$)/.test(candidate)) continue;
+      const beforeStar = candidate.replace(/(?:^|\s)%\*(?:\s|$).*$/, "").trim();
+      const rawTokens = tokenizeCmdInvocation(beforeStar);
+      if (rawTokens.length === 0) continue;
+      const expanded = rawTokens.map(expandToken);
+      const targetExe = expanded[0];
+      if (!targetExe || /\.(?:cmd|bat)$/i.test(targetExe)) continue;
+      if (!fs.existsSync(targetExe)) continue;
+      return { command: targetExe, args: [...expanded.slice(1), ...args] };
+    }
+  }
+  throw new Error(`Windows .cmd/.bat shim could not be resolved to a direct executable without shell parsing: ${command}`);
+}
+
 function main(): void {
   const args = parseAcpHostArgs(process.argv.slice(2));
   const streamFile = args.flag("--stream-file"), inputFile = args.flag("--input-file"), stateFile = args.flag("--state-file");
@@ -618,11 +692,31 @@ function main(): void {
     try { fs.unlinkSync(mcpFile); } catch { /* best effort after successful read */ }
   }
   // Inherit stderr so child diagnostics drain cleanly without blocking a piped stderr buffer.
-  const child: ChildProcess = spawn(command, commandArgs, {
+  let spawnTarget: { command: string; args: string[] };
+  try {
+    spawnTarget = resolveAcpChildSpawn(command, commandArgs);
+  } catch (err) {
+    fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "spawn", error: { message: err instanceof Error ? err.message : String(err) } })}\n`);
+    writeState({
+      schema: "aiterm.acp-machine-state.v1",
+      state: "exited",
+      reason: null,
+      pending: [],
+      input_bytes_consumed: 0,
+      session_id: null,
+      active_prompt_id: null,
+      loading: false,
+      ready: false,
+      last_result: null,
+      exited: true,
+      at: new Date().toISOString(),
+    });
+    process.exit(2);
+  }
+  const child: ChildProcess = spawn(spawnTarget.command, spawnTarget.args, {
     cwd,
     stdio: ["pipe", "pipe", "inherit"],
     env: process.env,
-    ...(process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command) ? { shell: true } : {}),
   });
   let timer: ReturnType<typeof setInterval> | null = null;
   let rlClosed = false;

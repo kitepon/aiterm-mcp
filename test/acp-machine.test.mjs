@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { acpMachineMarker, acpMachineMarkerLine } from "../dist/acp-machine.js";
-import { AcpMachineHost, parseAcpHostArgs } from "../dist/acp-machine-host.js";
+import { AcpMachineHost, parseAcpHostArgs, resolveAcpChildSpawn } from "../dist/acp-machine-host.js";
 import {
   agentAcpMachineFilePath,
   acpMachineObserverScreen,
@@ -535,4 +535,84 @@ test("host: writeScope=read-only blocks set_mode and mode-changing config contro
   rw.input({ type: "control", request_id: "rw-cfg", request: { subtype: "set_config_option", configId: "mode", value: "agent" } });
   assert.equal(rw.calls("session/set_mode").length, 1);
   assert.equal(rw.calls("session/set_config_option").length, 1);
+});
+
+test("resolveAcpChildSpawn resolves Windows .cmd shims (including paths with spaces) without shell parsing and preserves literal args", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-acp-winshim-"));
+  const spacedDir = path.join(root, "dir with spaces");
+  const binDir = path.join(spacedDir, "sub bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const fakeScript = path.join(binDir, "cli entry.mjs");
+  const fakeExe = path.join(binDir, "native tool.exe");
+  fs.writeFileSync(fakeScript, "console.log('ok');\n");
+  fs.writeFileSync(fakeExe, "MZ");
+
+  const literalArgs = ["--plugin-dir", "C:\\My Dir & whoami\\plug | %PATH%", "acp"];
+
+  try {
+    // 1. Standard npm Node cmd-shim v4 with spaces in directory path
+    const npmNodeCmd = path.join(spacedDir, "cursor-agent.cmd");
+    fs.writeFileSync(npmNodeCmd, [
+      "@ECHO off",
+      "SETLOCAL",
+      "SET \"_prog=node\"",
+      "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\sub bin\\cli entry.mjs\" %*",
+    ].join("\r\n"));
+    const res1 = resolveAcpChildSpawn(npmNodeCmd, literalArgs, "win32", process.execPath);
+    assert.equal(res1.command, process.execPath);
+    assert.deepEqual(res1.args, [fakeScript, ...literalArgs]);
+
+    // 2. Direct wrapper .cmd invoking node + script with spaces
+    const directNodeCmd = path.join(spacedDir, "fake-cursor.cmd");
+    fs.writeFileSync(directNodeCmd, `@echo off\r\n"${process.execPath}" "${fakeScript}" %*\r\n`);
+    const res2 = resolveAcpChildSpawn(directNodeCmd, literalArgs, "win32", process.execPath);
+    assert.equal(res2.command, process.execPath);
+    assert.deepEqual(res2.args, [fakeScript, ...literalArgs]);
+
+    // 3. Native .exe npm cmd-shim with spaces
+    const exeCmd = path.join(spacedDir, "tool.cmd");
+    fs.writeFileSync(exeCmd, `@ECHO off\r\n"%dp0%\\sub bin\\native tool.exe" %*\r\n`);
+    const res3 = resolveAcpChildSpawn(exeCmd, literalArgs, "win32", process.execPath);
+    assert.equal(res3.command, fakeExe);
+    assert.deepEqual(res3.args, literalArgs);
+
+    // 4. Unresolvable .cmd refuses explicitly instead of falling back to shell:true
+    const badCmd = path.join(spacedDir, "unresolvable.cmd");
+    fs.writeFileSync(badCmd, "@echo off\r\necho hello %*\r\n");
+    assert.throws(() => resolveAcpChildSpawn(badCmd, literalArgs, "win32", process.execPath), /without shell parsing/);
+
+    // 5. Real spawned host preserves spaces and shell metacharacters verbatim in child argv (both POSIX and Windows)
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const hostEntry = path.join(here, "..", "dist", "acp-machine-host.js");
+    const argvLog = path.join(spacedDir, "captured argv.json");
+    const fakeAcp = path.join(spacedDir, "fake acp.mjs");
+    fs.writeFileSync(fakeAcp, [
+      `import fs from "node:fs"; import readline from "node:readline";`,
+      `fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)));`,
+      `const send = o => process.stdout.write(JSON.stringify(o) + "\\n");`,
+      `readline.createInterface({ input: process.stdin }).on("line", line => {`,
+      `  let m; try { m = JSON.parse(line); } catch { return; }`,
+      `  if (m.method === "initialize") return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });`,
+      `  if (m.method === "session/new") { send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "S-LIT" } }); process.exit(0); }`,
+      `});`,
+    ].join("\n"));
+    let childCmd;
+    let childPrefix;
+    if (process.platform === "win32") {
+      childCmd = path.join(spacedDir, "run acp.cmd");
+      fs.writeFileSync(childCmd, `@echo off\r\n"${process.execPath}" "${fakeAcp}" %*\r\n`);
+      childPrefix = [];
+    } else {
+      childCmd = process.execPath;
+      childPrefix = [fakeAcp];
+    }
+    const s = path.join(spacedDir, "lit.stream.jsonl");
+    const inp = path.join(spacedDir, "lit.input.jsonl");
+    const st = path.join(spacedDir, "lit.state.json");
+    const run = spawnSync(process.execPath, [hostEntry, "--stream-file", s, "--input-file", inp, "--state-file", st, "--cwd", spacedDir, "--", childCmd, ...childPrefix, ...literalArgs], { timeout: 10000 });
+    assert.equal(run.status, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(argvLog, "utf8")), literalArgs);
+  } finally {
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
+  }
 });

@@ -230,8 +230,20 @@ export class CodexMachineHost {
           const nextPath = message.result?.thread?.path;
           const tid = message.result?.thread?.id ?? this.threadId;
           if (typeof nextPath === "string" && nextPath.length > 0 && typeof tid === "string") {
-            const prevPath = this.rolloutPath && this.rolloutPath !== nextPath ? this.rolloutPath : (this.revertedRollout?.prev_path ?? null);
-            this.revertedRollout = { path: nextPath, prev_path: prevPath, thread_id: tid, at: this.now() };
+            const switched = this.rolloutPath !== nextPath;
+            const prevPath = this.rolloutPath && switched ? this.rolloutPath : (this.revertedRollout?.prev_path ?? null);
+            const prevBase = this.revertedRollout?.base_cursor ?? 0;
+            let prevSize = 0;
+            if (prevPath) {
+              try { prevSize = fs.statSync(prevPath).size; } catch { prevSize = 0; }
+            }
+            const prevEnd = prevBase + prevSize;
+            const prevHistory = this.revertedRollout?.history ?? [];
+            const history = switched && prevPath
+              ? [...prevHistory, { path: prevPath, base_cursor: prevBase, end_cursor: prevEnd }]
+              : prevHistory;
+            const baseCursor = switched ? prevEnd + 1 : prevBase;
+            this.revertedRollout = { path: nextPath, prev_path: prevPath, thread_id: tid, base_cursor: baseCursor, history, at: this.now() };
             this.rolloutPath = nextPath;
             this.publish();
           }

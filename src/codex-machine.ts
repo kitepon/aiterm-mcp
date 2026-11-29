@@ -10,6 +10,8 @@ export type CodexMachineReason = "tool_approval" | "unknown_dialog";
 export interface CodexMachinePending { request_id: string; method: string; stream_offset: number; stream_end: number }
 /** A hook that hooks/list reports but Codex will not run (trustStatus other than trusted); listed in the launch receipt, never a refusal. */
 export interface CodexMachineUntrustedHook { key: string; event: string; status: string }
+/** A sealed pre-revert rollout generation owning logical cursors [base_cursor, end_cursor] (inclusive). */
+export interface CodexRolloutGeneration { path: string; base_cursor: number; end_cursor: number }
 /** What the host derives from the events (codex-machine-state.json). */
 export interface CodexMachineStateFile {
   schema: "aiterm.codex-machine-state.v1";
@@ -25,7 +27,16 @@ export interface CodexMachineStateFile {
   /** Set by hooks/list after the thread is ready; absent until asked. */
   untrusted_hooks?: CodexMachineUntrustedHook[];
   /** Authoritative successor rollout reported by a successful thread/revert response. */
-  reverted_rollout?: { path: string; prev_path: string | null; thread_id: string; at: string };
+  reverted_rollout?: {
+    path: string;
+    prev_path: string | null;
+    thread_id: string;
+    /** Starting logical cursor of `path` (strictly greater than every sealed pre-revert cursor). */
+    base_cursor: number;
+    /** Sealed pre-revert rollout generations in chronological order. */
+    history: CodexRolloutGeneration[];
+    at: string;
+  };
   exited: boolean;
   at: string;
 }

@@ -202,6 +202,7 @@ import {
   codexTurnSettled,
   codexCompletedTurnId,
   codexWorkingResumeConfiguration, captureCodexRecoveryProof, captureCodexResumeProof, readCodexResumeProof, codexResumeProofDigest, codexRootTranscript, codexRolloutSessionId,
+  codexCursorAt,
   codexRunningTurn,
   codexInterruptionRecord,
   observeCodexDone,
@@ -4384,7 +4385,7 @@ function agentCompletionCursor(meta: AgentMetadata): number {
     meta.completion_route = "codex_transcript";
     writeAgentMetadata(meta);
   }
-  return transcript ? safeStatSize(transcript) : 0;
+  return transcript ? codexCursorAt(meta, transcript, safeStatSize(transcript)) : 0;
 }
 
 function transcriptUnavailable(): never {

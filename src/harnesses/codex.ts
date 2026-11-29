@@ -102,8 +102,11 @@ export function codexConfigSummary(configPath: string): string {
 
 export function findLatestCodexTranscript(codexHome: string, harnessSessionId: string): string | null {
   const sessionsDir = path.join(codexHome, "sessions");
-  let latestFile: string | null = null;
-  let latestMtime = -Infinity;
+  let latestVerified: string | null = null;
+  let latestVerifiedMtime = -Infinity;
+  let latestUnheaded: string | null = null;
+  let latestUnheadedMtime = -Infinity;
+  const exactSuffix = `-${harnessSessionId}.jsonl`;
   const visit = (dir: string): void => {
     let entries: fs.Dirent[];
     try {
@@ -118,19 +121,28 @@ export function findLatestCodexTranscript(codexHome: string, harnessSessionId: s
         continue;
       }
       if (!entry.isFile() || !entry.name.startsWith("rollout-") || !entry.name.endsWith(".jsonl") || !entry.name.includes(harnessSessionId)) continue;
+      let mtimeMs: number;
       try {
-        const mtimeMs = fs.statSync(file).mtimeMs;
-        if (mtimeMs > latestMtime) {
-          latestFile = file;
-          latestMtime = mtimeMs;
-        }
+        mtimeMs = fs.statSync(file).mtimeMs;
       } catch {
         // 探索中に消えた transcript は候補にしない。候補が無ければ明示エラーにする。
+        continue;
+      }
+      const sessionId = codexTranscriptSessionId(file);
+      if (sessionId !== null) {
+        if (sessionId !== harnessSessionId) continue;
+        if (mtimeMs > latestVerifiedMtime) {
+          latestVerified = file;
+          latestVerifiedMtime = mtimeMs;
+        }
+      } else if (entry.name.endsWith(exactSuffix) && mtimeMs > latestUnheadedMtime) {
+        latestUnheaded = file;
+        latestUnheadedMtime = mtimeMs;
       }
     }
   };
   visit(sessionsDir);
-  return latestFile;
+  return latestVerified ?? latestUnheaded;
 }
 
 export function listCodexTranscripts(codexHome: string): string[] {
@@ -284,10 +296,20 @@ function codexLaunchOthersFor(launchId: string): Set<string> {
   return others;
 }
 
+type ValidatedRevertedRollout = {
+  path: string;
+  prev_path: string | null;
+  base_cursor: number;
+  history: Array<{ path: string; base_cursor: number; end_cursor: number }>;
+};
+
 /** Authoritative successor rollout recorded by a codex-machine seat's thread/revert, validated against sessions root and session header. */
-function validatedRevertedRollout(meta: AgentMetadata): { path: string; prev_path: string | null } | null {
+function validatedRevertedRollout(meta: AgentMetadata): ValidatedRevertedRollout | null {
   if (meta.codex_harness !== "codex-machine" || !meta.codex_home || !meta.vendor_session_id) return null;
-  let state: { schema?: unknown; reverted_rollout?: { path?: unknown; prev_path?: unknown; thread_id?: unknown } } | null = null;
+  let state: {
+    schema?: unknown;
+    reverted_rollout?: { path?: unknown; prev_path?: unknown; thread_id?: unknown; base_cursor?: unknown; history?: unknown };
+  } | null = null;
   try {
     state = JSON.parse(fs.readFileSync(path.join(agentsDir(), `${meta.aiterm_session}.${meta.launch_id}.codex-machine-state.json`), "utf8"));
   } catch { return null; }
@@ -295,19 +317,72 @@ function validatedRevertedRollout(meta: AgentMetadata): { path: string; prev_pat
   const rev = state.reverted_rollout;
   if (!rev || rev.thread_id !== meta.vendor_session_id || typeof rev.path !== "string" || !path.isAbsolute(rev.path)) return null;
   const sessionsRoot = path.resolve(meta.codex_home, "sessions") + path.sep;
-  const resolved = path.resolve(rev.path);
-  if (!resolved.startsWith(sessionsRoot)) return null;
-  try { if (!fs.statSync(resolved).isFile()) return null; } catch { return null; }
-  // Never switch by filename alone: the successor's session header must name this seat's exact thread id.
-  if (codexTranscriptSessionId(resolved) !== meta.vendor_session_id) return null;
-  let prevPath: string | null = null;
-  if (typeof rev.prev_path === "string" && path.isAbsolute(rev.prev_path)) {
-    const prevResolved = path.resolve(rev.prev_path);
-    if (prevResolved.startsWith(sessionsRoot) && codexTranscriptSessionId(prevResolved) === meta.vendor_session_id) {
-      try { if (fs.statSync(prevResolved).isFile()) prevPath = prevResolved; } catch { /* absent */ }
+  const validateRolloutPath = (candidate: unknown): string | null => {
+    if (typeof candidate !== "string" || !path.isAbsolute(candidate)) return null;
+    const resolved = path.resolve(candidate);
+    if (!resolved.startsWith(sessionsRoot)) return null;
+    try { if (!fs.statSync(resolved).isFile()) return null; } catch { return null; }
+    // Never switch by filename alone: the rollout's session header must name this seat's exact thread id.
+    return codexTranscriptSessionId(resolved) === meta.vendor_session_id ? resolved : null;
+  };
+  const resolved = validateRolloutPath(rev.path);
+  if (!resolved) return null;
+  const prevPath = validateRolloutPath(rev.prev_path);
+  const rawBase = typeof rev.base_cursor === "number" && Number.isSafeInteger(rev.base_cursor) && rev.base_cursor >= 0
+    ? rev.base_cursor : null;
+  const baseCursor = rawBase ?? (prevPath ? safeStatSize(prevPath) + 1 : 0);
+  const history: Array<{ path: string; base_cursor: number; end_cursor: number }> = [];
+  if (Array.isArray(rev.history)) {
+    for (const entry of rev.history) {
+      if (!entry || typeof entry !== "object") continue;
+      const gPath = validateRolloutPath((entry as { path?: unknown }).path);
+      const gBase = (entry as { base_cursor?: unknown }).base_cursor;
+      const gEnd = (entry as { end_cursor?: unknown }).end_cursor;
+      if (!gPath || typeof gBase !== "number" || !Number.isSafeInteger(gBase) || gBase < 0
+        || typeof gEnd !== "number" || !Number.isSafeInteger(gEnd) || gEnd < gBase || gEnd >= baseCursor) continue;
+      history.push({ path: gPath, base_cursor: gBase, end_cursor: gEnd });
     }
+  } else if (prevPath && baseCursor > 0) {
+    history.push({ path: prevPath, base_cursor: 0, end_cursor: baseCursor - 1 });
   }
-  return { path: resolved, prev_path: prevPath };
+  return { path: resolved, prev_path: prevPath, base_cursor: baseCursor, history };
+}
+
+/** Convert a raw file byte offset in `transcript` to the seat's monotonic logical event_cursor. */
+export function codexCursorAt(meta: AgentMetadata, transcript: string | null, fileOffset: number): number {
+  if (!transcript) return fileOffset;
+  const reverted = validatedRevertedRollout(meta);
+  if (!reverted) return fileOffset;
+  const resolved = path.resolve(transcript);
+  if (resolved === reverted.path) return reverted.base_cursor + fileOffset;
+  for (let i = reverted.history.length - 1; i >= 0; i--) {
+    if (reverted.history[i].path === resolved) return reverted.history[i].base_cursor + fileOffset;
+  }
+  return fileOffset;
+}
+
+/** Resolve a logical event_cursor to its exact rollout file, raw byte offset, and whether it is pinned to a sealed pre-revert generation. */
+export function codexResolveCursor(
+  meta: AgentMetadata,
+  requestedCursor: number | null | undefined,
+): { transcript: string | null; offset: number; pinned: boolean } {
+  const reverted = validatedRevertedRollout(meta);
+  if (reverted && requestedCursor != null) {
+    if (requestedCursor >= reverted.base_cursor) {
+      return { transcript: reverted.path, offset: requestedCursor - reverted.base_cursor, pinned: false };
+    }
+    for (let i = reverted.history.length - 1; i >= 0; i--) {
+      const gen = reverted.history[i];
+      if (requestedCursor >= gen.base_cursor) {
+        return { transcript: gen.path, offset: requestedCursor - gen.base_cursor, pinned: true };
+      }
+    }
+    const fallback = reverted.prev_path ?? codexResumedProof(meta)?.file ?? null;
+    return { transcript: fallback, offset: requestedCursor, pinned: true };
+  }
+  const active = meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta);
+  if (requestedCursor != null) return { transcript: active, offset: requestedCursor, pinned: false };
+  return { transcript: active, offset: active ? safeStatSize(active) : 0, pinned: false };
 }
 
 /** 結び付けた会話（vendor_session_id）のroot rollout。会話の切り替えは追わない。完了の読み位置（cursor）はこのfileの位置。 */
@@ -734,17 +809,14 @@ export async function observeCodexDone(
 ): Promise<AgentWaitObservation> {
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   // 読み位置（cursor）は、送った時に結び付いていた会話のrolloutの位置。結び付けが済んだ席は、そのrolloutから読み始める。
-  // Keep a pre-revert cursor bound to its pre-revert rollout rather than applying an old offset to a smaller successor rollout.
-  const preRevertTranscript = (): string | null => {
-    if (requestedCursor == null) return null;
-    const reverted = validatedRevertedRollout(meta);
-    if (!reverted || requestedCursor <= safeStatSize(reverted.path)) return null;
-    return reverted.prev_path ?? codexResumedProof(meta)?.file ?? null;
-  };
-  const pinnedPreRevert = preRevertTranscript();
-  const anchored = (): string | null => pinnedPreRevert ?? (meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta));
-  let transcript = anchored();
-  let startOffset = Math.max(requestedCursor ?? (transcript ? safeStatSize(transcript) : 0), transcript ? codexResumeCursor(meta, transcript) : 0);
+  // Resolve logical cursor to its exact rollout generation; sealed pre-revert cursors stay pinned and never switch to a successor.
+  const resolved = codexResolveCursor(meta, requestedCursor);
+  const pinned = resolved.pinned;
+  const anchored = (): string | null => pinned
+    ? resolved.transcript
+    : (meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta));
+  let transcript = resolved.transcript;
+  let startOffset = Math.max(resolved.offset, transcript ? codexResumeCursor(meta, transcript) : 0);
   let cursor = startOffset;
   let carry: Buffer = Buffer.alloc(0);
   let malformedEvents = 0;
@@ -788,7 +860,7 @@ export async function observeCodexDone(
       cursor = startOffset = floor;
       carry = Buffer.alloc(0); initializedBoundary = false; discardLeadingFragment = false;
     }
-    if (transcript && meta.vendor_session_id && cursor === startOffset && performance.now() >= switchCheckAt) {
+    if (!pinned && transcript && meta.vendor_session_id && cursor === startOffset && performance.now() >= switchCheckAt) {
       switchCheckAt = performance.now() + CODEX_SWITCH_CHECK_MS;
       let current: string | null = null;
       try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今のrolloutを見続ける */ }

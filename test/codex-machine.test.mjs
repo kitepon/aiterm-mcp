@@ -10,7 +10,7 @@ import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machin
 import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
 import { agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineResumeArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachinePaneObservation, isCodexMachine, endOwnLeftoverTuiCodex } from "../dist/harnesses/codex-machine.js";
-import { codexAgentArgv, codexBoundTranscript, codexPaneObservation, observeCodexDone } from "../dist/harnesses/codex.js";
+import { codexAgentArgv, codexBoundTranscript, codexCursorAt, codexPaneObservation, observeCodexDone } from "../dist/harnesses/codex.js";
 import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
 import { agentHarness, agentMetadataPath, agentsDir } from "../dist/agent-shared.js";
 import { agentResumeRecipeSchema } from "../dist/agent-lifecycle.js";
@@ -380,13 +380,16 @@ test("reverted_rollout validates successor session header, keeps pre-revert curs
   const header = id => JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "aiterm_codex_machine", cli_version: "0.172.0" } }) + "\n";
   const doneLine = (turnId, msg) => JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: msg } }) + "\n";
 
-  // Make prevRollout larger than realSuccessor to simulate a pre-revert cursor beyond successor's byte size.
+  // Make prevRollout larger than initial realSuccessor, and give fakeSuccessor a strictly newer mtime than prevRollout.
   const pad = JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "x".repeat(400) }] } }) + "\n";
   fs.writeFileSync(prevRollout, header(tid) + pad);
+  const overlappingPreCursor = Buffer.byteLength(header(tid), "utf8");
   const preRevertCursor = fs.statSync(prevRollout).size;
   fs.writeFileSync(fakeSuccessor, header(otherTid) + doneLine("turn-wrong", "WRONG"));
-  fs.writeFileSync(realSuccessor, header(tid));
-  const postRevertCursor = fs.statSync(realSuccessor).size;
+  const tOld = new Date("2026-11-29T10:00:00.000Z");
+  const tFuture = new Date("2026-11-29T10:05:00.000Z");
+  fs.utimesSync(prevRollout, tOld, tOld);
+  fs.utimesSync(fakeSuccessor, tFuture, tFuture);
 
   const s = { aiterm_session: "tcrev", launch_id: "a".repeat(32) };
   const m = {
@@ -395,7 +398,9 @@ test("reverted_rollout validates successor session header, keeps pre-revert curs
     launch_id: s.launch_id,
     kind: "codex",
     codex_harness: "codex-machine",
+    hook_route: "shared_codex_home",
     cwd: root,
+    created_at: "2026-11-29T00:00:00.000Z",
     started_at: "2026-11-29T00:00:00.000Z",
     codex_home: root,
     vendor_session_id: tid,
@@ -404,23 +409,50 @@ test("reverted_rollout validates successor session header, keeps pre-revert curs
   fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
 
   try {
-    // 1. Matching filename with mismatched session header must be rejected.
-    place(s, "state", stateOf({ reverted_rollout: { path: fakeSuccessor, prev_path: prevRollout, thread_id: tid, at: "t2" } }));
-    assert.notEqual(codexBoundTranscript(m), fakeSuccessor);
+    // 1. Fresh seat (no resume proof): matching filename with mismatched session header and strictly newer mtime must be rejected,
+    // and fallback must NOT rediscover fakeSuccessor.
+    place(s, "state", stateOf({ reverted_rollout: { path: fakeSuccessor, prev_path: prevRollout, thread_id: tid, base_cursor: preRevertCursor + 1, history: [{ path: prevRollout, base_cursor: 0, end_cursor: preRevertCursor }], at: "t2" } }));
+    assert.equal(codexBoundTranscript(m), prevRollout);
 
     // 2. Validated successor switches codexBoundTranscript, and a TUI seat is unaffected.
-    place(s, "state", stateOf({ reverted_rollout: { path: realSuccessor, prev_path: prevRollout, thread_id: tid, at: "t3" } }));
+    fs.writeFileSync(realSuccessor, header(tid));
+    place(s, "state", stateOf({
+      reverted_rollout: {
+        path: realSuccessor,
+        prev_path: prevRollout,
+        thread_id: tid,
+        base_cursor: preRevertCursor + 1,
+        history: [{ path: prevRollout, base_cursor: 0, end_cursor: preRevertCursor }],
+        at: "t3",
+      },
+    }));
     assert.equal(codexBoundTranscript(m), realSuccessor);
+    const postRevertCursor = codexCursorAt(m, realSuccessor, fs.statSync(realSuccessor).size);
     const tuiMeta = { ...m, codex_harness: undefined };
     assert.notEqual(codexBoundTranscript(tuiMeta), fakeSuccessor);
 
-    // 3. Append a new turn completion to realSuccessor; a pre-revert cursor (> realSuccessor size) must NOT read it as its own turn.
+    // 3a. Overlapping byte offset (pre-revert cursor <= realSuccessor size) stays bound to prevRollout and does NOT read realSuccessor's completion.
     fs.appendFileSync(realSuccessor, doneLine("turn-post", "POST_OK"));
-    assert.ok(preRevertCursor > fs.statSync(realSuccessor).size);
-    const preObs = await observeCodexDone(m, 0, preRevertCursor);
-    assert.equal(preObs.outcome, "running", "pre-revert waiter stays bound to pre-revert rollout and does not read post-revert turn");
+    assert.ok(overlappingPreCursor <= fs.statSync(realSuccessor).size);
+    const overlapObs = await observeCodexDone(m, 0, overlappingPreCursor);
+    assert.equal(overlapObs.outcome, "running", "overlapping pre-revert cursor must stay on prevRollout");
 
-    // 4. A post-revert waiter opened with the post-revert cursor observes the new turn completion on realSuccessor.
+    // 3b. Pre-revert cursor initially > realSuccessor size stays bound to prevRollout even after realSuccessor grows past it.
+    assert.ok(preRevertCursor > fs.statSync(realSuccessor).size);
+    const preSmallObs = await observeCodexDone(m, 0, preRevertCursor);
+    assert.equal(preSmallObs.outcome, "running");
+    fs.appendFileSync(realSuccessor, pad + pad + doneLine("turn-post-2", "POST2_OK"));
+    assert.ok(fs.statSync(realSuccessor).size > preRevertCursor);
+    const preGrownObs = await observeCodexDone(m, 0, preRevertCursor);
+    assert.equal(preGrownObs.outcome, "running", "growing successor must not flip a pre-revert cursor to the successor");
+
+    // 3c. Timed switch-poll isolation: a pre-revert waiter running past CODEX_SWITCH_CHECK_MS (3s) at EOF stays pinned to prevRollout.
+    const tNewer = new Date("2026-11-29T10:10:00.000Z");
+    fs.utimesSync(realSuccessor, tNewer, tNewer);
+    const preTimedObs = await observeCodexDone(m, 3.3, preRevertCursor);
+    assert.equal(preTimedObs.outcome, "timeout", "pinned pre-revert waiter must not switch to successor after switchCheckAt");
+
+    // 4. A post-revert waiter opened with the post-revert logical cursor observes the new turn completion on realSuccessor.
     const postObs = await observeCodexDone(m, 0, postRevertCursor);
     assert.equal(postObs.outcome, "done");
     assert.equal(postObs.turn_id, "turn-post");

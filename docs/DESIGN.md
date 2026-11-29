@@ -444,7 +444,7 @@ Antigravity以外では、`start`の`relogin:true`は今の状態を聞かずに
 
 公開receiptは`aiterm.agent-auth-result.v1`で、公式HTTPS URLと明示device codeだけを抽出する。生の画面本文・credential・token・OAuth callback codeは含めない。人の入力は既存の`pty_send`／`pty_key`で同じPTYへ送る。`remote`は標準のremote tool中継を使い、callerはCLI commandや環境ごとの入力方言を組み立てない。
 
-Antigravity checks the current account before opening a dedicated relogin pane. A matching workspace trust prompt returns the requested directory and a bound choice for the official trust action. An idle composer returns the separate bound sign-out confirmation. See the [authentication function and data flow](architecture/goal-configuration-auth-remote.md#認証).
+Antigravity checks the current account before opening a dedicated relogin pane. A matching workspace trust prompt returns the requested directory and a bound choice for the official trust action. An idle composer returns the separate bound sign-out confirmation. See the [authentication function and data flow](https://github.com/kitepon/aiterm-mcp/blob/main/docs/architecture/goal-configuration-auth-remote.md#認証).
 
 `agent_models`は、harnessが今選べるmodelとreasoning effortを、そのharness自身の一覧から返す。
 BellTeam等の画面は、保存した固定の一覧ではなく、agentを実際に動かす端末のharnessが返す候補を使う。

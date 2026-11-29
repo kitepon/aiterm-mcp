@@ -37,6 +37,18 @@ export interface CodexMachineHostOptions {
 
 interface Overrides { model?: string; effort?: string; serviceTier?: string | null; mode?: "default" | "plan" }
 
+const QUERY_METHODS = new Set([
+  "model/list",
+  "skills/list",
+  "thread/read",
+  "thread/turns/list",
+  "collaborationMode/list",
+  "mcpServerStatus/list",
+  "account/rateLimits/read",
+  "hooks/list",
+]);
+const THREAD_SCOPED_QUERY_METHODS = new Set(["thread/read", "thread/turns/list"]);
+
 export class CodexMachineHost {
   private state: CodexMachineState = "starting";
   private reason: CodexMachineReason | null = null;
@@ -203,6 +215,32 @@ export class CodexMachineHost {
         const method = String(request.method);
         if (!["thread/goal/get", "thread/goal/set", "thread/goal/clear"].includes(method)) { reply(false, { error: { message: `goal method not allowed: ${method}` } }); return; }
         forward(method, { ...((request.params as Json | undefined) ?? {}), threadId: this.threadId }); return;
+      }
+      case "revert": {
+        if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
+        const beforeTurnId = typeof request.beforeTurnId === "string" ? request.beforeTurnId : "";
+        if (!beforeTurnId) { reply(false, { error: { message: "revert requires beforeTurnId" } }); return; }
+        forward("thread/revert", { threadId: this.threadId, beforeTurnId }); return;
+      }
+      case "compact": {
+        if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
+        forward("thread/compact/start", { threadId: this.threadId }); return;
+      }
+      case "review": {
+        if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
+        const params: Json = { ...((request.params as Json | undefined) ?? {}), ...(request.target !== undefined ? { target: request.target } : {}), threadId: this.threadId };
+        forward("review/start", params); return;
+      }
+      case "query": {
+        const method = String(request.method);
+        if (!QUERY_METHODS.has(method)) { reply(false, { error: { message: `query method not allowed: ${method}` } }); return; }
+        const rawParams = ((request.params as Json | undefined) ?? {});
+        const params: Json = THREAD_SCOPED_QUERY_METHODS.has(method)
+          ? { ...rawParams, threadId: this.threadId }
+          : (method === "skills/list" || method === "hooks/list") && rawParams.cwds === undefined
+            ? { ...rawParams, cwds: [this.options.cwd] }
+            : rawParams;
+        forward(method, params); return;
       }
       default: reply(false, { error: { message: `unknown control subtype ${String(request.subtype)}` } });
     }

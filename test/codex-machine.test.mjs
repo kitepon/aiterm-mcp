@@ -302,3 +302,56 @@ test("stream_send accepts only the three input shapes, fills a missing uuid / re
   assert.equal(await waitCodexInputConsumed(s, 100, 20), true);
   assert.equal(await waitCodexInputConsumed(s, 200, 20), false);
 });
+
+test("host: revert, compact, review and read-only query controls forward on this thread only and reject disallowed methods", () => {
+  const t = makeHost();
+  t.ready();
+
+  // revert requires beforeTurnId
+  t.input({ type: "control", request_id: "rv-bad", request: { subtype: "revert" } });
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, false);
+  t.input({ type: "control", request_id: "rv-ok", request: { subtype: "revert", beforeTurnId: "turn-9" } });
+  const rv = t.calls("thread/revert").at(-1);
+  assert.deepEqual(rv.params, { threadId: "T1", beforeTurnId: "turn-9" });
+  t.reply(rv, {});
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, true);
+
+  // compact
+  t.input({ type: "control", request_id: "cp-ok", request: { subtype: "compact" } });
+  const cp = t.calls("thread/compact/start").at(-1);
+  assert.deepEqual(cp.params, { threadId: "T1" });
+  t.reply(cp, {});
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, true);
+
+  // review pins threadId
+  t.input({ type: "control", request_id: "rw-ok", request: { subtype: "review", target: { type: "uncommittedChanges" }, params: { threadId: "OTHER" } } });
+  const rw = t.calls("review/start").at(-1);
+  assert.deepEqual(rw.params, { threadId: "T1", target: { type: "uncommittedChanges" } });
+  t.reply(rw, { reviewThreadId: "R1" });
+  assert.equal(JSON.parse(t.stream.at(-1)).result.reviewThreadId, "R1");
+
+  // query allow-list, threadId pinning, cwd default, and refusal
+  t.input({ type: "control", request_id: "q-tr", request: { subtype: "query", method: "thread/read", params: { threadId: "OTHER" } } });
+  assert.equal(t.calls("thread/read").at(-1).params.threadId, "T1");
+  t.input({ type: "control", request_id: "q-sk", request: { subtype: "query", method: "skills/list" } });
+  assert.deepEqual(t.calls("skills/list").at(-1).params, { cwds: ["/w"] });
+  t.input({ type: "control", request_id: "q-ml", request: { subtype: "query", method: "model/list" } });
+  assert.equal(t.calls("model/list").length, 1);
+  t.input({ type: "control", request_id: "q-deny", request: { subtype: "query", method: "thread/delete" } });
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, false);
+  assert.equal(t.calls("thread/delete").length, 0);
+});
+
+test("stream_send accepts revert, compact, review and query control subtypes", () => {
+  const s = { aiterm_session: "tcctrl", launch_id: "9".repeat(32) };
+  place(s, "state", stateOf());
+  place(s, "input", "");
+  const items = appendCodexInput(s, [
+    { type: "control", request: { subtype: "revert", beforeTurnId: "t1" } },
+    { type: "control", request: { subtype: "compact" } },
+    { type: "control", request: { subtype: "review", target: { type: "uncommittedChanges" } } },
+    { type: "control", request: { subtype: "query", method: "model/list" } },
+  ]);
+  assert.equal(items.length, 4);
+  assert.throws(() => appendCodexInput(s, [{ type: "control", request: { subtype: "delete_everything" } }]), /STREAM_INPUT_INVALID/);
+});

@@ -70,7 +70,7 @@ export function agentPaneObservation(kind: AgentKind, screen: string): HarnessPa
   // A codex-machine seat hands its observers the same one-line form (harnesses/codex-machine.ts); the codex readers never see it.
   if (kind === "codex") return codexMachinePaneObservation(screen) ?? codexPaneObservation(screen);
   if (kind === "cursor") return acpMachinePaneObservation(screen) ?? cursorPaneObservation(screen);
-  return grokPaneObservation(screen);
+  return acpMachinePaneObservation(screen) ?? grokPaneObservation(screen);
 }
 
 export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
@@ -78,7 +78,7 @@ export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "idle" : claudeTuiReady(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "idle" : codexTuiReady(screen); }
   if (kind === "cursor") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "idle" : cursorTuiReady(screen); }
-  return grokTuiReady(screen);
+  { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "idle" : grokTuiReady(screen); }
 }
 
 // 動作中の印は各harnessの判定を使う（agentPaneObservationがbusyを返す読みと同じ）。以前はClaudeとCursorだけ、ここに
@@ -89,7 +89,7 @@ export function isAgentTuiBusy(kind: AgentKind, screen: string): boolean {
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "busy" : claudeTuiBusy(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "busy" : codexTuiBusy(screen); }
   if (kind === "cursor") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "busy" : cursorTuiBusy(screen); }
-  return grokTuiBusy(screen);
+  { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "busy" : grokTuiBusy(screen); }
 }
 
 // ready gate 用: 入力欄マーカーがあっても busy 表示中は ready と数えない。
@@ -385,7 +385,7 @@ export type ParentPaneEvidence = "busy" | "ready" | "ready_no_completion" | "rea
 export function parentPaneEvidence(kind: AgentKind, screen: string): ParentPaneEvidence {
   const lines = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").trimEnd().split(/\r?\n/);
   // A machine seat's observer screen is the one marker line, no composer: its state is the evidence (idle settles like a TUI ready).
-  const machine = kind === "claude" || kind === "codex" || kind === "cursor" ? claudeMachineMarker(screen) : null;
+  const machine = kind === "claude" || kind === "codex" || kind === "cursor" || kind === "grok" ? claudeMachineMarker(screen) : null;
   if (kind === "codex" && !machine) return "unknown";
   if (machine) return machine.state === "busy" ? "busy" : machine.state === "idle" ? "ready_machine" : "unknown";
   if (agentPaneObservation(kind, lines.slice(-32).join("\n")).state === "blocked") return "unknown";

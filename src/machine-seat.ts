@@ -23,6 +23,12 @@ import {
   isCursorMachine,
 } from "./harnesses/cursor-machine.js";
 import {
+  buildGrokMachineAgentCmd,
+  grokMachineLaunchArgv,
+  grokMachineResumeArgv,
+  isGrokMachine,
+} from "./harnesses/grok-machine.js";
+import {
   appendClaudeInput,
   claudeMachineObserverScreen,
   readClaudeStream,
@@ -53,11 +59,11 @@ export type MachineStreamSendItem =
   | ReturnType<typeof appendCodexInput>[number]
   | AcpStreamSendItem;
 
-export type MachineSeatMetaPick = Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness">;
+export type MachineSeatMetaPick = Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness" | "grok_harness">;
 
 export interface MachineSeatDriver {
-  readonly harness: "claude-machine" | "codex-machine" | "cursor-machine";
-  readonly vendor: "claude" | "codex" | "cursor";
+  readonly harness: "claude-machine" | "codex-machine" | "cursor-machine" | "grok-machine";
+  readonly vendor: "claude" | "codex" | "cursor" | "grok";
   readonly protocol: "claude-stream" | "codex-app-server" | "acp";
   readonly artifactSuffixes: readonly string[];
   matches(meta: MachineSeatMetaPick | null | undefined): boolean;
@@ -164,10 +170,28 @@ const CURSOR_MACHINE_DRIVER: MachineSeatDriver = {
   resumeArgv: cursorMachineResumeArgv,
 };
 
+const GROK_MACHINE_DRIVER: MachineSeatDriver = {
+  harness: "grok-machine",
+  vendor: "grok",
+  protocol: "acp",
+  artifactSuffixes: ACP_ARTIFACT_SUFFIXES,
+  matches: isGrokMachine,
+  filePath: agentAcpMachineFilePath,
+  observerScreen: acpMachineObserverScreen,
+  readStream: readAcpMachineStream,
+  appendInput: appendAcpInput,
+  waitInputConsumed: waitAcpInputConsumed,
+  interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
+  launchArgv: grokMachineLaunchArgv,
+  buildLaunchCmd: buildGrokMachineAgentCmd,
+  resumeArgv: grokMachineResumeArgv,
+};
+
 export const MACHINE_SEAT_DRIVERS: readonly MachineSeatDriver[] = [
   CLAUDE_MACHINE_DRIVER,
   CODEX_MACHINE_DRIVER,
   CURSOR_MACHINE_DRIVER,
+  GROK_MACHINE_DRIVER,
 ];
 
 /** Resolve the machine-seat driver for a seat metadata record, or null for non-machine (TUI) seats. */

@@ -17,8 +17,8 @@ import {
 import { agentClaudeMachineFilePath } from "../dist/harnesses/claude-machine.js";
 import { agentCodexMachineFilePath } from "../dist/harnesses/codex-machine.js";
 
-test("machineSeatDriver resolves claude-machine, codex-machine, and cursor-machine and returns null for TUI seats", () => {
-  assert.equal(MACHINE_SEAT_DRIVERS.length, 3);
+test("machineSeatDriver resolves claude-machine, codex-machine, cursor-machine, and grok-machine and returns null for TUI seats", () => {
+  assert.equal(MACHINE_SEAT_DRIVERS.length, 4);
 
   const claude = machineSeatDriver({ kind: "claude", claude_harness: "claude-machine" });
   assert.ok(claude);

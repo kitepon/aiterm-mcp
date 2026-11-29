@@ -274,13 +274,15 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   // 認証正本の照合も記録された home に対して行う——現在の env の home と比較すると、
   // 席専用 home で起動した session が別 instance から拒否される。
   const recordedGrokHome = m.grok_home;
+  const isGrokMachineRecord = m.grok_harness === "grok-machine";
   if (
     m.hook_route !== "shared_grok_home" ||
     m.completion_route !== "grok_transcript" ||
     typeof recordedGrokHome !== "string" ||
     !path.isAbsolute(recordedGrokHome) ||
-    typeof m.vendor_session_id !== "string" ||
-    !UUID_RE.test(m.vendor_session_id)
+    (isGrokMachineRecord
+      ? (m.vendor_session_id !== null && typeof m.vendor_session_id !== "string")
+      : (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))
   ) {
     throw new AitermError("agent metadata の grok_home が不正です（絶対パスの記録が必要）", 2);
   }
@@ -296,12 +298,13 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     created_at: typeof m.created_at === "string" ? m.created_at : "",
     cwd: typeof m.cwd === "string" ? m.cwd : null,
     ...(typeof m.write_scope === "string" ? { write_scope: m.write_scope } : {}),
-    vendor_session_id: m.vendor_session_id,
+    vendor_session_id: typeof m.vendor_session_id === "string" ? m.vendor_session_id : null,
     initial_prompt: normalizeInitialPromptState(m.initial_prompt),
     ...deliveryFields,
     ...executableFields,
     ...fastFields, ...callerMcpFields,
-      ...startupFields,
+    ...resumeFields,
+    ...startupFields,
     hook_route: "shared_grok_home",
     completion_route: "grok_transcript",
     ...loadAgentLineageFields(m, true),
@@ -310,6 +313,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     ...(m.grok_caller_mcp_file === agentGrokCallerAgentPath(name) ? { grok_caller_mcp_file: m.grok_caller_mcp_file } : {}),
     grok_home: recordedGrokHome,
     grok_auth_path: expectedAuthPath,
+    ...(isGrokMachineRecord ? { grok_harness: "grok-machine" as const } : {}),
   };
 }
 

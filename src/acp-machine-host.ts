@@ -57,6 +57,7 @@ export interface AcpMachineHostOptions {
   initialMode?: string | null;
   /** Seat write-scope policy (e.g. "read-only"); when "read-only", mode-changing controls are refused. */
   writeScope?: string | null;
+  initialConfigs?: Array<{ configId: string; value: string }>;
 }
 
 export class AcpMachineHost {
@@ -269,6 +270,15 @@ export class AcpMachineHost {
         this.call(method, params, reply => {
           if (reply.error) { this.failOpen("initial_model", reply.error); return; }
           if (this.started) this.started.model = targetModel;
+          runNext();
+        });
+      });
+    }
+
+    for (const cfg of this.options.initialConfigs ?? []) {
+      steps.push(() => {
+        this.call("session/set_config_option", { sessionId, configId: cfg.configId, value: cfg.value }, reply => {
+          if (reply.error) { this.failOpen(`initial_config:${cfg.configId}`, reply.error); return; }
           runNext();
         });
       });
@@ -545,11 +555,18 @@ export class AcpMachineHost {
   }
 }
 
-export function parseAcpHostArgs(argv: string[]): { flag(name: string): string | null; child: string[] } {
+export function parseAcpHostArgs(argv: string[]): { flag(name: string): string | null; flags(name: string): string[]; child: string[] } {
   const split = argv.indexOf("--");
   const own = split < 0 ? argv : argv.slice(0, split);
   return {
     flag: name => { const i = own.indexOf(name); return i >= 0 && i + 1 < own.length ? own[i + 1] : null; },
+    flags: name => {
+      const out: string[] = [];
+      for (let i = 0; i < own.length - 1; i++) {
+        if (own[i] === name) { out.push(own[i + 1]); i++; }
+      }
+      return out;
+    },
     child: split < 0 ? [] : argv.slice(split + 1),
   };
 }
@@ -748,6 +765,10 @@ function main(): void {
     initialModel: args.flag("--initial-model"),
     initialMode: args.flag("--initial-mode"),
     writeScope: args.flag("--write-scope"),
+    initialConfigs: args.flags("--initial-config").flatMap(spec => {
+      const eq = spec.indexOf("=");
+      return eq > 0 ? [{ configId: spec.slice(0, eq), value: spec.slice(eq + 1) }] : [];
+    }),
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");

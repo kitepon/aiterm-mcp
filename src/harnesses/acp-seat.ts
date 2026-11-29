@@ -311,6 +311,7 @@ export interface AcpHostLaunchOptions {
   authMethod?: string | null;
   initialModel?: string | null;
   initialMode?: string | null;
+  initialConfigs?: Array<{ configId: string; value: string }>;
   prompt?: string | Array<Record<string, unknown>> | null;
   mcpServers?: Array<Record<string, unknown>> | null;
 }
@@ -336,6 +337,9 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   if (opts.initialModel) extraFlags.push("--initial-model", opts.initialModel);
   if (opts.initialMode) extraFlags.push("--initial-mode", opts.initialMode);
   if (meta.write_scope) extraFlags.push("--write-scope", meta.write_scope);
+  for (const cfg of opts.initialConfigs ?? []) {
+    extraFlags.push("--initial-config", `${cfg.configId}=${cfg.value}`);
+  }
 
   if (opts.mcpServers && opts.mcpServers.length > 0) {
     const mcpFile = `${stateFile}.mcp-servers`;

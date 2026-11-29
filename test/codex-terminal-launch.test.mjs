@@ -169,3 +169,32 @@ test("codex terminal launch: needs Aiterm 0.70.7 on the terminal, then goes to i
     assert.ok(recorded().slice(before).every(call => call.name === "pty_list"), "nothing but the version probe was sent");
   });
 });
+
+test("Antigravity Turbo refuses an older receiver before forwarding a private launch", { skip }, async t => {
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
+  t.after(() => { process.env.PATH = savedPath; });
+  await withClient(async client => {
+    const args = terminal => ({
+      harness: "antigravity-machine", terminal, cwd: "/Users/k/p", auto_approve: true,
+      mcp_config: { mcpServers: { fixture: { url: "http://127.0.0.1:4181/mcp", headers: { "X-Fake": "fixture-only" } } } },
+    });
+    fakeSsh("0.70.127");
+    const before = recorded().length;
+    const old = await client.callTool({ name: "agent_launch", arguments: args(terminalFor()) });
+    assert.equal(old.isError, true);
+    assert.equal(old._meta["aiterm/error_code"].code, "REMOTE_AITERM_TOO_OLD");
+    const refusal = old._meta["aiterm/launch_error"];
+    assert.deepEqual([refusal.effect, refusal.session_created], ["not_started", false]);
+    assert.ok(recorded().slice(before).every(call => call.name === "pty_list" && call.private_env === null));
+
+    fakeSsh("0.70.128");
+    const accepted = await client.callTool({ name: "agent_launch", arguments: args(terminalFor()) });
+    assert.equal(accepted.isError, undefined, text(accepted));
+    const launch = recorded().slice(before).find(call => call.name === "agent_launch");
+    assert.equal(launch.arguments.harness, "antigravity-machine");
+    assert.equal(launch.arguments.auto_approve, true);
+    assert.equal(launch.private_env.AITERM_MCP_HEADER_0, "fixture-only");
+    rt.unbindTerminalSession("fake_codex");
+  });
+});

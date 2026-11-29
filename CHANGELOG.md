@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add Antigravity relogin to `agent_auth` on macOS and Linux. The authentication UI confirms the official CLI logout before starting sign-in.
+- Add explicit `agent_launch.auto_approve` for writable Antigravity machine seats. The launch receipt reports the selected policy.
+- Allow Antigravity machine resume to replace the caller MCP configuration while preserving the saved conversation.
+
 ## [0.70.127] - 2026-11-29
 
 - Codex machine questions and approvals now pass public MCP stream validation by publishing the request method as `state.pending[].subtype` with `tool_name: null`. Native stream lines, request IDs, offsets, and the existing Claude and ACP response shapes are preserved.

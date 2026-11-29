@@ -43,7 +43,22 @@ configure成功receiptのmodel/effortは要求値（未指定null）であり、
 
 ## 認証
 
-資格情報はvendor CLIだけが保存する。coreはauth metadata、native pane、表示可能なURL/code/choicesとbinding/digestを持つ。startは公式status確認→未認証なら専用PTYを作りremain-on-exit・ログ無効化・metadata保存→公式login起動。reloginはstatusに頼らずloginするが、Antigravityは共有cache破壊を避け未対応。既存Codex loginの資格置換はCLIの作用で、取消が旧認証へrollbackする意味ではない。
+資格情報はvendor CLIだけが保存する。coreはauth metadata、native pane、表示可能なURL/code/choicesとbinding/digestを持つ。startは公式status確認→未認証なら専用PTYを作りremain-on-exit・ログ無効化・metadata保存→公式login起動。Other relogin flows start the official login without relying on the old status. An authenticated Antigravity relogin waits for a dedicated auth pane to display its idle composer, then exposes an explicit sign-out choice. The official command clears shared Antigravity credentials and cache. Cancel stops only this auth pane. The original login cannot be restored once the official CLI signs out.
+
+```mermaid
+flowchart LR
+  Start["agent_auth start + relogin<br/>Antigravity CLI or machine"] --> Check["Official status"]
+  Check -->|unauthenticated| Login["Existing vendor login flow"]
+  Check -->|authenticated| Confirm["Dedicated auth pane<br/>idle composer + bound sign-out choice"]
+  Confirm -->|respond agrees| Logout["Persist issued state<br/>send official /logout once"]
+  Confirm -->|cancel| Closed["Close only this auth pane"]
+  Logout -->|official login screen and signed out| Login
+  Logout -->|clean exit and signed out| Restart["Restart official CLI in same auth session"]
+  Restart --> Login
+  Logout -->|unconfirmed| Wait["Wait without retry<br/>cancel remains available"]
+```
+
+The Antigravity choice uses the same native binding and prompt digest as other `respond` inputs. A stale choice cannot send input. The prior account's authenticated status is never a successful result after the command has been issued. Aiterm leaves credential handling to the official CLI. Windows retains its existing native auth-input boundary. [Official logout command](https://antigravity.google/docs/install?tab=cli).
 
 Claudeは`configuration_root`（受入は起動と同じ`resolveClaudeConfigurationRoot`）で認証するrootを選ぶ。startで認証metadataの`claude_root`へ保存し、login起動行は`env CLAUDE_CONFIG_DIR=<root>`（既定rootは`env -u CLAUDE_CONFIG_DIR`）、全statusも同じ環境で読む。session付きのstatus/respond/cancelで違うrootを渡すと`AGENT_CONFIGURATION_ROOT_REJECTED`。authenticatedの返りは`account_label`（公式statusの`email`、表示用。無ければnull）を持つ。
 

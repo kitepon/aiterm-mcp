@@ -67,6 +67,7 @@ export interface AgentMetadata {
   cwd: string | null;
   // launcher の能力宣言。省略時は能力制限なし。
   write_scope?: string;
+  antigravity_auto_approve?: true;
   // Read-only fork of another seat (ADR 0140). Present only on fork seats; argv and env derive from it.
   fork_of?: AgentForkOf;
   vendor_session_id: string | null;

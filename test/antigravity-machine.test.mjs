@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import {
@@ -45,6 +47,8 @@ const loadDb = () => { try { return JSON.parse(fs.readFileSync(stateFile, "utf8"
 const saveDb = (db) => fs.writeFileSync(stateFile, JSON.stringify(db));
 const logEvent = (ev) => fs.appendFileSync(logFile, JSON.stringify(ev) + "\\n");
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+logEvent({ childArgv: args });
 
 let activeSessionId = null;
 let currentMode = "default";
@@ -322,5 +326,65 @@ test("antigravity-machine public launch, thought_level, image send, hibernate/re
     if (prevBin === undefined) delete process.env.ANTIGRAVITY_BIN;
     else process.env.ANTIGRAVITY_BIN = prevBin;
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
+  }
+});
+
+test("Public Antigravity launch preserves Turbo and replaces caller MCP on the same saved conversation", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-agy-resume-"));
+  const logFile = path.join(dir, "vendor-events.jsonl");
+  const bin = makeFakeAntigravityCli(dir, path.join(dir, "vendor-state.json"), logFile);
+  const sid = `agy-resume-${process.pid}`;
+  const client = new Client({ name: "agy-resume-test", version: "1" });
+  const launch = args => client.callTool({
+    name: "agent_launch", arguments: { harness: "antigravity-machine", cwd: dir, session_name: sid, ...args },
+  });
+  const childArgv = () => fs.readFileSync(logFile, "utf8").trim().split("\n").map(JSON.parse).filter(row => row.childArgv).at(-1).childArgv;
+  const callerServers = meta => JSON.parse(fs.readFileSync(path.join(meta.antigravity_caller_mcp_dir, ".agents", "mcp_config.json"), "utf8")).mcpServers;
+  const turbo = "--dangerously-skip-permissions";
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [path.resolve("dist/index.js")],
+      env: { ...process.env, ANTIGRAVITY_BIN: bin, AITERM_MCP_HEADER_0: "fixture-only" }, stderr: "pipe",
+    }));
+    const refused = await launch({ auto_approve: true, write_scope: "read-only" });
+    assert.ok(refused.isError);
+    assert.equal(fs.existsSync(logFile), false);
+    const fresh = await launch({ auto_approve: true });
+    assert.ok(!fresh.isError, JSON.stringify(fresh));
+    assert.equal(fresh.structuredContent.auto_approve, true);
+    assert.ok(childArgv().includes(turbo));
+    const original = loadAgentMetadata(sid);
+    assert.equal(original.antigravity_caller_mcp_dir, undefined);
+    async function resume(args, expectedTurbo) {
+      const turn = await sendAgentMessage(sid, "SAVE_CONVERSATION");
+      assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: turn.event_cursor })).outcome, "done");
+      assert.equal((await hibernateAgentSession(sid)).outcome, "hibernated");
+      const reply = await launch({ require_existing_resume: true, ...args });
+      assert.ok(!reply.isError, JSON.stringify(reply));
+      assert.equal(reply.structuredContent.auto_approve, expectedTurbo);
+      assert.equal(childArgv().includes(turbo), expectedTurbo);
+      const meta = loadAgentMetadata(sid);
+      assert.notEqual(meta.launch_id, original.launch_id);
+      assert.equal(meta.vendor_session_id, original.vendor_session_id);
+      return meta;
+    }
+    const added = await resume({ env_vars: ["AITERM_MCP_HEADER_0"], mcp_config: { mcpServers: {
+      fixture: { url: "http://127.0.0.1:19877/mcp", headers: { "X-Launch": "${AITERM_AGENT_LAUNCH_ID}", "X-Fixture": "${AITERM_MCP_HEADER_0}" } },
+    } } }, true);
+    assert.ok(childArgv().includes(added.antigravity_caller_mcp_dir));
+    assert.equal(callerServers(added).fixture.headers["X-Launch"], added.launch_id);
+    assert.equal(callerServers(added).fixture.headers["X-Fixture"], "fixture-only");
+    const retained = await resume({ auto_approve: false }, false);
+    assert.equal(callerServers(retained).fixture.headers["X-Launch"], retained.launch_id);
+    const cleared = await resume({ env_vars: [], mcp_config: { mcpServers: {} } }, false);
+    assert.deepEqual(callerServers(cleared), {});
+    const events = fs.readFileSync(logFile, "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(events.filter(row => row.method === "session/new").length, 1);
+    assert.ok(events.filter(row => row.method === "session/load").every(row => row.params.sessionId === original.vendor_session_id));
+  } finally {
+    try { closeSession(sid, true); } finally {
+      await client.close();
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   }
 });

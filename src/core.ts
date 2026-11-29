@@ -6086,7 +6086,7 @@ function authPane(meta: AgentAuthMetadata, screen: string): AgentAuthPane {
     case "codex": return codexAuthPane(screen);
     case "grok": return grokAuthPane(screen);
     case "cursor": return cursorAuthPane(screen);
-    case "antigravity": return antigravityAuthPane(screen);
+    case "antigravity": return antigravityAuthPane(screen, meta.antigravity_relogin === "confirm");
   }
 }
 
@@ -6112,7 +6112,9 @@ function loadAuthMetadata(name: string, kind: AgentKind): AgentAuthMetadata | nu
     || (value.claude_root !== undefined && (kind !== "claude" || typeof value.claude_root?.root !== "string" || !path.isAbsolute(value.claude_root.root)
       || (value.claude_root.selector !== null && value.claude_root.selector !== value.claude_root.root)))
     || (value.login !== undefined && (kind !== "claude" || value.login !== "oauth_token" || typeof value.token_file !== "string"))
-    || (value.login === undefined && (value.token_file !== undefined || value.token_written !== undefined))) {
+    || (value.login === undefined && (value.token_file !== undefined || value.token_written !== undefined))
+    || (value.antigravity_relogin !== undefined && (kind !== "antigravity"
+      || !["confirm", "issued"].includes(value.antigravity_relogin)))) {
     throw new AitermError("AGENT_AUTH_STATE_INVALID: 認証sessionの記録が不正です。", 2);
   }
   return value;
@@ -6175,10 +6177,12 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
     throw new AuthResponseError("AGENT_AUTH_RESPONSE_INVALID", "not_issued", "入力と対象の指定が不正です。入力は未送信です。");
   const release = acquireSessionSendFileLock(name);
   let issued = false;
+  let logout = false;
   try {
-    const check = () => {
+    const check = (metadataUpdated = false) => {
       const binding = readAuthBinding(name, kind);
-      if (!binding || JSON.stringify(binding) !== JSON.stringify(expected.data))
+      if (!binding || JSON.stringify(metadataUpdated ? { ...binding, metadata_identity: expected.data.metadata_identity } : binding)
+        !== JSON.stringify(expected.data))
         throw new AitermError("AGENT_AUTH_STALE_BINDING: 認証の世代が一致しません。", 2);
       // The current native process, not a shell/background job, must own the foreground tty.
       if (!isWin) {
@@ -6203,7 +6207,20 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 表示された選択肢と一致しません。", 2);
     disableAuthLogging(binding.pane_id);
     check();
-    if (answer.kind === "authorization_code") {
+    if (meta.antigravity_relogin === "confirm") {
+      const current = authPane(meta, stripControl(captureScreen(name, 0)));
+      if (answer.kind !== "choice" || answer.id !== "option-1" || current.native_input
+        || authPromptDigest(current) !== options.expected_prompt_digest)
+        throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 再認証の画面が変わりました。", 2);
+      // Commit before the terminal effect so an uncertain submission is never repeated.
+      withExecutionPreparation(name, () => writeJson0600(authMetadataPath(name), { ...meta, antigravity_relogin: "issued" }));
+      check(true);
+      issued = true;
+      logout = true;
+      if (tmux("send-keys", "-t", binding.pane_id, "-l", "/logout").code !== 0) throw new Error("native logout unconfirmed");
+      check(true);
+      if (tmux("send-keys", "-t", binding.pane_id, "Enter").code !== 0) throw new Error("native logout unconfirmed");
+    } else if (answer.kind === "authorization_code") {
       const buffer = `auth-${process.pid}-${randomBytes(8).toString("hex")}`;
       try {
         if (tmuxCommandWithInput(true, answer.value, "load-buffer", "-b", buffer, "-").code !== 0)
@@ -6240,6 +6257,16 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
     if (error instanceof AitermError) throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec(error.message)?.[0] ?? "AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", error.message);
     throw new AuthResponseError("AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", "入力を送信できません。");
   } finally { release(); }
+  if (logout) {
+    try {
+      if (loadAuthMetadata(name, kind)?.launch_id !== expected.data.launch_id) throw new Error("auth session changed");
+      const result = await authenticateAgent(kind, { action: "status", session_id: name });
+      if (loadAuthMetadata(name, kind)?.launch_id !== expected.data.launch_id) throw new Error("auth session changed");
+      return result;
+    } catch {
+      throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "ログアウト後の状態を確認できません。自動再送しないでください。");
+    }
+  }
   try {
     const initialMeta = loadAuthMetadata(name, kind);
     const checkReadbackGeneration = (result?: AgentAuthResult) => {
@@ -6264,13 +6291,17 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
   } catch { throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "入力後の状態を確認できません。自動再送しないでください。"); }
 }
 
-function launchAuthProcess(name: string, meta: AgentAuthMetadata): void {
+function authProcessCommand(meta: AgentAuthMetadata): string {
   const plan = authPlan(meta.kind, meta.phase, meta.login);
   const root = meta.claude_root;
   const env = [...(!root ? [] : root.selector === null ? ["-u", "CLAUDE_CONFIG_DIR"] : [shq(`CLAUDE_CONFIG_DIR=${root.selector}`)]),
     ...plan.env.map(([key, value]) => shq(`${key}=${value}`))];
   const cmd = ["exec", "env", ...env, shq(agentBinForPaneShell(meta.bin)), ...plan.args.map(shq)].join(" ");
-  send(name, `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`, { enter: true, force: true, raw: true });
+  return `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`;
+}
+
+function launchAuthProcess(name: string, meta: AgentAuthMetadata): void {
+  send(name, authProcessCommand(meta), { enter: true, force: true, raw: true });
 }
 
 /**
@@ -6335,19 +6366,21 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("cwdは存在するディレクトリの絶対パスで指定してください。", 2);
     const bin = resolveAgentBin(kind);
     if (!bin) return result("failed", null, `${agentLabel(kind)}の公式CLIが見つかりません。`);
-    if (kind === "antigravity" && options.relogin) return result("failed", null,
-      "AGENT_AUTH_RELOGIN_UNSUPPORTED: Antigravityの再認証は公式TUIの /logout が必要で、共有の資格情報とcacheを消します。Aitermからは開始していません。");
-    // reloginは今の状態を聞かない。状態を確認できない時（failed）でも、入り直しは始められる。
+    const agyRelogin = kind === "antigravity" && options.relogin === true;
+    if (agyRelogin && isWin) return result("failed", null,
+      "AGENT_AUTH_INPUT_UNAVAILABLE: Windows認証入力の所有確認が未対応です。");
+    // Antigravityは古いログインの存在を確かめてから、共有ログアウトの確認を出す。
     const envVars = options.env_vars ?? [];
     if (claudeRoot && envVars.includes("CLAUDE_CONFIG_DIR"))
       throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: env_varsのCLAUDE_CONFIG_DIRとconfiguration_rootは同時に指定できません。", 2);
-    const before: AgentAuthStatus = options.relogin || login ? { status: "unauthenticated", message: null } : await authStatus(kind, bin, cwd, rootEnv(process.env));
+    const before: AgentAuthStatus = (!agyRelogin && options.relogin) || login ? { status: "unauthenticated", message: null } : await authStatus(kind, bin, cwd, rootEnv(process.env));
     if (before.status === "failed") return result("failed", null, before.message);
-    if (before.status === "authenticated" && !before.verify_onboarding) return result("authenticated", null, null, undefined, before.account_label);
+    if (!agyRelogin && before.status === "authenticated" && !before.verify_onboarding) return result("authenticated", null, null, undefined, before.account_label);
     [name] = openSession(name, "bash", envVars);
     meta = { kind, bin, cwd, phase: before.status === "authenticated" ? "onboarding" : "login",
       env_vars: envVars.filter(key => process.env[key] !== undefined), ...(claudeRoot ? { claude_root: claudeRoot } : {}),
-      ...(login ? { login, token_file: tokenFile } : {}) };
+      ...(login ? { login, token_file: tokenFile } : {}),
+      ...(agyRelogin && before.status === "authenticated" ? { antigravity_relogin: "confirm" as const } : {}) };
     try {
       const kept = tmux("set-option", "-t", name, "remain-on-exit", "on");
       if (kept.code !== 0) throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: 認証processの終了観測を設定できません。", 2);
@@ -6401,9 +6434,11 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (!authSessionExists(session)) return result("failed", null, "認証sessionが失われました。agent_authのstartで開始してください。");
     const beforeExitRead = pendingExitRefusal();
     if (beforeExitRead) return beforeExitRead;
-    const observed = tmux("display-message", "-p", "-t", session, "#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}");
+    const observePane = () => tmux("display-message", "-p", "-t", session,
+      "#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{pid}\t#{session_id}\t#{pane_id}");
+    const observed = observePane();
     if (observed.code !== 0) return result("failed", session, "認証processの終了状態を取得できません。");
-    const [dead, exit, signal] = observed.stdout.trim().split("\t");
+    const [dead, exit, signal, , , paneId] = observed.stdout.trim().split("\t");
     const screen = stripControl(captureScreen(session, 0));
     const pane = authPane(meta, screen);
     let token = meta.login ? claudeOauthToken(screen) : null;
@@ -6423,11 +6458,36 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const afterExitRead = pendingExitRefusal();
     if (afterExitRead) return afterExitRead;
     if (pendingExit && dead === "0") return result("failed", null, "認証processが終了観測中に交代しました。元の終了状態は未確認です。");
+    const agySignIn = dead === "0" && (pane.url || pane.native_input?.kind === "authorization_code"
+      || pane.native_input?.kind === "choice" && /Select login method:/.test(screen));
+    if (meta.antigravity_relogin && (agySignIn || meta.antigravity_relogin === "issued" && dead === "1" && exit === "0")) {
+      const release = acquireSessionSendFileLock(session);
+      try {
+        const current = loadAuthMetadata(session, kind);
+        if (!current || current.launch_id !== meta.launch_id || current.antigravity_relogin !== meta.antigravity_relogin)
+          return result("waiting", session, null);
+        const checked = await authStatus(kind, current.bin, current.cwd, sessionEnv(session, current));
+        if (checked.status !== "unauthenticated") return result("failed", session,
+          "Antigravityのログアウトを確認できません。再送していません。");
+        const rechecked = observePane();
+        if (!isDeepStrictEqual(loadAuthMetadata(session, kind), current) || rechecked.code !== 0 || rechecked.stdout !== observed.stdout
+          || !/^%\d+$/.test(paneId ?? ""))
+          return result("failed", null, "認証sessionの世代が変わりました。");
+        delete current.antigravity_relogin;
+        current.phase = "login";
+        withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), current));
+        if (dead === "0") return pane.input_required ? result("blocked", session, null, pane) : result("waiting", session, null, pane);
+        if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
+          return result("failed", session, "再認証の公式CLIを起動できません。");
+        return result("waiting", session, null);
+      } finally { release(); }
+    }
     if (dead === "1") {
       // tmux can close the PTY before waitpid publishes either status or signal.
       if (!exit && !signal && performance.now() < exitDeadline) { pendingExit = true; await sleep(100); continue; }
       if (signal) return result("failed", session, `公式認証processがsignalで終了しました（signal=${/^[A-Z0-9]+$/.test(signal) ? signal : "unknown"}）。`);
       if (exit !== "0") return result("failed", session, `公式認証processが失敗しました（exit=${/^\d+$/.test(exit ?? "") ? exit : "unknown"}）。`);
+      if (meta.antigravity_relogin) return result("failed", session, "Antigravityの再認証を開始できませんでした。");
       if (meta.login) return meta.token_written && claudeOauthTokenPresent(meta.token_file!) ? result("authenticated", session, null)
         : result("failed", session, "公式CLIは終了しましたが、tokenを確認できません。token_fileは変えていません。");
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
@@ -6448,7 +6508,10 @@ export async function authenticateAgent(kind: AgentKind, options: {
     }
     if (dead !== "0") return result("failed", session, "認証processの生存状態の形式を認識できません。");
     if (pane.failed) return result("failed", session, null, pane);
-    if (pane.onboarding_complete) {
+    if (pane.onboarding_complete && meta.antigravity_relogin === "confirm") {
+      return result("blocked", session, "Antigravityの入力欄を確認できません。既に信頼されている作業ディレクトリで再認証を開始してください。");
+    }
+    if (pane.onboarding_complete && !meta.antigravity_relogin) {
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
       if (checked.status === "authenticated") return result("authenticated", session, null, undefined, checked.account_label);
       return result("failed", session, checked.message ?? "公式CLIのstatusが未認証です。");
@@ -8349,8 +8412,15 @@ function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" 
   return recipe;
 }
 
+type AntigravityResumeOverrides = { auto_approve?: boolean; mcp_config?: Record<string, unknown>; retired_headers?: Set<string> };
+
+function antigravityCallerSecretNames(config: Record<string, unknown> | null | undefined): Set<string> {
+  return new Set(checkAntigravityCallerInput(null, config).flatMap(({ headers }) =>
+    headers.filter(header => header.kind !== "literal" && isSecretEnvName(header.value)).map(header => header.value)));
+}
+
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
-  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine"): Promise<AgentMetadata> {
+  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AntigravityResumeOverrides): Promise<AgentMetadata> {
   const previous = loadAgentMetadata(name);
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
@@ -8390,7 +8460,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   try {
   assertExecutionResumeSupported();
   const confirmed = confirmedAgentResumeRecipe(previous, lifecycle);
-  const secretNames = [...new Set([...recipeSecretNames(confirmed), ...Object.keys(secretValues ?? {})])].sort();
+  const secretNames = [...new Set([...recipeSecretNames(confirmed).filter(key => !antigravity?.retired_headers?.has(key)), ...Object.keys(secretValues ?? {})])].sort();
   if (secretNames.length && !secretValues) {
     recorded = true; // a refusal before any effect, not a failed resume
     throw new AgentResumeSecretsError("AGENT_RESUME_SECRETS_REQUIRED", name, secretNames);
@@ -8401,6 +8471,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     environment: { ...stored.environment, CLAUDE_CONFIG_DIR: claudeRoot.selector } } : stored;
   // a471: a wake that names the Claude harness takes it (the same conversation resumes in either); none named = the saved one.
   const interfaced = recipeWithHarness(rooted, claudeHarness);
+  const caller = antigravity?.mcp_config === undefined ? null : applyCallerPrecedence(antigravity.mcp_config, ownMcpNames(previous, process.env));
+  if (caller) interfaced.caller_mcp_template = caller.config;
   // Values of this launch only; null = unset in the seat (the Claude login: it resumes on the root's own login).
   const recipe = { ...interfaced, environment: { ...interfaced.environment, ...Object.fromEntries(secretNames.map(key => [key, secretValues![key] ?? null])) } };
   // What goes to disk: the names still set, never their values.
@@ -8455,7 +8527,12 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
       if (recipe.harness === "cursor-machine") next.cursor_harness = "cursor-machine";
       if (recipe.harness === "grok-machine") next.grok_harness = "grok-machine";
-      if (recipe.harness === "antigravity-machine") next.antigravity_harness = "antigravity-machine";
+      if (recipe.harness === "antigravity-machine") {
+        next.antigravity_harness = "antigravity-machine";
+        if (antigravity?.auto_approve ?? previous.antigravity_auto_approve) next.antigravity_auto_approve = true;
+        if (caller) next.caller_mcp = caller.precedence;
+        else if (previous.caller_mcp) next.caller_mcp = previous.caller_mcp;
+      }
       if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
       if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
       if (previous.codex_caller_prompt_file) next.codex_caller_prompt_file = previous.codex_caller_prompt_file;
@@ -8492,6 +8569,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
         const seatEnv = new Map(environment);
         const write = next.kind === "grok" ? writeGrokCallerFiles : writeAntigravityCallerFiles;
         write(next, null, recipe.caller_mcp_template, key => seatEnv.get(key) ?? undefined);
+        if (next.antigravity_caller_mcp_dir !== previous.antigravity_caller_mcp_dir) writeAgentMetadata(next);
       }
       for (const [key, value] of environment) {
         // Secret values never go on a multiplexer argv or into pty_list; the launch reads them from the 0600 file.
@@ -8540,6 +8618,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       model: recipe.model, reasoning_effort: recipe.reasoning_effort, environment: saved.environment,
       ...(saved.secret_environment ? { secret_environment: saved.secret_environment } : {}),
       ...(recipe.settings_env ? { settings_env: recipe.settings_env } : {}),
+      ...(recipe.caller_mcp_template ? { caller_mcp_template: recipe.caller_mcp_template } : {}),
       ...(recipe.harness ? { harness: recipe.harness } : {}),
       ...(recipe.reasoning_effort_source ? { reasoning_effort_source: recipe.reasoning_effort_source } : {}) });
     writeAgentResumeRecipe(resumed, { ...saved, launch_id: resumed.launch_id });
@@ -9354,6 +9433,7 @@ export function openAgent(
     agent_done?: boolean | null;
     launch_operation_id?: string | null;
     write_scope?: string;
+    auto_approve?: boolean;
     env_vars?: string[];
     // ファスト（ADR 0114）。openAgentWithInitialPromptが起動の前に決めて渡す。
     // cursor_fast: 起動のmodel IDへ -fast を付ける。fast_state: 起こした直後の席の状態。base_model: fast版へ替える前の元のmodel ID。
@@ -9601,6 +9681,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
             }
             if (opts.antigravity_harness === "antigravity-machine" && meta.kind === "antigravity") {
               meta.antigravity_harness = "antigravity-machine";
+              if (opts.auto_approve === true) meta.antigravity_auto_approve = true;
             }
             if (isWin && (["claude", "codex", "grok", "antigravity"].includes(kind) || isAcpMachineSeat(meta))) meta.windows_launch_exit_tracked = true;
             if (kind === "claude" || kind === "codex" || isAcpMachineSeat(meta)) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
@@ -9822,6 +9903,7 @@ function ownMcpNames(meta: AgentMetadata, claudeEnv: NodeJS.ProcessEnv): Set<str
 function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: string | null; mcp_config?: Record<string, unknown> | null;
   prompt?: string | null; throughline_source_session?: string | null; env_vars?: string[]; settings_env?: Record<string, string> | null;
   write_scope?: string;
+  auto_approve?: boolean;
   claude_harness?: "claude-code" | "claude-machine" | null; codex_harness?: "codex-cli" | "codex-machine" | null; cursor_harness?: "cursor-cli" | "cursor-machine" | null; grok_harness?: "grok-cli" | "grok-machine" | null; antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null }): void {
   const harness = opts.claude_harness === "claude-machine" ? "claude-machine" as const
     : opts.codex_harness === "codex-machine" ? "codex-machine" as const
@@ -9834,6 +9916,10 @@ function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: strin
   if (opts.cursor_harness != null && kind !== "cursor") throw launchInputRefusal(harness, "cursor-machine harnessはCursorだけです");
   if (opts.grok_harness != null && kind !== "grok") throw launchInputRefusal(harness, "grok-machine harnessはGrokだけです");
   if (opts.antigravity_harness != null && kind !== "antigravity") throw launchInputRefusal(harness, "antigravity-machine harnessはAntigravityだけです");
+  if (opts.auto_approve !== undefined && opts.antigravity_harness !== "antigravity-machine")
+    throw launchInputRefusal(harness, "auto_approveはantigravity-machine harnessだけで使えます。");
+  if (opts.auto_approve === true && opts.write_scope === "read-only")
+    throw launchInputRefusal(harness, "読み取り専用席にauto_approve:trueは指定できません。");
   if (opts.grok_harness === "grok-machine" && opts.write_scope !== undefined) {
     throw launchInputRefusal("grok-machine", GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED);
   }
@@ -9867,6 +9953,7 @@ export async function openAgentWithInitialPrompt(
     ready_timeout?: number | null;
     launch_operation_id?: string | null;
     write_scope?: string;
+    auto_approve?: boolean;
     throughline_source_session?: string | null;
     throughline_supplement_file?: string | null;
     env_vars?: string[];
@@ -9940,15 +10027,27 @@ export async function openAgentWithInitialPrompt(
           if (opts.require_existing_resume) throw new AgentResumeUnavailableError(name);
           throw error;
         }
+        const agyResume = opts.antigravity_harness === "antigravity-machine";
+        const agyMcp = agyResume ? opts.mcp_config ?? undefined : undefined;
+        const newHeaderSecrets = antigravityCallerSecretNames(agyMcp);
+        const oldHeaderSecrets = agyMcp === undefined ? new Set<string>() : antigravityCallerSecretNames(recipe.caller_mcp_template);
+        // The forwarded header names belong to the replacement config. Other saved credentials are
+        // removed only if they belonged to that config and the caller explicitly drops their env names.
+        const retiredHeaders = new Set([...oldHeaderSecrets].filter(key => !newHeaderSecrets.has(key)
+          && (/^AITERM_MCP_HEADER_\d+$/.test(key) || (opts.env_vars !== undefined && !opts.env_vars.includes(key)))));
+        const expectedEnv = [...Object.keys(recipe.environment), ...recipeSecretNames(recipe).filter(key => !retiredHeaders.has(key)),
+          ...(opts.env_vars ?? []).filter(key => newHeaderSecrets.has(key))];
         if (kind !== previous.kind || sourceSessionId !== null
           || (opts.model != null && opts.model.trim() !== recipe.model)
           || (opts.reasoning_effort != null && opts.reasoning_effort.trim() !== recipe.reasoning_effort)
           || (opts.fast != null && opts.fast !== recipe.fast)
           || (opts.cwd != null && !sameProjectFolder(opts.cwd, recipe.cwd))
           || (opts.write_scope !== undefined && opts.write_scope !== previous.write_scope)
-          || (opts.env_vars !== undefined && !isDeepStrictEqual(resumeEnvNames(kind, opts.env_vars), resumeEnvNames(kind, [...Object.keys(recipe.environment), ...recipeSecretNames(recipe)]))))
+          || (opts.env_vars !== undefined && !isDeepStrictEqual(resumeEnvNames(kind, opts.env_vars), resumeEnvNames(kind, expectedEnv))))
           throw opts.require_existing_resume ? new AgentResumeUnavailableError(name) : new AitermError("AGENT_RESUME_CONFLICT: 同名の休止席は保存したharness・設定・project・明示envで再開します。変更は再開後に行ってください。", 2);
-        // The only setting a resume may change: the Claude root, when it holds this conversation's transcript.
+        if (opts.auto_approve === true && previous.write_scope === "read-only")
+          throw launchInputRefusal("antigravity-machine", "読み取り専用席にauto_approve:trueは指定できません。");
+        // A Claude root can change when it holds this conversation's transcript.
         const rootChange = claudeRoot && (claudeRoot.root !== recipe.configuration_root
           || (recipe.environment.CLAUDE_CONFIG_DIR ?? null) !== claudeRoot.selector) ? claudeRoot : undefined;
         if (rootChange && !fs.existsSync(path.join(rootChange.root, "projects", claudeProjectSlug(recipe.cwd), `${recipe.vendor_session_id}.jsonl`)))
@@ -9959,7 +10058,9 @@ export async function openAgentWithInitialPrompt(
         // E8: every secret name takes this launch's value (private line, then env). The Claude login keeps 4b: named or
         // env_vars omitted -> this launch's value, else unset (root login); every other name without a value refuses.
         const isLogin = (key: string) => kind === "claude" && key === CLAUDE_LOGIN_ENV;
-        const secretNames = [...new Set([...recipeSecretNames(recipe), ...(kind === "claude" && opts.env_vars?.includes(CLAUDE_LOGIN_ENV) ? [CLAUDE_LOGIN_ENV] : [])])];
+        const secretNames = [...new Set([...recipeSecretNames(recipe).filter(key => !retiredHeaders.has(key)),
+          ...(opts.env_vars ?? []).filter(key => newHeaderSecrets.has(key)),
+          ...(kind === "claude" && opts.env_vars?.includes(CLAUDE_LOGIN_ENV) ? [CLAUDE_LOGIN_ENV] : [])])];
         const secretValues = Object.fromEntries(secretNames.map(key => [key,
           isLogin(key) && opts.env_vars !== undefined && !opts.env_vars.includes(key) ? null : launchEnvValue(key) ?? null]));
         const missing = secretNames.filter(key => secretValues[key] === null && !isLogin(key));
@@ -9977,7 +10078,8 @@ export async function openAgentWithInitialPrompt(
           (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, kept);
         }
         if (preparedLifecycle) commitWorkingAgentResume(previous, preparedLifecycle);
-        const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined);
+        const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined,
+          agyResume ? { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders } : undefined);
         return withAgentResumeTarget(resumed, async () => {
           const hint = `${agentLabel(kind)} を保存した同じ会話へ再開した。\n${attachHint(name)}`;
           const fastState: AgentFastLaunchResult = { fast: resumed.fast === true, fast_error: recipe.fast && resumed.fast !== true
@@ -10021,6 +10123,7 @@ export async function openAgentWithInitialPrompt(
     agent_done: true,
     launch_operation_id: opts.launch_operation_id ?? null,
     write_scope: opts.write_scope,
+    auto_approve: opts.auto_approve,
     env_vars: opts.env_vars,
     cursor_fast: fastPlan.cursor_fast,
     fast_state: fastPlan.state,

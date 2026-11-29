@@ -51,6 +51,7 @@ export interface AgentAuthMetadata {
   cwd: string;
   phase: "login" | "onboarding";
   env_vars: string[];
+  antigravity_relogin?: "confirm" | "issued";
   /** Claude only: the configuration root chosen at start (selector null = CLAUDE_CONFIG_DIR unset). */
   claude_root?: { root: string; selector: string | null };
   /** Claude only: `claude setup-token`, whose token Aiterm writes to token_file; token_written once it did. */

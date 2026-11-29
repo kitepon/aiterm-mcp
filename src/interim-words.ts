@@ -20,7 +20,7 @@ import {
 } from "./agent-shared.js";
 import type { AgentHarness, AgentMetadata } from "./agent-shared.js";
 import { claudeSessionTranscriptPath } from "./harnesses/claude.js";
-import { codexBoundTranscript, codexRootTranscript, codexResumeCursor, codexResumeTurnId, codexTurnError, codexTurnErrorLine } from "./harnesses/codex.js";
+import { codexBoundTranscript, codexCursorAt, codexResolveCursor, codexRootTranscript, codexResumeCursor, codexResumeTurnId, codexTurnError, codexTurnErrorLine } from "./harnesses/codex.js";
 import { grokSessionDirectory } from "./harnesses/grok.js";
 import { cursorTranscript } from "./harnesses/cursor.js";
 
@@ -324,14 +324,15 @@ export function interimFromNow(meta: AgentMetadata, eventCursor: number): Interi
       : meta.kind === "codex" ? (meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta))
       : meta.kind === "cursor" ? cursorTranscript(meta) : null;
   } catch { /* 記録を決められない時は、頭から */ }
-  return { event_cursor: eventCursor, unit: "byte", boundary: file ? safeStatSize(file) : 0 };
+  const rawSize = file ? safeStatSize(file) : 0;
+  return { event_cursor: eventCursor, unit: "byte", boundary: meta.kind === "codex" ? codexCursorAt(meta, file, rawSize) : rawSize };
 }
 
 /** 渡された位置より後に書かれた合間の言葉。位置の単位がharnessと合わない時は、言葉なし。 */
 function codexLinesFrom(meta: AgentMetadata, boundary: number): string[] {
-  const file = meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta);
+  const { transcript: file, offset } = codexResolveCursor(meta, boundary);
   const retiredTurn = codexResumeTurnId(meta, meta.vendor_session_id);
-  return readLines(file, file ? Math.max(boundary, codexResumeCursor(meta, file)) : boundary).filter(line => {
+  return readLines(file, file ? Math.max(offset, codexResumeCursor(meta, file)) : offset).filter(line => {
     if (!retiredTurn) return true;
     try {
       const payload = JSON.parse(line)?.payload;

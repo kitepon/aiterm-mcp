@@ -37,6 +37,19 @@ export interface CodexMachineHostOptions {
 
 interface Overrides { model?: string; effort?: string; serviceTier?: string | null; mode?: "default" | "plan" }
 
+const QUERY_METHODS = new Set([
+  "model/list",
+  "skills/list",
+  "thread/read",
+  "thread/turns/list",
+  "collaborationMode/list",
+  "mcpServerStatus/list",
+  "account/rateLimits/read",
+  "hooks/list",
+]);
+const THREAD_SCOPED_QUERY_METHODS = new Set(["thread/read", "thread/turns/list", "hooks/list", "mcpServerStatus/list"]);
+const CWD_SCOPED_QUERY_METHODS = new Set(["skills/list"]);
+
 export class CodexMachineHost {
   private state: CodexMachineState = "starting";
   private reason: CodexMachineReason | null = null;
@@ -52,6 +65,8 @@ export class CodexMachineHost {
   private queue: Json[] = []; // user lines that arrived while the thread was not ready or a turn/start was out
   private started: CodexMachineStateFile["started"] | undefined;
   private untrusted: CodexMachineUntrustedHook[] | undefined;
+  private rolloutPath: string | null = null;
+  private revertedRollout: CodexMachineStateFile["reverted_rollout"] | undefined;
   private overrides: Overrides = {};
   private nextId = 1;
   private readonly calls = new Map<string, (message: Json) => void>();
@@ -68,7 +83,9 @@ export class CodexMachineHost {
     this.ports.writeState({ schema: "aiterm.codex-machine-state.v1", state: this.state, reason: this.reason,
       pending: this.pending.map(({ rpcId: _rpcId, ...rest }) => rest), input_bytes_consumed: this.inputBytes, thread_id: this.threadId,
       turn_id: this.turnId, last_result: this.lastResult, exited: this.exited, at: this.now(),
-      ...(this.started ? { started: this.started } : {}), ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}) });
+      ...(this.started ? { started: this.started } : {}), ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}),
+      ...(this.rolloutPath ? { rollout_path: this.rolloutPath } : {}),
+      ...(this.revertedRollout ? { reverted_rollout: this.revertedRollout } : {}) });
   }
 
   private set(state: CodexMachineState, reason: CodexMachineReason | null = null): void {
@@ -109,6 +126,7 @@ export class CodexMachineHost {
       const thread = reply.result?.thread;
       if (reply.error || typeof thread?.id !== "string") { this.append(JSON.stringify({ aiterm: "thread_open_failed", method, error: reply.error ?? null })); this.fail(); return; }
       this.threadId = thread.id;
+      if (typeof thread.path === "string" && thread.path.length > 0) this.rolloutPath = thread.path;
       this.started = typeof reply.result.model === "string" ? { model: reply.result.model, effort: typeof reply.result.reasoningEffort === "string" ? reply.result.reasoningEffort : null } : undefined;
       this.ready = true;
       // idle is published with the hook list, so the launch receipt always has it (ruling c: listed, never a refusal).
@@ -204,6 +222,66 @@ export class CodexMachineHost {
         if (!["thread/goal/get", "thread/goal/set", "thread/goal/clear"].includes(method)) { reply(false, { error: { message: `goal method not allowed: ${method}` } }); return; }
         forward(method, { ...((request.params as Json | undefined) ?? {}), threadId: this.threadId }); return;
       }
+      case "revert": {
+        if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
+        const beforeTurnId = typeof request.beforeTurnId === "string" ? request.beforeTurnId : "";
+        if (!beforeTurnId) { reply(false, { error: { message: "revert requires beforeTurnId" } }); return; }
+        this.call("thread/revert", { threadId: this.threadId, beforeTurnId }, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          const nextPath = message.result?.thread?.path;
+          const tid = message.result?.thread?.id ?? this.threadId;
+          if (typeof nextPath === "string" && nextPath.length > 0 && typeof tid === "string") {
+            const switched = this.rolloutPath !== nextPath;
+            const prevPath = this.rolloutPath && switched ? this.rolloutPath : (this.revertedRollout?.prev_path ?? null);
+            const prevBase = this.revertedRollout?.base_cursor ?? 0;
+            let prevSize = 0;
+            if (prevPath) {
+              try { prevSize = fs.statSync(prevPath).size; } catch { prevSize = 0; }
+            }
+            const prevEnd = prevBase + prevSize;
+            const prevHistory = this.revertedRollout?.history ?? [];
+            const history = switched && prevPath
+              ? [...prevHistory, { path: prevPath, base_cursor: prevBase, end_cursor: prevEnd }]
+              : prevHistory;
+            const baseCursor = switched ? prevEnd + 1 : prevBase;
+            this.revertedRollout = { path: nextPath, prev_path: prevPath, thread_id: tid, base_cursor: baseCursor, history, at: this.now() };
+            this.rolloutPath = nextPath;
+            this.publish();
+          }
+          reply(true, { result: message.result ?? {} });
+        });
+        return;
+      }
+      case "compact": {
+        if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
+        forward("thread/compact/start", { threadId: this.threadId }); return;
+      }
+      case "review": {
+        if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
+        const params: Json = { ...((request.params as Json | undefined) ?? {}), ...(request.target !== undefined ? { target: request.target } : {}), threadId: this.threadId };
+        this.call("review/start", params, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          const tid = message.result?.turn?.id;
+          if (typeof tid === "string" && this.turnId === null) {
+            this.turnId = tid;
+            if (this.pending.length === 0) this.set("busy");
+          }
+          reply(true, { result: message.result ?? {} });
+          this.publish();
+        });
+        return;
+      }
+      case "query": {
+        const method = String(request.method);
+        if (!QUERY_METHODS.has(method)) { reply(false, { error: { message: `query method not allowed: ${method}` } }); return; }
+        if (THREAD_SCOPED_QUERY_METHODS.has(method) && this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
+        const rawParams = ((request.params as Json | undefined) ?? {});
+        const params: Json = { ...rawParams };
+        if (THREAD_SCOPED_QUERY_METHODS.has(method)) params.threadId = this.threadId;
+        if (method === "hooks/list") delete params.cwds;
+        if (CWD_SCOPED_QUERY_METHODS.has(method)) params.cwds = [this.options.cwd];
+        forward(method, params); return;
+      }
       default: reply(false, { error: { message: `unknown control subtype ${String(request.subtype)}` } });
     }
   }
@@ -241,8 +319,12 @@ export class CodexMachineHost {
     }
     switch (event.method) {
       case "turn/started": {
+        if (typeof event.params?.threadId === "string" && event.params.threadId !== this.threadId) return;
         const id = event.params?.turn?.id;
-        if (typeof id === "string") { this.turnId = id; if (this.pending.length === 0) this.set("busy"); }
+        if (typeof id === "string") {
+          if (this.turnId === null) this.turnId = id;
+          if (this.pending.length === 0) this.set("busy");
+        }
         return;
       }
       case "turn/completed": {

@@ -28,8 +28,8 @@ import {
 import type { AgentDoneEvent, AgentMetadata, AgentSteerFate, AgentWaitObservation } from "./agent-shared.js";
 import { claudeApiErrorFromLine, claudeFailureCategory, claudeSessionTranscriptPath } from "./harnesses/claude.js";
 import {
-  codexBoundTranscript,
   codexCompletionEvent,
+  codexResolveCursor,
   codexRolloutSessionId,
   codexRootTranscript,
   codexResumeCursor,
@@ -327,14 +327,14 @@ async function observeCodexSteerDone(
   deps: SteerWaitDeps,
 ): Promise<AgentWaitObservation> {
   const now = deps.now ?? (() => Date.now());
-  const anchored = (): string | null => {
-    try { return meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta); } catch { return null; }
-  };
-  const transcript = anchored();
+  const resolved = (() => {
+    try { return codexResolveCursor(meta, entry.event_cursor); } catch { return { transcript: null, offset: entry.event_cursor, pinned: meta.codex_harness === "codex-machine" }; }
+  })();
+  const { transcript, pinned } = resolved;
   if (!transcript) return { ...await deps.plain(entry.event_cursor, timeoutSeconds), steer: fate("unknown") };
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   const harnessSessionId = meta.vendor_session_id ? codexRolloutSessionId(meta, transcript) : codexTranscriptSessionId(transcript);
-  const follower = new LineFollower(transcript, Math.max(entry.event_cursor, codexResumeCursor(meta, transcript)));
+  const follower = new LineFollower(transcript, Math.max(resolved.offset, codexResumeCursor(meta, transcript)));
   const sentAt = Date.parse(entry.at);
   const deadline = performance.now() + timeoutSeconds * 1000;
   let malformedEvents = 0;
@@ -418,7 +418,7 @@ async function observeCodexSteerDone(
         if (codexRunningTurn(meta) === null) return pending("not_taken");
       }
       // 待っている間に、同じprocessの新しい会話へ移っていた時（/new など。ADR 0105）は、文の行をこの記録では追えない。今までの待ちへ渡す。
-      if (performance.now() - quietSince >= STEER_RUNNING_CHECK_MS) {
+      if (!pinned && performance.now() - quietSince >= STEER_RUNNING_CHECK_MS) {
         quietSince = performance.now();
         let current: string | null = null;
         try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今の記録を見続ける */ }

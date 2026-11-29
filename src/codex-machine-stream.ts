@@ -14,7 +14,7 @@ export const STREAM_READ_MAX_LINES = 1000;
 export const STREAM_READ_MAX_WAIT_MS = 30_000;
 const STREAM_READ_MAX_BYTES = 8 * 1024 * 1024;
 const SEND_MAX_LINES = 20;
-const CONTROL_SUBTYPES = new Set(["interrupt", "set_overrides", "goal"]);
+const CONTROL_SUBTYPES = new Set(["interrupt", "set_overrides", "goal", "revert", "compact", "review", "query"]);
 
 export interface CodexMachineView { state: CodexMachineState; reason: CodexMachineReason | null; pending: CodexMachinePending[] }
 

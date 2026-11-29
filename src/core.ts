@@ -202,6 +202,7 @@ import {
   codexTurnSettled,
   codexCompletedTurnId,
   codexWorkingResumeConfiguration, captureCodexRecoveryProof, captureCodexResumeProof, readCodexResumeProof, codexResumeProofDigest, codexRootTranscript, codexRolloutSessionId,
+  codexCursorAt,
   codexRunningTurn,
   codexInterruptionRecord,
   observeCodexDone,
@@ -3562,7 +3563,13 @@ async function assertCodexMachineCameUp(sid: string): Promise<void> {
   let reason = "the host reported no state";
   do {
     const state = readCodexMachineState(meta);
-    if (state && (state.state === "idle" || state.state === "busy" || state.state === "blocked")) return;
+    if (state && (state.state === "idle" || state.state === "busy" || state.state === "blocked")) {
+      if (!meta.vendor_session_id && state.thread_id) {
+        meta.vendor_session_id = state.thread_id;
+        writeAgentMetadata(meta);
+      }
+      return;
+    }
     if (state?.state === "exited") { reason = "codex exited before it was ready"; break; }
     await sleep(200);
   } while (performance.now() < deadline);
@@ -4378,7 +4385,7 @@ function agentCompletionCursor(meta: AgentMetadata): number {
     meta.completion_route = "codex_transcript";
     writeAgentMetadata(meta);
   }
-  return transcript ? safeStatSize(transcript) : 0;
+  return transcript ? codexCursorAt(meta, transcript, safeStatSize(transcript)) : 0;
 }
 
 function transcriptUnavailable(): never {

@@ -4,13 +4,16 @@ import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machine.js";
 import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
 import { agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineResumeArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachinePaneObservation, isCodexMachine, endOwnLeftoverTuiCodex } from "../dist/harnesses/codex-machine.js";
-import { codexAgentArgv, codexPaneObservation, observeCodexDone } from "../dist/harnesses/codex.js";
+import { codexAgentArgv, codexBoundTranscript, codexCursorAt, codexPaneObservation, codexResolveCursor, observeCodexDone } from "../dist/harnesses/codex.js";
+import { observeSteerDone } from "../dist/steer-follow.js";
 import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
-import { agentHarness, agentsDir } from "../dist/agent-shared.js";
+import { agentHarness, agentMetadataPath, agentsDir } from "../dist/agent-shared.js";
 import { agentResumeRecipeSchema } from "../dist/agent-lifecycle.js";
 
 test("the observer line carries the host's state to the screen-based observers; the codex readers never see it", () => {
@@ -323,4 +326,330 @@ test("observeCodexDone reports harness codex-machine for machine seats and codex
   assert.equal(tuiObs.vendor, "codex");
   assert.equal(tuiObs.harness, "codex-cli");
   assert.equal(tuiObs.outcome, "closed");
+});
+
+test("host: revert, compact, review and read-only query controls forward on this thread only and reject disallowed methods", () => {
+  const t = makeHost();
+  t.ready();
+
+  // revert requires beforeTurnId
+  t.input({ type: "control", request_id: "rv-bad", request: { subtype: "revert" } });
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, false);
+  t.input({ type: "control", request_id: "rv-ok", request: { subtype: "revert", beforeTurnId: "turn-9" } });
+  const rv = t.calls("thread/revert").at(-1);
+  assert.deepEqual(rv.params, { threadId: "T1", beforeTurnId: "turn-9" });
+  t.reply(rv, {});
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, true);
+
+  // compact
+  t.input({ type: "control", request_id: "cp-ok", request: { subtype: "compact" } });
+  const cp = t.calls("thread/compact/start").at(-1);
+  assert.deepEqual(cp.params, { threadId: "T1" });
+  t.reply(cp, {});
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, true);
+
+  // review pins threadId, marks seat busy, and preserves its turnId across nested/other-thread turn/started so turn/completed settles idle
+  t.input({ type: "control", request_id: "rw-ok", request: { subtype: "review", target: { type: "uncommittedChanges" }, params: { threadId: "OTHER" } } });
+  const rw = t.calls("review/start").at(-1);
+  assert.deepEqual(rw.params, { threadId: "T1", target: { type: "uncommittedChanges" } });
+  t.reply(rw, { reviewThreadId: "R1", turn: { id: "rev-1" } });
+  assert.equal(JSON.parse(t.stream.at(-1)).result.reviewThreadId, "R1");
+  assert.equal(t.last().state, "busy");
+  t.child({ method: "turn/started", params: { threadId: "SUB-THREAD", turn: { id: "sub-turn" } } });
+  t.child({ method: "turn/started", params: { threadId: "T1", turn: { id: "rev-inner" } } });
+  t.child({ method: "turn/completed", params: { threadId: "T1", turn: { id: "rev-1", status: "completed" } } });
+  assert.equal(t.last().state, "idle");
+
+  // query allow-list, threadId pinning (including hooks/list without cwds & mcpServerStatus/list), cwd pinning, and refusal
+  t.input({ type: "control", request_id: "q-tr", request: { subtype: "query", method: "thread/read", params: { threadId: "OTHER" } } });
+  assert.equal(t.calls("thread/read").at(-1).params.threadId, "T1");
+  t.input({ type: "control", request_id: "q-sk", request: { subtype: "query", method: "skills/list", params: { cwds: ["/other"] } } });
+  assert.deepEqual(t.calls("skills/list").at(-1).params, { cwds: ["/w"] });
+  t.input({ type: "control", request_id: "q-hk", request: { subtype: "query", method: "hooks/list", params: { threadId: "OTHER", cwds: ["/other"] } } });
+  assert.deepEqual(t.calls("hooks/list").at(-1).params, { threadId: "T1" });
+  t.input({ type: "control", request_id: "q-mcp", request: { subtype: "query", method: "mcpServerStatus/list", params: { threadId: "OTHER" } } });
+  assert.deepEqual(t.calls("mcpServerStatus/list").at(-1).params, { threadId: "T1" });
+  t.input({ type: "control", request_id: "q-ml", request: { subtype: "query", method: "model/list" } });
+  assert.equal(t.calls("model/list").length, 1);
+  t.input({ type: "control", request_id: "q-deny", request: { subtype: "query", method: "thread/delete" } });
+  assert.equal(JSON.parse(t.stream.at(-1)).ok, false);
+  assert.equal(t.calls("thread/delete").length, 0);
+});
+
+test("stream_send accepts revert, compact, review and query control subtypes", () => {
+  const s = { aiterm_session: "tcctrl", launch_id: "9".repeat(32) };
+  place(s, "state", stateOf());
+  place(s, "input", "");
+  const items = appendCodexInput(s, [
+    { type: "control", request: { subtype: "revert", beforeTurnId: "t1" } },
+    { type: "control", request: { subtype: "compact" } },
+    { type: "control", request: { subtype: "review", target: { type: "uncommittedChanges" } } },
+    { type: "control", request: { subtype: "query", method: "model/list" } },
+  ]);
+  assert.equal(items.length, 4);
+  assert.throws(() => appendCodexInput(s, [{ type: "control", request: { subtype: "delete_everything" } }]), /STREAM_INPUT_INVALID/);
+});
+
+test("reverted_rollout validates successor session header, keeps pre-revert cursor on pre-revert rollout, and observes post-revert turns on successor", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-revert-rollout-"));
+  const sessionsDir = path.join(root, "sessions", "2026", "11", "29");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const tid = "01a22500-0000-7000-8000-000000000104";
+  const otherTid = "01a22500-0000-7000-8000-000000009999";
+  const prevRollout = path.join(sessionsDir, `rollout-2026-11-29T10-00-00-${tid}.jsonl`);
+  const fakeSuccessor = path.join(sessionsDir, `rollout-2026-11-29T10-01-00-${tid}_fake.jsonl`);
+  const realSuccessor = path.join(sessionsDir, `rollout-2026-11-29T10-02-00-${tid}_real.jsonl`);
+
+  const header = id => JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "aiterm_codex_machine", cli_version: "0.172.0" } }) + "\n";
+  const doneLine = (turnId, msg) => JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: msg } }) + "\n";
+
+  // Make prevRollout larger than initial realSuccessor, and give fakeSuccessor a strictly newer mtime than prevRollout.
+  const pad = JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "x".repeat(400) }] } }) + "\n";
+  fs.writeFileSync(prevRollout, header(tid) + pad);
+  const overlappingPreCursor = Buffer.byteLength(header(tid), "utf8");
+  const preRevertCursor = fs.statSync(prevRollout).size;
+  fs.writeFileSync(fakeSuccessor, header(otherTid) + doneLine("turn-wrong", "WRONG"));
+  const tOld = new Date("2026-11-29T10:00:00.000Z");
+  const tFuture = new Date("2026-11-29T10:05:00.000Z");
+  fs.utimesSync(prevRollout, tOld, tOld);
+  fs.utimesSync(fakeSuccessor, tFuture, tFuture);
+
+  const s = { aiterm_session: "tcrev", launch_id: "a".repeat(32) };
+  const m = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: s.aiterm_session,
+    launch_id: s.launch_id,
+    kind: "codex",
+    codex_harness: "codex-machine",
+    hook_route: "shared_codex_home",
+    cwd: root,
+    created_at: "2026-11-29T00:00:00.000Z",
+    started_at: "2026-11-29T00:00:00.000Z",
+    codex_home: root,
+    vendor_session_id: tid,
+  };
+  fs.mkdirSync(agentsDir(), { recursive: true });
+  fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
+
+  try {
+    // 1. Fresh seat (no resume proof): matching filename with mismatched session header and strictly newer mtime must be rejected,
+    // and fallback must NOT rediscover fakeSuccessor.
+    place(s, "state", stateOf({ reverted_rollout: { path: fakeSuccessor, prev_path: prevRollout, thread_id: tid, base_cursor: preRevertCursor + 1, history: [{ path: prevRollout, base_cursor: 0, end_cursor: preRevertCursor }], at: "t2" } }));
+    assert.equal(codexBoundTranscript(m), prevRollout);
+
+    // 2. Validated successor switches codexBoundTranscript, and a TUI seat is unaffected.
+    fs.writeFileSync(realSuccessor, header(tid));
+    place(s, "state", stateOf({
+      reverted_rollout: {
+        path: realSuccessor,
+        prev_path: prevRollout,
+        thread_id: tid,
+        base_cursor: preRevertCursor + 1,
+        history: [{ path: prevRollout, base_cursor: 0, end_cursor: preRevertCursor }],
+        at: "t3",
+      },
+    }));
+    assert.equal(codexBoundTranscript(m), realSuccessor);
+    const postRevertCursor = codexCursorAt(m, realSuccessor, fs.statSync(realSuccessor).size);
+    const tuiMeta = { ...m, codex_harness: undefined };
+    assert.notEqual(codexBoundTranscript(tuiMeta), fakeSuccessor);
+
+    // 3a. Overlapping byte offset (pre-revert cursor <= realSuccessor size) stays bound to prevRollout and does NOT read realSuccessor's completion.
+    fs.appendFileSync(realSuccessor, doneLine("turn-post", "POST_OK"));
+    assert.ok(overlappingPreCursor <= fs.statSync(realSuccessor).size);
+    const overlapObs = await observeCodexDone(m, 0, overlappingPreCursor);
+    assert.equal(overlapObs.outcome, "running", "overlapping pre-revert cursor must stay on prevRollout");
+
+    // 3b. Pre-revert cursor initially > realSuccessor size stays bound to prevRollout even after realSuccessor grows past it.
+    assert.ok(preRevertCursor > fs.statSync(realSuccessor).size);
+    const preSmallObs = await observeCodexDone(m, 0, preRevertCursor);
+    assert.equal(preSmallObs.outcome, "running");
+    fs.appendFileSync(realSuccessor, pad + pad + doneLine("turn-post-2", "POST2_OK"));
+    assert.ok(fs.statSync(realSuccessor).size > preRevertCursor);
+    const preGrownObs = await observeCodexDone(m, 0, preRevertCursor);
+    assert.equal(preGrownObs.outcome, "running", "growing successor must not flip a pre-revert cursor to the successor");
+
+    // 3c. Timed switch-poll isolation: a pre-revert waiter running past CODEX_SWITCH_CHECK_MS (3s) at EOF stays pinned to prevRollout.
+    const tNewer = new Date("2026-11-29T10:10:00.000Z");
+    fs.utimesSync(realSuccessor, tNewer, tNewer);
+    const preTimedObs = await observeCodexDone(m, 3.3, preRevertCursor);
+    assert.equal(preTimedObs.outcome, "timeout", "pinned pre-revert waiter must not switch to successor after switchCheckAt");
+
+    // 4. A post-revert waiter opened with the post-revert logical cursor observes the new turn completion on realSuccessor.
+    const postObs = await observeCodexDone(m, 0, postRevertCursor);
+    assert.equal(postObs.outcome, "done");
+    assert.equal(postObs.turn_id, "turn-post");
+    assert.equal(postObs.vendor, "codex");
+  } finally {
+    try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("in-flight revert during observeCodexDone and observeSteerDone keeps explicit pre-revert cursors on the original rollout past the switch interval", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-codex-inflight-rev-"));
+  const sessionsDir = path.join(root, "sessions", "2026", "11", "29");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const tid = "01a22600-0000-7000-8000-000000000001";
+  const prevRollout = path.join(sessionsDir, `rollout-2026-11-29T10-00-00-${tid}.jsonl`);
+  const successor = path.join(sessionsDir, `rollout-2026-11-29T10-02-00-${tid}_rev1.jsonl`);
+
+  const header = id => JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "aiterm_codex_machine", cli_version: "0.172.0" } }) + "\n";
+  const startedLine = turnId => JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: turnId } }) + "\n";
+  const doneLine = (turnId, msg) => JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: msg } }) + "\n";
+
+  fs.writeFileSync(prevRollout, header(tid) + startedLine("turn-pre"));
+  const preCursor = fs.statSync(prevRollout).size;
+
+  const s = { aiterm_session: "tcifrev", launch_id: "b".repeat(32) };
+  const m = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: s.aiterm_session,
+    launch_id: s.launch_id,
+    kind: "codex",
+    codex_harness: "codex-machine",
+    hook_route: "shared_codex_home",
+    cwd: root,
+    created_at: "2026-11-29T00:00:00.000Z",
+    started_at: "2026-11-29T00:00:00.000Z",
+    codex_home: root,
+    vendor_session_id: tid,
+  };
+  fs.mkdirSync(agentsDir(), { recursive: true });
+  fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
+  // Start with NO reverted_rollout published yet: an explicit codex-machine cursor is pinned from wait start (zero TOCTOU window),
+  // whereas an equivalent TUI seat keeps pinned=false so TUI /new conversation-switch behavior is preserved.
+  place(s, "state", stateOf({ state: "busy", thread_id: tid, turn_id: "turn-pre" }));
+  assert.deepEqual(codexResolveCursor(m, preCursor), { transcript: prevRollout, offset: preCursor, pinned: true });
+  assert.deepEqual(codexResolveCursor({ ...m, codex_harness: undefined }, preCursor), { transcript: prevRollout, offset: preCursor, pinned: false });
+
+  const steerEntry = {
+    schema: "aiterm.agent-steer.v1",
+    steer_id: "s".repeat(32),
+    session_id: m.aiterm_session,
+    launch_id: m.launch_id,
+    at: new Date().toISOString(),
+    event_cursor: preCursor,
+    boundary: preCursor,
+    unit: "byte",
+    needle: "inflight steer",
+  };
+  let plainCalled = false;
+
+  try {
+    const doneWait = observeCodexDone(m, 3.4, preCursor);
+    const steerWait = observeSteerDone(m, steerEntry, 5.4, {
+      plain: async (cursor, remaining) => {
+        plainCalled = true;
+        return observeCodexDone(m, remaining, cursor);
+      },
+    });
+
+    // While both waits are in flight, publish the revert and append a completion to the successor rollout.
+    await new Promise(resolve => setTimeout(resolve, 200));
+    fs.writeFileSync(successor, header(tid) + doneLine("turn-post-inflight", "POST_INFLIGHT"));
+    const future = new Date("2026-11-29T10:10:00.000Z");
+    fs.utimesSync(successor, future, future);
+    place(s, "state", stateOf({
+      state: "idle",
+      thread_id: tid,
+      turn_id: null,
+      reverted_rollout: {
+        path: successor,
+        prev_path: prevRollout,
+        thread_id: tid,
+        base_cursor: preCursor + 1,
+        history: [{ path: prevRollout, base_cursor: 0, end_cursor: preCursor }],
+        at: "t-inflight",
+      },
+    }));
+
+    const [doneObs, steerObs] = await Promise.all([doneWait, steerWait]);
+    assert.equal(doneObs.outcome, "timeout", "in-flight observeCodexDone must not switch to successor after mid-flight revert");
+    assert.equal(steerObs.outcome, "timeout", "in-flight observeSteerDone must not switch to successor after mid-flight revert");
+    assert.equal(plainCalled, false, "in-flight observeSteerDone must not delegate to plain on successor rollout");
+  } finally {
+    try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("startup cursor resolution uses one consistent state snapshot and ignores unpublished on-disk successors", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-codex-startup-rev-"));
+  const sessionsDir = path.join(root, "sessions", "2026", "11", "29");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const tid = "01a22700-0000-7000-8000-000000000001";
+  const prevRollout = path.join(sessionsDir, `rollout-2026-11-29T10-00-00-${tid}.jsonl`);
+  const successor = path.join(sessionsDir, `rollout-2026-11-29T10-02-00-${tid}_rev1.jsonl`);
+
+  const header = id => JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "aiterm_codex_machine", cli_version: "0.172.0" } }) + "\n";
+  const doneLine = (turnId, msg) => JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: msg } }) + "\n";
+
+  fs.writeFileSync(prevRollout, header(tid));
+  const preCursor = fs.statSync(prevRollout).size;
+  // Successor with matching session header and strictly newer mtime is already on disk before host publishes reverted_rollout.
+  fs.writeFileSync(successor, header(tid) + doneLine("turn-post-startup", "POST_STARTUP"));
+  const tOld = new Date("2026-11-29T10:00:00.000Z");
+  const tNewer = new Date("2026-11-29T10:10:00.000Z");
+  fs.utimesSync(prevRollout, tOld, tOld);
+  fs.utimesSync(successor, tNewer, tNewer);
+
+  const s = { aiterm_session: "tcstartrev", launch_id: "c".repeat(32) };
+  const statePath = agentCodexMachineFilePath(s.aiterm_session, s.launch_id, "state");
+  const m = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: s.aiterm_session,
+    launch_id: s.launch_id,
+    kind: "codex",
+    codex_harness: "codex-machine",
+    hook_route: "shared_codex_home",
+    cwd: root,
+    created_at: "2026-11-29T00:00:00.000Z",
+    started_at: "2026-11-29T00:00:00.000Z",
+    codex_home: root,
+    vendor_session_id: tid,
+  };
+  fs.mkdirSync(agentsDir(), { recursive: true });
+  fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
+
+  const revertedState = stateOf({
+    state: "idle",
+    thread_id: tid,
+    rollout_path: successor,
+    reverted_rollout: {
+      path: successor,
+      prev_path: prevRollout,
+      thread_id: tid,
+      base_cursor: preCursor + 1,
+      history: [{ path: prevRollout, base_cursor: 0, end_cursor: preCursor }],
+      at: "t-startup-race",
+    },
+  });
+
+  try {
+    // Case A: state has rollout_path=prevRollout and no reverted_rollout yet; publish revert right after the first state read.
+    place(s, "state", stateOf({ state: "busy", thread_id: tid, rollout_path: prevRollout }));
+    let stateReads = 0;
+    const readAndPublishRevert = file => {
+      const content = fs.readFileSync(file, "utf8");
+      if (path.resolve(file) === path.resolve(statePath)) {
+        stateReads++;
+        if (stateReads === 1) place(s, "state", revertedState);
+      }
+      return content;
+    };
+    const resWithRolloutPath = codexResolveCursor(m, preCursor, readAndPublishRevert);
+    assert.equal(stateReads, 1, "codexResolveCursor must read codex-machine-state.json exactly once");
+    assert.deepEqual(resWithRolloutPath, { transcript: prevRollout, offset: preCursor, pinned: true });
+
+    // Case B: even without rollout_path in pre-revert state, publishing revert during resolution must not pick successor.
+    place(s, "state", stateOf({ state: "busy", thread_id: tid }));
+    stateReads = 0;
+    const resWithoutRolloutPath = codexResolveCursor(m, preCursor, readAndPublishRevert);
+    assert.equal(stateReads, 1, "codexResolveCursor must still read state once without rollout_path");
+    assert.deepEqual(resWithoutRolloutPath, { transcript: prevRollout, offset: preCursor, pinned: true });
+  } finally {
+    try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

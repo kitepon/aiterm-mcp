@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | `<session>.<launch>.codex-stream.jsonl` | host | app-serverのstdoutの1行＝1 JSONを改変せず追記（0600）。hostが足す行は `{"aiterm":"control_response",…}`・`thread_open_failed`・`turn_start_failed`・`input_invalid` の4種だけで、`aiterm` キーで見分ける |
 | `<session>.<launch>.codex-input.jsonl` | Aiterm | hostへ渡すJSON行。hostが先頭から順に1度だけ読む |
-| `<session>.<launch>.codex-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.codex-machine-state.v1", state, reason, pending:[{request_id, method, stream_offset, stream_end}], input_bytes_consumed, thread_id, turn_id, last_result:{at,status,error_info}, started:{model,effort}, untrusted_hooks:[{key,event,status}], exited, at}` |
+| `<session>.<launch>.codex-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.codex-machine-state.v1", state, reason, pending:[{request_id, method, stream_offset, stream_end}], input_bytes_consumed, thread_id, turn_id, last_result:{at,status,error_info}, started:{model,effort}, untrusted_hooks:[{key,event,status}], reverted_rollout?:{path,prev_path,thread_id,at}, exited, at}` |
 
 ## 公開tool（Claude machine席と同じ名前）
 

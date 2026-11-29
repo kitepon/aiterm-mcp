@@ -4,13 +4,15 @@ import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machine.js";
 import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
 import { agentCodexMachineFilePath, codexMachineAgentArgv, codexMachineResumeArgv, codexMachineLaunchArgv, buildCodexMachineAgentCmd, codexMachinePaneObservation, isCodexMachine, endOwnLeftoverTuiCodex } from "../dist/harnesses/codex-machine.js";
-import { codexAgentArgv, codexPaneObservation } from "../dist/harnesses/codex.js";
+import { codexAgentArgv, codexBoundTranscript, codexPaneObservation, observeCodexDone } from "../dist/harnesses/codex.js";
 import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
-import { agentHarness, agentsDir } from "../dist/agent-shared.js";
+import { agentHarness, agentMetadataPath, agentsDir } from "../dist/agent-shared.js";
 import { agentResumeRecipeSchema } from "../dist/agent-lifecycle.js";
 
 test("the observer line carries the host's state to the screen-based observers; the codex readers never see it", () => {
@@ -363,4 +365,68 @@ test("stream_send accepts revert, compact, review and query control subtypes", (
   ]);
   assert.equal(items.length, 4);
   assert.throws(() => appendCodexInput(s, [{ type: "control", request: { subtype: "delete_everything" } }]), /STREAM_INPUT_INVALID/);
+});
+
+test("reverted_rollout validates successor session header, keeps pre-revert cursor on pre-revert rollout, and observes post-revert turns on successor", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-revert-rollout-"));
+  const sessionsDir = path.join(root, "sessions", "2026", "11", "29");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const tid = "01a22500-0000-7000-8000-000000000104";
+  const otherTid = "01a22500-0000-7000-8000-000000009999";
+  const prevRollout = path.join(sessionsDir, `rollout-2026-11-29T10-00-00-${tid}.jsonl`);
+  const fakeSuccessor = path.join(sessionsDir, `rollout-2026-11-29T10-01-00-${tid}_fake.jsonl`);
+  const realSuccessor = path.join(sessionsDir, `rollout-2026-11-29T10-02-00-${tid}_real.jsonl`);
+
+  const header = id => JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "aiterm_codex_machine", cli_version: "0.172.0" } }) + "\n";
+  const doneLine = (turnId, msg) => JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: msg } }) + "\n";
+
+  // Make prevRollout larger than realSuccessor to simulate a pre-revert cursor beyond successor's byte size.
+  const pad = JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "x".repeat(400) }] } }) + "\n";
+  fs.writeFileSync(prevRollout, header(tid) + pad);
+  const preRevertCursor = fs.statSync(prevRollout).size;
+  fs.writeFileSync(fakeSuccessor, header(otherTid) + doneLine("turn-wrong", "WRONG"));
+  fs.writeFileSync(realSuccessor, header(tid));
+  const postRevertCursor = fs.statSync(realSuccessor).size;
+
+  const s = { aiterm_session: "tcrev", launch_id: "a".repeat(32) };
+  const m = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: s.aiterm_session,
+    launch_id: s.launch_id,
+    kind: "codex",
+    codex_harness: "codex-machine",
+    cwd: root,
+    started_at: "2026-11-29T00:00:00.000Z",
+    codex_home: root,
+    vendor_session_id: tid,
+  };
+  fs.mkdirSync(agentsDir(), { recursive: true });
+  fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
+
+  try {
+    // 1. Matching filename with mismatched session header must be rejected.
+    place(s, "state", stateOf({ reverted_rollout: { path: fakeSuccessor, prev_path: prevRollout, thread_id: tid, at: "t2" } }));
+    assert.notEqual(codexBoundTranscript(m), fakeSuccessor);
+
+    // 2. Validated successor switches codexBoundTranscript, and a TUI seat is unaffected.
+    place(s, "state", stateOf({ reverted_rollout: { path: realSuccessor, prev_path: prevRollout, thread_id: tid, at: "t3" } }));
+    assert.equal(codexBoundTranscript(m), realSuccessor);
+    const tuiMeta = { ...m, codex_harness: undefined };
+    assert.notEqual(codexBoundTranscript(tuiMeta), fakeSuccessor);
+
+    // 3. Append a new turn completion to realSuccessor; a pre-revert cursor (> realSuccessor size) must NOT read it as its own turn.
+    fs.appendFileSync(realSuccessor, doneLine("turn-post", "POST_OK"));
+    assert.ok(preRevertCursor > fs.statSync(realSuccessor).size);
+    const preObs = await observeCodexDone(m, 0, preRevertCursor);
+    assert.equal(preObs.outcome, "running", "pre-revert waiter stays bound to pre-revert rollout and does not read post-revert turn");
+
+    // 4. A post-revert waiter opened with the post-revert cursor observes the new turn completion on realSuccessor.
+    const postObs = await observeCodexDone(m, 0, postRevertCursor);
+    assert.equal(postObs.outcome, "done");
+    assert.equal(postObs.turn_id, "turn-post");
+    assert.equal(postObs.vendor, "codex");
+  } finally {
+    try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

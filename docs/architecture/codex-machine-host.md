@@ -4,7 +4,7 @@
 
 ## 分けた物
 
-`codex`（TUI）harness（`harnesses/codex.ts` ほか）は画面を読む形のまま、machineを知らない（rolloutの持ち主判定 `codexRootOrigin` だけが、machine席のrolloutを `originator: aiterm_codex_machine` で見分ける）。machineの起動・観測・入力・設定・Goal・中断・終了は `harnesses/codex-machine.ts`（と host・stream・coreの継ぎ手）にある。共有するのは、binary・login・rollout file・hook・transcriptの読み手（file）だけ。完了・親配送の受け側・上限・steerの置き場所（same_turn / next_turn）は、TUI席と同じ **rolloutとhook** から読む。
+- `codex`（TUI）harness（`harnesses/codex.ts` ほか）は画面を読む形のまま、machineを知らない（例外は2点のみ: rolloutの持ち主判定 `codexRootOrigin` の `originator: aiterm_codex_machine` と、`codex-machine` 席で `thread/revert` が成功した時だけ `codex-machine-state.json` の `reverted_rollout` を `sessions/` 配下かつ `session_meta.payload.id === vendor_session_id` で検証して後継rolloutへ切り替える処理。切替前の旧cursorは旧rolloutへ束縛したままにし、新rolloutへ誤適用しない）。machineの起動・観測・入力・設定・Goal・中断・終了は `harnesses/codex-machine.ts`（と host・stream・coreの継ぎ手）にある。共有するのは、binary・login・rollout file・hook・transcriptの読み手（file）だけ。完了・親配送の受け側・上限・steerの置き場所（same_turn / next_turn）は、TUI席と同じ **rolloutとhook** から読む。
 
 ## 機能図（誰が何をするか）
 

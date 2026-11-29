@@ -65,6 +65,8 @@ export class CodexMachineHost {
   private queue: Json[] = []; // user lines that arrived while the thread was not ready or a turn/start was out
   private started: CodexMachineStateFile["started"] | undefined;
   private untrusted: CodexMachineUntrustedHook[] | undefined;
+  private rolloutPath: string | null = null;
+  private revertedRollout: CodexMachineStateFile["reverted_rollout"] | undefined;
   private overrides: Overrides = {};
   private nextId = 1;
   private readonly calls = new Map<string, (message: Json) => void>();
@@ -81,7 +83,8 @@ export class CodexMachineHost {
     this.ports.writeState({ schema: "aiterm.codex-machine-state.v1", state: this.state, reason: this.reason,
       pending: this.pending.map(({ rpcId: _rpcId, ...rest }) => rest), input_bytes_consumed: this.inputBytes, thread_id: this.threadId,
       turn_id: this.turnId, last_result: this.lastResult, exited: this.exited, at: this.now(),
-      ...(this.started ? { started: this.started } : {}), ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}) });
+      ...(this.started ? { started: this.started } : {}), ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}),
+      ...(this.revertedRollout ? { reverted_rollout: this.revertedRollout } : {}) });
   }
 
   private set(state: CodexMachineState, reason: CodexMachineReason | null = null): void {
@@ -122,6 +125,7 @@ export class CodexMachineHost {
       const thread = reply.result?.thread;
       if (reply.error || typeof thread?.id !== "string") { this.append(JSON.stringify({ aiterm: "thread_open_failed", method, error: reply.error ?? null })); this.fail(); return; }
       this.threadId = thread.id;
+      if (typeof thread.path === "string" && thread.path.length > 0) this.rolloutPath = thread.path;
       this.started = typeof reply.result.model === "string" ? { model: reply.result.model, effort: typeof reply.result.reasoningEffort === "string" ? reply.result.reasoningEffort : null } : undefined;
       this.ready = true;
       // idle is published with the hook list, so the launch receipt always has it (ruling c: listed, never a refusal).
@@ -221,7 +225,19 @@ export class CodexMachineHost {
         if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }
         const beforeTurnId = typeof request.beforeTurnId === "string" ? request.beforeTurnId : "";
         if (!beforeTurnId) { reply(false, { error: { message: "revert requires beforeTurnId" } }); return; }
-        forward("thread/revert", { threadId: this.threadId, beforeTurnId }); return;
+        this.call("thread/revert", { threadId: this.threadId, beforeTurnId }, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          const nextPath = message.result?.thread?.path;
+          const tid = message.result?.thread?.id ?? this.threadId;
+          if (typeof nextPath === "string" && nextPath.length > 0 && typeof tid === "string") {
+            const prevPath = this.rolloutPath && this.rolloutPath !== nextPath ? this.rolloutPath : (this.revertedRollout?.prev_path ?? null);
+            this.revertedRollout = { path: nextPath, prev_path: prevPath, thread_id: tid, at: this.now() };
+            this.rolloutPath = nextPath;
+            this.publish();
+          }
+          reply(true, { result: message.result ?? {} });
+        });
+        return;
       }
       case "compact": {
         if (this.threadId === null) { reply(false, { error: { message: "thread not open" } }); return; }

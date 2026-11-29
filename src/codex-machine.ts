@@ -24,6 +24,8 @@ export interface CodexMachineStateFile {
   started?: { model: string; effort: string | null };
   /** Set by hooks/list after the thread is ready; absent until asked. */
   untrusted_hooks?: CodexMachineUntrustedHook[];
+  /** Authoritative successor rollout reported by a successful thread/revert response. */
+  reverted_rollout?: { path: string; prev_path: string | null; thread_id: string; at: string };
   exited: boolean;
   at: string;
 }

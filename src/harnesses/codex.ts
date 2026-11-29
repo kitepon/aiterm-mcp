@@ -284,16 +284,39 @@ function codexLaunchOthersFor(launchId: string): Set<string> {
   return others;
 }
 
+/** Authoritative successor rollout recorded by a codex-machine seat's thread/revert, validated against sessions root and session header. */
+function validatedRevertedRollout(meta: AgentMetadata): { path: string; prev_path: string | null } | null {
+  if (meta.codex_harness !== "codex-machine" || !meta.codex_home || !meta.vendor_session_id) return null;
+  let state: { schema?: unknown; reverted_rollout?: { path?: unknown; prev_path?: unknown; thread_id?: unknown } } | null = null;
+  try {
+    state = JSON.parse(fs.readFileSync(path.join(agentsDir(), `${meta.aiterm_session}.${meta.launch_id}.codex-machine-state.json`), "utf8"));
+  } catch { return null; }
+  if (state?.schema !== "aiterm.codex-machine-state.v1") return null;
+  const rev = state.reverted_rollout;
+  if (!rev || rev.thread_id !== meta.vendor_session_id || typeof rev.path !== "string" || !path.isAbsolute(rev.path)) return null;
+  const sessionsRoot = path.resolve(meta.codex_home, "sessions") + path.sep;
+  const resolved = path.resolve(rev.path);
+  if (!resolved.startsWith(sessionsRoot)) return null;
+  try { if (!fs.statSync(resolved).isFile()) return null; } catch { return null; }
+  // Never switch by filename alone: the successor's session header must name this seat's exact thread id.
+  if (codexTranscriptSessionId(resolved) !== meta.vendor_session_id) return null;
+  let prevPath: string | null = null;
+  if (typeof rev.prev_path === "string" && path.isAbsolute(rev.prev_path)) {
+    const prevResolved = path.resolve(rev.prev_path);
+    if (prevResolved.startsWith(sessionsRoot) && codexTranscriptSessionId(prevResolved) === meta.vendor_session_id) {
+      try { if (fs.statSync(prevResolved).isFile()) prevPath = prevResolved; } catch { /* absent */ }
+    }
+  }
+  return { path: resolved, prev_path: prevPath };
+}
+
 /** 結び付けた会話（vendor_session_id）のroot rollout。会話の切り替えは追わない。完了の読み位置（cursor）はこのfileの位置。 */
 export function codexBoundTranscript(meta: AgentMetadata): string | null {
   if (meta.kind !== "codex" || !meta.codex_home || !meta.vendor_session_id) return null;
+  const reverted = validatedRevertedRollout(meta);
+  if (reverted) return reverted.path;
   const origin = codexResumedProof(meta);
-  if (origin?.session_id === meta.vendor_session_id) {
-    // thread/revert on a resumed paginated thread switches to a new rollout named ...-<threadId>_<revertId>.jsonl.
-    const latest = findLatestCodexTranscript(meta.codex_home, meta.vendor_session_id);
-    if (latest && latest !== origin.file && path.basename(latest).includes(`${meta.vendor_session_id}_`)) return latest;
-    return origin.file;
-  }
+  if (origin?.session_id === meta.vendor_session_id) return origin.file;
   const file = findLatestCodexTranscript(meta.codex_home, meta.vendor_session_id);
   if (origin && (!file || codexTranscriptSessionId(file) !== meta.vendor_session_id
     || codexLaunchVerdict(file, meta).verdict !== "match" || (codexLaunchVerdict(file, meta).forked && !meta.fork_of))) throw resumeProofUnavailable();
@@ -711,7 +734,15 @@ export async function observeCodexDone(
 ): Promise<AgentWaitObservation> {
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   // 読み位置（cursor）は、送った時に結び付いていた会話のrolloutの位置。結び付けが済んだ席は、そのrolloutから読み始める。
-  const anchored = (): string | null => meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta);
+  // Keep a pre-revert cursor bound to its pre-revert rollout rather than applying an old offset to a smaller successor rollout.
+  const preRevertTranscript = (): string | null => {
+    if (requestedCursor == null) return null;
+    const reverted = validatedRevertedRollout(meta);
+    if (!reverted || requestedCursor <= safeStatSize(reverted.path)) return null;
+    return reverted.prev_path ?? codexResumedProof(meta)?.file ?? null;
+  };
+  const pinnedPreRevert = preRevertTranscript();
+  const anchored = (): string | null => pinnedPreRevert ?? (meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta));
   let transcript = anchored();
   let startOffset = Math.max(requestedCursor ?? (transcript ? safeStatSize(transcript) : 0), transcript ? codexResumeCursor(meta, transcript) : 0);
   let cursor = startOffset;

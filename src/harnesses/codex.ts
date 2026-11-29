@@ -100,13 +100,18 @@ export function codexConfigSummary(configPath: string): string {
   return `共有 config: ${bits.join(" / ")}`;
 }
 
-export function findLatestCodexTranscript(codexHome: string, harnessSessionId: string): string | null {
+export function findLatestCodexTranscript(
+  codexHome: string,
+  harnessSessionId: string,
+  opts?: { exactSuffixOnly?: boolean },
+): string | null {
   const sessionsDir = path.join(codexHome, "sessions");
   let latestVerified: string | null = null;
   let latestVerifiedMtime = -Infinity;
   let latestUnheaded: string | null = null;
   let latestUnheadedMtime = -Infinity;
   const exactSuffix = `-${harnessSessionId}.jsonl`;
+  const exactOnly = opts?.exactSuffixOnly === true;
   const visit = (dir: string): void => {
     let entries: fs.Dirent[];
     try {
@@ -121,6 +126,7 @@ export function findLatestCodexTranscript(codexHome: string, harnessSessionId: s
         continue;
       }
       if (!entry.isFile() || !entry.name.startsWith("rollout-") || !entry.name.endsWith(".jsonl") || !entry.name.includes(harnessSessionId)) continue;
+      if (exactOnly && !entry.name.endsWith(exactSuffix)) continue;
       let mtimeMs: number;
       try {
         mtimeMs = fs.statSync(file).mtimeMs;
@@ -303,19 +309,26 @@ type ValidatedRevertedRollout = {
   history: Array<{ path: string; base_cursor: number; end_cursor: number }>;
 };
 
-/** Authoritative successor rollout recorded by a codex-machine seat's thread/revert, validated against sessions root and session header. */
-function validatedRevertedRollout(meta: AgentMetadata): ValidatedRevertedRollout | null {
+type ValidatedCodexMachineRolloutState = {
+  rollout_path: string | null;
+  reverted: ValidatedRevertedRollout | null;
+};
+
+/** Single consistent snapshot of a codex-machine seat's rollout state (original rollout_path + optional reverted_rollout), validated against sessions root and session header. */
+function readCodexMachineRolloutState(
+  meta: AgentMetadata,
+  readStateFile: (file: string) => string = file => fs.readFileSync(file, "utf8"),
+): ValidatedCodexMachineRolloutState | null {
   if (meta.codex_harness !== "codex-machine" || !meta.codex_home || !meta.vendor_session_id) return null;
   let state: {
     schema?: unknown;
+    rollout_path?: unknown;
     reverted_rollout?: { path?: unknown; prev_path?: unknown; thread_id?: unknown; base_cursor?: unknown; history?: unknown };
   } | null = null;
   try {
-    state = JSON.parse(fs.readFileSync(path.join(agentsDir(), `${meta.aiterm_session}.${meta.launch_id}.codex-machine-state.json`), "utf8"));
+    state = JSON.parse(readStateFile(path.join(agentsDir(), `${meta.aiterm_session}.${meta.launch_id}.codex-machine-state.json`)));
   } catch { return null; }
   if (state?.schema !== "aiterm.codex-machine-state.v1") return null;
-  const rev = state.reverted_rollout;
-  if (!rev || rev.thread_id !== meta.vendor_session_id || typeof rev.path !== "string" || !path.isAbsolute(rev.path)) return null;
   const sessionsRoot = path.resolve(meta.codex_home, "sessions") + path.sep;
   const validateRolloutPath = (candidate: unknown): string | null => {
     if (typeof candidate !== "string" || !path.isAbsolute(candidate)) return null;
@@ -325,33 +338,40 @@ function validatedRevertedRollout(meta: AgentMetadata): ValidatedRevertedRollout
     // Never switch by filename alone: the rollout's session header must name this seat's exact thread id.
     return codexTranscriptSessionId(resolved) === meta.vendor_session_id ? resolved : null;
   };
-  const resolved = validateRolloutPath(rev.path);
-  if (!resolved) return null;
-  const prevPath = validateRolloutPath(rev.prev_path);
-  const rawBase = typeof rev.base_cursor === "number" && Number.isSafeInteger(rev.base_cursor) && rev.base_cursor >= 0
-    ? rev.base_cursor : null;
-  const baseCursor = rawBase ?? (prevPath ? safeStatSize(prevPath) + 1 : 0);
-  const history: Array<{ path: string; base_cursor: number; end_cursor: number }> = [];
-  if (Array.isArray(rev.history)) {
-    for (const entry of rev.history) {
-      if (!entry || typeof entry !== "object") continue;
-      const gPath = validateRolloutPath((entry as { path?: unknown }).path);
-      const gBase = (entry as { base_cursor?: unknown }).base_cursor;
-      const gEnd = (entry as { end_cursor?: unknown }).end_cursor;
-      if (!gPath || typeof gBase !== "number" || !Number.isSafeInteger(gBase) || gBase < 0
-        || typeof gEnd !== "number" || !Number.isSafeInteger(gEnd) || gEnd < gBase || gEnd >= baseCursor) continue;
-      history.push({ path: gPath, base_cursor: gBase, end_cursor: gEnd });
+  const rolloutPath = validateRolloutPath(state.rollout_path);
+  let reverted: ValidatedRevertedRollout | null = null;
+  const rev = state.reverted_rollout;
+  if (rev && rev.thread_id === meta.vendor_session_id) {
+    const resolved = validateRolloutPath(rev.path);
+    if (resolved) {
+      const prevPath = validateRolloutPath(rev.prev_path);
+      const rawBase = typeof rev.base_cursor === "number" && Number.isSafeInteger(rev.base_cursor) && rev.base_cursor >= 0
+        ? rev.base_cursor : null;
+      const baseCursor = rawBase ?? (prevPath ? safeStatSize(prevPath) + 1 : 0);
+      const history: Array<{ path: string; base_cursor: number; end_cursor: number }> = [];
+      if (Array.isArray(rev.history)) {
+        for (const entry of rev.history) {
+          if (!entry || typeof entry !== "object") continue;
+          const gPath = validateRolloutPath((entry as { path?: unknown }).path);
+          const gBase = (entry as { base_cursor?: unknown }).base_cursor;
+          const gEnd = (entry as { end_cursor?: unknown }).end_cursor;
+          if (!gPath || typeof gBase !== "number" || !Number.isSafeInteger(gBase) || gBase < 0
+            || typeof gEnd !== "number" || !Number.isSafeInteger(gEnd) || gEnd < gBase || gEnd >= baseCursor) continue;
+          history.push({ path: gPath, base_cursor: gBase, end_cursor: gEnd });
+        }
+      } else if (prevPath && baseCursor > 0) {
+        history.push({ path: prevPath, base_cursor: 0, end_cursor: baseCursor - 1 });
+      }
+      reverted = { path: resolved, prev_path: prevPath, base_cursor: baseCursor, history };
     }
-  } else if (prevPath && baseCursor > 0) {
-    history.push({ path: prevPath, base_cursor: 0, end_cursor: baseCursor - 1 });
   }
-  return { path: resolved, prev_path: prevPath, base_cursor: baseCursor, history };
+  return { rollout_path: rolloutPath, reverted };
 }
 
 /** Convert a raw file byte offset in `transcript` to the seat's monotonic logical event_cursor. */
 export function codexCursorAt(meta: AgentMetadata, transcript: string | null, fileOffset: number): number {
   if (!transcript) return fileOffset;
-  const reverted = validatedRevertedRollout(meta);
+  const reverted = readCodexMachineRolloutState(meta)?.reverted ?? null;
   if (!reverted) return fileOffset;
   const resolved = path.resolve(transcript);
   if (resolved === reverted.path) return reverted.base_cursor + fileOffset;
@@ -365,9 +385,12 @@ export function codexCursorAt(meta: AgentMetadata, transcript: string | null, fi
 export function codexResolveCursor(
   meta: AgentMetadata,
   requestedCursor: number | null | undefined,
+  readStateFile?: (file: string) => string,
 ): { transcript: string | null; offset: number; pinned: boolean } {
   const isMachine = meta.codex_harness === "codex-machine";
-  const reverted = validatedRevertedRollout(meta);
+  // Read rollout state exactly once so rollout selection and cursor offset translation always come from one consistent snapshot.
+  const snapshot = readCodexMachineRolloutState(meta, readStateFile);
+  const reverted = snapshot?.reverted ?? null;
   if (reverted && requestedCursor != null) {
     if (requestedCursor >= reverted.base_cursor) {
       return { transcript: reverted.path, offset: requestedCursor - reverted.base_cursor, pinned: true };
@@ -381,20 +404,28 @@ export function codexResolveCursor(
     const fallback = reverted.prev_path ?? codexResumedProof(meta)?.file ?? null;
     return { transcript: fallback, offset: requestedCursor, pinned: true };
   }
-  const active = meta.vendor_session_id ? codexBoundTranscript(meta) : codexRootTranscript(meta);
+  const active = meta.vendor_session_id ? codexBoundTranscript(meta, snapshot) : codexRootTranscript(meta);
   // Explicit codex-machine cursors stay bound to their resolved rollout for the entire wait (no TUI /new switch path, no TOCTOU window).
   if (requestedCursor != null) return { transcript: active, offset: requestedCursor, pinned: isMachine };
   return { transcript: active, offset: active ? safeStatSize(active) : 0, pinned: false };
 }
 
 /** 結び付けた会話（vendor_session_id）のroot rollout。会話の切り替えは追わない。完了の読み位置（cursor）はこのfileの位置。 */
-export function codexBoundTranscript(meta: AgentMetadata): string | null {
+export function codexBoundTranscript(
+  meta: AgentMetadata,
+  snapshot?: ValidatedCodexMachineRolloutState | null,
+): string | null {
   if (meta.kind !== "codex" || !meta.codex_home || !meta.vendor_session_id) return null;
-  const reverted = validatedRevertedRollout(meta);
-  if (reverted) return reverted.path;
+  const machineState = snapshot === undefined ? readCodexMachineRolloutState(meta) : snapshot;
+  if (machineState?.reverted) return machineState.reverted.path;
   const origin = codexResumedProof(meta);
   if (origin?.session_id === meta.vendor_session_id) return origin.file;
-  const file = findLatestCodexTranscript(meta.codex_home, meta.vendor_session_id);
+  if (machineState?.rollout_path) return machineState.rollout_path;
+  // When no revert is published yet for a codex-machine seat, restrict fallback scanning to exact `-${threadId}.jsonl`
+  // so an on-disk successor `-${threadId}_<revertId>.jsonl` cannot be picked before the host publishes its mapping.
+  const file = findLatestCodexTranscript(meta.codex_home, meta.vendor_session_id, {
+    exactSuffixOnly: meta.codex_harness === "codex-machine",
+  });
   if (origin && (!file || codexTranscriptSessionId(file) !== meta.vendor_session_id
     || codexLaunchVerdict(file, meta).verdict !== "match" || (codexLaunchVerdict(file, meta).forked && !meta.fork_of))) throw resumeProofUnavailable();
   return file;

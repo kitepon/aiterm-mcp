@@ -84,6 +84,7 @@ export class CodexMachineHost {
       pending: this.pending.map(({ rpcId: _rpcId, ...rest }) => rest), input_bytes_consumed: this.inputBytes, thread_id: this.threadId,
       turn_id: this.turnId, last_result: this.lastResult, exited: this.exited, at: this.now(),
       ...(this.started ? { started: this.started } : {}), ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}),
+      ...(this.rolloutPath ? { rollout_path: this.rolloutPath } : {}),
       ...(this.revertedRollout ? { reverted_rollout: this.revertedRollout } : {}) });
   }
 

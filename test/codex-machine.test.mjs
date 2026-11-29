@@ -551,3 +551,83 @@ test("in-flight revert during observeCodexDone and observeSteerDone keeps explic
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("startup cursor resolution uses one consistent state snapshot and ignores unpublished on-disk successors", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-codex-startup-rev-"));
+  const sessionsDir = path.join(root, "sessions", "2026", "11", "29");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const tid = "01a22700-0000-7000-8000-000000000001";
+  const prevRollout = path.join(sessionsDir, `rollout-2026-11-29T10-00-00-${tid}.jsonl`);
+  const successor = path.join(sessionsDir, `rollout-2026-11-29T10-02-00-${tid}_rev1.jsonl`);
+
+  const header = id => JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "aiterm_codex_machine", cli_version: "0.172.0" } }) + "\n";
+  const doneLine = (turnId, msg) => JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: msg } }) + "\n";
+
+  fs.writeFileSync(prevRollout, header(tid));
+  const preCursor = fs.statSync(prevRollout).size;
+  // Successor with matching session header and strictly newer mtime is already on disk before host publishes reverted_rollout.
+  fs.writeFileSync(successor, header(tid) + doneLine("turn-post-startup", "POST_STARTUP"));
+  const tOld = new Date("2026-11-29T10:00:00.000Z");
+  const tNewer = new Date("2026-11-29T10:10:00.000Z");
+  fs.utimesSync(prevRollout, tOld, tOld);
+  fs.utimesSync(successor, tNewer, tNewer);
+
+  const s = { aiterm_session: "tcstartrev", launch_id: "c".repeat(32) };
+  const statePath = agentCodexMachineFilePath(s.aiterm_session, s.launch_id, "state");
+  const m = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: s.aiterm_session,
+    launch_id: s.launch_id,
+    kind: "codex",
+    codex_harness: "codex-machine",
+    hook_route: "shared_codex_home",
+    cwd: root,
+    created_at: "2026-11-29T00:00:00.000Z",
+    started_at: "2026-11-29T00:00:00.000Z",
+    codex_home: root,
+    vendor_session_id: tid,
+  };
+  fs.mkdirSync(agentsDir(), { recursive: true });
+  fs.writeFileSync(agentMetadataPath(m.aiterm_session, m.launch_id), JSON.stringify(m));
+
+  const revertedState = stateOf({
+    state: "idle",
+    thread_id: tid,
+    rollout_path: successor,
+    reverted_rollout: {
+      path: successor,
+      prev_path: prevRollout,
+      thread_id: tid,
+      base_cursor: preCursor + 1,
+      history: [{ path: prevRollout, base_cursor: 0, end_cursor: preCursor }],
+      at: "t-startup-race",
+    },
+  });
+
+  try {
+    // Case A: state has rollout_path=prevRollout and no reverted_rollout yet; publish revert right after the first state read.
+    place(s, "state", stateOf({ state: "busy", thread_id: tid, rollout_path: prevRollout }));
+    let stateReads = 0;
+    const readAndPublishRevert = file => {
+      const content = fs.readFileSync(file, "utf8");
+      if (path.resolve(file) === path.resolve(statePath)) {
+        stateReads++;
+        if (stateReads === 1) place(s, "state", revertedState);
+      }
+      return content;
+    };
+    const resWithRolloutPath = codexResolveCursor(m, preCursor, readAndPublishRevert);
+    assert.equal(stateReads, 1, "codexResolveCursor must read codex-machine-state.json exactly once");
+    assert.deepEqual(resWithRolloutPath, { transcript: prevRollout, offset: preCursor, pinned: true });
+
+    // Case B: even without rollout_path in pre-revert state, publishing revert during resolution must not pick successor.
+    place(s, "state", stateOf({ state: "busy", thread_id: tid }));
+    stateReads = 0;
+    const resWithoutRolloutPath = codexResolveCursor(m, preCursor, readAndPublishRevert);
+    assert.equal(stateReads, 1, "codexResolveCursor must still read state once without rollout_path");
+    assert.deepEqual(resWithoutRolloutPath, { transcript: prevRollout, offset: preCursor, pinned: true });
+  } finally {
+    try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

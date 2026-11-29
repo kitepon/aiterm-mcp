@@ -32,7 +32,7 @@ import {
   latestAcpCompletion,
   observeAcpDone,
 } from "./harnesses/acp-seat.js";
-import { readAcpMachineState } from "./acp-machine-stream.js";
+import { agentAcpMachineFilePath, appendAcpInput, readAcpMachineState, waitAcpControlReply } from "./acp-machine-stream.js";
 import { withCodexMachineGoal, codexControlRequest } from "./codex-machine-stream.js";
 import { appendClaudeInput, claudeControlRequest, claudeMachineView, readClaudeStreamLine, waitClaudeInputConsumed } from "./claude-machine-stream.js";
 import { isAcpMachineSeat, isMachineSeat, isMachineSeatArtifact, machineSeatDriver, type MachineSeatDriver } from "./machine-seat.js";
@@ -7488,8 +7488,16 @@ export async function configureAgent(
           }
           beforeChange();
         });
-        if (result && saved) withExecutionPreparation(name, () => finishAgentResumeConfiguration(loadAgentMetadata(name), saved, model, effort));
-        return result;
+        if (!result) return null;
+        const { acp_readback, ...receipt } = result;
+        if (saved) withExecutionPreparation(name, () => {
+          const configured = loadAgentMetadata(name);
+          if (acp_readback) {
+            if (configured.launch_id !== current.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+            writeAgentResumeTemplate(configured, { ...saved, ...acp_readback, state: "confirmed" });
+          } else finishAgentResumeConfiguration(configured, saved, model, effort);
+        });
+        return receipt;
       }, AGENT_CONFIGURE_UNCHANGED);
       if (!result) throw agentConfigureNotReady(name);
       return result;
@@ -7595,6 +7603,60 @@ async function configureCodexMachineSeat(name: string, meta: AgentMetadata, mode
     fast: typeof meta.fast === "boolean" ? meta.fast : null, applies_from: "next_turn" };
 }
 
+
+type ConfigureReceiptWithReadback = AgentConfigureResult & {
+  acp_readback?: { model: string; reasoning_effort: string | null };
+};
+
+async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
+  beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
+  if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLIにはfast切替がありません。設定は変えていません。");
+  const idle = () => {
+    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
+      throw new ExecutionError("EXECUTION_STALE_GENERATION");
+    const state = readAcpMachineState(meta);
+    return state?.ready && state.state === "idle" && state.session_id === meta.vendor_session_id ? state : null;
+  };
+  const initial = idle();
+  if (!initial) return null;
+  let options = initial.started?.config_option_ids ?? [];
+  let values: { id?: unknown; currentValue?: unknown }[] | undefined;
+  for (const [configId, value] of [["model", model], ["thought_level", effort]] as const) {
+    if (value === null) continue;
+    if (!options.includes(configId))
+      throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_UNSUPPORTED: ${configId} はこの席の設定にありません。`, 2);
+    const issued = await withExecutionNativeAdmission(name, () => {
+      if (!idle()) throw agentConfigureNotReady(name);
+      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+      beforeChange();
+      beforeExecutionEffect(name);
+      const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId, value } }]);
+      return { requestId: item.request_id!, offset };
+    });
+    const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
+    if (answer.ok !== true) throw new AitermError("ANTIGRAVITY_ACP_CONFIG_REFUSED: 公式ACPが設定を受け付けませんでした。", 2);
+    const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
+    if (!Array.isArray(reported) || !reported.some(option => option?.id === configId && option?.currentValue === value))
+      throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: 公式ACPの現在値を確認できません。", 2);
+    values = reported;
+    options = reported.flatMap(option => typeof option?.id === "string" ? [option.id] : []);
+  }
+  const observedModel = values?.find(option => option?.id === "model")?.currentValue;
+  const observedEffort = values?.find(option => option?.id === "thought_level")?.currentValue;
+  const confirmedModel = typeof observedModel === "string" ? observedModel : model;
+  if (model !== null && confirmedModel !== model)
+    throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: 公式ACPのmodelが要求と一致しません。", 2);
+  if (confirmedModel) withExecutionPreparation(name, () => {
+    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+    meta.model = confirmedModel;
+    writeAgentMetadata(meta);
+  });
+  return { schema: "aiterm.agent-configure-result.v1", session_id: name, provider: "antigravity", harness: "antigravity-machine",
+    model, reasoning_effort: effort, fast: typeof meta.fast === "boolean" ? meta.fast : null, applies_from: "next_turn",
+    ...(confirmedModel && values ? { acp_readback: { model: confirmedModel,
+      reasoning_effort: typeof observedEffort === "string" ? observedEffort : null } } : {}) };
+}
+
 /** 返りの null は、席の画面が番の最中を示していて、何も打っていない時。 */
 async function configureAgentInLock(
   name: string,
@@ -7602,11 +7664,13 @@ async function configureAgentInLock(
   effort: string | null,
   fast: boolean | null,
   beforeChange: () => void,
-): Promise<AgentConfigureResult | null> {
+): Promise<ConfigureReceiptWithReadback | null> {
   // 席の控えは、行列の順番が来てから読む（前の送信が書いた分を、古い控えで上書きしない）。
   const meta = loadAgentMetadata(name);
   bindCompletedInitialPrompt(meta);
   if (isCodexMachine(meta)) return configureCodexMachineSeat(name, meta, model, effort, fast, beforeChange);
+  if (meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine")
+    return configureAntigravityMachineSeat(name, meta, model, effort, fast, beforeChange);
   let seatEnv: NodeJS.ProcessEnv | null | undefined;
   const claudeSeatEnv = () => seatEnv === undefined ? (seatEnv = claudeSeatCatalogEnv(name, meta)) : seatEnv;
   // Codexは回答を流している間、動作中の行を出さない（ADR 0101）。送信と同じく記録の番の開始を見て、動いている席へ命令を打たない。

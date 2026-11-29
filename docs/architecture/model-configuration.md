@@ -13,7 +13,7 @@ launcherが席のmodel／effortを固定でき、固定中は席の中のAIのto
 | `src/started-settings.ts`: `claudeBannerSettings` | Claude Codeの起動画面の見出し（`Opus 5.5 with high effort`）から、modelのID（`claude-opus-5-5`、1M文脈は`[1m]`付き）とeffortを読む。読めない（見出しが流れた・effortの無いmodel）ときはnull |
 | `src/core.ts`: `recordStartedSettings` | Claudeは最初のready（`waitAgentTuiReady`）で見出しから、Codexは最初の番の`turn_context`（Codexの記録に残る、実際に走ったmodelとeffort。`codexWorkingResumeConfiguration`）から読む。Codexはready時と休止の確かめの直前（idle snapshot）に試み、effortが記録に無ければ`vendor_default`。ファイルだけを読み、入力待ちの答えは待たない（catalogやprocessは使わない）。`meta.model`・再開の手順を`confirmed`で書く。読めなければ何も書かず、休止できない現状のまま（推測しない） |
 
-対象はClaude CodeとCodexだけ。Grok・Cursor・Antigravityは再開の手順そのものを持たず（`agentResumeRecipeSchema.kind`）、休止も再開もAitermの契約に無いので、記録の読み手がいない。席の中で`/model`で替えた値は、今までどおり休止・再開では持ち越さない。
+This default-setting capture covers Claude Code and Codex. Cursor, Grok and Antigravity machine seats use ACP session setup and their own resume recipes. The TUI `/model` command does not update an Aiterm resume recipe.
 
 ## 原要求に固定した設定receipt
 
@@ -40,6 +40,21 @@ Codex 0.167.0は`-c`上書き付き起動ではin-process app-serverを使い、
 初期のpickerコマンド/keyとmodel選択の作用境界は区別する。beforeChangeを越えた後の失敗を未作用へ戻さず、coreが元のconfigurationFailureへ射影する。中断・取消・画面取得失敗も元の例外を伝え、既存の画面後始末とfinally復元を通す。再送はしない。readyと画面通知と公開receiptは同じ意味ではない。
 
 adapterへ渡すready/text waitはcoreの元の関数・既定timeoutのまま。catalogは元と同じfallback時点で取得する。Claudeのconfigure内のcatalog（別名の照合・fastの確かめ・fastを外す判定）は、席のroot（meta.claude_home）と席のnative processのlogin（`CLAUDE_CODE_OAUTH_TOKEN`。Linuxは/proc/<pid>/environ、macOSは`ps -wwE`）で読む。席のenvを読めない時（Windows等）だけ呼び手のenvのloginのまま。設定fileの保存形式、3回/400ms、picker再試行の回数・待ち時間、goalと排他の順序を変更しない。
+
+
+## Antigravity machine configuration
+
+```mermaid
+flowchart LR
+  Request["agent_configure + expected launch"] --> Gate["Existing send lock / native admission<br/>ACP session is ready and idle"]
+  Gate -->|stale or unavailable| NoEffect["not_applied / not_started"]
+  Gate -->|same launch and advertised option| Issue["Persist tracked checkpoint<br/>append one bound control request"]
+  Issue --> Vendor["ACP session/set_config_option<br/>model, then thought_level when requested"]
+  Vendor -->|correlated reply and confirmed value| Save["Seat metadata and configure receipt"]
+  Vendor -->|missing or inconsistent reply| Unknown["outcome_unknown / possible"]
+```
+
+The machine adapter uses the same launch's `model` and `thought_level` options. It waits for each correlated ACP reply and current value before proceeding to the next option. After an uncertain append or reply, the tracked request is reconciled by its original ID. The Antigravity CLI seat still uses the TUI adapter. [ACP session config options](https://agentclientprotocol.com/protocol/v1/session-config-options).
 
 ## failed復帰用の現在会話・設定プレビュー（R1準備部品）
 

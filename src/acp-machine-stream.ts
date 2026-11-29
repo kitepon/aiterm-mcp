@@ -159,3 +159,21 @@ export async function waitAcpInputConsumed(seat: Seat, bytes: number, timeoutMs 
   } while (performance.now() < deadline);
   return consumed();
 }
+
+export async function waitAcpControlReply(seat: Seat, requestId: string, offset: number, timeoutMs = 15_000): Promise<Record<string, unknown>> {
+  const deadline = performance.now() + timeoutMs;
+  let cursor = `${seat.launch_id}:${offset}`;
+  do {
+    const read = await readAcpStream(seat, { cursor, max_lines: STREAM_READ_MAX_LINES, wait_ms: 100 });
+    cursor = read.cursor;
+    for (const raw of read.lines) {
+      if (!raw.includes(requestId)) continue;
+      try {
+        const reply = JSON.parse(raw);
+        if (reply?.aiterm === "control_response" && reply.request_id === requestId) return reply;
+      } catch { /* unreadable stream line */ }
+    }
+    if (read.at_end && read.state.state === "exited") break;
+  } while (performance.now() < deadline);
+  throw sendError("STREAM_RESPONSE_UNCONFIRMED", "the ACP control reply could not be confirmed");
+}

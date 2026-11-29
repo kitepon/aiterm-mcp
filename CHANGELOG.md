@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.125] - 2026-11-29
+
 - Machine-seat stream reads identify the vendor and harness of the launch that produced the returned lines, including retained cursor replay. Use `stream_send.expected_launch_id` to bind an answer to that launch. A mismatch is reported as `STREAM_LAUNCH_MISMATCH` before anything is appended.
 - Codex machine seats report their harness in `aiterm-wait`, accept native image input, and expose thread revert, compaction, review, and read-only queries.
 - Claude machine seats accept native image input, expose additional session controls, and preserve pending MCP elicitation requests through unrelated turns.
@@ -3760,7 +3762,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.124...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.125...HEAD
+[0.70.125]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.124...v0.70.125
 [0.70.124]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.123...v0.70.124
 [0.70.123]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.122...v0.70.123
 [0.70.122]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.121...v0.70.122

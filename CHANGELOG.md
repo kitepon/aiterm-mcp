@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.126] - 2026-11-29
+
+- Add Cursor, Grok, and Antigravity machine seats over ACP v1 with structured image input, launch-bound events and answers, and same-thread resume. Forwarded ACP machine launches require Aiterm 0.70.126 on the receiving terminal.
+- Cursor supports subscription login and read-only Ask mode. Grok supports cached subscription authentication and HTTP caller MCP with credentials by reference, and refuses explicit write scopes before launch. Antigravity supports personal OAuth, sandboxed Plan mode, and paginated session identity verification before resume.
+- Keep raw authentication and internal session-open, load, and list replies out of retained ACP streams.
+
 ## [0.70.125] - 2026-11-29
 
 - Machine-seat stream reads identify the vendor and harness of the launch that produced the returned lines, including retained cursor replay. Use `stream_send.expected_launch_id` to bind an answer to that launch. A mismatch is reported as `STREAM_LAUNCH_MISMATCH` before anything is appended.
@@ -3762,7 +3768,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.125...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.126...HEAD
+[0.70.126]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.125...v0.70.126
 [0.70.125]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.124...v0.70.125
 [0.70.124]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.123...v0.70.124
 [0.70.123]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.122...v0.70.123

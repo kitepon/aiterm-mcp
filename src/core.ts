@@ -74,7 +74,7 @@ import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
-import { AitermError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError } from "./errors.js";
+import { AitermError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError } from "./errors.js";
 import {
   isWin,
   SOCKDIR,
@@ -6966,28 +6966,56 @@ async function submitClaudeMachineGoal(name: string, command: string): Promise<v
   if (!(await waitClaudeInputConsumed(meta, item.input_cursor))) throw new Error("native_goal_set_command_unconfirmed");
 }
 
-/** a471 (ruling 13): the seat for a stream tool: any machine seat, and a cursor of an earlier launch is read from that launch's files while they exist. */
-function machineStreamSeat(name: string, cursor?: string): { meta: AgentMetadata; seat: { aiterm_session: string; launch_id: string }; driver: MachineSeatDriver } {
-  assertSessionName(name);
-  const meta = tryLoadAgentMetadata(name);
+function currentMachineStreamSeat(meta: AgentMetadata | null): { meta: AgentMetadata; driver: MachineSeatDriver } {
   const driver = machineSeatDriver(meta);
-  if (!meta || !driver) throw new AitermError("STREAM_UNSUPPORTED: the stream tools are for a seat of the claude-machine or codex-machine harness", 2);
-  const old = cursor ? /^([a-f0-9]{32}):\d+$/.exec(cursor)?.[1] : undefined;
-  if (old && old !== meta.launch_id) {
-    if (!fs.existsSync(driver.filePath(name, old, "stream"))) throw new AitermError(`STREAM_CURSOR_STALE: that launch's stream is gone; read again from the start. launch_id=${meta.launch_id}`, 2);
-    return { meta, seat: { aiterm_session: name, launch_id: old }, driver };
+  if (!meta || !driver) throw new AitermError("STREAM_UNSUPPORTED: the stream tools require a machine seat", 2);
+  return { meta, driver };
+}
+
+function retainedMachineStreamDriver(name: string, launchId: string): MachineSeatDriver | null {
+  try {
+    const meta = JSON.parse(fs.readFileSync(agentMetadataPath(name, launchId), "utf8")) as AgentMetadata;
+    if (meta?.aiterm_session !== name || meta.launch_id !== launchId) return null;
+    return machineSeatDriver(meta);
+  } catch {
+    return null;
   }
-  return { meta, seat: meta, driver };
 }
+
 export async function streamRead(name: string, o: { cursor?: string; max_lines?: number; wait_ms?: number }) {
-  const { meta, seat, driver } = machineStreamSeat(name, o.cursor);
+  assertSessionName(name);
+  const current = tryLoadAgentMetadata(name);
+  if (!current) throw new AitermError("STREAM_UNSUPPORTED: the stream tools require a machine seat", 2);
+  const retainedId = o.cursor ? /^([a-f0-9]{32}):[0-9]+$/.exec(o.cursor)?.[1] : undefined;
+  let target: { seat: { aiterm_session: string; launch_id: string }; driver: MachineSeatDriver };
+  if (retainedId && retainedId !== current.launch_id) {
+    const driver = retainedMachineStreamDriver(name, retainedId);
+    if (!driver || !fs.existsSync(driver.filePath(name, retainedId, "stream"))) {
+      throw new AitermError(`STREAM_CURSOR_STALE: that launch's stream is gone; read again from the start. launch_id=${current.launch_id}`, 2);
+    }
+    target = { seat: { aiterm_session: name, launch_id: retainedId }, driver };
+  } else {
+    const { meta, driver } = currentMachineStreamSeat(current);
+    target = { seat: meta, driver };
+  }
+  const { seat, driver } = target;
   const read = await driver.readStream(seat, o);
-  return { schema: "aiterm.stream-read.v1" as const, session_id: name, launch_id: seat.launch_id, current_launch_id: meta.launch_id, ...read };
+  return { schema: "aiterm.stream-read.v1" as const, session_id: name, launch_id: seat.launch_id,
+    current_launch_id: current.launch_id, vendor: driver.vendor, harness: driver.harness, ...read };
 }
-export async function streamSend(name: string, lines: unknown[]) {
+
+export async function streamSend(name: string, lines: unknown[], expectedLaunchId?: string) {
   assertExecutionContext(name);
-  const { meta, driver } = machineStreamSeat(name);
-  const items = driver.appendInput(meta, lines);
+  assertSessionName(name);
+  const append = () => {
+    const current = tryLoadAgentMetadata(name);
+    if (expectedLaunchId !== undefined && current?.launch_id !== expectedLaunchId) {
+      throw new StreamLaunchMismatchError(name, expectedLaunchId, current?.launch_id ?? null);
+    }
+    const { meta, driver } = currentMachineStreamSeat(current);
+    return { meta, driver, items: driver.appendInput(meta, lines) };
+  };
+  const { meta, driver, items } = expectedLaunchId === undefined ? append() : await withExecutionNativeAdmission(name, append);
   const consumed = await driver.waitInputConsumed(meta, items[items.length - 1].input_cursor);
   return { schema: "aiterm.stream-send.v1" as const, session_id: name, launch_id: meta.launch_id, accepted: items.length, consumed, items };
 }

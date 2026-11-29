@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Machine-seat stream reads identify the vendor and harness of the launch that produced the returned lines, including retained cursor replay. Use `stream_send.expected_launch_id` to bind an answer to that launch. A mismatch is reported as `STREAM_LAUNCH_MISMATCH` before anything is appended.
+- Codex machine seats report their harness in `aiterm-wait`, accept native image input, and expose thread revert, compaction, review, and read-only queries.
+- Claude machine seats accept native image input, expose additional session controls, and preserve pending MCP elicitation requests through unrelated turns.
+
 ## [0.70.124] - 2026-11-29
 
 - New harness `codex-machine` (機械Codex, cm-aiterm-elegg, Owner ruling 2026-11-29): `agent_launch(harness: "codex-machine")` runs one resident `codex app-server` (JSON-RPC over stdio) under `codex-machine-host` in the seat's pane, and the same public tools answer as for a TUI Codex seat. `stream_read` / `stream_send` carry app-server's lines as data (user, control, response); `pty_send` / steer become `turn/start` or `turn/steer` (receipt `agent_dispatch` / `agent_steer`), interrupt is `turn/interrupt`, `agent_goal` goes through `thread/goal/*`, hibernate, wake, fork and a parent delivery to a machine parent work as for the TUI. Model, effort and fast apply from the next turn and `agent_configure` says so (`applies_from: "next_turn"`). Approvals and questions wait for the caller (`blocked`); nothing answers or times them out. Hooks Codex will not run (untrusted) are listed in the launch receipt, never a refusal. A machine resume first ends this seat's own leftover TUI codex that names the same thread. Completion, limits and the steer placement still come from the rollout and hooks. Contract: `docs/architecture/codex-machine-host.md`, `codex-machine-stream.md`, ADR 0146. A remote below 0.70.124 refuses `codex-machine` by name.

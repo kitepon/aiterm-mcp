@@ -31,6 +31,12 @@ export class AitermError extends Error {
   }
 }
 
+export class StreamLaunchMismatchError extends AitermError {
+  constructor(readonly session_id: string, readonly expected_launch_id: string, readonly current_launch_id: string | null) {
+    super("STREAM_LAUNCH_MISMATCH: the pending answer belongs to another launch; nothing was appended", 2);
+  }
+}
+
 /** An input refusal decided from the launch arguments alone, before any native or process exists (remote-terminal.md R18, phase "input"). */
 export function launchInputRefusal(harness: string, reason: string): AitermError {
   const error = new AitermError(`AGENT_LAUNCH_NOT_STARTED: ${reason}`, 2);

@@ -11,7 +11,7 @@ import { checkSettingsEnv } from "./settings-env.js";
 import { AuthResponseError, authUiSchema, authBindingSchema, authResponseSchema } from "./agent-auth-ui.js";
 import { configurationRequestSchema, configurationToolOutputSchema, applyConfigurationRequest, reconcileConfigurationRequest } from "./configure-request.js";
 import { assertConfigurationKey, applyConfigurationLock, assertNoModelInput } from "./configuration-lock.js";
-import { AitermError, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, launchInputRefusal } from "./errors.js";
+import { AitermError, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, launchInputRefusal } from "./errors.js";
 /**
  * aiterm-mcp — AI が握るローカル永続端末を stdio MCP サーバとして公開する（Node/TS 版）。
  *
@@ -206,6 +206,10 @@ function fail(e: unknown): ToolResult {
     _meta: { [key]: payload, [ERROR_CODE_META]: { schema: "aiterm.error-code.v1", code: payload.code } } });
   if (e instanceof AgentResumeSecretsError) return typed("aiterm/resume_secrets", { ...e.resumeSecrets });
   if (e instanceof AgentResumeError) return typed("aiterm/resume_error", { ...e.resumeFailure });
+  if (e instanceof StreamLaunchMismatchError) return typed("aiterm/stream_error", {
+    schema: "aiterm.stream-error.v1", code: "STREAM_LAUNCH_MISMATCH", effect: "not_started",
+    session_id: e.session_id, expected_launch_id: e.expected_launch_id, current_launch_id: e.current_launch_id,
+  });
   const sendFailure = e instanceof AitermError ? e.sendFailure : undefined;
   if (sendFailure) return typed("aiterm/send_error", { ...sendFailure, wait_process: sendFailure.event_cursor !== null && sendFailure.input_ref
     ? core.agentWaitProcess(sendFailure.session_id, sendFailure.event_cursor, { launchId: sendFailure.launch_id }, sendFailure.input_ref) : null });
@@ -333,11 +337,10 @@ function remoteToolHandler(name: string): RemoteToolHandler {
       return inRemoteSeatOrder(target, args.session_id, () => forwardRemote(target, name, args, extra));
     };
     case "stream_read": case "stream_send": return async (target, args, extra) => {
-      // An older terminal does not have the tool: say so by name (a471).
-      const version = (await callRemoteTool(target, "pty_list", {}, 60_000)).remote_version ?? "0.0.0";
-      if (!versionAtLeast(version, MACHINE_INTERFACE_MINIMUM_VERSION))
-        throw new AitermError(`REMOTE_AITERM_TOO_OLD: the remote runs Aiterm ${version}; ${name} needs ${MACHINE_INTERFACE_MINIMUM_VERSION} or later`, 2);
-      return forwardRemote(target, name, args, extra);
+      // Check the server that will receive the write. The pty_list probe uses a different SSH lane.
+      const minimumVersion = name === "stream_send" && args.expected_launch_id !== undefined
+        ? MACHINE_STREAM_LAUNCH_MINIMUM_VERSION : MACHINE_INTERFACE_MINIMUM_VERSION;
+      return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion));
     };
     case "pty_send": return sendRemote;
     case "image_read": return readRemoteImage;
@@ -1256,7 +1259,7 @@ registerRemoteAwareTool(
       "（assistant・user・system・result・rate_limit_event・control_request（can_use_tool、AskUserQuestionを含む）など）。" +
       "cursorは前回の返りのcursor（省略はこの起動のstreamの先頭）。wait_msを付けると、新しい行か状態の変化まで待つ。" +
       "state.pendingは答えを待つ要求で、stream_offset/stream_endはその行のstream内の位置（cursorは`<launch_id>:<stream_end>`）。" +
-      "resume・wakeは新しい起動（launch_id）で、前の起動のcursorも、その起動のfileが残る間（席をcloseするまで）は読める。無ければSTREAM_CURSOR_STALE。",
+      "resume・wakeは新しい起動（launch_id）で、前の起動のcursorも、その起動のfileが残る間（席をcloseするまで）は読める。無ければSTREAM_CURSOR_STALE。vendorとharnessは返した起動の値。",
     inputSchema: {
       session_id: z.string(),
       cursor: z.string().optional().describe("前回の返りのcursor。省略は先頭"),
@@ -1268,6 +1271,8 @@ registerRemoteAwareTool(
       session_id: z.string(),
       launch_id: z.string(),
       current_launch_id: z.string(),
+      vendor: z.enum(["claude", "codex", "cursor", "grok", "antigravity"]).optional().describe("Vendor of the returned launch; absent on old remotes"),
+      harness: z.string().optional().describe("Harness of the returned launch; absent on old remotes"),
       lines: z.array(z.string()).describe("claudeのstdoutの行そのまま（JSON文字列）"),
       cursor: z.string(),
       at_end: z.boolean(),
@@ -1289,9 +1294,13 @@ registerRemoteAwareTool(
       "machine席のclaudeへデータを送る（codex-machine席は user・control{request.subtype: interrupt・set_overrides・goal}・response{request_id, result|error} の3つ。docs/architecture/codex-machine-stream.md）。Claudeの許す形は3つだけで、中身は書き換えない（無いuuid／request_idだけ補う）: " +
       "user（message {role:user, content}。実行中なら同じturnへ入る。/goal もここ）、" +
       "control_request（request.subtype は interrupt・set_model・apply_flag_settings・set_permission_mode・set_max_thinking_tokens）、" +
-      "control_response（response {subtype:success|error, request_id, response}。state.pendingにあるrequest_idの時だけ。" +
+      "control_response（response {subtype:success|error, request_id, response}。state.pendingにあるrequest_idの時だけ。expected_launch_idを指定すれば、その起動以外には書き込まない。" +
       "can_use_toolへの答え: AskUserQuestionの選択は response.response.updatedInput.answers）。1回に1〜20行。",
-    inputSchema: { session_id: z.string(), lines: z.array(z.record(z.string(), z.unknown())).min(1).max(20) },
+    inputSchema: {
+      session_id: z.string(),
+      lines: z.array(z.record(z.string(), z.unknown())).min(1).max(20),
+      expected_launch_id: z.string().regex(/^[a-f0-9]{32}$/).optional().describe("Bind this write to the launch that owns the pending answer"),
+    },
     outputSchema: {
       schema: z.literal("aiterm.stream-send.v1"),
       session_id: z.string(),
@@ -1301,9 +1310,9 @@ registerRemoteAwareTool(
       items: z.array(z.object({ type: z.string(), uuid: z.string().optional(), request_id: z.string().optional(), input_cursor: z.number().int() })),
     },
   },
-  async ({ session_id, lines }) => {
+  async ({ session_id, lines, expected_launch_id }) => {
     try {
-      const result = await core.streamSend(session_id, lines);
+      const result = await core.streamSend(session_id, lines, expected_launch_id);
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: { ...result } };
     } catch (e) { return fail(e); }
   },
@@ -1627,6 +1636,7 @@ const CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.85";
 const CODEX_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.124";
 /** First release with stream_read / stream_send (a471, ruling 13). */
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
+const MACHINE_STREAM_LAUNCH_MINIMUM_VERSION = "0.70.125";
 /** First release whose claude_agent / agent_launch takes settings_env (a442f); an older one would drop it and start the seat without it. */
 const SETTINGS_ENV_MINIMUM_VERSION = "0.70.76";
 /** First release whose agent_launch takes append_system_prompt / mcp_config for codex-cli, and the first a terminal may run a Codex seat on. */

@@ -4,6 +4,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { agentEventPath, agentMetadataPath } from "../dist/agent-shared.js";
 import {
   MACHINE_SEAT_DRIVERS,
   isMachineSeat,
@@ -89,5 +93,82 @@ test("machineSeatDriver.interrupt writes the vendor-specific interrupt line", ()
     if (prevRuntime === undefined) delete process.env.AITERM_RUNTIME_DIR;
     else process.env.AITERM_RUNTIME_DIR = prevRuntime;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("public streams bind answers and replay identity to the launch that owns them", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-stream-launch-"));
+  const oldRuntime = process.env.AITERM_RUNTIME_DIR;
+  process.env.AITERM_RUNTIME_DIR = root;
+  const client = new Client({ name: "stream-launch-test", version: "1" });
+  try {
+    const session_id = "stream-launch";
+    const old = "a".repeat(32);
+    const current = "b".repeat(32);
+    const request_id = "same-request";
+    const metaFile = agentMetadataPath(session_id, current);
+    const oldInput = agentClaudeMachineFilePath(session_id, old, "input");
+    const newInput = agentCodexMachineFilePath(session_id, current, "input");
+    const oldLine = JSON.stringify({ type: "assistant" });
+    fs.mkdirSync(path.dirname(metaFile), { recursive: true });
+    fs.writeFileSync(agentMetadataPath(session_id, old), JSON.stringify({
+      kind: "claude", aiterm_session: session_id, launch_id: old, claude_harness: "claude-machine",
+    }));
+    fs.writeFileSync(agentClaudeMachineFilePath(session_id, old, "stream"), oldLine + "\n");
+    fs.writeFileSync(metaFile, JSON.stringify({
+      kind: "codex", aiterm_session: session_id, launch_id: current, codex_harness: "codex-machine",
+      event_file: agentEventPath(session_id, current), hook_route: "shared_codex_home",
+      completion_route: "codex_transcript", codex_home: root,
+      agent_role: "subagent", parent_session_id: "host-root", delegation_depth: 1,
+      lineage: "host-root>codex:stream-launch", delegation_allowed: true,
+    }));
+    fs.writeFileSync(path.join(path.dirname(metaFile), session_id + ".active-launch.json"), JSON.stringify({
+      schema: "aiterm.agent-generation.v1", launch_id: current, previous_launch_id: old,
+    }));
+    fs.writeFileSync(agentCodexMachineFilePath(session_id, current, "state"), JSON.stringify({
+      schema: "aiterm.codex-machine-state.v1", state: "blocked", reason: "tool_approval", input_bytes_consumed: 4096,
+      pending: [{ request_id, subtype: "item/commandExecution/requestApproval", tool_name: null, stream_offset: 0, stream_end: 1 }],
+    }));
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
+      env: { ...process.env }, stderr: "pipe",
+    }));
+    const call = (name, args) => client.callTool({ name, arguments: { session_id, ...args } });
+    const replayResult = await call("stream_read", { cursor: old + ":0" });
+    assert.equal(replayResult.isError, undefined, JSON.stringify(replayResult));
+    const replay = replayResult.structuredContent;
+    assert.deepEqual(
+      [replay.launch_id, replay.current_launch_id, replay.vendor, replay.harness, replay.lines],
+      [old, current, "claude", "claude-machine", [oldLine]],
+    );
+    const live = (await call("stream_read", {})).structuredContent;
+    assert.deepEqual([live.launch_id, live.vendor, live.harness], [current, "codex", "codex-machine"]);
+    const response = { type: "response", request_id, result: { decision: "decline" } };
+    const stale = await call("stream_send", { expected_launch_id: old, lines: [response] });
+    assert.equal(stale.isError, true);
+    assert.deepEqual(stale._meta["aiterm/stream_error"], {
+      schema: "aiterm.stream-error.v1", code: "STREAM_LAUNCH_MISMATCH", effect: "not_started",
+      session_id, expected_launch_id: old, current_launch_id: current,
+    });
+    const wrong = await call("stream_send", {
+      expected_launch_id: current, lines: [{ ...response, request_id: "different-request" }],
+    });
+    assert.equal(wrong.isError, true);
+    assert.match(wrong.content[0].text, /STREAM_REQUEST_NOT_PENDING/);
+    assert.equal(fs.existsSync(oldInput), false);
+    assert.equal(fs.existsSync(newInput), false);
+    for (const args of [{ expected_launch_id: current }, {}]) {
+      const accepted = (await call("stream_send", { ...args, lines: [response] })).structuredContent;
+      assert.deepEqual(
+        [accepted.session_id, accepted.launch_id, accepted.items[0].request_id, accepted.consumed],
+        [session_id, current, request_id, true],
+      );
+    }
+    assert.deepEqual(fs.readFileSync(newInput, "utf8").trim().split("\n").map(JSON.parse), [response, response]);
+  } finally {
+    await client.close();
+    if (oldRuntime === undefined) delete process.env.AITERM_RUNTIME_DIR;
+    else process.env.AITERM_RUNTIME_DIR = oldRuntime;
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -37,6 +37,8 @@ Steer SDK/CLIとBridgeの保存形式読取依存は[接点表](external-contrac
 
 machine席の出力は**データ**で渡す（[ADR 0143](../adr/0143-machine-seat-stream-is-data.md)、[契約](claude-machine-stream.md)）。新しい公開tool `stream_read`（claudeのstream-jsonの行をそのまま、cursor・long poll）と `stream_send`（user・control_request・control_response。型の許可表だけ）。AskUserQuestionはstream上の `can_use_tool` のcontrol_requestで、答えは呼び手が作るcontrol_response（Aiterm側に形は無い）。既存のtool（pty_send・pty_observe・claude_approval・agent_stop・agent_configure・agent_goal）はmachine席でも同じ形で答える。BellTeam側（execution＝キロ氏が運び、conversation＝N102が表示・答えを作る）は、Aitermの内部形式（file）を読まない。
 
+The shared machine UI reads `vendor` and `harness` from the returned stream launch. `current_launch_id` is the separate current-generation reference. Send a pending answer with `expected_launch_id` copied from the card's stream `launch_id` and the native `request_id`. BellTeam handles `STREAM_LAUNCH_MISMATCH` as no effect and preserves an unknown result without resending. The Aiterm tool is the only writer of the machine inbox.
+
 ## 公開の入口（package exports、0.70.58、bd04）
 
 指揮官氏 2026-11-14：製品の間は図にある契約の入口だけで繋ぐ。BellTeamは今、`/usr/local/lib/node_modules/aiterm-mcp/dist/*.js` を絶対パスで読み込んでいる（トロニー氏の洗い出し product-connections-inventory-20261114.md 16-23行目）。Aitermが約束する入口は `package.json` の `exports` に載せた次の物だけで、**`exports` の表そのものが約束**。各入口の値は、packageの根の中のファイルを指す文字列（`./` で始まる。条件の分岐は使わない）。読む側は、自分が選んだ版のpackageの根（BellTeamはruntimeの世代が決める `lib/node_modules/aiterm-mcp`）の `package.json` の `exports` から入口の値を読み、`<根>/<値>` を読み込むか node で走らせる（キロ氏 2026-11-14。素の `import("aiterm-mcp/...")` は読む側の node_modules の写しに当たるので使わない）。載せていない `dist` のファイル、関数、引数は、版の間で予告なく変わる。

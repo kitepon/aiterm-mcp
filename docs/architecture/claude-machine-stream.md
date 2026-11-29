@@ -43,9 +43,13 @@
 
 別の起動のcursorは `STREAM_CURSOR_STALE`（現在の `launch_id` を添える。呼び手は先頭から読み直す）。machine席でない席は `STREAM_UNSUPPORTED`。
 
+`launch_id` identifies the returned lines and pending requests. `vendor` and `harness` are resolved from that launch's metadata, including when a retained cursor reads an older launch. `current_launch_id` identifies the current seat generation separately. An old remote runtime can omit the two new identity fields.
+
 ### `stream_send`
 
 入力: `session_id`、`lines`: 1〜20個のJSON object。許す形は表の3つだけで、中身は書き換えない（無い `uuid` / `request_id` だけ補う）。
+
+The optional `expected_launch_id` binds an answer to the launch that produced its pending request. Aiterm checks the current launch immediately before validating and appending the batch to that launch's inbox. A mismatch returns `STREAM_LAUNCH_MISMATCH` with `effect: "not_started"` in `_meta["aiterm/stream_error"]`; nothing is appended. The adapter validates the exact pending request ID. The success receipt keeps `session_id`, `launch_id`, and each answer's `request_id`. An unconfirmed transport result never triggers a resend. Remote conditional sends require Aiterm 0.70.125 or newer so an old server cannot ignore the condition.
 
 | `type` | 許す中身 | 用途 |
 | --- | --- | --- |

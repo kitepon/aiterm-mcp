@@ -5475,6 +5475,8 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   checkInput?: (inputStarted: boolean) => void;
   /** 検証済みの構造化画像添付（claude-machineではimage base64ブロックとして渡す）。 */
   images?: readonly string[];
+  /** 予約・記録の前に読み込み済みとした claude-machine の user.message.content。 */
+  preparedClaudeContent?: string | Array<Record<string, unknown>>;
   // Cursorの入力欄へ本文が現れなかった時の文言の主語。
   subject: string;
 }): Promise<void> {
@@ -5496,11 +5498,12 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     return;
   }
   if (machine && isClaudeMachine(machine)) {
+    // Prepare and size-check attachments BEFORE reserving/recording the turn (beforePaste / recordAgentInput).
+    const content = o.preparedClaudeContent ?? buildClaudeMachineUserContent(`${o.typedPreface ?? ""}${body}`, o.images);
     const end = await admit(() => {
       o.checkInput?.(false);
       o.beforePaste?.();
       if (o.inputMeta) recordAgentInput(o.inputMeta);
-      const content = buildClaudeMachineUserContent(`${o.typedPreface ?? ""}${body}`, o.images);
       return appendClaudeInput(machine, [{ type: "user", message: { role: "user", content } }])[0].input_cursor;
     });
     if (!(await waitClaudeInputConsumed(machine, end)))
@@ -5541,7 +5544,14 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   });
 }
 
-async function sendAgentPromptText(name: string, text: string, kind?: AgentKind, inputMeta?: AgentMetadata, images?: readonly string[]): Promise<void> {
+async function sendAgentPromptText(
+  name: string,
+  text: string,
+  kind?: AgentKind,
+  inputMeta?: AgentMetadata,
+  images?: readonly string[],
+  preparedClaudeContent?: string | Array<Record<string, unknown>>,
+): Promise<void> {
   // 起動時の文にも、包みになる長さなら出所の1行を包みの外へ出す（ADR 0116）。
   const prefaced = kind === undefined ? { body: text } : splitAgentPreface(kind, null, text, { defaultForWrapped: true });
   await submitAgentComposerText(name, kind, prefaced.body, {
@@ -5549,6 +5559,7 @@ async function sendAgentPromptText(name: string, text: string, kind?: AgentKind,
     admission: "none", subject: "送信prompt",
     inputMeta,
     images,
+    preparedClaudeContent,
   });
 }
 
@@ -5724,6 +5735,15 @@ async function sendInitialAgentPromptInLock(
   const inputId = meta.kind === "claude" ? randomBytes(16).toString("hex") : undefined;
   try {
     prepareSendText(promptText, { raw: false });
+    const machineImages = isClaudeMachine(meta) && o.images?.length ? o.images : undefined;
+    const effectiveText = !isClaudeMachine(meta) && o.images?.length ? attachImages(promptText, o.images) : promptText;
+    // Prepare and size-check attachments BEFORE before_send / reserveAnonymousClaudeTurn / setInitialDelivery.
+    const preparedClaudeContent = machineImages
+      ? (() => {
+        const prefaced = splitAgentPreface(meta.kind, null, effectiveText, { defaultForWrapped: true });
+        return buildClaudeMachineUserContent(`${prefaced.typedPreface ?? ""}${prefaced.body}`, machineImages);
+      })()
+      : undefined;
     await o.before_send?.({ session_id: name, launch_id: meta.launch_id, vendor: meta.kind,
       harness: agentHarness(meta), event_cursor: startOffset, operation_id: null, ...(inputId ? { input_id: inputId } : {}) });
     captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
@@ -5733,9 +5753,7 @@ async function sendInitialAgentPromptInLock(
       reserveAnonymousClaudeTurn(meta, startOffset, inputId);
     }
     setInitialDelivery(meta, { status: "submitted_unconfirmed", reason: "dispatch_in_progress", turn_started: null }, startOffset);
-    const machineImages = isClaudeMachine(meta) && o.images?.length ? o.images : undefined;
-    const effectiveText = !isClaudeMachine(meta) && o.images?.length ? attachImages(promptText, o.images) : promptText;
-    await sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages);
+    await sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages, preparedClaudeContent);
     setInitialPromptState(meta, "pending");
   } catch (e) {
     setInitialPromptState(meta, "failed");
@@ -7674,9 +7692,15 @@ export function normalizeImagePrompt(prompt: string | null | undefined, hasImage
   return hasImages ? "添付画像を確認してください。" : (prompt ?? null);
 }
 
+export const CLAUDE_MACHINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+/** Aggregate raw image limit per user message so base64 (~4/3x) + JSON framing stays safely within STREAM_READ_MAX_BYTES (8 MiB). */
+export const CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES = 5 * 1024 * 1024;
+const CLAUDE_MACHINE_USER_LINE_MAX_BYTES = 7 * 1024 * 1024 + 512 * 1024;
+
 /**
  * claude-machine の user.message.content を構築する。
  * 検証済みの構造化画像配列のみを Anthropic Messages API 形式の base64 image ブロックへ変換し、本文の文字列解析は一切行わない。
+ * 個別・合計サイズの上限を送信予約前に検査し、--replay-user-messages で stream_read (8 MiB) を詰まらせない。
  */
 export function buildClaudeMachineUserContent(
   text: string,
@@ -7685,16 +7709,41 @@ export function buildClaudeMachineUserContent(
   if (!images || images.length === 0) return text;
   const blocks: Array<Record<string, unknown>> = [];
   if (text.trim().length > 0) blocks.push({ type: "text", text });
+  let totalRawBytes = 0;
   for (const imagePath of images) {
     const mediaType = IMAGE_MEDIA_TYPES[path.extname(imagePath).toLowerCase()];
     if (!mediaType) throw new AitermError(`未対応の画像拡張子です（png/jpg/jpeg/gif/webp）: ${imagePath}`, 2);
-    let data: string;
+    let st: fs.Stats;
     try {
-      data = fs.readFileSync(imagePath).toString("base64");
+      st = fs.statSync(imagePath);
     } catch {
       throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
     }
-    blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data } });
+    if (!st.isFile()) throw new AitermError(`画像パスはfileではありません: ${imagePath}`, 2);
+    if (st.size > CLAUDE_MACHINE_IMAGE_MAX_BYTES) {
+      throw new AitermError(`画像ファイルが上限（${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes）を超えています: ${imagePath}`, 2);
+    }
+    if (totalRawBytes + st.size > CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES) {
+      throw new AitermError(`添付画像の合計サイズが上限（${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes）を超えています`, 2);
+    }
+    let buf: Buffer;
+    try {
+      buf = fs.readFileSync(imagePath);
+    } catch {
+      throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+    }
+    if (buf.length > CLAUDE_MACHINE_IMAGE_MAX_BYTES) {
+      throw new AitermError(`画像ファイルが上限（${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes）を超えています: ${imagePath}`, 2);
+    }
+    totalRawBytes += buf.length;
+    if (totalRawBytes > CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES) {
+      throw new AitermError(`添付画像の合計サイズが上限（${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes）を超えています`, 2);
+    }
+    blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data: buf.toString("base64") } });
+  }
+  const serializedBytes = Buffer.byteLength(JSON.stringify(blocks), "utf8");
+  if (serializedBytes > CLAUDE_MACHINE_USER_LINE_MAX_BYTES) {
+    throw new AitermError(`添付画像を含むメッセージサイズが上限（${CLAUDE_MACHINE_USER_LINE_MAX_BYTES} bytes）を超えています`, 2);
   }
   return blocks.length > 0 ? blocks : text;
 }
@@ -8430,6 +8479,9 @@ async function dispatchAgentTurnInLock(
   const prefaced = splitAgentPreface(meta.kind, o.preface, text, { defaultForWrapped: !o.force && !o.raw });
   const dispatchText = firstDispatchText(meta, prefaced.body);
   prepareSendText(dispatchText, { raw: o.raw });
+  const preparedClaudeContent = isClaudeMachine(meta) && o.images?.length
+    ? buildClaudeMachineUserContent(`${prefaced.typedPreface ?? ""}${dispatchText}`, o.images)
+    : undefined;
   const inputId = meta.kind === "claude" ? randomBytes(16).toString("hex") : undefined;
   await o.before_send?.({ session_id: name, launch_id: meta.launch_id, vendor: meta.kind,
     harness: agentHarness(meta), event_cursor: startOffset, operation_id: operationId, ...(inputId ? { input_id: inputId } : {}) });
@@ -8438,6 +8490,7 @@ async function dispatchAgentTurnInLock(
     force: o.force, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
     admission: "native", subject: "送信prompt",
     images: isClaudeMachine(meta) && o.images?.length ? o.images : undefined,
+    preparedClaudeContent,
     ...(pendingSend ? { checkInput: (started: boolean) => assertAgentSendHarness(name, meta, started) } : {}),
     beforePaste: () => {
       captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {

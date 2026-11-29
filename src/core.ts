@@ -7697,11 +7697,14 @@ export const CLAUDE_MACHINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 export const CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES = 5 * 1024 * 1024;
 const CLAUDE_MACHINE_USER_LINE_MAX_BYTES = 7 * 1024 * 1024 + 512 * 1024;
 
-/** Read at most `maxBytes` from an already-opened regular file descriptor without ever allocating unbounded memory. */
+/** Read at most `maxBytes` from an already-opened regular file descriptor using non-blocking open on POSIX and one fixed buffer. */
 function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage: () => string): Buffer {
+  const openFlags = process.platform === "win32"
+    ? fs.constants.O_RDONLY
+    : fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
   let fd: number;
   try {
-    fd = fs.openSync(imagePath, "r");
+    fd = fs.openSync(imagePath, openFlags);
   } catch {
     throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
   }
@@ -7709,19 +7712,17 @@ function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage:
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new AitermError(`画像パスはfileではありません: ${imagePath}`, 2);
     if (st.size > maxBytes) throw new AitermError(errorMessage(), 2);
+    // One fixed-size buffer for the budget + 1 overflow byte (allocation independent of read pattern, zero Buffer.concat).
     const limit = maxBytes + 1;
-    const chunks: Buffer[] = [];
+    const out = Buffer.allocUnsafe(limit);
     let total = 0;
     while (total < limit) {
-      const toRead = Math.min(64 * 1024, limit - total);
-      const buf = Buffer.allocUnsafe(toRead);
-      const n = fs.readSync(fd, buf, 0, toRead, null);
+      const n = fs.readSync(fd, out, total, Math.min(64 * 1024, limit - total), null);
       if (n === 0) break;
       total += n;
       if (total > maxBytes) throw new AitermError(errorMessage(), 2);
-      chunks.push(n === buf.length ? buf : buf.subarray(0, n));
     }
-    return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+    return out.subarray(0, total);
   } catch (e) {
     if (e instanceof AitermError) throw e;
     throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);

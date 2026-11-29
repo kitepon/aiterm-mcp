@@ -475,6 +475,14 @@ test("buildClaudeMachineUserContent encodes validated images as Anthropic base64
     fs.writeFileSync(med2, Buffer.alloc(3 * 1024 * 1024));
     assert.ok(3 * 1024 * 1024 <= CLAUDE_MACHINE_IMAGE_MAX_BYTES && 6 * 1024 * 1024 > CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES);
     assert.throws(() => buildClaudeMachineUserContent("aggregate", [med1, med2]), /合計サイズ/);
+
+    // On POSIX, a FIFO replacement must fail immediately via O_NONBLOCK + fstatSync without blocking.
+    if (process.platform !== "win32") {
+      const fifoPath = path.join(dir, "pipe.png");
+      if (spawnSync("mkfifo", [fifoPath]).status === 0) {
+        assert.throws(() => buildClaudeMachineUserContent("fifo", [fifoPath]), /fileではありません/);
+      }
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

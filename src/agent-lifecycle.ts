@@ -15,15 +15,15 @@ export function isSecretEnvName(name: string): boolean {
 }
 export const agentResumeRecipeSchema = z.object({
   schema: z.literal("aiterm.agent-resume.v1"), launch_id: launchId,
-  kind: z.enum(["claude", "codex"]), vendor_session_id: z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i),
+  kind: z.enum(["claude", "codex", "cursor"]), vendor_session_id: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
   executable: absolute, cwd: absolute, configuration_root: absolute, model: z.string().nullable(), reasoning_effort: z.string().nullable(), reasoning_effort_source: z.literal("vendor_default").optional(), fast: z.boolean(),
   environment: z.record(envName, z.string().refine(value => !value.includes("\0")).nullable()),
   // E8: names whose values a resume takes from its own launch; the values are never stored.
   secret_environment: z.array(envName).optional(),
   // a442f: values the launch caller put in the Claude settings env block; a resume writes the same block.
   settings_env: z.record(envName, z.string().refine(value => !value.includes("\0"))).optional(),
-  // a471 (ruling 14): the Claude harness of the seat; absent = claude-code (the TUI). A wake takes it from here unless the launch names the other.
-  harness: z.enum(["claude-machine", "codex-machine"]).optional(),
+  // a471 (ruling 14): the machine harness of the seat; absent = TUI harness. A wake takes it from here unless the launch names the other.
+  harness: z.enum(["claude-machine", "codex-machine", "cursor-machine"]).optional(),
 }).strict();
 export type AgentResumeRecipe = z.infer<typeof agentResumeRecipeSchema>;
 const identity = z.object({ pid: z.number().int().positive(), process_group_id: z.number().int().positive().nullable(),
@@ -174,16 +174,19 @@ export function writeAgentResumeTemplate(meta: AgentMetadata, input: AgentResume
 }
 export function captureAgentResumeTemplate(meta: AgentMetadata, effort: string | null, envNames: string[], configurationRoot: string, env = process.env,
   settingsEnv: Record<string, string> | null = null): void {
-  if (meta.kind !== "claude" && meta.kind !== "codex") return;
+  if (meta.kind !== "claude" && meta.kind !== "codex" && !(meta.kind === "cursor" && meta.cursor_harness === "cursor-machine")) return;
+  const isCursorMachine = meta.kind === "cursor" && meta.cursor_harness === "cursor-machine";
+  const templateKind = meta.kind;
   // Secret names are kept without values (E8): a resume takes them from its own launch.
   const names = [...new Set([...envNames, ...(meta.kind === "claude" ? ["CLAUDE_CONFIG_DIR"] : [])])];
   const secrets = names.filter(isSecretEnvName).sort();
-  writeAgentResumeTemplate(meta, { schema: "aiterm.agent-resume-template.v1", launch_id: meta.launch_id, kind: meta.kind,
+  writeAgentResumeTemplate(meta, { schema: "aiterm.agent-resume-template.v1", launch_id: meta.launch_id, kind: templateKind,
     executable: meta.agent_executable!, cwd: meta.cwd!, configuration_root: configurationRoot, model: meta.model ?? null, reasoning_effort: effort,
     environment: Object.fromEntries(names.filter(name => !isSecretEnvName(name)).map(name => [name, launchEnvValue(name, env) ?? null])),
     ...(secrets.length ? { secret_environment: secrets } : {}), ...(settingsEnv && meta.kind === "claude" ? { settings_env: settingsEnv } : {}),
     ...(meta.kind === "claude" && meta.claude_harness === "claude-machine" ? { harness: "claude-machine" as const } : {}),
-    ...(meta.kind === "codex" && meta.codex_harness === "codex-machine" ? { harness: "codex-machine" as const } : {}), state: "confirmed" });
+    ...(meta.kind === "codex" && meta.codex_harness === "codex-machine" ? { harness: "codex-machine" as const } : {}),
+    ...(isCursorMachine ? { harness: "cursor-machine" as const } : {}), state: "confirmed" });
 }
 export function finishAgentResumeConfiguration(meta: AgentMetadata, before: AgentResumeTemplate, model: string | null, effort: string | null): void {
   const complete = !!model && !!effort;
@@ -202,7 +205,10 @@ export function refreshAgentResumeRecipe(meta: AgentMetadata): AgentResumeRecipe
     if (agentResumeRecipeDigest(recipe) !== agentResumeRecipeDigest(stored)) writeAgentResumeRecipe(meta, recipe);
     return recipe;
   }
-  if (template.state !== "confirmed" || !template.model || (!template.reasoning_effort && !(meta.kind === "codex" && template.reasoning_effort === null && template.reasoning_effort_source === "vendor_default")) || template.model !== meta.model
+  const isAcpMachine = template.harness === "cursor-machine";
+  if (template.state !== "confirmed" || (!isAcpMachine && !template.model)
+    || (!isAcpMachine && !template.reasoning_effort && !(meta.kind === "codex" && template.reasoning_effort === null && template.reasoning_effort_source === "vendor_default"))
+    || template.model !== meta.model
     || template.executable !== meta.agent_executable || template.cwd !== meta.cwd || typeof meta.fast !== "boolean") return null;
   if (meta.kind === "claude" && (!Object.hasOwn(template.environment, "CLAUDE_CONFIG_DIR")
     || !["low", "medium", "high", "xhigh", "max"].includes(template.reasoning_effort ?? ""))) return null;

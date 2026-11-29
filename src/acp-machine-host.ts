@@ -75,7 +75,7 @@ export class AcpMachineHost {
   private readonly calls = new Map<number, { handler: (message: Json) => void; redactStream?: boolean }>();
   private readonly id: () => string;
   private readonly now: () => string;
-  firstPrompt: string | null = null;
+  firstPrompt: string | Json[] | null = null;
 
   constructor(private readonly ports: AcpMachineHostPorts, private readonly options: AcpMachineHostOptions) {
     this.id = ports.id ?? (() => randomUUID());
@@ -214,14 +214,56 @@ export class AcpMachineHost {
       config_option_ids: configOptions.map((c: Json) => String(c.id ?? "")).filter(Boolean),
       available_modes: availableModes,
     };
-    if (this.firstPrompt !== null) {
-      const text = this.firstPrompt;
-      this.firstPrompt = null;
-      this.queue.unshift({ type: "user", message: { role: "user", content: text }, uuid: this.id() });
+    this.append(JSON.stringify({ aiterm: "session_opened", mode: this.options.mode, session_id: sessionId }));
+
+    const hasModelsObject = Boolean(result.models && typeof result.models === "object");
+    const hasModelConfigOption = configOptions.some((c: Json) => c.id === "model");
+    const steps: Array<() => void> = [];
+
+    if (this.options.initialMode && this.options.initialMode !== this.started.mode) {
+      const targetMode = this.options.initialMode;
+      steps.push(() => {
+        this.call("session/set_mode", { sessionId, modeId: targetMode }, reply => {
+          if (reply.error) { this.failOpen("initial_mode", reply.error); return; }
+          if (this.started) this.started.mode = targetMode;
+          runNext();
+        });
+      });
     }
-    this.settle();
-    this.publish();
-    this.drain();
+
+    if (this.options.initialModel && this.options.initialModel !== this.started.model) {
+      const targetModel = this.options.initialModel;
+      steps.push(() => {
+        const method = !hasModelsObject && hasModelConfigOption ? "session/set_config_option" : "session/set_model";
+        const params = method === "session/set_config_option"
+          ? { sessionId, configId: "model", value: targetModel }
+          : { sessionId, modelId: targetModel };
+        this.call(method, params, reply => {
+          if (reply.error) { this.failOpen("initial_model", reply.error); return; }
+          if (this.started) this.started.model = targetModel;
+          runNext();
+        });
+      });
+    }
+
+    const complete = () => {
+      if (this.firstPrompt !== null) {
+        const content = this.firstPrompt;
+        this.firstPrompt = null;
+        this.queue.unshift({ type: "user", message: { role: "user", content }, uuid: this.id() });
+      }
+      this.settle();
+      this.publish();
+      this.drain();
+    };
+
+    const runNext = () => {
+      const step = steps.shift();
+      if (step) step();
+      else complete();
+    };
+
+    runNext();
   }
 
   onInputLine(raw: string, bytes: number): void {
@@ -557,9 +599,19 @@ function main(): void {
     sessionId: args.flag("--session"),
     authMethod: args.flag("--auth-method"),
     mcpServers,
+    initialModel: args.flag("--initial-model"),
+    initialMode: args.flag("--initial-mode"),
   });
+  const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");
-  if (firstPrompt) {
+  if (firstPromptJson) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(firstPromptJson, "utf8")) as { content?: string | Json[] };
+      if (typeof parsed?.content === "string" || Array.isArray(parsed?.content)) host.firstPrompt = parsed.content;
+    } finally {
+      try { fs.unlinkSync(firstPromptJson); } catch { /* best effort */ }
+    }
+  } else if (firstPrompt) {
     host.firstPrompt = fs.readFileSync(firstPrompt, "utf8");
     try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ }
   }

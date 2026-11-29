@@ -9,6 +9,7 @@ import { claudeTuiReady, claudeTuiBusy, claudePaneObservation, claudeLoginMethod
 import { claudeMachinePaneObservation } from "./harnesses/claude-machine.js";
 import { claudeMachineMarker } from "./claude-machine.js";
 import { codexMachinePaneObservation } from "./harnesses/codex-machine.js";
+import { acpMachinePaneObservation } from "./harnesses/acp-seat.js";
 import { cursorPromptHooksRunning, cursorTuiReady, cursorTuiBusy, cursorPaneObservation, CURSOR_COMPOSER_CONTENT_MARKER_RE } from "./harnesses/cursor.js";
 
 
@@ -68,7 +69,7 @@ export function agentPaneObservation(kind: AgentKind, screen: string): HarnessPa
   if (kind === "claude") return claudeMachinePaneObservation(screen) ?? claudePaneObservation(screen);
   // A codex-machine seat hands its observers the same one-line form (harnesses/codex-machine.ts); the codex readers never see it.
   if (kind === "codex") return codexMachinePaneObservation(screen) ?? codexPaneObservation(screen);
-  if (kind === "cursor") return cursorPaneObservation(screen);
+  if (kind === "cursor") return acpMachinePaneObservation(screen) ?? cursorPaneObservation(screen);
   return grokPaneObservation(screen);
 }
 
@@ -76,7 +77,7 @@ export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
   if (kind === "antigravity") return ["idle", "busy"].includes(antigravityPaneObservation(screen).state);
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "idle" : claudeTuiReady(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "idle" : codexTuiReady(screen); }
-  if (kind === "cursor") return cursorTuiReady(screen);
+  if (kind === "cursor") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "idle" : cursorTuiReady(screen); }
   return grokTuiReady(screen);
 }
 
@@ -87,7 +88,7 @@ export function isAgentTuiBusy(kind: AgentKind, screen: string): boolean {
   if (kind === "antigravity") return antigravityPaneObservation(screen).state === "busy";
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "busy" : claudeTuiBusy(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "busy" : codexTuiBusy(screen); }
-  if (kind === "cursor") return cursorTuiBusy(screen);
+  if (kind === "cursor") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "busy" : cursorTuiBusy(screen); }
   return grokTuiBusy(screen);
 }
 
@@ -198,6 +199,8 @@ export async function waitAgentTuiReadyImpl(
       // Wait for that exact handled modal to disappear; never resend its key.
       const recoveringModal = opts.codexRateLimitRecovery && kind === "codex"
         && codexRateLimitModelSwitchDialog(lastScreen) !== null;
+      // A machine seat whose host exited (e.g. failed session/load or init) will never become ready; fail fast.
+      if (claudeMachineMarker(lastScreen)?.state === "exited") return { ready: false, samples, lastScreen };
       if (isAgentTuiActionRequired(kind, lastScreen) && !recoveringModal) return { ready: false, samples, lastScreen };
     }
     if (now() >= deadline) {
@@ -382,7 +385,7 @@ export type ParentPaneEvidence = "busy" | "ready" | "ready_no_completion" | "rea
 export function parentPaneEvidence(kind: AgentKind, screen: string): ParentPaneEvidence {
   const lines = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").trimEnd().split(/\r?\n/);
   // A machine seat's observer screen is the one marker line, no composer: its state is the evidence (idle settles like a TUI ready).
-  const machine = kind === "claude" || kind === "codex" ? claudeMachineMarker(screen) : null;
+  const machine = kind === "claude" || kind === "codex" || kind === "cursor" ? claudeMachineMarker(screen) : null;
   if (kind === "codex" && !machine) return "unknown";
   if (machine) return machine.state === "busy" ? "busy" : machine.state === "idle" ? "ready_machine" : "unknown";
   if (agentPaneObservation(kind, lines.slice(-32).join("\n")).state === "blocked") return "unknown";

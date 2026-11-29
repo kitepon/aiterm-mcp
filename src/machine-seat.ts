@@ -1,5 +1,5 @@
-// Shared dispatcher for machine-mode seats (claude-machine and codex-machine).
-// Covers only the operations both adapters already expose identically; vendor-specific
+// Shared dispatcher for machine-mode seats (claude-machine, codex-machine, and ACP v1 machine seats).
+// Covers only the operations machine adapters expose identically; vendor-specific
 // session identity, completion evidence, approval handling, configuration and goal stay in their own adapters.
 import type { AgentMetadata } from "./agent-shared.js";
 import {
@@ -17,6 +17,12 @@ import {
   isCodexMachine,
 } from "./harnesses/codex-machine.js";
 import {
+  buildCursorMachineAgentCmd,
+  cursorMachineLaunchArgv,
+  cursorMachineResumeArgv,
+  isCursorMachine,
+} from "./harnesses/cursor-machine.js";
+import {
   appendClaudeInput,
   claudeMachineObserverScreen,
   readClaudeStream,
@@ -30,19 +36,31 @@ import {
   waitCodexInputConsumed,
   type CodexStreamRead,
 } from "./codex-machine-stream.js";
+import {
+  acpMachineObserverScreen,
+  agentAcpMachineFilePath,
+  appendAcpInput,
+  readAcpStream,
+  waitAcpInputConsumed,
+  type AcpStreamSendItem,
+} from "./acp-machine-stream.js";
 
 export type MachineSeatRef = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
 export type MachineSeatFileKind = "stream" | "input" | "state";
 export type MachineStreamRead = ClaudeStreamRead | CodexStreamRead;
 export type MachineStreamSendItem =
   | ReturnType<typeof appendClaudeInput>[number]
-  | ReturnType<typeof appendCodexInput>[number];
+  | ReturnType<typeof appendCodexInput>[number]
+  | AcpStreamSendItem;
+
+export type MachineSeatMetaPick = Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness">;
 
 export interface MachineSeatDriver {
-  readonly harness: "claude-machine" | "codex-machine";
-  readonly vendor: "claude" | "codex";
+  readonly harness: "claude-machine" | "codex-machine" | "cursor-machine";
+  readonly vendor: "claude" | "codex" | "cursor";
+  readonly protocol: "claude-stream" | "codex-app-server" | "acp";
   readonly artifactSuffixes: readonly string[];
-  matches(meta: Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness"> | null | undefined): boolean;
+  matches(meta: MachineSeatMetaPick | null | undefined): boolean;
   filePath(name: string, launchId: string, kind: MachineSeatFileKind): string;
   observerScreen(seat: MachineSeatRef): string;
   readStream(seat: MachineSeatRef, opts: { cursor?: string; max_lines?: number; wait_ms?: number }): Promise<MachineStreamRead>;
@@ -54,9 +72,41 @@ export interface MachineSeatDriver {
   resumeArgv(bin: string, model: string | null, effort: string | null, meta: AgentMetadata): string[];
 }
 
+const ACP_ARTIFACT_SUFFIXES: readonly string[] = [
+  ".acp-stream.jsonl",
+  ".acp-input.jsonl",
+  ".acp-machine-state.json",
+  ".acp-machine-state.json.first-prompt",
+  ".acp-machine-state.json.mcp-servers",
+];
+
+async function readAcpMachineStream(
+  seat: MachineSeatRef,
+  opts: { cursor?: string; max_lines?: number; wait_ms?: number },
+): Promise<MachineStreamRead> {
+  const res = await readAcpStream(seat, opts);
+  return {
+    lines: res.lines,
+    cursor: res.cursor,
+    at_end: res.at_end,
+    state: {
+      state: res.state.state,
+      reason: res.state.reason,
+      pending: res.state.pending.map(p => ({
+        request_id: p.request_id,
+        subtype: p.method,
+        tool_name: null,
+        stream_offset: p.stream_offset,
+        stream_end: p.stream_end,
+      })),
+    },
+  };
+}
+
 const CLAUDE_MACHINE_DRIVER: MachineSeatDriver = {
   harness: "claude-machine",
   vendor: "claude",
+  protocol: "claude-stream",
   artifactSuffixes: [
     ".claude-stream.jsonl",
     ".claude-input.jsonl",
@@ -78,6 +128,7 @@ const CLAUDE_MACHINE_DRIVER: MachineSeatDriver = {
 const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
   harness: "codex-machine",
   vendor: "codex",
+  protocol: "codex-app-server",
   artifactSuffixes: [
     ".codex-stream.jsonl",
     ".codex-input.jsonl",
@@ -96,15 +147,31 @@ const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
   resumeArgv: codexMachineResumeArgv,
 };
 
+const CURSOR_MACHINE_DRIVER: MachineSeatDriver = {
+  harness: "cursor-machine",
+  vendor: "cursor",
+  protocol: "acp",
+  artifactSuffixes: ACP_ARTIFACT_SUFFIXES,
+  matches: isCursorMachine,
+  filePath: agentAcpMachineFilePath,
+  observerScreen: acpMachineObserverScreen,
+  readStream: readAcpMachineStream,
+  appendInput: appendAcpInput,
+  waitInputConsumed: waitAcpInputConsumed,
+  interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
+  launchArgv: cursorMachineLaunchArgv,
+  buildLaunchCmd: buildCursorMachineAgentCmd,
+  resumeArgv: cursorMachineResumeArgv,
+};
+
 export const MACHINE_SEAT_DRIVERS: readonly MachineSeatDriver[] = [
   CLAUDE_MACHINE_DRIVER,
   CODEX_MACHINE_DRIVER,
+  CURSOR_MACHINE_DRIVER,
 ];
 
 /** Resolve the machine-seat driver for a seat metadata record, or null for non-machine (TUI) seats. */
-export function machineSeatDriver(
-  meta: Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness"> | null | undefined,
-): MachineSeatDriver | null {
+export function machineSeatDriver(meta: MachineSeatMetaPick | null | undefined): MachineSeatDriver | null {
   if (!meta) return null;
   for (const driver of MACHINE_SEAT_DRIVERS) {
     if (driver.matches(meta)) return driver;
@@ -112,9 +179,11 @@ export function machineSeatDriver(
   return null;
 }
 
-export const isMachineSeat = (
-  meta: Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness"> | null | undefined,
-): boolean => machineSeatDriver(meta) !== null;
+export const isMachineSeat = (meta: MachineSeatMetaPick | null | undefined): boolean =>
+  machineSeatDriver(meta) !== null;
+
+export const isAcpMachineSeat = (meta: MachineSeatMetaPick | null | undefined): boolean =>
+  machineSeatDriver(meta)?.protocol === "acp";
 
 export const isMachineSeatArtifact = (filename: string): boolean =>
   MACHINE_SEAT_DRIVERS.some(driver => driver.artifactSuffixes.some(suffix => filename.endsWith(suffix)));

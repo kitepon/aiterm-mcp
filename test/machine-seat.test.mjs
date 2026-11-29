@@ -17,8 +17,8 @@ import {
 import { agentClaudeMachineFilePath } from "../dist/harnesses/claude-machine.js";
 import { agentCodexMachineFilePath } from "../dist/harnesses/codex-machine.js";
 
-test("machineSeatDriver resolves claude-machine and codex-machine and returns null for TUI seats", () => {
-  assert.equal(MACHINE_SEAT_DRIVERS.length, 2);
+test("machineSeatDriver resolves claude-machine, codex-machine, and cursor-machine and returns null for TUI seats", () => {
+  assert.equal(MACHINE_SEAT_DRIVERS.length, 3);
 
   const claude = machineSeatDriver({ kind: "claude", claude_harness: "claude-machine" });
   assert.ok(claude);
@@ -32,6 +32,12 @@ test("machineSeatDriver resolves claude-machine and codex-machine and returns nu
   assert.equal(codex.vendor, "codex");
   assert.equal(isMachineSeat({ kind: "codex", codex_harness: "codex-machine" }), true);
 
+  const cursor = machineSeatDriver({ kind: "cursor", cursor_harness: "cursor-machine" });
+  assert.ok(cursor);
+  assert.equal(cursor.harness, "cursor-machine");
+  assert.equal(cursor.vendor, "cursor");
+  assert.equal(isMachineSeat({ kind: "cursor", cursor_harness: "cursor-machine" }), true);
+
   // TUI seats and null/undefined metadata return null.
   assert.equal(machineSeatDriver(null), null);
   assert.equal(machineSeatDriver(undefined), null);
@@ -39,6 +45,7 @@ test("machineSeatDriver resolves claude-machine and codex-machine and returns nu
   assert.equal(machineSeatDriver({ kind: "claude", claude_harness: "claude-code" }), null);
   assert.equal(machineSeatDriver({ kind: "codex" }), null);
   assert.equal(machineSeatDriver({ kind: "codex", codex_harness: "codex-cli" }), null);
+  assert.equal(machineSeatDriver({ kind: "cursor" }), null);
   assert.equal(machineSeatDriver({ kind: "grok" }), null);
   assert.equal(isMachineSeat({ kind: "codex" }), false);
 });

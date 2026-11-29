@@ -1,0 +1,363 @@
+// Shared ACP v1 machine-seat adapter helpers used by vendor ACP adapters
+// (cursor-machine, grok-machine, antigravity-machine).
+// Contract: docs/architecture/acp-machine-host.md and docs/architecture/acp-machine-stream.md.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { AitermError } from "../errors.js";
+import {
+  agentHarness,
+  agentMetadataPath,
+  readFileRange,
+  safeStatSize,
+  scanLinesNewestFirst,
+  shq,
+  sleep,
+  writeAgentMetadata,
+  type AgentDoneEvent,
+  type AgentMetadata,
+  type AgentWaitObservation,
+  type HarnessPaneObservation,
+} from "../agent-shared.js";
+import { acpMachineMarker } from "../acp-machine.js";
+import { agentAcpMachineFilePath, readAcpMachineState } from "../acp-machine-stream.js";
+import { resolveWinPaneShell, windowsAgentArgv } from "../agent-resolver.js";
+import { hookNodeExecutable } from "./claude.js";
+
+const ACP_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const ACP_IMAGE_TOTAL_MAX_BYTES = 5 * 1024 * 1024;
+const ACP_IMAGE_MEDIA_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+const ACP_STREAM_READ_CHUNK_BYTES = 4 * 1024 * 1024;
+const ACP_TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024;
+
+/** What Aiterm's observers read of an ACP machine seat: the one-line form of the host's state, not a pane. */
+export function acpMachinePaneObservation(screen: string): HarnessPaneObservation | null {
+  const machine = acpMachineMarker(screen);
+  if (!machine) return null;
+  if (machine.state === "idle") return { state: "idle", reason: "composer_ready" };
+  if (machine.state === "busy") return { state: "busy", reason: "turn_running" };
+  if (machine.state === "blocked") return { state: "blocked", reason: machine.reason ?? "unknown_dialog" };
+  return { state: "unknown", reason: machine.state === "exited" ? "harness_exited" : "machine_starting" };
+}
+
+/** Started model reported by the ACP session handshake, used to complete launch metadata & resume template. */
+export function acpMachineStartedSettings(meta: Pick<AgentMetadata, "aiterm_session" | "launch_id">): { model: string; effort: null } | null {
+  const model = readAcpMachineState(meta)?.started?.model;
+  return typeof model === "string" && model.trim().length > 0 ? { model, effort: null } : null;
+}
+
+/** Bind meta.vendor_session_id from the ACP host's atomic state file once session/new or session/load succeeds. */
+export function bindAcpMachineSession(meta: AgentMetadata): string | null {
+  const sessionId = readAcpMachineState(meta)?.session_id;
+  if (typeof sessionId !== "string" || !sessionId) return meta.vendor_session_id ?? null;
+  if (meta.vendor_session_id !== sessionId) {
+    meta.vendor_session_id = sessionId;
+    writeAgentMetadata(meta);
+  }
+  return sessionId;
+}
+
+/** Monotonic completion cursor for an ACP machine seat: current byte size of its per-launch stream file. */
+export function acpTurnBoundary(meta: Pick<AgentMetadata, "aiterm_session" | "launch_id">): number {
+  return safeStatSize(agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream"));
+}
+
+interface AcpPromptCompletedRecord {
+  aiterm: "prompt_completed";
+  at: string;
+  prompt_id: string | null;
+  session_id: string | null;
+  stop_reason: string | null;
+  error: string | null;
+  is_error: boolean;
+  transport_error: boolean;
+}
+
+function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
+  if (!line.includes("\"prompt_completed\"")) return null;
+  try {
+    const parsed = JSON.parse(line) as Partial<AcpPromptCompletedRecord>;
+    if (parsed?.aiterm !== "prompt_completed") return null;
+    return {
+      aiterm: "prompt_completed",
+      at: typeof parsed.at === "string" ? parsed.at : new Date().toISOString(),
+      prompt_id: typeof parsed.prompt_id === "string" ? parsed.prompt_id : null,
+      session_id: typeof parsed.session_id === "string" ? parsed.session_id : null,
+      stop_reason: typeof parsed.stop_reason === "string" ? parsed.stop_reason : null,
+      error: typeof parsed.error === "string" ? parsed.error : null,
+      is_error: parsed.is_error === true,
+      transport_error: parsed.transport_error === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Latest live prompt_completed record in the launch's ACP stream (session/load replay never emits prompt_completed). */
+export function latestAcpCompletion(meta: AgentMetadata): AgentDoneEvent | null {
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  if (safeStatSize(streamFile) === 0) return null;
+  const found = scanLinesNewestFirst(streamFile, (line, offset) => {
+    const record = parsePromptCompleted(line);
+    if (!record || record.is_error || record.stop_reason === "cancelled") return undefined;
+    return { record, offset };
+  }, ACP_STREAM_READ_CHUNK_BYTES);
+  if (!found) return null;
+  return {
+    type: "agent_done",
+    vendor: meta.kind,
+    aiterm_session: meta.aiterm_session,
+    launch_id: meta.launch_id,
+    vendor_session_id: found.record.session_id ?? meta.vendor_session_id ?? null,
+    turn_id: found.record.prompt_id,
+    operation_id: null,
+    reason: found.record.stop_reason ?? "end_turn",
+    done_status: "turn_done",
+    at: found.record.at,
+  };
+}
+
+export function acpTurnSettled(meta: AgentMetadata): boolean {
+  const state = readAcpMachineState(meta);
+  return state?.state === "idle" && latestAcpCompletion(meta) !== null;
+}
+
+/** Wait for the next durable live prompt_completed record after `cursor` in the launch's ACP stream file. */
+export async function observeAcpDone(
+  meta: AgentMetadata,
+  timeoutSeconds: number,
+  cursor?: number | null,
+  signal?: AbortSignal,
+): Promise<AgentWaitObservation> {
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
+  let offset = cursor ?? safeStatSize(streamFile);
+  let carry: Buffer = Buffer.alloc(0);
+  const deadline = performance.now() + timeoutSeconds * 1000;
+
+  const makeObservation = (
+    outcome: AgentWaitObservation["outcome"],
+    record: AcpPromptCompletedRecord | null = null,
+    errorOverride: string | null = null,
+    errorKindOverride: string | null = null,
+  ): AgentWaitObservation => ({
+    schema: "aiterm.agent-wait-result.v1",
+    session_id: meta.aiterm_session,
+    launch_id: meta.launch_id,
+    vendor: meta.kind,
+    harness: agentHarness(meta),
+    outcome,
+    operation_id: null,
+    vendor_session_id: record?.session_id ?? meta.vendor_session_id ?? readAcpMachineState(meta)?.session_id ?? null,
+    turn_id: record?.prompt_id ?? null,
+    malformed_events: 0,
+    at: record?.at ?? null,
+    rate_limit: null,
+    error: errorOverride ?? (record?.is_error ? (record.error ?? "ACP turn error") : null),
+    error_kind: errorKindOverride ?? (record?.is_error ? (record.transport_error ? "transport_error" : "acp_error") : null),
+  });
+
+  for (;;) {
+    signal?.throwIfAborted();
+    if (!fs.existsSync(metadataFile)) return makeObservation("closed");
+    const size = safeStatSize(streamFile);
+    if (size < offset) {
+      offset = 0;
+      carry = Buffer.alloc(0);
+    }
+    if (size > offset) {
+      const chunk = readFileRange(streamFile, offset, size);
+      offset += chunk.length;
+      const joined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      let start = 0;
+      let nl: number;
+      while ((nl = joined.indexOf(0x0a, start)) >= 0) {
+        const line = joined.subarray(start, nl).toString("utf8");
+        start = nl + 1;
+        const completed = parsePromptCompleted(line);
+        if (!completed) continue;
+        bindAcpMachineSession(meta);
+        if (completed.is_error) return makeObservation("error", completed);
+        if (completed.stop_reason === "cancelled") {
+          return makeObservation("error", completed, "ACP turn cancelled", "cancelled");
+        }
+        return makeObservation("done", completed);
+      }
+      carry = joined.subarray(start);
+    }
+    if (timeoutSeconds === 0) return makeObservation("running");
+    if (performance.now() >= deadline) return makeObservation("timeout");
+    await sleep(100);
+  }
+}
+
+/** Extract the final assistant text of the latest completed live turn from the ACP stream file. */
+export function acpMachineTranscriptText(meta: Pick<AgentMetadata, "aiterm_session" | "launch_id">): string | null {
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  const size = safeStatSize(streamFile);
+  if (size === 0) return null;
+  if (size > ACP_TRANSCRIPT_MAX_BYTES) {
+    throw new AitermError("ACP stream file が大きすぎるため回答本文を読めません", 2);
+  }
+  const lines = fs.readFileSync(streamFile, "utf8").split("\n");
+  let lastDoneIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const completed = parsePromptCompleted(lines[i]);
+    if (completed && !completed.is_error && completed.stop_reason !== "cancelled") {
+      lastDoneIdx = i;
+      break;
+    }
+  }
+  if (lastDoneIdx < 0) return null;
+  let turnStartIdx = 0;
+  for (let i = lastDoneIdx - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.includes("\"prompt_completed\"") || line.includes("\"session_opened\"")) {
+      try {
+        const parsed = JSON.parse(line) as { aiterm?: string };
+        if (parsed?.aiterm === "prompt_completed" || parsed?.aiterm === "session_opened") {
+          turnStartIdx = i + 1;
+          break;
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  const chunks: string[] = [];
+  for (let i = turnStartIdx; i < lastDoneIdx; i++) {
+    const line = lines[i];
+    if (!line.includes("agent_message_chunk")) continue;
+    try {
+      const msg = JSON.parse(line) as {
+        method?: string;
+        params?: { update?: { sessionUpdate?: string; content?: { type?: string; text?: string } } };
+      };
+      const update = msg?.params?.update;
+      if (msg?.method === "session/update" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
+        chunks.push(update.content.text);
+      }
+    } catch { /* ignore */ }
+  }
+  return chunks.join("");
+}
+
+function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
+  const openFlags = fs.constants.O_RDONLY | (typeof fs.constants.O_NONBLOCK === "number" ? fs.constants.O_NONBLOCK : 0);
+  let fd: number;
+  try { fd = fs.openSync(imagePath, openFlags); }
+  catch { throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2); }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new AitermError(`画像パスは通常ファイルである必要があります: ${imagePath}`, 2);
+    if (stat.size > maxBytes) throw new AitermError(`画像ファイルが上限サイズを超えています（上限 ${maxBytes} bytes）: ${imagePath}`, 2);
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let total = 0;
+    while (total <= maxBytes) {
+      const n = fs.readSync(fd, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+    }
+    if (total > maxBytes) throw new AitermError(`画像ファイルが上限サイズを超えています（上限 ${maxBytes} bytes）: ${imagePath}`, 2);
+    return buf.subarray(0, total);
+  } catch (e) {
+    if (e instanceof AitermError) throw e;
+    throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * Build ACP v1 user message content from validated structured images.
+ * Uses non-blocking POSIX open + same-fd fstatSync + single fixed buffer (4 MiB/file, 5 MiB/total).
+ * Never parses text for file paths.
+ */
+export function buildAcpMachineUserContent(
+  text: string,
+  images?: readonly string[],
+): string | Array<Record<string, unknown>> {
+  if (!images || images.length === 0) return text;
+  const blocks: Array<Record<string, unknown>> = [];
+  if (text.trim().length > 0) blocks.push({ type: "text", text });
+  let totalRawBytes = 0;
+  for (const imagePath of images) {
+    const mimeType = ACP_IMAGE_MEDIA_TYPES[path.extname(imagePath).toLowerCase()];
+    if (!mimeType) throw new AitermError(`未対応の画像拡張子です（png/jpg/jpeg/gif/webp）: ${imagePath}`, 2);
+    const budget = Math.min(ACP_IMAGE_MAX_BYTES, ACP_IMAGE_TOTAL_MAX_BYTES - totalRawBytes);
+    if (budget <= 0) throw new AitermError("添付画像の合計サイズが上限（5 MiB）を超えています", 2);
+    const raw = readBoundedRegularImage(imagePath, budget);
+    totalRawBytes += raw.length;
+    blocks.push({ type: "image", data: raw.toString("base64"), mimeType });
+  }
+  return blocks;
+}
+
+export interface AcpHostLaunchOptions {
+  meta: AgentMetadata;
+  mode: "new" | "load";
+  childArgv: string[];
+  authMethod?: string | null;
+  initialModel?: string | null;
+  initialMode?: string | null;
+  prompt?: string | Array<Record<string, unknown>> | null;
+  mcpServers?: Array<Record<string, unknown>> | null;
+}
+
+export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
+  const { meta, mode, childArgv } = opts;
+  const host = fileURLToPath(new URL("../acp-machine-host.js", import.meta.url));
+  if (!fs.existsSync(host)) {
+    throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: acp-machine-host が見つかりません。npm run build を実行してください: ${host}`, 2);
+  }
+  const sessionId = mode === "load" ? meta.vendor_session_id ?? null : null;
+  if (mode === "load" && !sessionId) {
+    throw new AitermError(`AGENT_RESUME_UNSUPPORTED: ${meta.kind}の保存会話IDを確認できません。`, 2);
+  }
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  const inputFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "input");
+  const stateFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "state");
+  for (const file of [streamFile, inputFile]) fs.closeSync(fs.openSync(file, "a", 0o600));
+
+  const extraFlags: string[] = [];
+  if (sessionId) extraFlags.push("--session", sessionId);
+  if (opts.authMethod) extraFlags.push("--auth-method", opts.authMethod);
+  if (opts.initialModel) extraFlags.push("--initial-model", opts.initialModel);
+  if (opts.initialMode) extraFlags.push("--initial-mode", opts.initialMode);
+
+  if (opts.mcpServers && opts.mcpServers.length > 0) {
+    const mcpFile = `${stateFile}.mcp-servers`;
+    fs.writeFileSync(mcpFile, JSON.stringify(opts.mcpServers), { mode: 0o600 });
+    extraFlags.push("--mcp-servers-file", mcpFile);
+  }
+  if (opts.prompt !== undefined && opts.prompt !== null && (typeof opts.prompt !== "string" || opts.prompt.length > 0)) {
+    const promptFile = `${stateFile}.first-prompt`;
+    fs.writeFileSync(promptFile, JSON.stringify({ content: opts.prompt }), { mode: 0o600 });
+    extraFlags.push("--first-prompt-json-file", promptFile);
+  }
+
+  const server = process.platform === "win32"
+    ? windowsAgentArgv(childArgv, () => resolveWinPaneShell("bash"))
+    : childArgv;
+
+  return [
+    hookNodeExecutable(),
+    host,
+    "--stream-file", streamFile,
+    "--input-file", inputFile,
+    "--state-file", stateFile,
+    "--mode", mode,
+    "--cwd", meta.cwd ?? process.cwd(),
+    ...extraFlags,
+    "--",
+    ...server,
+  ];
+}
+
+export function formatAcpHostLaunchCmd(argv: string[]): string {
+  return argv.map(arg => (/^--?(?:[a-z][a-z-]*)?$/.test(arg) ? arg : shq(arg))).join(" ");
+}

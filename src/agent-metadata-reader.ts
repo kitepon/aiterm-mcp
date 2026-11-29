@@ -267,6 +267,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ...(m.cursor_caller_prompt_file === agentCursorCallerPromptPath(name) ? { cursor_caller_prompt_file: m.cursor_caller_prompt_file } : {}),
       ...(m.cursor_caller_mcp_dir === agentCursorCallerPluginDir(name) ? { cursor_caller_mcp_dir: m.cursor_caller_mcp_dir } : {}),
       cursor_home: recordedHome,
+      ...(m.cursor_harness === "cursor-machine" ? { cursor_harness: "cursor-machine" as const } : {}),
     };
   }
   // grok_home も codex_home と同じ理由で per-launch の記録値を正とする（席専用 GROK_HOME）。

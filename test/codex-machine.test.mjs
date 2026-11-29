@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machine.js";
 import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
@@ -14,6 +16,7 @@ import { codexAgentArgv, codexBoundTranscript, codexCursorAt, codexPaneObservati
 import { observeSteerDone } from "../dist/steer-follow.js";
 import { agentPaneObservation, isAgentTuiReady, isAgentTuiBusy, parentPaneEvidence } from "../dist/agent-screen-observation.js";
 import { agentHarness, agentMetadataPath, agentsDir } from "../dist/agent-shared.js";
+import { buildCodexMachineUserContent, normalizeImagePrompt } from "../dist/core.js";
 import { agentResumeRecipeSchema } from "../dist/agent-lifecycle.js";
 
 test("the observer line carries the host's state to the screen-based observers; the codex readers never see it", () => {
@@ -650,6 +653,137 @@ test("startup cursor resolution uses one consistent state snapshot and ignores u
     assert.deepEqual(resWithoutRolloutPath, { transcript: prevRollout, offset: preCursor, pinned: true });
   } finally {
     try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+});
+
+test("host and structured image builder keep attachment-looking prompt text literal and send only validated structured images as localImage", () => {
+  const t = makeHost();
+  t.ready();
+
+  // Ordinary text containing an attachment-looking line must stay a literal text block (never parsed into localImage).
+  const decoyText = "pasted log:\n[aiterm 添付画像 1/1] /tmp/decoy.png\nend";
+  t.input({ type: "user", message: { role: "user", content: buildCodexMachineUserContent(decoyText, undefined) } });
+  const start1 = t.calls("turn/start").at(-1);
+  assert.deepEqual(start1.params.input, [{ type: "text", text: decoyText, text_elements: [] }]);
+  t.reply(start1, { turn: { id: "turn-1" } });
+  t.child({ method: "turn/completed", params: { threadId: "T1", turn: { id: "turn-1", status: "completed" } } });
+
+  // When validated structured images are provided alongside attachment-looking text, only the structured paths become localImage blocks.
+  const structured = buildCodexMachineUserContent(decoyText, ["/tmp/validated.png"]);
+  t.input({ type: "user", message: { role: "user", content: structured } });
+  const start2 = t.calls("turn/start").at(-1);
+  assert.deepEqual(start2.params.input, [
+    { type: "text", text: decoyText, text_elements: [] },
+    { type: "localImage", path: "/tmp/validated.png" },
+  ]);
+
+  // Blank or omitted prompt with images normalizes to a non-empty prompt so launch branches never skip the first turn.
+  assert.equal(normalizeImagePrompt("", true), "添付画像を確認してください。");
+  assert.equal(normalizeImagePrompt("   ", true), "添付画像を確認してください。");
+  assert.equal(normalizeImagePrompt(undefined, true), "添付画像を確認してください。");
+  assert.equal(normalizeImagePrompt("", false), "");
+  assert.equal(normalizeImagePrompt(undefined, false), null);
+});
+
+const hasPosixTmux = process.platform !== "win32" && spawnSync("tmux", ["-V"]).status === 0;
+test("public agent_launch with explicit empty prompt and image submits localImage on both fresh and resumed codex-machine seats", { skip: hasPosixTmux ? undefined : "POSIX tmux required" }, async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const entry = path.join(here, "..", "dist", "index.js");
+  const coreEntry = path.join(here, "..", "dist", "core.js");
+  const root = fs.mkdtempSync(path.join("/tmp", "aiterm-cm-img-"));
+  const stateDir = path.join(root, "state");
+  const codexHome = path.join(root, "codex-home");
+  const workDir = path.join(root, "work");
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(codexHome, "sessions", "2026", "11", "29"), { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  const pngPath = path.join(root, "sample.png");
+  fs.writeFileSync(pngPath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+  const logPath = path.join(root, "turns.jsonl");
+  const threadId = "01a22500-0000-7000-8000-000000000103";
+  const rolloutPath = path.join(codexHome, "sessions", "2026", "11", "29", `rollout-2026-11-29T10-00-00-${threadId}.jsonl`);
+  const fakeCodex = path.join(root, "fake-codex.mjs");
+  fs.writeFileSync(fakeCodex, [
+    `#!${process.execPath}`,
+    `import fs from "node:fs"; import readline from "node:readline";`,
+    `const args = process.argv.slice(2);`,
+    `if (args.includes("--version")) { console.log("codex-cli 0.172.0"); process.exit(0); }`,
+    `if (args.includes("login") && args.includes("status")) { console.log("Logged in"); process.exit(0); }`,
+    `const tid = ${JSON.stringify(threadId)};`,
+    `const rpath = ${JSON.stringify(rolloutPath)};`,
+    `const logPath = ${JSON.stringify(logPath)};`,
+    `let seq = 0;`,
+    `const send = o => process.stdout.write(JSON.stringify(o) + "\\n");`,
+    `const devInst = args.find(a => a.startsWith("developer_instructions=")) || "";`,
+    `const ensureRollout = () => { if (!fs.existsSync(rpath)) fs.writeFileSync(rpath, JSON.stringify({ type: "session_meta", payload: { id: tid, cwd: ${JSON.stringify(workDir)}, originator: "aiterm_codex_machine", cli_version: "0.172.0", source: "vscode" } }) + "\\n" + JSON.stringify({ type: "response_item", payload: { type: "message", role: "developer", content: [{ type: "input_text", text: devInst }] } }) + "\\n"); };`,
+    `readline.createInterface({ input: process.stdin }).on("line", line => {`,
+    `  let m; try { m = JSON.parse(line); } catch { return; }`,
+    `  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "aiterm_codex_machine/0.172.0" } });`,
+    `  if (m.method === "thread/start" || m.method === "thread/resume") { ensureRollout(); return send({ id: m.id, result: { thread: { id: tid, path: rpath, cwd: ${JSON.stringify(workDir)} }, model: "gpt-6.1-sol", reasoningEffort: "low" } }); }`,
+    `  if (m.method === "hooks/list") return send({ id: m.id, result: { data: [] } });`,
+    `  if (m.method === "turn/start") {`,
+    `    const turnId = "turn-" + (++seq);`,
+    `    fs.appendFileSync(logPath, JSON.stringify({ mode: m.params.threadId, input: m.params.input }) + "\\n");`,
+    `    send({ id: m.id, result: { turn: { id: turnId, status: "inProgress" } } });`,
+    `    send({ method: "turn/started", params: { threadId: tid, turn: { id: turnId } } });`,
+    `    fs.appendFileSync(rpath, JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: turnId, last_agent_message: "OK" } }) + "\\n");`,
+    `    setTimeout(() => send({ method: "turn/completed", params: { threadId: tid, turn: { id: turnId, status: "completed" } } }), 350);`,
+    `  }`,
+    `});`,
+  ].join("\n"), { mode: 0o700 });
+
+  const sock = `aiterm-img-${process.pid}-${Date.now().toString(36)}`;
+  const env = { ...process.env, CODEX_BIN: fakeCodex, CODEX_HOME: codexHome, AITERM_STATE_DIR: stateDir, AITERM_TMUX_SOCKET: sock, HOME: root };
+  const child = spawn(process.execPath, [entry], { stdio: ["pipe", "pipe", "pipe"], env });
+  child.stdout.setEncoding("utf8");
+  let buf = "";
+  const pending = new Map();
+  child.stdout.on("data", chunk => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith("{")) continue;
+      const msg = JSON.parse(line);
+      if (msg.id != null && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+    }
+  });
+  let rpcId = 0;
+  const call = (method, params) => new Promise((resolve, reject) => {
+    const id = ++rpcId;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`timeout on ${method}`)); }, 20000);
+    pending.set(id, msg => { clearTimeout(timer); resolve(msg.result); });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  });
+  const sid = "cm-img-only";
+  try {
+    await call("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    // 1. Fresh seat with explicit empty prompt + image
+    const fresh = await call("tools/call", { name: "agent_launch", arguments: { harness: "codex-machine", session_name: sid, cwd: workDir, model: "gpt-6.1-sol", reasoning_effort: "low", prompt: "", image: [pngPath] } });
+    assert.equal(fresh.isError, undefined, JSON.stringify(fresh));
+    assert.equal(fresh.structuredContent.initial_prompt.status, "started");
+    await new Promise(r => setTimeout(r, 500));
+
+    // 2. Hibernate seat, then resume via public agent_launch with explicit empty prompt + image
+    const hib = spawnSync(process.execPath, ["--input-type=module", "-e", `import * as c from ${JSON.stringify(coreEntry)}; console.log(JSON.stringify(await c.hibernateAgentSession(${JSON.stringify(sid)}, "idle")));`], { env, encoding: "utf8" });
+    assert.equal(hib.status, 0, hib.stderr);
+    const resumed = await call("tools/call", { name: "agent_launch", arguments: { harness: "codex-machine", session_name: sid, cwd: workDir, model: "gpt-6.1-sol", reasoning_effort: "low", prompt: "", image: [pngPath] } });
+    assert.equal(resumed.isError, undefined, JSON.stringify(resumed));
+    assert.equal(resumed.structuredContent.initial_prompt.status, "started");
+    await new Promise(r => setTimeout(r, 500));
+
+    const recorded = fs.readFileSync(logPath, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    assert.equal(recorded.length, 2, "both fresh and resumed launches must submit a turn");
+    for (const entryLog of recorded) {
+      assert.deepEqual(entryLog.input, [
+        { type: "text", text: "添付画像を確認してください。", text_elements: [] },
+        { type: "localImage", path: pngPath },
+      ]);
+    }
+  } finally {
+    try { await call("tools/call", { name: "pty_close", arguments: { session_id: sid } }); } catch {}
+    child.kill();
+    spawnSync("tmux", ["-L", sock, "kill-server"]);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

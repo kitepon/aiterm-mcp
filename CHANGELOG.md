@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Use native ACP for Antigravity machine model and reasoning configuration, with launch-bound tracked receipts and vendor readback.
+
 ## [0.70.128] - 2026-11-29
 
 - Add Antigravity relogin to `agent_auth` on macOS and Linux. The authentication UI confirms the official CLI logout before starting sign-in.

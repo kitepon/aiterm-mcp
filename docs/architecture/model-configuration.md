@@ -41,6 +41,21 @@ Codex 0.167.0は`-c`上書き付き起動ではin-process app-serverを使い、
 
 adapterへ渡すready/text waitはcoreの元の関数・既定timeoutのまま。catalogは元と同じfallback時点で取得する。Claudeのconfigure内のcatalog（別名の照合・fastの確かめ・fastを外す判定）は、席のroot（meta.claude_home）と席のnative processのlogin（`CLAUDE_CODE_OAUTH_TOKEN`。Linuxは/proc/<pid>/environ、macOSは`ps -wwE`）で読む。席のenvを読めない時（Windows等）だけ呼び手のenvのloginのまま。設定fileの保存形式、3回/400ms、picker再試行の回数・待ち時間、goalと排他の順序を変更しない。
 
+
+## Antigravity machine configuration
+
+```mermaid
+flowchart LR
+  Request["agent_configure + expected launch"] --> Gate["Existing send lock / native admission<br/>ACP session is ready and idle"]
+  Gate -->|stale or unavailable| NoEffect["not_applied / not_started"]
+  Gate -->|same launch and advertised option| Issue["Persist tracked checkpoint<br/>append one bound control request"]
+  Issue --> Vendor["ACP session/set_config_option<br/>model, then thought_level when requested"]
+  Vendor -->|correlated reply and confirmed value| Save["Seat metadata and configure receipt"]
+  Vendor -->|missing or inconsistent reply| Unknown["outcome_unknown / possible"]
+```
+
+The machine adapter uses the same launch's `model` and `thought_level` options. It waits for each correlated ACP reply and current value before proceeding to the next option. After an uncertain append or reply, the tracked request is reconciled by its original ID. The Antigravity CLI seat still uses the TUI adapter. [ACP session config options](https://agentclientprotocol.com/protocol/v1/session-config-options).
+
 ## failed復帰用の現在会話・設定プレビュー（R1準備部品）
 
 `harnesses/idle-settings.ts:inspectCodexResumeSettings`は現在の`/statusline`メニューでthread-id（旧session-id）とmodel/effort/明示速度を読み、strictに一つのUUIDを照合する。既メニュー/欠測/別thread/不整合/閉じた後のready欠測はnull。Escapeで戻り、Enterで選択を保存しない。既inspectIdleSettingsと同じ有限プレビュー操作を共有する。

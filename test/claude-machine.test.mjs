@@ -579,8 +579,18 @@ test("public agent_launch and pty_send deliver image-only base64 blocks and leav
     assert.equal(launched.isError, undefined, JSON.stringify(launched));
     await new Promise(r => setTimeout(r, 400));
 
-    // Clear the anonymous turn marker from launch so we can test idle dispatch + rejected attachment cleanly.
+    // 1b. While the anonymous turn marker is still active (busy seat), a rejected oversized image via pty_send (follow:true)
+    // must fail BEFORE recording any steer ledger entry.
     const agentDir = agentsDir();
+    const busyRejected = await call("tools/call", {
+      name: "pty_send",
+      arguments: { session_id: sid, text: "busy too big", image: [bigPath] },
+    });
+    assert.equal(busyRejected.isError, true);
+    const steerFilesAfterBusyReject = fs.readdirSync(agentDir).filter(f => f.startsWith(`${sid}.`) && f.includes("steer"));
+    assert.deepEqual(steerFilesAfterBusyReject, [], "rejected attachment on a busy seat must not leave a ghost steer record");
+
+    // Clear the anonymous turn marker from launch so we can test idle dispatch + rejected attachment cleanly.
     for (const f of fs.readdirSync(agentDir)) {
       if (f.startsWith(`${sid}.`) && f.endsWith(".claude-op.json")) fs.rmSync(path.join(agentDir, f));
     }

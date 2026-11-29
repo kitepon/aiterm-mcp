@@ -7697,10 +7697,43 @@ export const CLAUDE_MACHINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 export const CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES = 5 * 1024 * 1024;
 const CLAUDE_MACHINE_USER_LINE_MAX_BYTES = 7 * 1024 * 1024 + 512 * 1024;
 
+/** Read at most `maxBytes` from an already-opened regular file descriptor without ever allocating unbounded memory. */
+function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage: () => string): Buffer {
+  let fd: number;
+  try {
+    fd = fs.openSync(imagePath, "r");
+  } catch {
+    throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new AitermError(`画像パスはfileではありません: ${imagePath}`, 2);
+    if (st.size > maxBytes) throw new AitermError(errorMessage(), 2);
+    const limit = maxBytes + 1;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total < limit) {
+      const toRead = Math.min(64 * 1024, limit - total);
+      const buf = Buffer.allocUnsafe(toRead);
+      const n = fs.readSync(fd, buf, 0, toRead, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new AitermError(errorMessage(), 2);
+      chunks.push(n === buf.length ? buf : buf.subarray(0, n));
+    }
+    return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+  } catch (e) {
+    if (e instanceof AitermError) throw e;
+    throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
 /**
  * claude-machine の user.message.content を構築する。
  * 検証済みの構造化画像配列のみを Anthropic Messages API 形式の base64 image ブロックへ変換し、本文の文字列解析は一切行わない。
- * 個別・合計サイズの上限を送信予約前に検査し、--replay-user-messages で stream_read (8 MiB) を詰まらせない。
+ * 個別・合計サイズの上限を送信予約前に同一 fd の上限付き読込で検査し、--replay-user-messages で stream_read (8 MiB) を詰まらせない。
  */
 export function buildClaudeMachineUserContent(
   text: string,
@@ -7713,32 +7746,15 @@ export function buildClaudeMachineUserContent(
   for (const imagePath of images) {
     const mediaType = IMAGE_MEDIA_TYPES[path.extname(imagePath).toLowerCase()];
     if (!mediaType) throw new AitermError(`未対応の画像拡張子です（png/jpg/jpeg/gif/webp）: ${imagePath}`, 2);
-    let st: fs.Stats;
-    try {
-      st = fs.statSync(imagePath);
-    } catch {
-      throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
-    }
-    if (!st.isFile()) throw new AitermError(`画像パスはfileではありません: ${imagePath}`, 2);
-    if (st.size > CLAUDE_MACHINE_IMAGE_MAX_BYTES) {
-      throw new AitermError(`画像ファイルが上限（${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes）を超えています: ${imagePath}`, 2);
-    }
-    if (totalRawBytes + st.size > CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES) {
-      throw new AitermError(`添付画像の合計サイズが上限（${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes）を超えています`, 2);
-    }
-    let buf: Buffer;
-    try {
-      buf = fs.readFileSync(imagePath);
-    } catch {
-      throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
-    }
-    if (buf.length > CLAUDE_MACHINE_IMAGE_MAX_BYTES) {
-      throw new AitermError(`画像ファイルが上限（${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes）を超えています: ${imagePath}`, 2);
-    }
+    const remainingTotal = CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES - totalRawBytes;
+    const budget = Math.min(CLAUDE_MACHINE_IMAGE_MAX_BYTES, remainingTotal);
+    const isTotalCap = remainingTotal < CLAUDE_MACHINE_IMAGE_MAX_BYTES;
+    const buf = readBoundedImageFile(imagePath, budget, () =>
+      isTotalCap
+        ? `添付画像の合計サイズが上限（${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes）を超えています`
+        : `画像ファイルが上限（${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes）を超えています: ${imagePath}`,
+    );
     totalRawBytes += buf.length;
-    if (totalRawBytes > CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES) {
-      throw new AitermError(`添付画像の合計サイズが上限（${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes）を超えています`, 2);
-    }
     blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data: buf.toString("base64") } });
   }
   const serializedBytes = Buffer.byteLength(JSON.stringify(blocks), "utf8");
@@ -8752,6 +8768,10 @@ async function steerRunningTurn(
 ): Promise<AgentSendReceipt> {
   const prefaced = splitAgentPreface(meta.kind, o.preface, text, { defaultForWrapped: !o.raw });
   text = prepareSendText(prefaced.body, { raw: o.raw });
+  // Prepare and size-check attachments BEFORE recordSteerPosition writes a steer ledger entry.
+  const preparedClaudeContent = isClaudeMachine(meta) && o.images?.length
+    ? buildClaudeMachineUserContent(`${prefaced.typedPreface ?? ""}${text}`, o.images)
+    : undefined;
   const receipt: AgentSteerReceipt = {
     schema: "aiterm.agent-steer.v1" as const,
     session_id: meta.aiterm_session,
@@ -8767,6 +8787,7 @@ async function steerRunningTurn(
     admission: "native", subject: "差し込む文",
     inputMeta: meta,
     images: isClaudeMachine(meta) && o.images?.length ? o.images : undefined,
+    preparedClaudeContent,
     checkInput: started => assertAgentSendHarness(name, meta, started),
   });
   // GrokとCursorは実行中の送信を待ち行列へ入れる。そのままだと現在turnの完了後に別turnとして動き、

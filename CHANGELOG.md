@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Show the official Antigravity workspace-trust step when it prevents relogin confirmation.
+- Expose a bound Antigravity workspace-trust choice before the separate relogin sign-out confirmation.
 - Resume a retained Antigravity machine conversation after native terminal loss on strict launch or ordinary send.
 
 - Use native ACP for Antigravity machine model and reasoning configuration, with launch-bound tracked receipts and vendor readback.

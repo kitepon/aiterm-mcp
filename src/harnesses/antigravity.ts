@@ -69,10 +69,21 @@ export function antigravityEmptyComposer(screen: string): boolean {
 export function antigravityAuthPane(screen: string, reloginCwd: string | null = null): AgentAuthPane {
   const trustPrompt = screen.includes("Do you trust the contents of this project?");
   if (reloginCwd && trustPrompt) {
-    const message = `再認証を取り消し、同じ利用者で ${JSON.stringify(reloginCwd)} から公式 \`agy\` を開いてください。`
-      + " フォルダーを信頼できる場合は公式画面で確認し、agy を終了してから再認証をやり直してください。";
+    const title = "Antigravityの作業フォルダーの信頼確認";
+    const trustAction = antigravityStartupAction(screen, true, reloginCwd);
+    const yes = /^\s*>\s*Yes, I trust this folder\s*$/m.test(screen);
+    const no = /^\s*>\s*No, exit\s*$/m.test(screen);
+    if (trustAction?.kind === "antigravity_trust" && yes !== no) {
+      const message = `Antigravity CLI が ${JSON.stringify(reloginCwd)} を信頼するか確認しています。` +
+        " フォルダーを信頼できる場合に進んでください。ログアウトは次の画面で確認します。";
+      return { url: null, user_code: null, input_required: true, message,
+        native_input: { kind: "workspace_trust", selected_id: yes ? "option-2" : "option-3" },
+        ui: { stage: "select", title, message, input: "choice",
+          choices: [{ id: "option-2", label: "このフォルダーを信頼して進む" }] } };
+    }
+    const message = "対象フォルダーと公式CLIの選択肢を確認できません。取り消して、Antigravity CLIの画面を確認してください。";
     return { url: null, user_code: null, input_required: false, message, onboarding_complete: true,
-      ui: { stage: "waiting", title: "Antigravityの作業フォルダーの信頼確認", message, input: null, choices: [] } };
+      ui: { stage: "waiting", title, message, input: null, choices: [] } };
   }
   if (reloginCwd && antigravityEmptyComposer(screen) && antigravityPaneObservation(screen).state === "idle") {
     const message = "公式CLIが共有のAntigravity認証とキャッシュを消去します。実行後の取消では元の認証に戻りません。";
@@ -125,11 +136,13 @@ export function antigravityAuthPane(screen: string, reloginCwd: string | null = 
     ui: { stage: "select", title, message: "公式CLIの選択肢を選んでください。", input: "choice", choices: rows.map(({ id, label }) => ({ id, label })) } };
 }
 
-export function antigravityAuthChoiceKey(screen: string, target: string): string {
-  const pane = antigravityAuthPane(screen);
-  if (pane.native_input?.kind !== "choice" || !pane.ui?.choices.some(item => item.id === target)) throw new AitermError("Antigravity認証の選択肢が変わりました", 2);
+export function antigravityAuthChoiceKey(screen: string, target: string, reloginCwd: string | null = null): string {
+  const pane = antigravityAuthPane(screen, reloginCwd);
+  if (!pane.native_input || pane.native_input.kind === "authorization_code" || !pane.ui?.choices.some(item => item.id === target))
+    throw new AitermError("Antigravity認証の選択肢が変わりました", 2);
   const current = pane.native_input.selected_id;
   if (current === target) return "Enter";
+  if (pane.native_input.kind === "workspace_trust") return "Up";
   if (!/Terms of Service & Data Use/.test(screen)) return "Down";
   if (current === "option-1") return "Down";
   if (target === "option-1") return "Up";

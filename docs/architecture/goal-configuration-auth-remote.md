@@ -50,9 +50,10 @@ flowchart LR
   Start["agent_auth start + relogin<br/>Antigravity CLI or machine"] --> Check["Official status"]
   Check -->|unauthenticated| Login["Existing vendor login flow"]
   Check -->|authenticated| Pane["Dedicated auth pane"]
-  Pane -->|workspace trust prompt| Trust["Bound status with official trust instructions"]
+  Pane -->|exact workspace trust prompt| Trust["Bound workspace trust choice"]
+  Trust -->|respond trusts this workspace| NativeTrust["Select official trust option in same pane"]
+  NativeTrust -->|idle composer| Confirm
   Trust -->|cancel| Closed
-  Closed -->|operator completes official trust and retries| Start
   Pane -->|idle composer| Confirm["Bound sign-out choice"]
   Confirm -->|respond agrees| Logout["Persist issued state<br/>send official /logout once"]
   Confirm -->|cancel| Closed["Close only this auth pane"]
@@ -62,7 +63,7 @@ flowchart LR
   Logout -->|unconfirmed| Wait["Wait without retry<br/>cancel remains available"]
 ```
 
-If the native CLI asks for workspace trust before drawing its composer, Settings displays the requested directory and instructs the user to cancel, complete the trust prompt in the official CLI in that directory, and retry. The provider sends no native input in that state. The Antigravity choice uses the same native binding and prompt digest as other `respond` inputs. A stale choice cannot send input. The prior account's authenticated status is never a successful result after the command has been issued. Aiterm leaves credential handling to the official CLI. Windows retains its existing native auth-input boundary. [Official logout command](https://antigravity.google/docs/install?tab=cli).
+If the native CLI asks for workspace trust before drawing its composer, the Antigravity adapter checks that the displayed folder equals the requested directory and recognizes the active native choice. It returns a bound trust choice with the folder in the message. Settings sends that choice through the existing respond call. Core verifies that prompt and native binding, then uses the official menu. Status in that same pane exposes the separate logout confirmation only after the idle composer appears. Cancel before logout preserves the existing login. The CLI owns persistence of an explicitly accepted trust setting. The Antigravity choice uses the same native binding and prompt digest as other `respond` inputs. A stale choice cannot send input. The prior account's authenticated status is never a successful result after the command has been issued. Aiterm leaves credential handling to the official CLI. Windows retains its existing native auth-input boundary. [Official logout command](https://antigravity.google/docs/install?tab=cli).
 
 Claudeは`configuration_root`（受入は起動と同じ`resolveClaudeConfigurationRoot`）で認証するrootを選ぶ。startで認証metadataの`claude_root`へ保存し、login起動行は`env CLAUDE_CONFIG_DIR=<root>`（既定rootは`env -u CLAUDE_CONFIG_DIR`）、全statusも同じ環境で読む。session付きのstatus/respond/cancelで違うrootを渡すと`AGENT_CONFIGURATION_ROOT_REJECTED`。authenticatedの返りは`account_label`（公式statusの`email`、表示用。無ければnull）を持つ。
 

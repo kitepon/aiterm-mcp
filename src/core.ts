@@ -6178,6 +6178,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
   const release = acquireSessionSendFileLock(name);
   let issued = false;
   let logout = false;
+  let workspaceTrust = false;
   try {
     const check = (metadataUpdated = false) => {
       const binding = readAuthBinding(name, kind);
@@ -6207,7 +6208,8 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 表示された選択肢と一致しません。", 2);
     disableAuthLogging(binding.pane_id);
     check();
-    if (meta.antigravity_relogin === "confirm") {
+    workspaceTrust = pane.native_input?.kind === "workspace_trust";
+    if (meta.antigravity_relogin === "confirm" && !workspaceTrust) {
       const current = authPane(meta, stripControl(captureScreen(name, 0)));
       if (answer.kind !== "choice" || answer.id !== "option-1" || current.native_input
         || authPromptDigest(current) !== options.expected_prompt_digest)
@@ -6242,10 +6244,13 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
         const screen = stripControl(captureScreen(name, 0));
         pane = authPane(meta, screen);
         if (authPromptDigest(pane) !== options.expected_prompt_digest || !pane.ui?.choices.some(choice => choice.id === answer.id)) throw new Error("native choice changed");
-        const current = pane.native_input?.kind === "choice" ? pane.native_input.selected_id : null;
-        if (!current) throw new Error("native selection unknown");
+        const native = pane.native_input;
+        if (!native || native.kind === "authorization_code") throw new Error("native selection unknown");
+        const current = native.selected_id;
+        const key = meta.kind === "antigravity" ? antigravityAuthChoiceKey(screen, answer.id, workspaceTrust ? meta.cwd : null)
+          : current === answer.id ? "Enter" : "Down";
         issued = true;
-        if (tmux("send-keys", "-t", binding.pane_id, meta.kind === "antigravity" ? antigravityAuthChoiceKey(screen, answer.id) : current === answer.id ? "Enter" : "Down").code !== 0)
+        if (tmux("send-keys", "-t", binding.pane_id, key).code !== 0)
           throw new Error("native choice unconfirmed");
         if (current === answer.id) break;
         if (step === 7) throw new Error("native choice unconfirmed");
@@ -6284,6 +6289,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       checkReadbackGeneration();
       const result = await authenticateAgent(kind, { action: "status", session_id: name });
       checkReadbackGeneration(result);
+      if (workspaceTrust && result.auth_ui?.prompt_digest === options.expected_prompt_digest) continue;
       if (result.auth_ui?.input !== "authorization_code" || response.data.kind !== "authorization_code") return result;
       // Native input and its redraw are asynchronous; observe without submitting again.
     } while (performance.now() < deadline);

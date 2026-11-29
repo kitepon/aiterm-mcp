@@ -150,7 +150,8 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       hook_route: "shared_antigravity_home", antigravity_home: m.antigravity_home, node_platform: process.platform,
       ...(typeof m.write_scope === "string" ? { write_scope: m.write_scope } : {}),
       ...(m.antigravity_caller_mcp_dir === agentAntigravityCallerDir(name) ? { antigravity_caller_mcp_dir: m.antigravity_caller_mcp_dir } : {}),
-      ...deliveryFields, ...executableFields, ...fastFields, ...callerMcpFields, ...startupFields, ...loadAgentLineageFields(m, true) };
+      ...(m.antigravity_harness === "antigravity-machine" ? { antigravity_harness: "antigravity-machine" as const } : {}),
+      ...deliveryFields, ...executableFields, ...fastFields, ...callerMcpFields, ...resumeFields, ...startupFields, ...loadAgentLineageFields(m, true) };
   }
   if (m.kind === "claude") {
     const expectedSettings = agentManagedClaudeSettingsPath(name, m.launch_id);

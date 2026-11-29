@@ -17,8 +17,8 @@ import {
 import { agentClaudeMachineFilePath } from "../dist/harnesses/claude-machine.js";
 import { agentCodexMachineFilePath } from "../dist/harnesses/codex-machine.js";
 
-test("machineSeatDriver resolves claude-machine, codex-machine, cursor-machine, and grok-machine and returns null for TUI seats", () => {
-  assert.equal(MACHINE_SEAT_DRIVERS.length, 4);
+test("machineSeatDriver resolves claude-machine, codex-machine, cursor-machine, grok-machine, and antigravity-machine and returns null for TUI seats", () => {
+  assert.equal(MACHINE_SEAT_DRIVERS.length, 5);
 
   const claude = machineSeatDriver({ kind: "claude", claude_harness: "claude-machine" });
   assert.ok(claude);
@@ -37,6 +37,18 @@ test("machineSeatDriver resolves claude-machine, codex-machine, cursor-machine, 
   assert.equal(cursor.harness, "cursor-machine");
   assert.equal(cursor.vendor, "cursor");
   assert.equal(isMachineSeat({ kind: "cursor", cursor_harness: "cursor-machine" }), true);
+
+  const grok = machineSeatDriver({ kind: "grok", grok_harness: "grok-machine" });
+  assert.ok(grok);
+  assert.equal(grok.harness, "grok-machine");
+  assert.equal(grok.vendor, "grok");
+  assert.equal(isMachineSeat({ kind: "grok", grok_harness: "grok-machine" }), true);
+
+  const antigravity = machineSeatDriver({ kind: "antigravity", antigravity_harness: "antigravity-machine" });
+  assert.ok(antigravity);
+  assert.equal(antigravity.harness, "antigravity-machine");
+  assert.equal(antigravity.vendor, "antigravity");
+  assert.equal(isMachineSeat({ kind: "antigravity", antigravity_harness: "antigravity-machine" }), true);
 
   // TUI seats and null/undefined metadata return null.
   assert.equal(machineSeatDriver(null), null);

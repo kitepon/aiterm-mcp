@@ -312,6 +312,7 @@ export interface AcpHostLaunchOptions {
   initialModel?: string | null;
   initialMode?: string | null;
   initialConfigs?: Array<{ configId: string; value: string }>;
+  verifyLoadViaList?: boolean;
   prompt?: string | Array<Record<string, unknown>> | null;
   mcpServers?: Array<Record<string, unknown>> | null;
 }
@@ -340,6 +341,7 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   for (const cfg of opts.initialConfigs ?? []) {
     extraFlags.push("--initial-config", `${cfg.configId}=${cfg.value}`);
   }
+  if (opts.verifyLoadViaList) extraFlags.push("--verify-load-list");
 
   if (opts.mcpServers && opts.mcpServers.length > 0) {
     const mcpFile = `${stateFile}.mcp-servers`;

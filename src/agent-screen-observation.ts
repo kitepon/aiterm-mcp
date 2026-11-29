@@ -64,7 +64,7 @@ let agentTuiReadyStableSamplesTestOverride: number | null = null;
  * どのharnessの関数を呼ぶかを自分で選ばない。読みの中身（入力欄・動作中・承認待ちの印）は各harness moduleが所有する。
  */
 export function agentPaneObservation(kind: AgentKind, screen: string): HarnessPaneObservation {
-  if (kind === "antigravity") return antigravityPaneObservation(screen);
+  if (kind === "antigravity") return acpMachinePaneObservation(screen) ?? antigravityPaneObservation(screen);
   // A claude-machine seat hands its observers the one-line form of its state (harnesses/claude-machine.ts); the claude readers never see it.
   if (kind === "claude") return claudeMachinePaneObservation(screen) ?? claudePaneObservation(screen);
   // A codex-machine seat hands its observers the same one-line form (harnesses/codex-machine.ts); the codex readers never see it.
@@ -74,7 +74,7 @@ export function agentPaneObservation(kind: AgentKind, screen: string): HarnessPa
 }
 
 export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
-  if (kind === "antigravity") return ["idle", "busy"].includes(antigravityPaneObservation(screen).state);
+  if (kind === "antigravity") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "idle" : ["idle", "busy"].includes(antigravityPaneObservation(screen).state); }
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "idle" : claudeTuiReady(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "idle" : codexTuiReady(screen); }
   if (kind === "cursor") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "idle" : cursorTuiReady(screen); }
@@ -85,7 +85,7 @@ export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
 // 別の正規表現があった。Claudeは会話欄に残った「esc to interrupt」を動作中と読み、止まった席の設定替え（agent_configure）
 // が入力待ちを待ち続けていた。同じ画面を2つの読みで判断しない。
 export function isAgentTuiBusy(kind: AgentKind, screen: string): boolean {
-  if (kind === "antigravity") return antigravityPaneObservation(screen).state === "busy";
+  if (kind === "antigravity") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "busy" : antigravityPaneObservation(screen).state === "busy"; }
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "busy" : claudeTuiBusy(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "busy" : codexTuiBusy(screen); }
   if (kind === "cursor") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "busy" : cursorTuiBusy(screen); }
@@ -385,7 +385,7 @@ export type ParentPaneEvidence = "busy" | "ready" | "ready_no_completion" | "rea
 export function parentPaneEvidence(kind: AgentKind, screen: string): ParentPaneEvidence {
   const lines = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").trimEnd().split(/\r?\n/);
   // A machine seat's observer screen is the one marker line, no composer: its state is the evidence (idle settles like a TUI ready).
-  const machine = kind === "claude" || kind === "codex" || kind === "cursor" || kind === "grok" ? claudeMachineMarker(screen) : null;
+  const machine = claudeMachineMarker(screen);
   if (kind === "codex" && !machine) return "unknown";
   if (machine) return machine.state === "busy" ? "busy" : machine.state === "idle" ? "ready_machine" : "unknown";
   if (agentPaneObservation(kind, lines.slice(-32).join("\n")).state === "blocked") return "unknown";

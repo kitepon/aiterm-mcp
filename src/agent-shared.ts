@@ -8,7 +8,7 @@ import { AitermError } from "./errors.js";
 
 /** 既存launcher／stateとの互換に残す内部profile名。新規公開APIの選択軸は AgentHarness。 */
 export type AgentKind = "claude" | "codex" | "grok" | "cursor" | "antigravity";
-export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "grok-cli" | "grok-machine" | "cursor-cli" | "cursor-machine" | "antigravity-cli";
+export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "grok-cli" | "grok-machine" | "cursor-cli" | "cursor-machine" | "antigravity-cli" | "antigravity-machine";
 export type InitialPromptState = "none" | "not_sent" | "sent" | "pending" | "done" | "failed";
 
 export interface HarnessPaneObservation {
@@ -100,6 +100,8 @@ export interface AgentMetadata {
   cursor_harness?: "cursor-machine";
   // ACP v1 machine seat for Grok (`grok agent stdio` under acp-machine-host). Absent = the grok TUI harness.
   grok_harness?: "grok-machine";
+  // ACP v1 machine seat for Antigravity (`agy acp` under acp-machine-host). Absent = the antigravity TUI harness.
+  antigravity_harness?: "antigravity-machine";
   // Caller launch instructions / MCP servers kept in Aiterm's own state (remote-terminal.md R7), never in the project or home config.
   claude_caller_prompt_file?: string;
   claude_caller_mcp_file?: string;
@@ -551,12 +553,13 @@ export function agentLabel(kind: AgentKind): string {
 }
 
 /** The public harness id of a seat: a Claude seat of the machine driver is claude-machine; `kind` stays the vendor (claude). */
-export function agentHarness(of: AgentKind | Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness" | "grok_harness">): AgentHarness {
+export function agentHarness(of: AgentKind | Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness" | "grok_harness" | "antigravity_harness">): AgentHarness {
   const kind = typeof of === "string" ? of : of.kind;
   if (typeof of !== "string" && of.kind === "claude" && of.claude_harness === "claude-machine") return "claude-machine";
   if (typeof of !== "string" && of.kind === "codex" && of.codex_harness === "codex-machine") return "codex-machine";
   if (typeof of !== "string" && of.kind === "cursor" && of.cursor_harness === "cursor-machine") return "cursor-machine";
   if (typeof of !== "string" && of.kind === "grok" && of.grok_harness === "grok-machine") return "grok-machine";
+  if (typeof of !== "string" && of.kind === "antigravity" && of.antigravity_harness === "antigravity-machine") return "antigravity-machine";
   if (kind === "antigravity") return "antigravity-cli";
   return kind === "claude"
     ? "claude-code"

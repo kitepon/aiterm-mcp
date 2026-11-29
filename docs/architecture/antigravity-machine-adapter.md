@@ -1,0 +1,37 @@
+# Antigravity Machine Adapter (`antigravity-machine`)
+
+`antigravity-machine` drives the Antigravity CLI (`agy`) over its native **ACP v1** JSON-RPC 2.0 stdio transport (`agy acp`), hosted inside Aiterm's shared `acp-machine-host` (`src/acp-machine-host.ts` + `src/harnesses/acp-seat.ts`).
+
+## Verified CLI & Subscription Auth
+
+- **Probed CLI**: `agy 1.5.8` (macOS Darwin 27.2.0 arm64)
+- **Subscription authentication**: ACP `authenticate({ methodId: "oauth-personal" })` using the user's logged-in Google Antigravity account. Zero API keys or separate credit billing.
+- **ACP handshake**:
+  - `initialize` → `protocolVersion: 1`, `agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { list: {} } }`, `authMethods: [{ id: "oauth-personal" }]`
+  - `authenticate({ methodId: "oauth-personal" })`
+  - Fresh launch: `session/new({ cwd, mcpServers: [] })` → assigns `sessionId` (recorded to `meta.vendor_session_id`)
+  - Resume: `--verify-load-list` calls `session/list({ cwd })` BEFORE `session/load({ sessionId, cwd, mcpServers: [] })`
+
+## Fail-Closed Resume (`--verify-load-list`)
+
+Live probing of `agy 1.5.8` showed that `agy acp`'s `session/load` does **not** return a JSON-RPC error when given a nonexistent `sessionId` — it silently succeeds with an empty session.
+To enforce Aiterm's fail-closed resume contract (never silently start a fresh conversation when the saved conversation is absent), `antigravity-machine` passes `--verify-load-list` on resume. `acp-machine-host` queries `session/list({ cwd })` first and fails closed (`session_open_failed`, stage `session_list_verify`) if the target `sessionId` is not present.
+
+## Advertised Modes & Config Options (`agy 1.5.8`)
+
+- **Modes** (`session/set_mode`): `default`, `accept-edits`, `auto`, `plan`
+- **Config options** (`session/set_config_option`):
+  - `model` (10 models advertised by the logged-in account)
+  - `thought_level` (`low`, `medium`, `high`, etc. — mapped from `reasoning_effort`)
+  - `mode` (`default`, `accept-edits`, `auto`, `plan`)
+- **Read-only (`write_scope: "read-only"`)**: passes `--sandbox` to `agy acp` and applies `--initial-mode plan` (plus host-side read-only mode/config enforcement).
+- **Caller system prompt / extra dirs**: passes `--add-dir <dir>` when Antigravity caller context dir is prepared.
+
+## Public Operations & Unsupported Surface
+
+- **Supported**: `agent_launch(harness: "antigravity-machine")`, `pty_send` (text + structured `image` blocks), `aiterm-wait` / `observeAgentDone`, `pty_read(agent_transcript: true)`, `stream_read`, launch-fenced `stream_send` (`control`, `response`, `user`), `pty_key("C-c")` / `interrupt`, `hibernate`, `resume` (new `launch_id`, same `vendor_session_id`), `pty_close`.
+- **Unsupported**:
+  - `fork_from`: restricted to `claude-code` / `codex-cli` (ADR 0140).
+  - `settings_env` / `configuration_root`: Claude-only.
+  - `fast`: Antigravity CLI has no fast-mode contract.
+  - TUI screen capture (`pty_read(screen: true)`) and TUI `agent_approval` (use `stream_read` / `stream_send`).

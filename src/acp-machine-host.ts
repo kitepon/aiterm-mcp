@@ -58,6 +58,8 @@ export interface AcpMachineHostOptions {
   /** Seat write-scope policy (e.g. "read-only"); when "read-only", mode-changing controls are refused. */
   writeScope?: string | null;
   initialConfigs?: Array<{ configId: string; value: string }>;
+  /** When true, verify mode="load" target sessionId exists in session/list before calling session/load (guards agents like agy that silently create empty sessions on unknown load IDs). */
+  verifyLoadViaList?: boolean;
 }
 
 export class AcpMachineHost {
@@ -170,15 +172,31 @@ export class AcpMachineHost {
             this.failOpen("session/load", { message: "ACP agent does not advertise loadSession capability" });
             return;
           }
-          // Mark loading=true so historical session/update replay is never mistaken for a live turn.
-          this.loading = true;
-          this.publish();
-          // Redact raw session/load replies and sanitize failure diagnostics: mcpServers may carry resolved auth headers.
-          this.call("session/load", { sessionId: targetId, cwd: this.options.cwd, mcpServers }, reply => {
-            this.loading = false;
-            if (reply.error) { this.failOpen("session/load", sanitizeOpenError("session/load", reply.error)); return; }
-            this.finishOpen(targetId, reply.result ?? {}, loadSession, imageCapable);
-          }, { redactStream: true });
+          const performLoad = () => {
+            // Mark loading=true so historical session/update replay is never mistaken for a live turn.
+            this.loading = true;
+            this.publish();
+            // Redact raw session/load replies and sanitize failure diagnostics: mcpServers may carry resolved auth headers.
+            this.call("session/load", { sessionId: targetId, cwd: this.options.cwd, mcpServers }, reply => {
+              this.loading = false;
+              if (reply.error) { this.failOpen("session/load", sanitizeOpenError("session/load", reply.error)); return; }
+              this.finishOpen(targetId, reply.result ?? {}, loadSession, imageCapable);
+            }, { redactStream: true });
+          };
+          if (this.options.verifyLoadViaList) {
+            this.call("session/list", { cwd: this.options.cwd }, listReply => {
+              if (listReply.error) { this.failOpen("session/load", sanitizeOpenError("session/load", listReply.error)); return; }
+              const sessions = Array.isArray(listReply.result?.sessions) ? listReply.result.sessions : [];
+              const found = sessions.some((s: Json) => s?.sessionId === targetId);
+              if (!found) {
+                this.failOpen("session/load", { message: `session ${targetId} not found in session/list` });
+                return;
+              }
+              performLoad();
+            });
+            return;
+          }
+          performLoad();
           return;
         }
         // Redact raw session/new replies and sanitize failure diagnostics: mcpServers may carry resolved auth headers.
@@ -563,7 +581,7 @@ export class AcpMachineHost {
   }
 }
 
-export function parseAcpHostArgs(argv: string[]): { flag(name: string): string | null; flags(name: string): string[]; child: string[] } {
+export function parseAcpHostArgs(argv: string[]): { flag(name: string): string | null; flags(name: string): string[]; has(name: string): boolean; child: string[] } {
   const split = argv.indexOf("--");
   const own = split < 0 ? argv : argv.slice(0, split);
   return {
@@ -575,6 +593,7 @@ export function parseAcpHostArgs(argv: string[]): { flag(name: string): string |
       }
       return out;
     },
+    has: name => own.includes(name),
     child: split < 0 ? [] : argv.slice(split + 1),
   };
 }
@@ -833,6 +852,7 @@ function main(): void {
       const eq = spec.indexOf("=");
       return eq > 0 ? [{ configId: spec.slice(0, eq), value: spec.slice(eq + 1) }] : [];
     }),
+    verifyLoadViaList: args.has("--verify-load-list"),
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");

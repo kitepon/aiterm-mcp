@@ -4401,6 +4401,12 @@ function completedClaudeOperationEvent(meta: AgentMetadata, operationId: string)
 }
 
 function recoverAgentHarnessSession(meta: AgentMetadata): void {
+  if (isAcpMachineSeat(meta)) {
+    const sid = bindAcpMachineSession(meta);
+    if (!sid) return;
+    if (meta.initial_prompt === "pending" && latestAcpCompletion(meta)) setInitialPromptState(meta, "done");
+    return;
+  }
   if (meta.kind === "antigravity") { bindAntigravitySession(meta); return; }
   if (meta.vendor_session_id) return;
   if (meta.kind === "codex") {
@@ -8018,6 +8024,7 @@ function confirmedAgentResumeRecipe(meta: AgentMetadata, lifecycle: AgentLifecyc
   const expectedRoot = meta.kind === "codex" ? meta.codex_home
     : meta.kind === "cursor" ? meta.cursor_home
     : meta.kind === "grok" ? meta.grok_home
+    : meta.kind === "antigravity" ? meta.antigravity_home
     : meta.claude_home ?? claudeConfigDir();
   if (lifecycle.socket !== SOCK || !recipe || recipe.launch_id !== meta.launch_id || recipe.kind !== meta.kind
     || recipe.vendor_session_id !== meta.vendor_session_id || lifecycle.recipe_digest !== agentResumeRecipeDigest(recipe)
@@ -8331,18 +8338,19 @@ const CLAUDE_LOGIN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
  * only the Claude login). Without them (pty_send, dispatch, vanished adopt) a recipe naming a secret is refused before any effect.
  */
 /** a471: the recipe with the Claude harness of this wake applied (the same conversation resumes in either; none named keeps the saved). */
-function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" | "codex-machine" | "cursor-machine" | "grok-machine" }>(recipe: T, want?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine"): T {
+function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" | "codex-machine" | "cursor-machine" | "grok-machine" | "antigravity-machine" }>(recipe: T, want?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine"): T {
   if (want === undefined) return recipe;
   const { harness: _saved, ...rest } = recipe;
   if (recipe.kind === "claude" && (want === "claude-code" || want === "claude-machine")) return (want === "claude-machine" ? { ...rest, harness: "claude-machine" } : rest) as T;
   if (recipe.kind === "codex" && (want === "codex-cli" || want === "codex-machine")) return (want === "codex-machine" ? { ...rest, harness: "codex-machine" } : rest) as T;
   if (recipe.kind === "cursor" && (want === "cursor-cli" || want === "cursor-machine")) return (want === "cursor-machine" ? { ...rest, harness: "cursor-machine" } : rest) as T;
   if (recipe.kind === "grok" && (want === "grok-cli" || want === "grok-machine")) return (want === "grok-machine" ? { ...rest, harness: "grok-machine" } : rest) as T;
+  if (recipe.kind === "antigravity" && (want === "antigravity-cli" || want === "antigravity-machine")) return (want === "antigravity-machine" ? { ...rest, harness: "antigravity-machine" } : rest) as T;
   return recipe;
 }
 
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
-  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine"): Promise<AgentMetadata> {
+  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine"): Promise<AgentMetadata> {
   const previous = loadAgentMetadata(name);
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
@@ -8437,7 +8445,9 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
           ? createCursorAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
           : previous.kind === "grok"
             ? createGrokAgentMetadata("grok", name, recipe.cwd, "none", previous.grok_auth_path ?? null, previous.write_scope, lineage)
-            : createCodexAgentMetadata(name, recipe.cwd, "none", { model: recipe.model, effort: recipe.reasoning_effort }, previous.write_scope, lineage);
+            : previous.kind === "antigravity"
+              ? createAntigravityAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
+              : createCodexAgentMetadata(name, recipe.cwd, "none", { model: recipe.model, effort: recipe.reasoning_effort }, previous.write_scope, lineage);
       next.vendor_session_id = previous.vendor_session_id; next.resumed_from = previous.launch_id;
       next.launch_operation_id = previous.launch_operation_id; next.launch_request_digest = previous.launch_request_digest;
       next.model = recipe.model; next.fast = false; next.agent_executable = recipe.executable;
@@ -8445,6 +8455,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
       if (recipe.harness === "cursor-machine") next.cursor_harness = "cursor-machine";
       if (recipe.harness === "grok-machine") next.grok_harness = "grok-machine";
+      if (recipe.harness === "antigravity-machine") next.antigravity_harness = "antigravity-machine";
       if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
       if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
       if (previous.codex_caller_prompt_file) next.codex_caller_prompt_file = previous.codex_caller_prompt_file;
@@ -8453,10 +8464,12 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       if (previous.cursor_caller_mcp_dir) next.cursor_caller_mcp_dir = previous.cursor_caller_mcp_dir;
       if (previous.grok_caller_prompt_file) next.grok_caller_prompt_file = previous.grok_caller_prompt_file;
       if (previous.grok_caller_mcp_file) next.grok_caller_mcp_file = previous.grok_caller_mcp_file;
+      if (previous.antigravity_caller_mcp_dir) next.antigravity_caller_mcp_dir = previous.antigravity_caller_mcp_dir;
       if (isWin) next.windows_launch_exit_tracked = true;
       if (next.kind === "claude") next.claude_home = recipe.configuration_root;
       else if (next.kind === "cursor") next.cursor_home = recipe.configuration_root;
       else if (next.kind === "grok") next.grok_home = recipe.configuration_root;
+      else if (next.kind === "antigravity") next.antigravity_home = recipe.configuration_root;
       else next.codex_home = recipe.configuration_root;
       if (previous.write_scope !== undefined) next.write_scope = previous.write_scope;
       // A resumed fork stays read-only (ADR 0140): argv and env derive from fork_of.
@@ -9350,6 +9363,7 @@ export function openAgent(
     codex_harness?: "codex-cli" | "codex-machine" | null;
     cursor_harness?: "cursor-cli" | "cursor-machine" | null;
     grok_harness?: "grok-cli" | "grok-machine" | null;
+    antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null;
     fork_of?: AgentForkOf;
   } = {},
 ): [string, string] {
@@ -9462,7 +9476,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
   const claudeRootEntries: [string, string | null][] = claudeRoot ? [["CLAUDE_CONFIG_DIR", claudeRoot.selector]] : [];
   // No Claude pre-check (ADR 0020, 2026-11-11): it read this computer's login, not the seat's private-env credential; a logged-out Claude stops at its login screen.
   if (kind === "cursor" && opts.cursor_harness !== "cursor-machine") assertCursorAuthenticationReady(bin);
-  if (kind === "antigravity") {
+  if (kind === "antigravity" && opts.antigravity_harness !== "antigravity-machine") {
     const auth = antigravityAuthStatus(bin, cwd ?? process.cwd());
     if (auth.status === "unauthenticated") throw launchAuthRequired("antigravity-cli", `${auth.message}`);
     if (auth.status !== "authenticated") throw new AitermError(`ANTIGRAVITY_AUTH_REQUIRED: ${auth.message}`, 2);
@@ -9580,6 +9594,9 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
               // grok agent stdio assigns its own sessionId in session/new (unlike TUI --session-id).
               meta.vendor_session_id = null;
             }
+            if (opts.antigravity_harness === "antigravity-machine" && meta.kind === "antigravity") {
+              meta.antigravity_harness = "antigravity-machine";
+            }
             if (isWin && (["claude", "codex", "grok", "antigravity"].includes(kind) || isAcpMachineSeat(meta))) meta.windows_launch_exit_tracked = true;
             if (kind === "claude" || kind === "codex" || isAcpMachineSeat(meta)) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
             // 席は通常の速度で始まる（Claude Code・Codexは起動の引数で明示する）。fast版のmodel IDで起こした時だけtrue。
@@ -9598,6 +9615,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
             const resumeRoot = kind === "claude" ? meta.claude_home!
               : kind === "cursor" ? meta.cursor_home!
               : kind === "grok" ? meta.grok_home!
+              : kind === "antigravity" ? meta.antigravity_home!
               : meta.codex_home!;
             try { captureAgentResumeTemplate(meta, effort, envVars, resumeRoot, claudeEnv, opts.settings_env ?? null); }
             catch { process.stderr.write("aiterm: resume_template_unconfirmed\n"); }
@@ -9678,7 +9696,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
           `起動直後に増分 pty_read すると空/半描画になり得るので screen:true を使う。`,
       ];
     };
-    if (hasExecutionCreationScope() || !agentDone || (!["claude", "codex"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine")) return create();
+    if (hasExecutionCreationScope() || !agentDone || (!["claude", "codex"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine" && opts.antigravity_harness !== "antigravity-machine")) return create();
     try {
       return withNativeSessionCreation(opts.session_name ?? null, receipt => {
         const [server, pane] = processStartIdentities([receipt.server_pid, receipt.pane_pid], process.platform);
@@ -9799,16 +9817,18 @@ function ownMcpNames(meta: AgentMetadata, claudeEnv: NodeJS.ProcessEnv): Set<str
 function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: string | null; mcp_config?: Record<string, unknown> | null;
   prompt?: string | null; throughline_source_session?: string | null; env_vars?: string[]; settings_env?: Record<string, string> | null;
   write_scope?: string;
-  claude_harness?: "claude-code" | "claude-machine" | null; codex_harness?: "codex-cli" | "codex-machine" | null; cursor_harness?: "cursor-cli" | "cursor-machine" | null; grok_harness?: "grok-cli" | "grok-machine" | null }): void {
+  claude_harness?: "claude-code" | "claude-machine" | null; codex_harness?: "codex-cli" | "codex-machine" | null; cursor_harness?: "cursor-cli" | "cursor-machine" | null; grok_harness?: "grok-cli" | "grok-machine" | null; antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null }): void {
   const harness = opts.claude_harness === "claude-machine" ? "claude-machine" as const
     : opts.codex_harness === "codex-machine" ? "codex-machine" as const
     : opts.cursor_harness === "cursor-machine" ? "cursor-machine" as const
     : opts.grok_harness === "grok-machine" ? "grok-machine" as const
+    : opts.antigravity_harness === "antigravity-machine" ? "antigravity-machine" as const
     : agentHarness(kind);
   if (opts.claude_harness != null && kind !== "claude") throw launchInputRefusal(harness, "claude-machine harnessはClaude Codeだけです");
   if (opts.codex_harness != null && kind !== "codex") throw launchInputRefusal(harness, "codex-machine harnessはCodexだけです");
   if (opts.cursor_harness != null && kind !== "cursor") throw launchInputRefusal(harness, "cursor-machine harnessはCursorだけです");
   if (opts.grok_harness != null && kind !== "grok") throw launchInputRefusal(harness, "grok-machine harnessはGrokだけです");
+  if (opts.antigravity_harness != null && kind !== "antigravity") throw launchInputRefusal(harness, "antigravity-machine harnessはAntigravityだけです");
   if (opts.grok_harness === "grok-machine" && opts.write_scope !== undefined) {
     throw launchInputRefusal("grok-machine", GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED);
   }
@@ -9856,6 +9876,7 @@ export async function openAgentWithInitialPrompt(
     codex_harness?: "codex-cli" | "codex-machine" | null;
     cursor_harness?: "cursor-cli" | "cursor-machine" | null;
     grok_harness?: "grok-cli" | "grok-machine" | null;
+    antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null;
     fork_from?: { session_id: string; fork_id?: string } | null;
   } = {},
 ): Promise<[string, string, number | null, boolean | null, InitialPromptDelivery, AgentStartupResult, AgentFastLaunchResult]> {
@@ -9951,7 +9972,7 @@ export async function openAgentWithInitialPrompt(
           (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, kept);
         }
         if (preparedLifecycle) commitWorkingAgentResume(previous, preparedLifecycle);
-        const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? undefined);
+        const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined);
         return withAgentResumeTarget(resumed, async () => {
           const hint = `${agentLabel(kind)} を保存した同じ会話へ再開した。\n${attachHint(name)}`;
           const fastState: AgentFastLaunchResult = { fast: resumed.fast === true, fast_error: recipe.fast && resumed.fast !== true
@@ -10007,6 +10028,7 @@ export async function openAgentWithInitialPrompt(
     codex_harness: opts.codex_harness ?? null,
     cursor_harness: opts.cursor_harness ?? null,
     grok_harness: opts.grok_harness ?? null,
+    antigravity_harness: opts.antigravity_harness ?? null,
     ...(fork ? { fork_of: fork.fork_of } : {}),
   };
   // GrokとCursorは、起動の --model の値を利用者の既定へ書く（Cursorは版による）。起動の前後で、直前の値へ戻す。
@@ -10018,6 +10040,7 @@ export async function openAgentWithInitialPrompt(
       if (openOptions.codex_harness === "codex-machine") await assertCodexMachineCameUp(created[0]);
       if (openOptions.cursor_harness === "cursor-machine") await assertAcpMachineCameUp(created[0], "Cursor");
       if (openOptions.grok_harness === "grok-machine") await assertAcpMachineCameUp(created[0], "Grok");
+      if (openOptions.antigravity_harness === "antigravity-machine") await assertAcpMachineCameUp(created[0], "Antigravity");
       return created;
     };
     if (kind === "grok" && openOptions.grok_harness !== "grok-machine") {

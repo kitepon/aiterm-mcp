@@ -15,7 +15,7 @@
 ## Fail-Closed Resume (`--verify-load-list`)
 
 Live probing of `agy 1.5.8` showed that `agy acp`'s `session/load` does **not** return a JSON-RPC error when given a nonexistent `sessionId` — it silently succeeds with an empty session.
-To enforce Aiterm's fail-closed resume contract (never silently start a fresh conversation when the saved conversation is absent), `antigravity-machine` passes `--verify-load-list` on resume. `acp-machine-host` queries `session/list({ cwd })` first and fails closed (`session_open_failed`, stage `session_list_verify`) if the target `sessionId` is not present.
+To enforce Aiterm's fail-closed resume contract (never silently start a fresh conversation when the saved conversation is absent), `antigravity-machine` passes `--verify-load-list` on resume. `acp-machine-host` paginates `session/list({ cwd, cursor? })` across `nextCursor` until the target `sessionId` is found or a definitive end (or cursor cycle) is reached, and fails closed (`session_open_failed`, stage `session/load`, never calling `session/load` or `session/new`) if the target `sessionId` is absent.
 
 ## Advertised Modes & Config Options (`agy 1.5.8`)
 

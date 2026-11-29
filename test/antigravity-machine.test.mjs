@@ -81,6 +81,11 @@ rl.on("line", (raw) => {
   }
   if (msg.method === "session/list") {
     const db = loadDb();
+    // Simulate ACP cursor pagination: page 1 returns a decoy session + nextCursor, page 2 returns actual sessions.
+    if (!msg.params?.cursor) {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessions: [{ sessionId: "decoy-page-1", cwd: msg.params?.cwd ?? "" }], nextCursor: "page-2" } });
+      return;
+    }
     const sessions = Object.keys(db.sessions).map(sessionId => ({ sessionId, cwd: db.sessions[sessionId].cwd }));
     send({ jsonrpc: "2.0", id: msg.id, result: { sessions } });
     return;
@@ -301,13 +306,15 @@ test("antigravity-machine public launch, thought_level, image send, hibernate/re
       /AGENT_RESUME|session_list_verify|not found|failed/i,
     );
     const logAfter = fs.readFileSync(logFile, "utf8").trim().split("\n").slice(logCountBefore).map(l => JSON.parse(l));
-    assert.ok(logAfter.some(e => e.method === "session/list"), "expected session/list verification before session/load");
+    const listCalls = logAfter.filter(e => e.method === "session/list");
+    assert.equal(listCalls.length, 2, "expected paginated session/list to consume both pages before failing closed");
+    assert.equal(listCalls[1].params?.cursor, "page-2");
     assert.ok(!logAfter.some(e => e.method === "session/load"), "session/load must not be called when session/list reports absent");
     assert.ok(!logAfter.some(e => e.method === "session/new"), "fail-closed resume must never fall back to session/new");
   } finally {
     try { closeSession(sid, true); } catch { /* ignore */ }
     if (prevBin === undefined) delete process.env.ANTIGRAVITY_BIN;
     else process.env.ANTIGRAVITY_BIN = prevBin;
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   }
 });

@@ -184,16 +184,28 @@ export class AcpMachineHost {
             }, { redactStream: true });
           };
           if (this.options.verifyLoadViaList) {
-            this.call("session/list", { cwd: this.options.cwd }, listReply => {
-              if (listReply.error) { this.failOpen("session/load", sanitizeOpenError("session/load", listReply.error)); return; }
-              const sessions = Array.isArray(listReply.result?.sessions) ? listReply.result.sessions : [];
-              const found = sessions.some((s: Json) => s?.sessionId === targetId);
-              if (!found) {
+            const seenCursors = new Set<string>();
+            const checkListPage = (cursor?: string) => {
+              const params: Json = cursor ? { cwd: this.options.cwd, cursor } : { cwd: this.options.cwd };
+              this.call("session/list", params, listReply => {
+                if (listReply.error) { this.failOpen("session/load", sanitizeOpenError("session/load", listReply.error)); return; }
+                const sessions = Array.isArray(listReply.result?.sessions) ? listReply.result.sessions : [];
+                if (sessions.some((s: Json) => s?.sessionId === targetId)) {
+                  performLoad();
+                  return;
+                }
+                const nextCursor = typeof listReply.result?.nextCursor === "string" && listReply.result.nextCursor.length > 0
+                  ? listReply.result.nextCursor
+                  : null;
+                if (nextCursor && !seenCursors.has(nextCursor)) {
+                  seenCursors.add(nextCursor);
+                  checkListPage(nextCursor);
+                  return;
+                }
                 this.failOpen("session/load", { message: `session ${targetId} not found in session/list` });
-                return;
-              }
-              performLoad();
-            });
+              });
+            };
+            checkListPage();
             return;
           }
           performLoad();

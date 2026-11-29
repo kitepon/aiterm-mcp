@@ -695,3 +695,45 @@ test("host: session/new and session/load redact raw replies and sanitize failOpe
   assert.equal(tLoadOk.stream.join("\n").includes(LOAD_BEARER), false);
   assert.equal(JSON.stringify(tLoadOk.states).includes(LOAD_BEARER), false);
 });
+
+test("host: verifyLoadViaList follows session/list nextCursor pagination to a later-page match and fails closed on absence without session/load", () => {
+  // 1. Later-page match: page 1 has unrelated sessions + nextCursor, page 2 contains target -> calls session/load and succeeds.
+  const t1 = harness({ mode: "load", cwd: "/work", sessionId: "S-OLD-PAGE2", verifyLoadViaList: true });
+  t1.host.start();
+  t1.reply(t1.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } });
+  assert.equal(t1.calls("session/list").length, 1);
+  assert.deepEqual(t1.calls("session/list")[0].params, { cwd: "/work" });
+  t1.reply(t1.calls("session/list")[0], { sessions: [{ sessionId: "S-OTHER-1" }], nextCursor: "cur-2" });
+  assert.equal(t1.calls("session/list").length, 2);
+  assert.deepEqual(t1.calls("session/list")[1].params, { cwd: "/work", cursor: "cur-2" });
+  assert.equal(t1.calls("session/load").length, 0);
+  t1.reply(t1.calls("session/list")[1], { sessions: [{ sessionId: "S-OLD-PAGE2" }], nextCursor: "cur-3" });
+  assert.equal(t1.calls("session/load").length, 1, "must stop paginating and call session/load immediately on match");
+  t1.reply(t1.calls("session/load")[0], {});
+  assert.equal(t1.lastState().ready, true);
+  assert.equal(t1.lastState().state, "idle");
+  assert.equal(t1.lastState().session_id, "S-OLD-PAGE2");
+
+  // 2. Exhausted pagination with absence: consumes all pages, then fails closed with ZERO session/load and ZERO session/new calls.
+  let fatal2 = false;
+  const t2 = harness({ mode: "load", cwd: "/work", sessionId: "S-MISSING", verifyLoadViaList: true }, { onFatal: () => { fatal2 = true; } });
+  t2.host.start();
+  t2.reply(t2.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } });
+  t2.reply(t2.calls("session/list")[0], { sessions: [{ sessionId: "S-A" }], nextCursor: "cur-2" });
+  t2.reply(t2.calls("session/list")[1], { sessions: [{ sessionId: "S-B" }] });
+  assert.equal(fatal2, true);
+  assert.equal(t2.lastState().state, "exited");
+  assert.equal(t2.calls("session/load").length, 0, "must never call session/load when session/list exhausts without match");
+  assert.equal(t2.calls("session/new").length, 0, "must never fall back to session/new");
+
+  // 3. Repeated cursor cycle guard: terminates cleanly and fails closed without infinite loop.
+  let fatal3 = false;
+  const t3 = harness({ mode: "load", cwd: "/work", sessionId: "S-MISSING", verifyLoadViaList: true }, { onFatal: () => { fatal3 = true; } });
+  t3.host.start();
+  t3.reply(t3.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } });
+  t3.reply(t3.calls("session/list")[0], { sessions: [], nextCursor: "loop-1" });
+  t3.reply(t3.calls("session/list")[1], { sessions: [], nextCursor: "loop-1" });
+  assert.equal(fatal3, true);
+  assert.equal(t3.calls("session/list").length, 2);
+  assert.equal(t3.calls("session/load").length, 0);
+});

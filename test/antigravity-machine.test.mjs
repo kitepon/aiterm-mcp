@@ -7,6 +7,8 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+import { readAgentLifecycle } from "../dist/agent-lifecycle.js";
+import { tmuxCommand } from "../dist/tmux-runtime.js";
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import {
   closeSession,
@@ -387,4 +389,62 @@ test("Public Antigravity launch preserves Turbo and replaces caller MCP on the s
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
+});
+
+
+test("Public Antigravity recovery after native loss loads the same vendor conversation and sends once", async t => {
+  for (const strict of [true, false]) await t.test(strict ? "strict launch then send" : "ordinary send", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-agy-lost-native-"));
+    const logFile = path.join(dir, "vendor-events.jsonl");
+    const bin = makeFakeAntigravityCli(dir, path.join(dir, "vendor-state.json"), logFile);
+    const session = `agy-lost-native-${process.pid}-${strict ? "strict" : "send"}`;
+    const client = new Client({ name: "agy-lost-native-test", version: "1" });
+    const call = (name, args) => client.callTool({ name, arguments: args });
+    const launch = args => call("agent_launch", { harness: "antigravity-machine", session_name: session, cwd: dir, ...args });
+    const send = text => call("pty_send", { session_id: session, require_agent: true, text });
+    const calls = () => fs.readFileSync(logFile, "utf8").trim().split("\n").map(JSON.parse);
+    try {
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args: [path.resolve("dist/index.js")],
+        env: { ...process.env, ANTIGRAVITY_BIN: bin }, stderr: "pipe",
+      }));
+      const fresh = await launch({ model: "gemini-3.5-pro", reasoning_effort: "high", prompt: "BEFORE-NATIVE-LOSS" });
+      assert.ok(!fresh.isError, JSON.stringify(fresh));
+      const original = loadAgentMetadata(session);
+      assert.ok(original.vendor_session_id);
+      assert.equal((await observeAgentDone(session, { timeout: 15, cursor: 0 })).outcome, "done");
+      assert.equal(readAgentLifecycle(original), null);
+      const removed = tmuxCommand(false, "kill-session", "-t", session);
+      assert.equal(removed.code, 0, removed.stderr);
+      assert.equal(observeSession(session).state, "missing");
+      assert.equal(readAgentLifecycle(original), null);
+
+      if (strict) {
+        const wrongHarness = await launch({ harness: "antigravity-cli", require_existing_resume: true });
+        assert.equal(wrongHarness._meta?.["aiterm/resume_unavailable"]?.effect, "not_started");
+        assert.equal(readAgentLifecycle(original), null);
+        const resumed = await launch({ require_existing_resume: true });
+        assert.ok(!resumed.isError, JSON.stringify(resumed));
+        assert.equal(resumed.structuredContent.startup.status, "ready");
+        assert.equal(resumed.structuredContent.initial_prompt.status, "not_requested");
+        assert.equal(calls().filter(row => row.method === "session/prompt").length, 1);
+      }
+
+      const submission = await send("AFTER-NATIVE-LOSS");
+      assert.ok(!submission.isError, JSON.stringify(submission));
+      const next = loadAgentMetadata(session);
+      assert.notEqual(next.launch_id, original.launch_id);
+      assert.equal(next.vendor_session_id, original.vendor_session_id);
+      assert.equal((await observeAgentDone(session, { timeout: 15, cursor: 0 })).outcome, "done");
+      const events = calls();
+      assert.equal(events.filter(row => row.method === "session/new").length, 1);
+      assert.deepEqual(events.filter(row => row.method === "session/load").map(row => row.params.sessionId), [original.vendor_session_id]);
+      assert.deepEqual(events.filter(row => row.method === "session/prompt").map(row => row.params.prompt[0].text),
+        ["BEFORE-NATIVE-LOSS", "AFTER-NATIVE-LOSS"]);
+    } finally {
+      await client.close();
+      try { closeSession(session, true); } catch { /* native may be gone */ }
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
 });

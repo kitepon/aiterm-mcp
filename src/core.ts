@@ -6086,7 +6086,7 @@ function authPane(meta: AgentAuthMetadata, screen: string): AgentAuthPane {
     case "codex": return codexAuthPane(screen);
     case "grok": return grokAuthPane(screen);
     case "cursor": return cursorAuthPane(screen);
-    case "antigravity": return antigravityAuthPane(screen, meta.antigravity_relogin === "confirm");
+    case "antigravity": return antigravityAuthPane(screen, meta.antigravity_relogin === "confirm" ? meta.cwd : null);
   }
 }
 
@@ -6509,7 +6509,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (dead !== "0") return result("failed", session, "認証processの生存状態の形式を認識できません。");
     if (pane.failed) return result("failed", session, null, pane);
     if (pane.onboarding_complete && meta.antigravity_relogin === "confirm") {
-      return result("blocked", session, "Antigravityの入力欄を確認できません。既に信頼されている作業ディレクトリで再認証を開始してください。");
+      return result("blocked", session, pane.message ?? "Antigravityの入力欄を確認できません。公式CLIの画面を確認してください。", pane);
     }
     if (pane.onboarding_complete && !meta.antigravity_relogin) {
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
@@ -8352,7 +8352,8 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
     const native = observeExecutionNativeSessions();
     if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   };
-  if ((meta.kind !== "claude" && meta.kind !== "codex") || readAgentResumeAttempt(meta)) throw unavailable();
+  const machineAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
+  if ((meta.kind !== "claude" && meta.kind !== "codex" && !machineAntigravity) || readAgentResumeAttempt(meta)) throw unavailable();
   absent();
   const template = readAgentResumeTemplate(meta);
   if (meta.kind === "codex" && (!meta.vendor_session_id || !template?.model || !template.reasoning_effort)) {
@@ -10102,6 +10103,7 @@ export async function openAgentWithInitialPrompt(
         const expectedEnv = [...Object.keys(recipe.environment), ...recipeSecretNames(recipe).filter(key => !retiredHeaders.has(key)),
           ...(opts.env_vars ?? []).filter(key => newHeaderSecrets.has(key))];
         if (kind !== previous.kind || sourceSessionId !== null
+          || (recipe.harness === "antigravity-machine" && opts.antigravity_harness === "antigravity-cli")
           || (opts.model != null && opts.model.trim() !== recipe.model)
           || (opts.reasoning_effort != null && opts.reasoning_effort.trim() !== recipe.reasoning_effort)
           || (opts.fast != null && opts.fast !== recipe.fast)

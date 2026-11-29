@@ -66,8 +66,15 @@ export function antigravityEmptyComposer(screen: string): boolean {
     && /^\s*>\s*(?:[A-Z][\w-]* mode: [^\n]*(?:\n[^\n─>]*)?\(shift\+tab\s+to\s+cycle\)\s*)?$/m.test(screen);
 }
 
-export function antigravityAuthPane(screen: string, confirmLogout = false): AgentAuthPane {
-  if (confirmLogout && antigravityEmptyComposer(screen) && antigravityPaneObservation(screen).state === "idle") {
+export function antigravityAuthPane(screen: string, reloginCwd: string | null = null): AgentAuthPane {
+  const trustPrompt = screen.includes("Do you trust the contents of this project?");
+  if (reloginCwd && trustPrompt) {
+    const message = `再認証を取り消し、同じ利用者で ${JSON.stringify(reloginCwd)} から公式 \`agy\` を開いてください。`
+      + " フォルダーを信頼できる場合は公式画面で確認し、agy を終了してから再認証をやり直してください。";
+    return { url: null, user_code: null, input_required: false, message, onboarding_complete: true,
+      ui: { stage: "waiting", title: "Antigravityの作業フォルダーの信頼確認", message, input: null, choices: [] } };
+  }
+  if (reloginCwd && antigravityEmptyComposer(screen) && antigravityPaneObservation(screen).state === "idle") {
     const message = "公式CLIが共有のAntigravity認証とキャッシュを消去します。実行後の取消では元の認証に戻りません。";
     return { url: null, user_code: null, input_required: true, message,
       ui: { stage: "select", title: "Antigravityの再認証", message, input: "choice",
@@ -82,8 +89,7 @@ export function antigravityAuthPane(screen: string, confirmLogout = false): Agen
     urlLines.push(line.trim());
   }
   const url = authUrl(urlLines.join(""), ["accounts.google.com"]);
-  const complete = /Do you trust the contents of this project\?/.test(screen)
-    || antigravityEmptyComposer(screen);
+  const complete = trustPrompt || antigravityEmptyComposer(screen);
   const base: AgentAuthPane = { url, user_code: null, input_required: false, message: null, onboarding_complete: complete };
   if (complete) return base;
   if (/authorization code/i.test(screen)) {

@@ -109,6 +109,7 @@ test('Public Antigravity relogin confirms once and proves sign-out before starti
       const account = path.join(cwd, 'fake-account');
       const logoutLog = path.join(cwd, 'logout-log');
       fs.writeFileSync(account, 'old');
+      const requireTrust = path.join(cwd, 'trust-required');
       fs.writeFileSync(bin, `#!/bin/bash
 if [ "$1" = models ]; then
   if [ -f fake-account ]; then printf 'fixture\\tFixture model\\n'; exit 0; fi
@@ -116,6 +117,12 @@ if [ "$1" = models ]; then
   exit 1
 fi
 if [ -f fake-account ]; then
+  if [ -f trust-required ]; then
+    printf 'Do you trust the contents of this project?\\n> Yes, I trust this folder\\n  No, exit\\n'
+    IFS= read -r unexpected || exit 1
+    printf '%s\\n' "$unexpected" >> logout-log
+    exit 2
+  fi
   printf '>\\n? for shortcuts\\n'
   IFS= read -r command || exit 1
   [ "$command" = /logout ] || exit 2
@@ -147,6 +154,24 @@ exit 0
           assert.ok(receipt.auth_ui.binding);
           return receipt;
         };
+        fs.writeFileSync(requireTrust, '');
+        const trust = (await auth({ action: 'start', cwd, relogin: true })).structuredContent;
+        sessions.add(trust.session_id);
+        assert.equal(trust.status, 'blocked');
+        assert.equal(trust.auth_ui.title, 'Antigravityの作業フォルダーの信頼確認');
+        assert.equal(trust.auth_ui.input, null);
+        assert.deepEqual(trust.auth_ui.choices, []);
+        assert.ok(trust.auth_ui.binding);
+        assert.ok(trust.auth_ui.message.includes(JSON.stringify(cwd)));
+        assert.match(trust.auth_ui.message, /公式 `agy`/);
+        const trustPoll = (await auth({ action: 'status', session_id: trust.session_id })).structuredContent;
+        assert.equal(trustPoll.auth_ui.message, trust.auth_ui.message);
+        await auth({ action: 'cancel', session_id: trust.session_id });
+        assert.equal((await auth({ action: 'status', cwd })).structuredContent.status, 'authenticated');
+        assert.equal(fs.readFileSync(account, 'utf8'), 'old');
+        assert.equal(fs.existsSync(logoutLog), false);
+        fs.unlinkSync(requireTrust);
+
         const cancelled = await begin();
         await auth({ action: 'cancel', session_id: cancelled.session_id });
         assert.equal(fs.readFileSync(account, 'utf8'), 'old');

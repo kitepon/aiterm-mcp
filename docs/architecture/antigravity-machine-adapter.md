@@ -17,6 +17,8 @@
 Live probing of `agy 1.5.8` showed that `agy acp`'s `session/load` does **not** return a JSON-RPC error when given a nonexistent `sessionId` — it silently succeeds with an empty session.
 To enforce Aiterm's fail-closed resume contract (never silently start a fresh conversation when the saved conversation is absent), `antigravity-machine` passes `--verify-load-list` on resume. `acp-machine-host` paginates `session/list({ cwd, cursor? })` across `nextCursor` until the target `sessionId` is found or a definitive end (or cursor cycle) is reached, and fails closed (`session_open_failed`, stage `session/load`, never calling `session/load` or `session/new`) if the target `sessionId` is absent.
 
+With a confirmed missing native seat and a valid retained machine recipe, [strict launch or ordinary send](restart-resume-only.md) enters the same resume path. Strict launch submits no prompt. Ordinary send submits only the requested input after the original conversation loads. A recipe that names secrets needs strict launch with the current secret environment before send.
+
 ## Advertised Modes & Config Options (`agy 1.5.8`)
 
 - **Modes** (`session/set_mode`): `default`, `accept-edits`, `auto`, `plan`

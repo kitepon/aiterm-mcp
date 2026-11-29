@@ -1706,7 +1706,7 @@ async function launchAgent(kind: core.AgentKind, args: any, extra: { _meta?: unk
     if (!require_existing_resume) await core.maintainAgentIdleClocks();
     const hasImages = Boolean(image && image.length > 0);
     if (hasImages) core.validateAttachedImages(image);
-    const initialPrompt = prompt ?? (hasImages ? "添付画像を確認してください。" : undefined);
+    const initialPrompt = core.normalizeImagePrompt(prompt, hasImages) ?? undefined;
     if (initialPrompt || throughline_source_session) delivery = await deliveryForRequest(extra);
     let inputId: string | undefined;
     const [sid, hint, eventCursor, submitResidue, initialDelivery, startup, fastState] = await core.openAgentWithInitialPrompt(kind, {

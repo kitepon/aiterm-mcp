@@ -7676,6 +7676,13 @@ export function buildCodexMachineUserContent(
   ];
 }
 
+/** Normalize blank or omitted prompt when validated images are attached so image-only launches/sends always submit a turn. */
+export function normalizeImagePrompt(prompt: string | null | undefined, hasImages: boolean): string | null {
+  if (typeof prompt === "string" && prompt.trim().length > 0) return prompt;
+  if (hasImages) return "添付画像を確認してください。";
+  return prompt ?? null;
+}
+
 export function attachImages(text: string, images: readonly string[] | undefined): string {
   const validated = validateAttachedImages(images);
   if (validated.length === 0) return text;
@@ -9564,7 +9571,7 @@ export async function openAgentWithInitialPrompt(
     || opts.throughline_supplement_file != null))
     throw new AitermError("require_existing_resume requires session_name and no prompt or Throughline fork", 2);
   const validatedImages = validateAttachedImages(opts.images);
-  const mission = opts.prompt ?? (validatedImages.length > 0 ? "添付画像を確認してください。" : null);
+  const mission = normalizeImagePrompt(opts.prompt, validatedImages.length > 0);
   const sourceSessionId = opts.throughline_source_session ?? null;
   const supplementFile = opts.throughline_supplement_file ?? null;
   if (sourceSessionId !== null && !sourceSessionId.length) {

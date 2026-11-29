@@ -167,21 +167,33 @@ test("中継は要求の_metaを現地へそのまま渡し、現地resultの_me
   // Fake remote Aiterm: an stdio MCP server that echoes the request _meta back as the result _meta.
   const server = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-fake-remote-")), "server.mjs");
   t.after(() => fs.rmSync(path.dirname(server), { recursive: true, force: true }));
+  const issued = path.join(path.dirname(server), "issued");
   const sdk = (name) => JSON.stringify(new URL(`../node_modules/@modelcontextprotocol/sdk/dist/esm/${name}`, import.meta.url).href);
-  fs.writeFileSync(server, `import { Server } from ${sdk("server/index.js")};
+  fs.writeFileSync(server, `import { appendFileSync } from "node:fs";
+import { Server } from ${sdk("server/index.js")};
 import { StdioServerTransport } from ${sdk("server/stdio.js")};
 import { CallToolRequestSchema, ListToolsRequestSchema } from ${sdk("types.js")};
-const s = new Server({ name: "aiterm-mcp", version: "9.9.9" }, { capabilities: { tools: {} } });
+const s = new Server({ name: "aiterm-mcp", version: "0.70.124" }, { capabilities: { tools: {} } });
 s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
-s.setRequestHandler(CallToolRequestSchema, async (r) => ({ content: [{ type: "text", text: "ok" }], _meta: { echoed: r.params._meta ?? null, "aiterm/steer": { id: "s1" } } }));
+s.setRequestHandler(CallToolRequestSchema, async (r) => {
+  appendFileSync(${JSON.stringify(issued)}, r.params.name + "\\n");
+  return { content: [{ type: "text", text: "ok" }], _meta: { echoed: r.params._meta ?? null, "aiterm/steer": { id: "s1" } } };
+});
 await s.connect(new StdioServerTransport());
 `);
   fakeSsh(t, `case "$*" in *aiterm-probe*) echo posix; exit 0;; esac\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(server)}`);
   const meta = { "aiterm/caller": "BellTeam", interim_after: 7, progressToken: 3 };
-  const result = await callRemoteTool({ host: "meta-relay-for-test" }, "pty_observe", { session_id: "t1" }, 10_000, undefined, meta);
+  const target = { host: "meta-relay-for-test" };
+  await assert.rejects(
+    callRemoteTool(target, "stream_send", { session_id: "t1", expected_launch_id: "a".repeat(32) }, 10_000, undefined, meta, "0.70.125"),
+    { refusalCode: "REMOTE_AITERM_TOO_OLD" },
+  );
+  assert.equal(fs.existsSync(issued), false);
+  const result = await callRemoteTool(target, "pty_observe", { session_id: "t1" }, 10_000, undefined, meta, "0.70.124");
   // progressToken is this hop's own; everything else arrives unchanged.
   assert.deepEqual(result._meta, { echoed: { "aiterm/caller": "BellTeam", interim_after: 7 }, "aiterm/steer": { id: "s1" } });
-  assert.equal(result.remote_version, "9.9.9");
+  assert.equal(result.remote_version, "0.70.124");
+  assert.equal(fs.readFileSync(issued, "utf8"), "pty_observe\n");
 });
 
 test("現地のaiterm-waitが失敗を返したら、つなぎ直さずに理由付きで失敗する", { skip: process.platform === "win32" }, async (t) => {

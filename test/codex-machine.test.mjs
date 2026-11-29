@@ -653,6 +653,8 @@ test("startup cursor resolution uses one consistent state snapshot and ignores u
     assert.deepEqual(resWithoutRolloutPath, { transcript: prevRollout, offset: preCursor, pinned: true });
   } finally {
     try { fs.rmSync(agentMetadataPath(m.aiterm_session, m.launch_id)); } catch {}
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("host and structured image builder keep attachment-looking prompt text literal and send only validated structured images as localImage", () => {

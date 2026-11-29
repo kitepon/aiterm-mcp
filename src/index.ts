@@ -682,8 +682,8 @@ registerRemoteAwareTool(
         if (rtk) throw new Error("agent session への dispatch は rtk:true と併用できません");
         delivery = await deliveryForRequest(extra);
         // 差し込みになった時、その文を取った番の終わりを待つ手がかりを返す（ADR 0122）。どの呼び手にも返す（0.70.105: 呼び手の印による出し分けは外した）。
-        const receipt = await core.sendAgentMessage(session_id, core.attachImages(text, image), { raw, before_send: delivery?.before_send, preface,
-          follow: true });
+        const receipt = await core.sendAgentMessage(session_id, text, { raw, before_send: delivery?.before_send, preface,
+          follow: true, images: image });
         if (receipt.schema === "aiterm.agent-steer.v1") {
           const follow = receipt.follow ?? null;
           return {
@@ -1704,11 +1704,14 @@ async function launchAgent(kind: core.AgentKind, args: any, extra: { _meta?: unk
     if (require_existing_resume && ((image?.length ?? 0) > 0 || prompt != null || throughline_source_session != null || throughline_supplement_file != null))
       throw launchInputRefusal(core.agentHarness(kind), "require_existing_resume is promptless");
     if (!require_existing_resume) await core.maintainAgentIdleClocks();
-    const initialPrompt = image && image.length > 0 ? core.attachImages(prompt ?? "", image) : prompt ?? undefined;
+    const hasImages = Boolean(image && image.length > 0);
+    if (hasImages) core.validateAttachedImages(image);
+    const initialPrompt = prompt ?? (hasImages ? "添付画像を確認してください。" : undefined);
     if (initialPrompt || throughline_source_session) delivery = await deliveryForRequest(extra);
     let inputId: string | undefined;
     const [sid, hint, eventCursor, submitResidue, initialDelivery, startup, fastState] = await core.openAgentWithInitialPrompt(kind, {
       prompt: initialPrompt,
+      images: hasImages ? image : undefined,
       throughline_source_session,
       throughline_supplement_file,
       model: model ?? undefined,

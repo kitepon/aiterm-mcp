@@ -6,6 +6,9 @@ import * as path from "node:path";
 import test from "node:test";
 
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
+import { agentAcpMachineFilePath } from "../dist/acp-machine-stream.js";
+import { resolveAcpMcpServers } from "../dist/acp-machine-host.js";
+import { agentMetadataPath } from "../dist/agent-shared.js";
 import {
   closeSession,
   hibernateAgentSession,
@@ -18,7 +21,7 @@ import {
   streamSend,
 } from "../dist/core.js";
 import { StreamLaunchMismatchError } from "../dist/errors.js";
-import { grokMachineLaunchArgv, grokMachineResumeArgv } from "../dist/harnesses/grok-machine.js";
+import { grokAcpCallerMcpServers, grokMachineLaunchArgv, grokMachineResumeArgv } from "../dist/harnesses/grok-machine.js";
 import { machineSeatDriver } from "../dist/machine-seat.js";
 
 const TINY_PNG = Buffer.from(
@@ -183,8 +186,39 @@ test("grok-machine driver argv sets model/reasoning_effort via ACP config and gu
       () => grokMachineResumeArgv("/usr/bin/grok", "grok-4.7", "xhigh", meta),
       /AGENT_RESUME_UNSUPPORTED/,
     );
+    // write_scope is explicitly refused on grok-machine (grok 1.0.92 grok agent stdio does not enforce read-only).
+    assert.throws(
+      () => grokMachineLaunchArgv("/usr/bin/grok", "grok-4.7", "xhigh", null, { ...meta, write_scope: "read-only" }),
+      /write_scope/,
+    );
+    // Configured caller MCP file that is missing or corrupted fails closed (never silently returns null).
+    assert.throws(
+      () => grokAcpCallerMcpServers({ grok_caller_mcp_file: path.join(dir, "missing.md") }),
+      /AGENT_CALLER_MCP_INVALID/,
+    );
+    const badFile = path.join(dir, "bad.md");
+    fs.writeFileSync(badFile, "---\nname: bad\nmcpServers: [invalid json\n---\n");
+    assert.throws(
+      () => grokAcpCallerMcpServers({ grok_caller_mcp_file: badFile }),
+      /AGENT_CALLER_MCP_INVALID/,
+    );
+    // resolveAcpMcpServers resolves bearer_token_env_var into ACP v1 {name, value} headers and fails closed if missing without leaking secrets.
+    const resolved = resolveAcpMcpServers(
+      [{ type: "http", name: "srv", url: "http://127.0.0.1:9999/mcp", headers: [{ name: "X-Custom", value: "v1" }], bearer_token_env_var: "MCP_TOK" }],
+      { MCP_TOK: "SECRET_VAL_123" },
+    );
+    assert.deepEqual(resolved, [{
+      type: "http",
+      name: "srv",
+      url: "http://127.0.0.1:9999/mcp",
+      headers: [{ name: "X-Custom", value: "v1" }, { name: "Authorization", value: "Bearer SECRET_VAL_123" }],
+    }]);
+    assert.throws(
+      () => resolveAcpMcpServers([{ type: "http", name: "srv", url: "http://127.0.0.1:9999/mcp", headers: [], bearer_token_env_var: "MISSING_TOK" }], {}),
+      /MISSING_TOK/,
+    );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   }
 });
 
@@ -271,6 +305,120 @@ test("grok-machine public launch, config option, image send, hibernate/resume, a
     try { closeSession(sid); } catch { /* already closed */ }
     if (prevGrokBin === undefined) delete process.env.GROK_BIN;
     else process.env.GROK_BIN = prevGrokBin;
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
+  }
+});
+
+test("grok-machine refuses write_scope=read-only explicitly, and forwards authenticated ACP HTTP caller MCP on fresh launch and resume without leaking secrets", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-grok-mcp-"));
+  const stateFile = path.join(dir, "grok-db.json");
+  const logFile = path.join(dir, "grok-events.jsonl");
+  const fakeBin = makeFakeGrokCli(dir, stateFile, logFile);
+
+  const prevGrokBin = process.env.GROK_BIN;
+  const prevSecret = process.env.GROK_TEST_MCP_TOKEN;
+  const SECRET = "GROK_BEARER_SECRET_987654321";
+  process.env.GROK_BIN = fakeBin;
+  process.env.GROK_TEST_MCP_TOKEN = SECRET;
+  const grokHome = path.join(process.env.HOME, ".grok");
+  fs.mkdirSync(grokHome, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(grokHome, "auth.json"), JSON.stringify({ access_token: "test-token" }), { mode: 0o600 });
+
+  const sidRefused = `grk-ro-${process.pid}-${Date.now().toString(36).slice(-4)}`;
+  const sidMcp = `grk-mcp-${process.pid}-${Date.now().toString(36).slice(-4)}`;
+
+  try {
+    // 1. write_scope=read-only returns typed refusal before creating any seat.
+    await assert.rejects(
+      () => openAgentWithInitialPrompt("grok", {
+        session_name: sidRefused,
+        cwd: dir,
+        grok_harness: "grok-machine",
+        write_scope: "read-only",
+        prompt: "MUST_NOT_START",
+      }),
+      (err) => {
+        assert.deepEqual(err?.launchNotStarted, { harness: "grok-machine", phase: "input" });
+        assert.match(err.message, /AGENT_LAUNCH_NOT_STARTED.*write_scope/);
+        return true;
+      },
+    );
+    assert.equal(observeSession(sidRefused).exists, false, "refused write_scope must not create a seat");
+
+    // 2. Fresh launch with authenticated HTTP caller MCP server (Bearer ${GROK_TEST_MCP_TOKEN} + X-Custom).
+    const [, , cursor1] = await openAgentWithInitialPrompt("grok", {
+      session_name: sidMcp,
+      cwd: dir,
+      grok_harness: "grok-machine",
+      env_vars: ["GROK_TEST_MCP_TOKEN"],
+      mcp_config: {
+        mcpServers: {
+          "auth-srv": {
+            type: "http",
+            url: "http://127.0.0.1:19876/mcp",
+            headers: {
+              Authorization: "Bearer ${GROK_TEST_MCP_TOKEN}",
+              "X-Custom": "v1",
+            },
+          },
+        },
+      },
+      prompt: "GROK_MCP_FRESH",
+    });
+    const meta1 = loadAgentMetadata(sidMcp);
+    const done1 = await observeAgentDone(sidMcp, { timeout: 15, cursor: cursor1 ?? 0 });
+    assert.equal(done1.outcome, "done");
+
+    const expectedMcp = [{
+      type: "http",
+      name: "auth-srv",
+      url: "http://127.0.0.1:19876/mcp",
+      headers: [
+        { name: "X-Custom", value: "v1" },
+        { name: "Authorization", value: `Bearer ${SECRET}` },
+      ],
+    }];
+    const eventsAfterFresh = fs.readFileSync(logFile, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    const newCall = eventsAfterFresh.find(e => e.method === "session/new");
+    assert.deepEqual(newCall?.params?.mcpServers, expectedMcp, "fresh session/new must carry pure ACP v1 HTTP mcpServers with resolved Bearer header");
+
+    // Verify secret is excluded from stream, state, metadata, and caller MCP file.
+    const sr1 = await streamRead(sidMcp, { max_lines: 200 });
+    assert.equal(sr1.lines.join("\n").includes(SECRET), false, "stream must not contain secret");
+    assert.equal(fs.readFileSync(agentAcpMachineFilePath(sidMcp, meta1.launch_id, "state"), "utf8").includes(SECRET), false, "state must not contain secret");
+    assert.equal(fs.readFileSync(agentMetadataPath(sidMcp, meta1.launch_id), "utf8").includes(SECRET), false, "metadata must not contain secret");
+    assert.equal(fs.readFileSync(meta1.grok_caller_mcp_file, "utf8").includes(SECRET), false, "caller MCP file must store env var name only, never secret value");
+
+    // 3. Hibernate -> Resume (require_existing_resume with env_vars): session/load receives the exact same authenticated ACP v1 HTTP mcpServers!
+    const hib = await hibernateAgentSession(sidMcp);
+    assert.equal(hib.outcome, "hibernated");
+    const logCountBeforeResume = eventsAfterFresh.length;
+
+    await openAgentWithInitialPrompt("grok", {
+      session_name: sidMcp,
+      cwd: dir,
+      grok_harness: "grok-machine",
+      require_existing_resume: true,
+      env_vars: ["GROK_TEST_MCP_TOKEN"],
+    });
+    const meta2 = loadAgentMetadata(sidMcp);
+    assert.notEqual(meta2.launch_id, meta1.launch_id);
+    assert.equal(meta2.vendor_session_id, meta1.vendor_session_id);
+
+    const eventsAfterResume = fs.readFileSync(logFile, "utf8").trim().split("\n").slice(logCountBeforeResume).map(l => JSON.parse(l));
+    const loadCall = eventsAfterResume.find(e => e.method === "session/load");
+    assert.deepEqual(loadCall?.params?.mcpServers, expectedMcp, "resumed session/load must carry pure ACP v1 HTTP mcpServers with resolved Bearer header");
+
+    const sr2 = await streamRead(sidMcp, { max_lines: 200 });
+    assert.equal(sr2.lines.join("\n").includes(SECRET), false, "resumed stream must not contain secret");
+    assert.equal(fs.readFileSync(agentAcpMachineFilePath(sidMcp, meta2.launch_id, "state"), "utf8").includes(SECRET), false, "resumed state must not contain secret");
+  } finally {
+    try { closeSession(sidRefused); } catch { /* ignore */ }
+    try { closeSession(sidMcp); } catch { /* ignore */ }
+    if (prevGrokBin === undefined) delete process.env.GROK_BIN;
+    else process.env.GROK_BIN = prevGrokBin;
+    if (prevSecret === undefined) delete process.env.GROK_TEST_MCP_TOKEN;
+    else process.env.GROK_TEST_MCP_TOKEN = prevSecret;
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   }
 });

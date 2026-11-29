@@ -1568,6 +1568,9 @@ const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "b
 
 async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown }, privateEnv?: Record<string, string>): Promise<any> {
   if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: 別端末への画像添付には未対応です", 2);
+  if (args.write_scope !== undefined && harness === "grok-machine") {
+    throw launchInputRefusal(harness, "grok-machine harnessはwrite_scopeの実効強制に対応していません（grok 1.0.92のgrok agent stdioは--sandbox read-only・GROK_SANDBOX=read-onlyを適用せずACP modesも未提供です）。write_scopeを外すかgrok-cliを使ってください");
+  }
   // Refuse a settings_env the seat could not take here, not on the remote after the private line went out (a442f).
   if (args.settings_env !== undefined) {
     if (harness !== "claude-code" && harness !== "claude-machine") throw launchInputRefusal(harness, "settings_envはclaude-code・claude-machine harnessだけで使えます。指定を外してください");
@@ -1722,10 +1725,13 @@ async function launchAgent(
   grokHarness?: "grok-cli" | "grok-machine",
 ): Promise<any> {
   const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch } = args;
-  const supportsWriteScope = kind !== "claude";
+  const supportsWriteScope = kind !== "claude" && grokHarness !== "grok-machine";
   let delivery: DeliveryRequest | null = null;
   try {
     if (!supportsWriteScope && write_scope !== undefined) {
+      if (grokHarness === "grok-machine") {
+        throw launchInputRefusal("grok-machine", "grok-machine harnessはwrite_scopeの実効強制に対応していません（grok 1.0.92のgrok agent stdioは--sandbox read-only・GROK_SANDBOX=read-onlyを適用せずACP modesも未提供です）。write_scopeを外すかgrok-cliを使ってください");
+      }
       throw launchInputRefusal(core.agentHarness(kind), "claude-code harnessはwrite_scopeに対応していません。指定を外してください");
     }
     if (require_existing_resume && ((image?.length ?? 0) > 0 || prompt != null || throughline_source_session != null || throughline_supplement_file != null))

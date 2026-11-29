@@ -645,6 +645,61 @@ export function resolveAcpChildSpawn(
   throw new Error(`Windows .cmd/.bat shim could not be resolved to a direct executable without shell parsing: ${command}`);
 }
 
+const MCP_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Validate and resolve ACP v1 `mcpServers` entries before passing them to `session/new` or `session/load`.
+ * HTTP/SSE entries must carry ACP v1 `{ name, value }` header pairs; optional `bearer_token_env_var`
+ * is resolved in-memory from the seat's private environment and stripped before writing to the wire.
+ * Error messages never include secret values.
+ */
+export function resolveAcpMcpServers(entries: unknown, env: NodeJS.ProcessEnv = process.env): Json[] {
+  if (!Array.isArray(entries)) throw new Error("--mcp-servers-file must contain a JSON array");
+  return entries.map((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error(`invalid MCP server entry at index ${index}`);
+    }
+    const entry = raw as Json;
+    const type = typeof entry.type === "string" ? entry.type : "";
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (!name) throw new Error(`MCP server entry at index ${index} requires a non-empty name`);
+    if (type === "http" || type === "sse") {
+      const url = typeof entry.url === "string" ? entry.url.trim() : "";
+      if (!url) throw new Error(`MCP server "${name}" requires a non-empty url`);
+      const headers: Array<{ name: string; value: string }> = [];
+      if (entry.headers !== undefined) {
+        if (!Array.isArray(entry.headers)) {
+          throw new Error(`MCP server "${name}" headers must be an array of {name, value} pairs`);
+        }
+        for (const h of entry.headers) {
+          if (!h || typeof h !== "object" || typeof (h as Json).name !== "string" || typeof (h as Json).value !== "string") {
+            throw new Error(`MCP server "${name}" contains an invalid header pair`);
+          }
+          headers.push({ name: (h as Json).name, value: (h as Json).value });
+        }
+      }
+      if (entry.bearer_token_env_var !== undefined) {
+        const envVar = typeof entry.bearer_token_env_var === "string" ? entry.bearer_token_env_var : "";
+        if (!MCP_ENV_NAME_RE.test(envVar)) {
+          throw new Error(`MCP server "${name}" has invalid bearer_token_env_var`);
+        }
+        const secret = env[envVar];
+        if (typeof secret !== "string" || secret.length === 0) {
+          throw new Error(`MCP server "${name}" requires private env var ${envVar}`);
+        }
+        const filtered = headers.filter(h => h.name.toLowerCase() !== "authorization");
+        filtered.push({ name: "Authorization", value: `Bearer ${secret}` });
+        return { type, name, url, headers: filtered };
+      }
+      return { type, name, url, headers };
+    }
+    if (typeof entry.command === "string" && entry.command.trim().length > 0) {
+      return { ...entry, name };
+    }
+    throw new Error(`MCP server "${name}" has unsupported transport type "${type}"`);
+  });
+}
+
 function main(): void {
   const args = parseAcpHostArgs(process.argv.slice(2));
   const streamFile = args.flag("--stream-file"), inputFile = args.flag("--input-file"), stateFile = args.flag("--state-file");
@@ -687,8 +742,10 @@ function main(): void {
       });
       process.exit(2);
     }
-    if (!Array.isArray(parsed)) {
-      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { message: "--mcp-servers-file must contain a JSON array" } })}\n`);
+    try {
+      mcpServers = resolveAcpMcpServers(parsed, process.env);
+    } catch (err) {
+      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { message: err instanceof Error ? err.message : "invalid --mcp-servers-file" } })}\n`);
       writeState({
         schema: "aiterm.acp-machine-state.v1",
         state: "exited",
@@ -705,7 +762,6 @@ function main(): void {
       });
       process.exit(2);
     }
-    mcpServers = parsed;
     try { fs.unlinkSync(mcpFile); } catch { /* best effort after successful read */ }
   }
   // Inherit stderr so child diagnostics drain cleanly without blocking a piped stderr buffer.

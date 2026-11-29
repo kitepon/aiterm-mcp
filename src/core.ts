@@ -21,6 +21,7 @@ import { settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings } from "./harnesses/claude-machine.js";
 import { isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { isCursorMachine } from "./harnesses/cursor-machine.js";
+import { GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED } from "./harnesses/grok-machine.js";
 import {
   acpMachineStartedSettings,
   acpMachineTranscriptText,
@@ -9797,6 +9798,7 @@ function ownMcpNames(meta: AgentMetadata, claudeEnv: NodeJS.ProcessEnv): Set<str
 /** Caller launch fields refused from the arguments alone, before any session or file exists (phase "input"). */
 function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: string | null; mcp_config?: Record<string, unknown> | null;
   prompt?: string | null; throughline_source_session?: string | null; env_vars?: string[]; settings_env?: Record<string, string> | null;
+  write_scope?: string;
   claude_harness?: "claude-code" | "claude-machine" | null; codex_harness?: "codex-cli" | "codex-machine" | null; cursor_harness?: "cursor-cli" | "cursor-machine" | null; grok_harness?: "grok-cli" | "grok-machine" | null }): void {
   const harness = opts.claude_harness === "claude-machine" ? "claude-machine" as const
     : opts.codex_harness === "codex-machine" ? "codex-machine" as const
@@ -9807,6 +9809,9 @@ function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: strin
   if (opts.codex_harness != null && kind !== "codex") throw launchInputRefusal(harness, "codex-machine harnessはCodexだけです");
   if (opts.cursor_harness != null && kind !== "cursor") throw launchInputRefusal(harness, "cursor-machine harnessはCursorだけです");
   if (opts.grok_harness != null && kind !== "grok") throw launchInputRefusal(harness, "grok-machine harnessはGrokだけです");
+  if (opts.grok_harness === "grok-machine" && opts.write_scope !== undefined) {
+    throw launchInputRefusal("grok-machine", GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED);
+  }
   if (opts.settings_env != null) {
     if (kind !== "claude") throw launchInputRefusal(harness, "settings_envはClaude（claude-code・claude-machine）harnessだけで使えます。指定を外してください");
     try { checkSettingsEnv(opts.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }

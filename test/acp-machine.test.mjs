@@ -634,18 +634,18 @@ test("host: session/new and session/load redact raw replies and sanitize failOpe
   tNewErr.replyError(tNewErr.calls("session/new")[0], {
     code: -32000,
     message: `proxy rejected Authorization: Bearer ${NEW_BEARER} X-Custom: ${CUSTOM_HDR}`,
-    data: { code: "MCP_CONNECT_FAILED", echoedHeader: `Bearer ${NEW_BEARER}` },
+    data: { code: NEW_BEARER, echoedHeader: `Bearer ${NEW_BEARER}` },
   });
   assert.equal(fatalNew, true);
   assert.equal(tNewErr.lastState().state, "exited");
   const newErrStream = tNewErr.stream.join("\n");
-  assert.equal(newErrStream.includes(NEW_BEARER), false, "session/new error must never retain bearer credential in stream");
+  assert.equal(newErrStream.includes(NEW_BEARER), false, "session/new error must never retain bearer credential in stream (including data.code)");
   assert.equal(newErrStream.includes(CUSTOM_HDR), false, "session/new error must never retain custom header in stream");
   assert.equal(JSON.stringify(tNewErr.states).includes(NEW_BEARER), false, "session/new error must never retain bearer credential in state");
   const newFailEvent = tNewErr.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "session_open_failed" && m.stage === "session/new");
-  assert.deepEqual(newFailEvent?.error, { code: -32000, data_code: "MCP_CONNECT_FAILED", message: "session/new failed" });
+  assert.deepEqual(newFailEvent?.error, { code: -32000, message: "session/new failed" });
 
-  // 2. session/load error echoing request Authorization & custom headers must never leak into stream or state.
+  // 2. session/load error echoing request Authorization & custom headers (including in data.code) must never leak into stream or state.
   let fatalLoad = false;
   const tLoadErr = harness({
     mode: "load",
@@ -658,16 +658,16 @@ test("host: session/new and session/load redact raw replies and sanitize failOpe
   tLoadErr.replyError(tLoadErr.calls("session/load")[0], {
     code: -32603,
     message: `load failed with Authorization: Bearer ${LOAD_BEARER} and ${CUSTOM_HDR}`,
-    data: { code: "FS_NOT_FOUND", rawRequest: { authorization: `Bearer ${LOAD_BEARER}` } },
+    data: { code: LOAD_BEARER, rawRequest: { authorization: `Bearer ${LOAD_BEARER}` } },
   });
   assert.equal(fatalLoad, true);
   assert.equal(tLoadErr.lastState().state, "exited");
   const loadErrStream = tLoadErr.stream.join("\n");
-  assert.equal(loadErrStream.includes(LOAD_BEARER), false, "session/load error must never retain bearer credential in stream");
+  assert.equal(loadErrStream.includes(LOAD_BEARER), false, "session/load error must never retain bearer credential in stream (including data.code)");
   assert.equal(loadErrStream.includes(CUSTOM_HDR), false, "session/load error must never retain custom header in stream");
   assert.equal(JSON.stringify(tLoadErr.states).includes(LOAD_BEARER), false, "session/load error must never retain bearer credential in state");
   const loadFailEvent = tLoadErr.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "session_open_failed" && m.stage === "session/load");
-  assert.deepEqual(loadFailEvent?.error, { code: -32603, data_code: "FS_NOT_FOUND", message: "session/load failed" });
+  assert.deepEqual(loadFailEvent?.error, { code: -32603, message: "session/load failed" });
 
   // 3. session/new and session/load success replies echoing request material in _meta are also redacted from retained stream.
   const tNewOk = harness({

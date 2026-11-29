@@ -158,13 +158,7 @@ export class AcpMachineHost {
       const sanitizeOpenError = (stage: "session/new" | "session/load", err: unknown): Json => {
         const rec = err && typeof err === "object" ? (err as Json) : {};
         const code = typeof rec.code === "number" ? rec.code : null;
-        const rawDataCode = typeof rec.data?.code === "string" ? rec.data.code : null;
-        const dataCode = rawDataCode && /^[A-Za-z0-9_.-]{1,64}$/.test(rawDataCode) ? rawDataCode : null;
-        return {
-          code,
-          ...(dataCode ? { data_code: dataCode } : {}),
-          message: `${stage} failed`,
-        };
+        return { code, message: `${stage} failed` };
       };
 
       const openSession = () => {

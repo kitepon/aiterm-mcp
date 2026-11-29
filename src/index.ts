@@ -1326,7 +1326,7 @@ registerRemoteAwareTool(
       "authenticatedは認証の結果であり、agent_launchの起動準備完了とは別。remoteは他toolと同じ標準対応。" +
       "startは公式の状態が認証済みなら何も起こさずauthenticatedを返す。relogin:trueを付けると、認証済みに見えても公式ログインを開始する" +
       "（別のアカウントへ入り直す時、ログインの期限切れを状態から見抜けない時）。Aitermは資格情報を消さず、置き換えは公式CLIが行う。" +
-      "Codexの公式ログインは、始めた時点で元のログインを消す（途中でcancelしても戻らない）。Antigravityのreloginは未対応を返す。",
+      "Codexの公式ログインは、始めた時点で元のログインを消す（途中でcancelしても戻らない）。Antigravityは認証画面での確認後に公式CLIが共有認証とcacheを消去する。",
     inputSchema: {
       harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
       action: z.enum(["start", "status", "cancel", "respond"]),
@@ -1568,6 +1568,10 @@ const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "b
 
 async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown }, privateEnv?: Record<string, string>): Promise<any> {
   if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: 別端末への画像添付には未対応です", 2);
+  if (args.auto_approve !== undefined && harness !== "antigravity-machine")
+    throw launchInputRefusal(harness, "auto_approveはantigravity-machine harnessだけで使えます。");
+  if (args.auto_approve === true && args.write_scope === "read-only")
+    throw launchInputRefusal(harness, "読み取り専用席にauto_approve:trueは指定できません。");
   if (args.write_scope !== undefined && harness === "grok-machine") {
     throw launchInputRefusal(harness, "grok-machine harnessはwrite_scopeの実効強制に対応していません（grok 1.0.92のgrok agent stdioは--sandbox read-only・GROK_SANDBOX=read-onlyを適用せずACP modesも未提供です）。write_scopeを外すかgrok-cliを使ってください");
   }
@@ -1579,7 +1583,8 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   // An Aiterm without fork_from would drop it and start a writable seat (ADR 0140), and one without Codex caller fields
   // would drop or refuse them: check the version first.
   // A remote that does not know the harness cannot name the refusal itself (its schema rejects the value): say it here, before anything is sent.
-  const needs = harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
+  const needs = args.auto_approve !== undefined ? { minimum: "0.70.128", what: "auto_approve" }
+    : harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
     : harness === "codex-machine" ? { minimum: CODEX_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness codex-machine" }
     : harness === "cursor-machine" ? { minimum: CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness cursor-machine" }
     : harness === "grok-machine" ? { minimum: GROK_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness grok-machine" }
@@ -1728,7 +1733,7 @@ async function launchAgent(
   grokHarness?: "grok-cli" | "grok-machine",
   antigravityHarness?: "antigravity-cli" | "antigravity-machine",
 ): Promise<any> {
-  const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch } = args;
+  const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, auto_approve, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch } = args;
   const supportsWriteScope = kind !== "claude" && grokHarness !== "grok-machine";
   let delivery: DeliveryRequest | null = null;
   try {
@@ -1756,6 +1761,7 @@ async function launchAgent(
       fast: fast ?? undefined,
       env_vars,
       trust_project,
+      auto_approve,
       before_send: async boundary => { inputId = boundary.input_id; await delivery?.before_send(boundary); },
       cwd: cwd ?? undefined,
       session_name: session_name ?? undefined,
@@ -1775,10 +1781,12 @@ async function launchAgent(
     });
     const postResult = await postLaunchFor(sid, post_launch, { env_vars, mcp_config });
     const forkOf = fork_from ? loadAgentMetadata(sid).fork_of : undefined;
+    const launched = loadAgentMetadata(sid);
     const structured = {
       schema: "aiterm.agent-launch-result.v1" as const,
       provider: kind,
-      harness: core.agentHarness(loadAgentMetadata(sid)),
+      harness: core.agentHarness(launched),
+      ...(launched.antigravity_harness === "antigravity-machine" ? { auto_approve: launched.antigravity_auto_approve === true } : {}),
       session_id: sid,
       managed_completion: true,
       event_cursor: eventCursor,
@@ -1939,6 +1947,7 @@ server.registerTool(
       model: z.string().nullish().describe("harnessが選ぶモデル。provider名ではなくlive catalog上のmodel ID"),
       reasoning_effort: z.string().nullish().describe("harness adapterが標準CLI表現へ変換する思考レベル。Cursorではmodel同時指定が必要"),
       fast: z.boolean().nullish().describe(fastModeLaunchDesc),
+      auto_approve: z.boolean().optional().describe("Antigravity machine only. Auto-approve all native tool permissions. Defaults to false on a fresh seat; omit on resume to keep the saved choice. Incompatible with read-only."),
       env_vars: z.array(z.string()).optional().describe("現在のMCP processから継承する環境変数名"),
       trust_project: z.boolean().optional().describe("対象projectを信頼し、既知のworkspace・project hooks・MCP初期同意を起動中に進める"),
       cwd: z.string().nullish().describe("作業ディレクトリ（絶対パス・任意）。terminalを付ける時は必須で、その端末上のproject folderの絶対パス"),
@@ -1974,6 +1983,7 @@ server.registerTool(
       submit_residue: z.boolean().nullable(),
       fast: z.boolean().optional().describe("起こした後の、席のfastの状態（この項目を返さない版の別端末では無い）"),
       fast_error: fastModeFailureSchema.nullable().optional().describe("fastを頼まれたが、通常の速度で起こした時の訳"),
+      auto_approve: z.boolean().optional(),
       write_scope: z.string().optional(),
       write_scope_enforcement: z.enum(["enforced_read_only", "declaration_only_unsupported"]).optional(),
       caller_mcp: callerMcpOutputSchema,

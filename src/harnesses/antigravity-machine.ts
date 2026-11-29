@@ -14,6 +14,7 @@ function antigravityAcpChildArgv(bin: string, meta: AgentMetadata): string[] {
   const argv = [bin, "acp"];
   if (meta.antigravity_caller_mcp_dir) argv.push("--add-dir", meta.antigravity_caller_mcp_dir);
   if (meta.write_scope === "read-only") argv.push("--sandbox");
+  else if (meta.antigravity_auto_approve === true) argv.push("--dangerously-skip-permissions");
   return argv;
 }
 

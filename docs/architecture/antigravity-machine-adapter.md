@@ -25,6 +25,7 @@ To enforce Aiterm's fail-closed resume contract (never silently start a fresh co
   - `thought_level` (`low`, `medium`, `high`, etc. — mapped from `reasoning_effort`)
   - `mode` (`default`, `accept-edits`, `auto`, `plan`)
 - **Read-only (`write_scope: "read-only"`)**: passes `--sandbox` to `agy acp` and applies `--initial-mode plan` (plus host-side read-only mode/config enforcement).
+- **Turbo**: `agent_launch(harness: "antigravity-machine", auto_approve: true)` starts `agy acp --dangerously-skip-permissions` (verified CLI flag in 1.5.20). The flag auto-approves all native tool permission requests. A new seat defaults to normal ACP approval. An omitted field on resume retains the saved choice, and `false` turns it off for the new process. `write_scope: "read-only"` and Turbo cannot be combined. Project trust, ACP response handling, and shared Antigravity settings are independent. The launch receipt returns the applied Boolean. A remote receiver requires Aiterm 0.70.128 or later for the explicit option.
 - **Caller system prompt / extra dirs**: passes `--add-dir <dir>` when Antigravity caller context dir is prepared.
 
 ## Public Operations & Unsupported Surface
@@ -39,6 +40,6 @@ To enforce Aiterm's fail-closed resume contract (never silently start a fresh co
 ## Caller MCP on a new launch of a saved session
 
     Caller MCP template (header references) → Aiterm resume recipe
-    Resume recipe + new launch environment → vendor caller config → vendor process
+    Resume recipe or explicit replacement + new launch environment → vendor caller config → vendor process
 
-The resume recipe retains the validated caller configuration with environment references intact. Before starting the resumed process, the adapter regenerates its caller config from the new seat environment. Seat and launch headers then describe the new Aiterm launch while the vendor session stays the same. Resolved environment values are excluded from the recipe and the ACP event stream.
+An explicit `mcp_config` on Antigravity machine resume replaces the caller-owned set. Pass `{mcpServers: {}}` to remove that set. Omit the field to retain the saved set. The vendor account and session ID are unchanged. The resume recipe retains the validated caller configuration with environment references intact. Before starting the resumed process, the adapter regenerates its caller config from the new seat environment. Seat and launch headers then describe the new Aiterm launch while the vendor session stays the same. Resolved environment values are excluded from the recipe and the ACP event stream.

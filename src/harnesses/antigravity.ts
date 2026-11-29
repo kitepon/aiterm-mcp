@@ -66,7 +66,13 @@ export function antigravityEmptyComposer(screen: string): boolean {
     && /^\s*>\s*(?:[A-Z][\w-]* mode: [^\n]*(?:\n[^\n─>]*)?\(shift\+tab\s+to\s+cycle\)\s*)?$/m.test(screen);
 }
 
-export function antigravityAuthPane(screen: string): AgentAuthPane {
+export function antigravityAuthPane(screen: string, confirmLogout = false): AgentAuthPane {
+  if (confirmLogout && antigravityEmptyComposer(screen) && antigravityPaneObservation(screen).state === "idle") {
+    const message = "公式CLIが共有のAntigravity認証とキャッシュを消去します。実行後の取消では元の認証に戻りません。";
+    return { url: null, user_code: null, input_required: true, message,
+      ui: { stage: "select", title: "Antigravityの再認証", message, input: "choice",
+        choices: [{ id: "option-1", label: "ログアウトして再認証する" }] } };
+  }
   if (/\binvalid_grant\b/i.test(screen)) return { url: null, user_code: null, input_required: false,
     failed: true, message: "Antigravity CLIが認証を拒否しました（invalid_grant）。同じ認証コードを再送しないでください。" };
   const lines = screen.split("\n"), start = lines.findIndex(line => line.includes("https://accounts.google.com/"));

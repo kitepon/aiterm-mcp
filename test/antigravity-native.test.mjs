@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { authenticateAgent, observeAgentDone } from '../dist/core.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { closeSession, observeAgentDone } from '../dist/core.js';
 import { antigravityCatalog, antigravityAuthPane, antigravityAuthChoiceKey, antigravityStartupAction, antigravityPaneObservation, mergeAntigravityHooks, createAntigravityAgentMetadata, antigravityTranscriptText, antigravityQuotaLimit } from '../dist/harnesses/antigravity.js';
 
 test('Antigravity trusts only the exact displayed workspace across native separators and wrapping', () => {
@@ -97,14 +99,91 @@ test('Antigravity hook registration preserves other hooks and is idempotent', t 
   assert.equal(fs.readFileSync(file, 'utf8'), disabled);
 });
 
-test('Antigravity forced relogin refuses before creating a session or clearing shared authentication', async t => {
-  const before = process.env.ANTIGRAVITY_BIN;
-  process.env.ANTIGRAVITY_BIN = process.execPath;
-  t.after(() => { if (before === undefined) delete process.env.ANTIGRAVITY_BIN; else process.env.ANTIGRAVITY_BIN = before; });
-  const result = await authenticateAgent('antigravity', { action: 'start', cwd: process.cwd(), relogin: true });
-  assert.equal(result.status, 'failed');
-  assert.equal(result.session_id, null);
-  assert.match(result.message, /^AGENT_AUTH_RELOGIN_UNSUPPORTED/);
+test('Public Antigravity relogin confirms once and proves sign-out before starting login', {
+  skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
+}, async t => {
+  for (const [harness, afterLogout] of [['antigravity-cli', 'exit 0'], ['antigravity-machine', '']]) {
+    await t.test(harness, async () => {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-auth-'));
+      const bin = path.join(cwd, 'agy');
+      const account = path.join(cwd, 'fake-account');
+      const logoutLog = path.join(cwd, 'logout-log');
+      fs.writeFileSync(account, 'old');
+      fs.writeFileSync(bin, `#!/bin/bash
+if [ "$1" = models ]; then
+  if [ -f fake-account ]; then printf 'fixture\\tFixture model\\n'; exit 0; fi
+  printf 'Please sign in to view available models\\n' >&2
+  exit 1
+fi
+if [ -f fake-account ]; then
+  printf '>\\n? for shortcuts\\n'
+  IFS= read -r command || exit 1
+  [ "$command" = /logout ] || exit 2
+  printf '%s\\n' "$command" >> logout-log
+  rm fake-account
+  ${afterLogout}
+fi
+printf '\\033[2J\\033[HSelect login method:\\n> 1. Google OAuth\\n  2. Use a Google Cloud project\\n'
+IFS= read -r choice || exit 1
+printf new > fake-account
+exit 0
+`, { mode: 0o755 });
+      const client = new Client({ name: 'agy-relogin-test', version: '1' });
+      const auth = args => client.callTool({ name: 'agent_auth', arguments: { harness, ...args } });
+      const sessions = new Set();
+      try {
+        await client.connect(new StdioClientTransport({
+          command: process.execPath, args: [path.resolve('dist/index.js')],
+          env: { ...process.env, ANTIGRAVITY_BIN: bin }, stderr: 'pipe',
+        }));
+        const plain = (await auth({ action: 'start', cwd })).structuredContent;
+        assert.deepEqual([plain.status, plain.session_id], ['authenticated', null]);
+        const begin = async () => {
+          const reply = await auth({ action: 'start', cwd, relogin: true });
+          assert.ok(!reply.isError, JSON.stringify(reply));
+          const receipt = reply.structuredContent;
+          sessions.add(receipt.session_id);
+          assert.equal(receipt.auth_ui.title, 'Antigravityの再認証');
+          assert.ok(receipt.auth_ui.binding);
+          return receipt;
+        };
+        const cancelled = await begin();
+        await auth({ action: 'cancel', session_id: cancelled.session_id });
+        assert.equal(fs.readFileSync(account, 'utf8'), 'old');
+        assert.equal(fs.existsSync(logoutLog), false);
+        const confirmed = await begin();
+        const answer = (receipt, expected_prompt_digest = receipt.auth_ui.prompt_digest) => auth({
+          action: 'respond', session_id: receipt.session_id, expected_binding: receipt.auth_ui.binding,
+          expected_prompt_digest, response: { kind: 'choice', id: 'option-1' },
+        });
+        const stale = await answer(confirmed, '0'.repeat(64));
+        assert.equal(stale.structuredContent.effect, 'not_issued');
+        assert.equal(fs.existsSync(logoutLog), false);
+        const submitted = await answer(confirmed);
+        assert.ok(!submitted.isError, JSON.stringify(submitted));
+        let receipt = submitted.structuredContent;
+        for (const deadline = Date.now() + 6000; receipt.auth_ui.title !== 'Antigravityのログイン方法' && Date.now() < deadline;) {
+          assert.equal(receipt.status, 'waiting', JSON.stringify(receipt));
+          await new Promise(resolve => setTimeout(resolve, 50));
+          receipt = (await auth({ action: 'status', session_id: confirmed.session_id })).structuredContent;
+        }
+        assert.equal(receipt.auth_ui.title, 'Antigravityのログイン方法');
+        assert.equal(receipt.session_id, confirmed.session_id);
+        assert.equal(receipt.auth_ui.binding.launch_id, confirmed.auth_ui.binding.launch_id);
+        assert.equal(fs.existsSync(account), false);
+        assert.equal((await answer(confirmed)).structuredContent.effect, 'not_issued');
+        assert.equal(fs.readFileSync(logoutLog, 'utf8'), '/logout\n');
+        const completed = await answer(receipt);
+        assert.ok(!completed.isError, JSON.stringify(completed));
+        assert.equal(completed.structuredContent.status, 'authenticated');
+        assert.equal(fs.readFileSync(account, 'utf8'), 'new');
+      } finally {
+        await client.close();
+        for (const session of sessions) closeSession(session);
+        fs.rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 test('Antigravity hooks bind one conversation and publish only a fully idle final response', t => {

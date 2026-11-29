@@ -5451,6 +5451,8 @@ export interface InitialAgentPromptOpts {
   before_send?: import("./agent-shared.js").BeforeAgentSend;
   // 入力待ちになった後、起動時promptを送る前に呼ぶ（起動時のfastの切り替え）。
   after_ready?: (name: string, meta: AgentMetadata) => Promise<void>;
+  /** 検証済みの構造化画像添付（claude-machineではimage base64ブロックとして渡す）。 */
+  images?: readonly string[];
 }
 
 /**
@@ -5471,6 +5473,8 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   beforePaste?: () => void;
   inputMeta?: AgentMetadata;
   checkInput?: (inputStarted: boolean) => void;
+  /** 検証済みの構造化画像添付（claude-machineではimage base64ブロックとして渡す）。 */
+  images?: readonly string[];
   // Cursorの入力欄へ本文が現れなかった時の文言の主語。
   subject: string;
 }): Promise<void> {
@@ -5496,7 +5500,8 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       o.checkInput?.(false);
       o.beforePaste?.();
       if (o.inputMeta) recordAgentInput(o.inputMeta);
-      return appendClaudeInput(machine, [{ type: "user", message: { role: "user", content: `${o.typedPreface ?? ""}${body}` } }])[0].input_cursor;
+      const content = buildClaudeMachineUserContent(`${o.typedPreface ?? ""}${body}`, o.images);
+      return appendClaudeInput(machine, [{ type: "user", message: { role: "user", content } }])[0].input_cursor;
     });
     if (!(await waitClaudeInputConsumed(machine, end)))
       throw new AitermError(`vendor=claude session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席のclaudeが終了している恐れ）。再送しないでください。`, 2);
@@ -5536,13 +5541,14 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   });
 }
 
-async function sendAgentPromptText(name: string, text: string, kind?: AgentKind, inputMeta?: AgentMetadata): Promise<void> {
+async function sendAgentPromptText(name: string, text: string, kind?: AgentKind, inputMeta?: AgentMetadata, images?: readonly string[]): Promise<void> {
   // 起動時の文にも、包みになる長さなら出所の1行を包みの外へ出す（ADR 0116）。
   const prefaced = kind === undefined ? { body: text } : splitAgentPreface(kind, null, text, { defaultForWrapped: true });
   await submitAgentComposerText(name, kind, prefaced.body, {
     force: true, raw: false, typedPreface: prefaced.typedPreface, preserveAgentOperation: true,
     admission: "none", subject: "送信prompt",
     inputMeta,
+    images,
   });
 }
 
@@ -5727,7 +5733,9 @@ async function sendInitialAgentPromptInLock(
       reserveAnonymousClaudeTurn(meta, startOffset, inputId);
     }
     setInitialDelivery(meta, { status: "submitted_unconfirmed", reason: "dispatch_in_progress", turn_started: null }, startOffset);
-    await sendAgentPromptText(name, promptText, meta.kind, meta);
+    const machineImages = isClaudeMachine(meta) && o.images?.length ? o.images : undefined;
+    const effectiveText = !isClaudeMachine(meta) && o.images?.length ? attachImages(promptText, o.images) : promptText;
+    await sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages);
     setInitialPromptState(meta, "pending");
   } catch (e) {
     setInitialPromptState(meta, "failed");
@@ -7629,15 +7637,20 @@ export function __testCodexConfigureChoices(screen: string, model: string, effor
 // 完了通知は aiterm-wait（--cursor で境界を渡す）、回収は pty_read / claude_turn recover が担う。
 export const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
+const IMAGE_MEDIA_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
 /**
- * 画像添付。Claude Code／Codex／Grok／Cursorの4 harnessは、本文に書かれた画像ファイルの絶対パスを
- * 自分のfile読取toolで開いて画像として見る（実測 2026-09-04: 赤青の試験画像を全harnessが正しく答えた）。
- * 入力欄へパスを先打鍵する等のharness別操作は不要であり、呼出し側にharnessの癖を覚えさせない。
- * 添付の表現とpath検査はこの1箇所だけが所有する。検査は外部入力（呼出し側が渡すpath）の境界。
+ * 添付画像パスの境界検査。絶対パス・対応拡張子・既存ファイルであることを検証して返す。
  */
-export function attachImages(text: string, images: readonly string[] | undefined): string {
-  if (!images || images.length === 0) return text;
-  const lines = images.map((image, index) => {
+export function validateAttachedImages(images: readonly string[] | undefined): readonly string[] {
+  if (!images || images.length === 0) return [];
+  return images.map((image, index) => {
     if (typeof image !== "string" || !path.isAbsolute(image)) {
       throw new AitermError(`image[${index}] は画像ファイルの絶対パスで指定してください: ${String(image)}`, 2);
     }
@@ -7651,8 +7664,51 @@ export function attachImages(text: string, images: readonly string[] | undefined
       throw new AitermError(`image[${index}] が読めません: ${image}`, 2);
     }
     if (!st.isFile()) throw new AitermError(`image[${index}] はfileではありません: ${image}`, 2);
-    return `[aiterm 添付画像 ${index + 1}/${images.length}] ${image}`;
+    return image;
   });
+}
+
+/** 画像添付がある時に省略・空白のみの prompt を既定文言へ正規化する。 */
+export function normalizeImagePrompt(prompt: string | null | undefined, hasImages: boolean): string | null {
+  if (typeof prompt === "string" && prompt.trim().length > 0) return prompt;
+  return hasImages ? "添付画像を確認してください。" : (prompt ?? null);
+}
+
+/**
+ * claude-machine の user.message.content を構築する。
+ * 検証済みの構造化画像配列のみを Anthropic Messages API 形式の base64 image ブロックへ変換し、本文の文字列解析は一切行わない。
+ */
+export function buildClaudeMachineUserContent(
+  text: string,
+  images?: readonly string[],
+): string | Array<Record<string, unknown>> {
+  if (!images || images.length === 0) return text;
+  const blocks: Array<Record<string, unknown>> = [];
+  if (text.trim().length > 0) blocks.push({ type: "text", text });
+  for (const imagePath of images) {
+    const mediaType = IMAGE_MEDIA_TYPES[path.extname(imagePath).toLowerCase()];
+    if (!mediaType) throw new AitermError(`未対応の画像拡張子です（png/jpg/jpeg/gif/webp）: ${imagePath}`, 2);
+    let data: string;
+    try {
+      data = fs.readFileSync(imagePath).toString("base64");
+    } catch {
+      throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+    }
+    blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data } });
+  }
+  return blocks.length > 0 ? blocks : text;
+}
+
+/**
+ * 画像添付。Claude Code／Codex／Grok／Cursorの4 harnessは、本文に書かれた画像ファイルの絶対パスを
+ * 自分のfile読取toolで開いて画像として見る（実測 2026-09-04: 赤青の試験画像を全harnessが正しく答えた）。
+ * 入力欄へパスを先打鍵する等のharness別操作は不要であり、呼出し側にharnessの癖を覚えさせない。
+ * 添付の表現とpath検査はこの1箇所だけが所有する。検査は外部入力（呼出し側が渡すpath）の境界。
+ */
+export function attachImages(text: string, images: readonly string[] | undefined): string {
+  const valid = validateAttachedImages(images);
+  if (valid.length === 0) return text;
+  const lines = valid.map((image, index) => `[aiterm 添付画像 ${index + 1}/${valid.length}] ${image}`);
   const body = text.trim().length > 0 ? text : "添付画像を確認してください。";
   return `${body}\n\n${lines.join("\n")}\n添付画像は上のファイルを読んで確認する。`;
 }
@@ -7692,6 +7748,8 @@ interface AgentDispatchOpts {
   pane_input_recovery?: string[];
   /** 本文の前に置く1行（`pty_send`の`preface`）。 */
   preface?: string | null;
+  /** 検証済みの構造化画像添付（claude-machineではimage base64ブロックとして渡す）。 */
+  images?: readonly string[];
 }
 
 /** Caller holds the ordinary send admission for the entire resume and submission. */
@@ -8340,7 +8398,7 @@ async function dispatchAgentTurnInLock(
     const { ready } = recovery;
     if (ready.steer && pendingSend) return steerRunningTurn(name, meta, text, {
       raw: o.raw, pane_input_recovery: paneInputRecovery, preface: o.preface, follow: pendingSend.follow,
-      before_send: o.before_send,
+      before_send: o.before_send, images: o.images,
     });
     if (!ready.ready) {
       if (codexRateLimitModelSwitch) {
@@ -8379,6 +8437,7 @@ async function dispatchAgentTurnInLock(
     inputMeta: meta,
     force: o.force, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
     admission: "native", subject: "送信prompt",
+    images: isClaudeMachine(meta) && o.images?.length ? o.images : undefined,
     ...(pendingSend ? { checkInput: (started: boolean) => assertAgentSendHarness(name, meta, started) } : {}),
     beforePaste: () => {
       captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
@@ -8534,23 +8593,28 @@ async function clearClaudeSelectMenuBeforeInput(name: string): Promise<string[]>
 export async function sendAgentMessage(
   name: string,
   text: string,
-  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean } = {},
+  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[] } = {},
 ): Promise<AgentSendReceipt> {
   assertExecutionContext(name);
   assertSessionName(name);
   loadAgentMetadata(name);
   // 前置きは、順番待ちにも入力受付の待ちにも入る前に確かめる（外れた時に待たせない）。
   if (o.preface != null) assertAgentPreface(o.preface);
+  const validatedImages = validateAttachedImages(o.images);
   return withAgentSendLock(name, async () => {
     const meta = await resumeAgentInLock(name);
-    return withAgentResumeTarget(meta, () => sendAgentMessageInLock(name, text, o));
+    const machineImages = isClaudeMachine(meta) && validatedImages.length > 0 ? validatedImages : undefined;
+    const effectiveText = isClaudeMachine(meta)
+      ? (normalizeImagePrompt(text, validatedImages.length > 0) ?? text)
+      : attachImages(text, validatedImages);
+    return withAgentResumeTarget(meta, () => sendAgentMessageInLock(name, effectiveText, { ...o, images: machineImages }));
   });
 }
 
 async function sendAgentMessageInLock(
   name: string,
   text: string,
-  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean },
+  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[] },
 ): Promise<AgentSendReceipt> {
   const meta = loadAgentMetadata(name);
   assertAgentSendHarness(name, meta, false, true);
@@ -8562,9 +8626,9 @@ async function sendAgentMessageInLock(
   // Codexは回答を流している間、画面に動作中の行を出さない。その間に届いた文を、Codexは動いているturnへ取り込む（ADR 0101）。
   if (!running && meta.kind === "codex" && await codexTurnRunningBehindIdleScreen(name, meta, screen)) running = true;
   if (running) {
-    return steerRunningTurn(name, meta, text, { raw: o.raw, pane_input_recovery: paneInputRecovery, preface: o.preface, follow: o.follow, before_send: o.before_send });
+    return steerRunningTurn(name, meta, text, { raw: o.raw, pane_input_recovery: paneInputRecovery, preface: o.preface, follow: o.follow, before_send: o.before_send, images: o.images });
   }
-  return dispatchAgentTurnInLock(name, text, { raw: o.raw, before_send: o.before_send, pane_input_recovery: paneInputRecovery, preface: o.preface }, { follow: o.follow });
+  return dispatchAgentTurnInLock(name, text, { raw: o.raw, before_send: o.before_send, pane_input_recovery: paneInputRecovery, preface: o.preface, images: o.images }, { follow: o.follow });
 }
 
 // The same generation and existing process must still own this pending input.
@@ -8631,7 +8695,7 @@ async function steerRunningTurn(
   name: string,
   meta: AgentMetadata,
   text: string,
-  o: { raw?: boolean; pane_input_recovery: string[]; preface?: string | null; follow?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend },
+  o: { raw?: boolean; pane_input_recovery: string[]; preface?: string | null; follow?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; images?: readonly string[] },
 ): Promise<AgentSendReceipt> {
   const prefaced = splitAgentPreface(meta.kind, o.preface, text, { defaultForWrapped: !o.raw });
   text = prepareSendText(prefaced.body, { raw: o.raw });
@@ -8649,6 +8713,7 @@ async function steerRunningTurn(
     force: true, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
     admission: "native", subject: "差し込む文",
     inputMeta: meta,
+    images: isClaudeMachine(meta) && o.images?.length ? o.images : undefined,
     checkInput: started => assertAgentSendHarness(name, meta, started),
   });
   // GrokとCursorは実行中の送信を待ち行列へ入れる。そのままだと現在turnの完了後に別turnとして動き、
@@ -9498,6 +9563,7 @@ export async function openAgentWithInitialPrompt(
     reasoning_effort?: string | null;
     cwd?: string | null;
     prompt?: string | null;
+    images?: readonly string[];
     ready_timeout?: number | null;
     launch_operation_id?: string | null;
     write_scope?: string;
@@ -9524,10 +9590,11 @@ export async function openAgentWithInitialPrompt(
   const claudeRoot = fork ? fork.root : opts.configuration_root == null ? undefined : resolveClaudeConfigurationRoot(opts.configuration_root);
   if (opts.session_name) await withExecutionNativeAdmission(opts.session_name, () => assertExecutionContext(opts.session_name));
   else assertExecutionContext(opts.session_name);
-  if (opts.require_existing_resume && (!opts.session_name || opts.prompt != null || opts.throughline_source_session != null
+  if (opts.require_existing_resume && (!opts.session_name || opts.prompt != null || (opts.images?.length ?? 0) > 0 || opts.throughline_source_session != null
     || opts.throughline_supplement_file != null))
     throw new AitermError("require_existing_resume requires session_name and no prompt or Throughline fork", 2);
-  const mission = opts.prompt ?? null;
+  const validatedImages = validateAttachedImages(opts.images);
+  const mission = normalizeImagePrompt(opts.prompt, validatedImages.length > 0);
   const sourceSessionId = opts.throughline_source_session ?? null;
   const supplementFile = opts.throughline_supplement_file ?? null;
   if (sourceSessionId !== null && !sourceSessionId.length) {
@@ -9620,6 +9687,7 @@ export async function openAgentWithInitialPrompt(
           try {
             const initial = await sendInitialAgentPromptInLock(name, prompt, {
               ready_timeout: opts.ready_timeout ?? undefined, before_send: opts.before_send,
+              images: validatedImages.length > 0 ? validatedImages : undefined,
             });
             return [name, `${hint}\n${initial.text}`, initial.event_cursor, initial.submit_residue, initial.initial_prompt,
               { status: "ready", reason: "composer_ready" }, fastState];
@@ -9746,6 +9814,7 @@ export async function openAgentWithInitialPrompt(
       trust_project: opts.trust_project,
       before_send: opts.before_send,
       after_ready: switchAfterReady,
+      images: validatedImages.length > 0 ? validatedImages : undefined,
     });
     return [sid, `${hint}\n${initial.text}`, initial.event_cursor, initial.submit_residue, initial.initial_prompt,
       { status: "ready", reason: "composer_ready" }, fastResult];

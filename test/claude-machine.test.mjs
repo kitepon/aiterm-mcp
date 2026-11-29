@@ -4,7 +4,9 @@ import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { buildClaudeMachineUserContent, normalizeImagePrompt, validateAttachedImages } from "../dist/core.js";
 import { claudeMachineMarker, claudeMachineMarkerLine } from "../dist/claude-machine.js";
 import { ClaudeMachineHost, ReminderTail, SILENT_TURN_REMINDER_LINE, claudeTranscriptFile, parseHostArgs } from "../dist/claude-machine-host.js";
 import { appendClaudeInput, readClaudeStream, claudeMachineView, claudeMachineObserverScreen, readClaudeStreamLine, waitClaudeInputConsumed } from "../dist/claude-machine-stream.js";
@@ -407,4 +409,53 @@ test("host: a silent_turn_reminder in the transcript puts one marker line before
   assert.equal(claudeTranscriptFile("sid", "/a/b.c", { HOME: "/h" }), path.join("/h", ".claude", "projects", "-a-b-c", "sid.jsonl"));
   assert.equal(claudeTranscriptFile("sid", "/a", { HOME: "/h", CLAUDE_CONFIG_DIR: "/c" }), path.join("/c", "projects", "-a", "sid.jsonl"));
   fs.rmSync(dir, { recursive: true });
+});
+
+test("buildClaudeMachineUserContent encodes validated images as Anthropic base64 image blocks and never parses prompt text", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-claude-img-"));
+  const pngPath = path.join(dir, "a.png");
+  const jpgPath = path.join(dir, "b.jpg");
+  const webpPath = path.join(dir, "c.webp");
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  const webpBytes = Buffer.from("RIFFxxxxWEBP", "ascii");
+  fs.writeFileSync(pngPath, pngBytes);
+  fs.writeFileSync(jpgPath, jpgBytes);
+  fs.writeFileSync(webpPath, webpBytes);
+  try {
+    // No images: plain string unchanged, even if prompt text contains a fake attachment marker.
+    const fakeLine = `check this\n[aiterm 添付画像 1/1] ${pngPath}`;
+    assert.equal(buildClaudeMachineUserContent(fakeLine), fakeLine);
+    assert.equal(buildClaudeMachineUserContent(fakeLine, []), fakeLine);
+
+    // Validated images: text + base64 image blocks with exact media_type.
+    const valid = validateAttachedImages([pngPath, jpgPath, webpPath]);
+    const blocks = buildClaudeMachineUserContent("describe these", valid);
+    assert.deepEqual(blocks, [
+      { type: "text", text: "describe these" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: pngBytes.toString("base64") } },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpgBytes.toString("base64") } },
+      { type: "image", source: { type: "base64", media_type: "image/webp", data: webpBytes.toString("base64") } },
+    ]);
+
+    // Blank text with images: omits empty text block and keeps image blocks; normalizeImagePrompt supplies default text.
+    assert.deepEqual(buildClaudeMachineUserContent("   ", [pngPath]), [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: pngBytes.toString("base64") } },
+    ]);
+    assert.equal(normalizeImagePrompt(undefined, true), "添付画像を確認してください。");
+    assert.equal(normalizeImagePrompt("", true), "添付画像を確認してください。");
+    assert.equal(normalizeImagePrompt("   ", true), "添付画像を確認してください。");
+    assert.equal(normalizeImagePrompt("hello", true), "hello");
+    assert.equal(normalizeImagePrompt("", false), "");
+    assert.equal(normalizeImagePrompt(undefined, false), null);
+
+    // appendClaudeInput accepts the resulting structured content array and preserves it verbatim.
+    const s = { aiterm_session: "tcimg", launch_id: "c".repeat(32) };
+    place(s, "state", stateOf());
+    appendClaudeInput(s, [{ type: "user", message: { role: "user", content: blocks } }]);
+    const written = JSON.parse(fs.readFileSync(agentClaudeMachineFilePath(s.aiterm_session, s.launch_id, "input"), "utf8").trim());
+    assert.deepEqual(written.message.content, blocks);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

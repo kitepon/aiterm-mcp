@@ -654,7 +654,7 @@ registerRemoteAwareTool(
       parent_delivery: parentDeliveryOutputSchema.optional(),
       launch_id: z.string().nullable(),
       vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]).nullable(),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "antigravity-cli"]).nullable(),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "cursor-machine", "antigravity-cli"]).nullable(),
       // dispatch後のsubmit座礁観測（additive）。true=composerに送信textの残存を確認（submit未成立の疑い）/
       // false=残存を観測せず（成立の保証ではない）/ null=通常送信・判定不能。
       submit_residue: z.boolean().nullable(),
@@ -823,7 +823,7 @@ registerRemoteAwareTool(
       text: z.string(),
       vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]).nullable(),
       turn_id: z.string().nullable(),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "antigravity-cli"]).nullable(),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "cursor-machine", "antigravity-cli"]).nullable(),
       raw_chars: z.number().int().nonnegative().nullable(),
       // remote付きは現地の結果をそのまま返す。この項目が無い旧版（0.53.2以前）の結果も通すのでoptional。
       answer_empty: z
@@ -990,7 +990,7 @@ registerRemoteAwareTool(
           "前面コマンド。休止などの席は状態名（hibernated等）、端末が消えたClaudeの席（コンテナ再起動等）は\"vanished\"。次の送信で再開する"),
         attached: z.boolean(),
         width: z.number(), height: z.number(),
-        harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "antigravity-cli"]).nullable(),
+        harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "cursor-machine", "antigravity-cli"]).nullable(),
         launch_id: z.string().nullable().optional().describe(
           "一覧取得時のmanaged起動ID。通常PTYやmetadata不明時はnull、旧remote版は省略。操作時のfresh binding検証の代わりにはしない"),
         // 0.58.3より前の現地（remote）は返さないので、無い事も受ける。
@@ -1078,7 +1078,7 @@ registerRemoteAwareTool(
     },
     outputSchema: {
       schema: z.literal("aiterm.pty-observe-result.v1"), session_id: z.string(), observed_at: z.string(),
-      exists: z.boolean(), harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "antigravity-cli"]).nullable(),
+      exists: z.boolean(), harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "cursor-cli", "cursor-machine", "antigravity-cli"]).nullable(),
       launch_id: z.string().nullable(), state: z.enum(["busy", "idle", "blocked", "dead", "missing", "unknown", "hibernated"]),
       reason: z.string(), pane_alive: z.boolean().nullable(), harness_alive: z.boolean().nullable(),
       pane_process: nativeProcessIdentitySchema.nullable(), harness_process: nativeProcessIdentitySchema.nullable(),

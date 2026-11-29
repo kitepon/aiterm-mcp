@@ -3567,10 +3567,17 @@ async function assertAcpMachineCameUp(sid: string, label: string): Promise<void>
   let reason = "the host reported no state";
   do {
     const state = readAcpMachineState(meta);
-    if (state && (state.state === "idle" || state.state === "busy" || state.state === "blocked")) {
-      if (!meta.vendor_session_id && state.session_id) {
-        meta.vendor_session_id = state.session_id;
-        writeAgentMetadata(meta);
+    if (
+      state
+      && state.ready === true
+      && typeof state.session_id === "string"
+      && state.session_id.length > 0
+      && (state.state === "idle" || state.state === "busy" || state.state === "blocked")
+    ) {
+      const latest = tryLoadAgentMetadata(sid);
+      if (latest && latest.launch_id === meta.launch_id && latest.vendor_session_id !== state.session_id) {
+        latest.vendor_session_id = state.session_id;
+        writeAgentMetadata(latest);
       }
       return;
     }
@@ -3578,19 +3585,30 @@ async function assertAcpMachineCameUp(sid: string, label: string): Promise<void>
     await sleep(200);
   } while (performance.now() < deadline);
   let authFailed = false;
+  let openFailedStage: string | null = null;
   try {
     const driver = machineSeatDriver(meta);
     if (driver) {
       const streamPath = driver.filePath(meta.aiterm_session, meta.launch_id, "stream");
       const size = safeStatSize(streamPath);
       const tailText = size > 0 ? readFileRange(streamPath, Math.max(0, size - 64 * 1024), size).toString("utf8") : "";
-      authFailed = tailText.split("\n").some(line => line.includes("\"session_open_failed\"") && line.includes("\"authenticate\""));
+      for (const line of tailText.split("\n")) {
+        if (!line.includes("\"session_open_failed\"")) continue;
+        try {
+          const parsed = JSON.parse(line) as { aiterm?: string; stage?: string };
+          if (parsed.aiterm === "session_open_failed") {
+            openFailedStage = typeof parsed.stage === "string" ? parsed.stage : null;
+            if (openFailedStage === "authenticate") authFailed = true;
+          }
+        } catch { /* ignore */ }
+      }
     }
   } catch { /* best effort */ }
   const harness = agentHarness(meta);
   try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
   if (authFailed) throw launchAuthRequired(harness, `${label} の ACP 認証に失敗しました。ログイン状態を確認してください。`);
-  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: ${label}が機械の口（ACP）で起動しませんでした（${reason}）。席は残していません。`, 2);
+  const detail = openFailedStage ? `${reason} (${openFailedStage})` : reason;
+  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: ${label}が機械の口（ACP）で起動しませんでした（${detail}）。席は残していません。`, 2);
 }
 
 async function assertCodexMachineCameUp(sid: string): Promise<void> {
@@ -4738,7 +4756,7 @@ export async function readAgentTranscriptResult(
 
   const done = steerId !== null ? await steeredTurnDone(name, meta, steerId, inputPending) : latestAgentDoneEvent(meta, operationId, inputId);
   if (bound && !done) inputPending();
-  if (o.completion && meta.kind !== "codex" && meta.kind !== "grok"
+  if (o.completion && (isAcpMachineSeat(meta) || (meta.kind !== "codex" && meta.kind !== "grok"))
     && (!done || done.turn_id !== o.completion.turn_id || done.operation_id !== o.completion.operation_id)) {
     throw new AitermError("回収対象の完了情報が置換されました。別の回答は配送しません", 2);
   }
@@ -4750,7 +4768,8 @@ export async function readAgentTranscriptResult(
   let text: string | null;
 
   if (isAcpMachineSeat(meta)) {
-    text = acpMachineTranscriptText(meta);
+    if (!done && !o.completion) transcriptUnavailable();
+    text = acpMachineTranscriptText(meta, turnId);
     if (text === null) transcriptUnavailable();
   } else if (meta.kind === "claude") {
     if (!done) transcriptUnavailable();

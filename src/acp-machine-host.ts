@@ -55,6 +55,8 @@ export interface AcpMachineHostOptions {
   /** Optional initial model/mode/config options applied after session open (before idle). */
   initialModel?: string | null;
   initialMode?: string | null;
+  /** Seat write-scope policy (e.g. "read-only"); when "read-only", mode-changing controls are refused. */
+  writeScope?: string | null;
 }
 
 export class AcpMachineHost {
@@ -66,10 +68,12 @@ export class AcpMachineHost {
   private streamBytes = 0;
   private exited = false;
   private sessionId: string | null = null;
+  private ready = false;
   private activePromptId: string | null = null;
   private activePromptRpcId: number | null = null;
   private loading = false;
   private started: AcpMachineStarted | undefined;
+  private readonly modeConfigIds = new Set<string>(["mode"]);
   private queue: Json[] = [];
   private nextId = 1;
   private readonly calls = new Map<number, { handler: (message: Json) => void; redactStream?: boolean }>();
@@ -92,6 +96,7 @@ export class AcpMachineHost {
       session_id: this.sessionId,
       active_prompt_id: this.activePromptId,
       loading: this.loading,
+      ready: this.ready,
       last_result: this.lastResult,
       ...(this.started ? { started: this.started } : {}),
       exited: this.exited,
@@ -124,6 +129,8 @@ export class AcpMachineHost {
 
   private failOpen(stage: string, detail: unknown): void {
     this.loading = false;
+    this.ready = false;
+    this.pending = [];
     this.append(JSON.stringify({ aiterm: "session_open_failed", stage, error: detail }));
     this.exited = true;
     this.set("exited");
@@ -191,9 +198,31 @@ export class AcpMachineHost {
     });
   }
 
+  private recordModeConfigIds(configOptions: unknown): void {
+    if (!Array.isArray(configOptions)) return;
+    for (const entry of configOptions) {
+      if (!entry || typeof entry !== "object") continue;
+      const opt = entry as Json;
+      const id = typeof opt.id === "string" ? opt.id : "";
+      if (!id) continue;
+      if (opt.category === "mode" || /^(?:mode|(?:permission|approval|sandbox)[_-]?mode)$/i.test(id)) {
+        this.modeConfigIds.add(id);
+      }
+    }
+  }
+
+  private isReadOnly(): boolean {
+    return this.options.writeScope === "read-only";
+  }
+
+  private isModeConfigId(configId: string): boolean {
+    return this.modeConfigIds.has(configId) || /^(?:mode|(?:permission|approval|sandbox)[_-]?mode)$/i.test(configId);
+  }
+
   private finishOpen(sessionId: string, result: Json, loadSession: boolean, imageCapable: boolean): void {
     this.sessionId = sessionId;
     const configOptions = Array.isArray(result.configOptions) ? result.configOptions : [];
+    this.recordModeConfigIds(configOptions);
     const availableModes = Array.isArray(result.modes?.availableModes)
       ? result.modes.availableModes.map((m: Json) => String(m.id ?? "")).filter(Boolean)
       : [];
@@ -214,7 +243,6 @@ export class AcpMachineHost {
       config_option_ids: configOptions.map((c: Json) => String(c.id ?? "")).filter(Boolean),
       available_modes: availableModes,
     };
-    this.append(JSON.stringify({ aiterm: "session_opened", mode: this.options.mode, session_id: sessionId }));
 
     const hasModelsObject = Boolean(result.models && typeof result.models === "object");
     const hasModelConfigOption = configOptions.some((c: Json) => c.id === "model");
@@ -247,6 +275,9 @@ export class AcpMachineHost {
     }
 
     const complete = () => {
+      if (this.exited) return;
+      this.ready = true;
+      this.append(JSON.stringify({ aiterm: "session_opened", mode: this.options.mode, session_id: sessionId }));
       if (this.firstPrompt !== null) {
         const content = this.firstPrompt;
         this.firstPrompt = null;
@@ -263,6 +294,7 @@ export class AcpMachineHost {
       else complete();
     };
 
+    if (steps.length > 0) this.publish();
     runNext();
   }
 
@@ -276,7 +308,7 @@ export class AcpMachineHost {
       return;
     }
     if (line.type === "user") {
-      if (this.sessionId === null || this.activePromptId !== null || this.pending.length > 0) this.queue.push(line);
+      if (!this.ready || this.sessionId === null || this.activePromptId !== null || this.pending.length > 0) this.queue.push(line);
       else this.sendPrompt(line);
     } else if (line.type === "control") {
       this.control(line);
@@ -362,21 +394,29 @@ export class AcpMachineHost {
         return;
       }
       case "set_mode": {
-        if (this.sessionId === null) { reply(false, { error: { message: "session not open" } }); return; }
+        if (!this.ready || this.sessionId === null) { reply(false, { error: { message: "session not ready" } }); return; }
+        if (this.isReadOnly()) {
+          reply(false, { error: { code: "WRITE_SCOPE_READ_ONLY", message: "set_mode is forbidden on a read-only seat" } });
+          return;
+        }
         const modeId = typeof request.modeId === "string" ? request.modeId : "";
         if (!modeId) { reply(false, { error: { message: "set_mode requires modeId" } }); return; }
         forward("session/set_mode", { sessionId: this.sessionId, modeId });
         return;
       }
       case "set_config_option": {
-        if (this.sessionId === null) { reply(false, { error: { message: "session not open" } }); return; }
+        if (!this.ready || this.sessionId === null) { reply(false, { error: { message: "session not ready" } }); return; }
         const configId = typeof request.configId === "string" ? request.configId : "";
         if (!configId || request.value === undefined) { reply(false, { error: { message: "set_config_option requires configId and value" } }); return; }
+        if (this.isReadOnly() && this.isModeConfigId(configId)) {
+          reply(false, { error: { code: "WRITE_SCOPE_READ_ONLY", message: `set_config_option(${configId}) is forbidden on a read-only seat` } });
+          return;
+        }
         forward("session/set_config_option", { sessionId: this.sessionId, configId, value: request.value });
         return;
       }
       case "set_model": {
-        if (this.sessionId === null) { reply(false, { error: { message: "session not open" } }); return; }
+        if (!this.ready || this.sessionId === null) { reply(false, { error: { message: "session not ready" } }); return; }
         const modelId = typeof request.modelId === "string" ? request.modelId : "";
         if (!modelId) { reply(false, { error: { message: "set_model requires modelId" } }); return; }
         forward("session/set_model", { sessionId: this.sessionId, modelId });
@@ -408,7 +448,7 @@ export class AcpMachineHost {
       this.set("blocked", next.method === "session/request_permission" ? "tool_approval" : "unknown_dialog");
       return;
     }
-    if (this.sessionId === null) {
+    if (!this.ready || this.sessionId === null) {
       this.set("starting");
       return;
     }
@@ -421,7 +461,7 @@ export class AcpMachineHost {
       this.set("blocked", next.method === "session/request_permission" ? "tool_approval" : "unknown_dialog");
       return;
     }
-    if (this.sessionId === null) {
+    if (!this.ready || this.sessionId === null) {
       this.set("starting");
       return;
     }
@@ -433,13 +473,17 @@ export class AcpMachineHost {
   }
 
   private drain(): void {
-    if (this.sessionId === null || this.activePromptId !== null || this.pending.length > 0 || this.queue.length === 0) return;
+    if (!this.ready || this.sessionId === null || this.activePromptId !== null || this.pending.length > 0 || this.queue.length === 0) return;
     this.sendPrompt(this.queue.shift()!);
   }
 
   onChildLine(raw: string): void {
     let message: Json | null = null;
     try { message = JSON.parse(raw); } catch { /* appended below, unchanged */ }
+
+    if (message?.method === "session/update" && message?.params?.update?.sessionUpdate === "config_option_update") {
+      this.recordModeConfigIds(message.params.update.configOptions);
+    }
 
     // Check if this is a response to a redacted call (e.g. authenticate) before appending to stream.
     const isReply = message && message.id !== undefined && message.method === undefined;
@@ -477,6 +521,7 @@ export class AcpMachineHost {
     if (this.exited) return;
     this.exited = true;
     this.loading = false;
+    this.ready = false;
     if (this.activePromptId !== null) {
       const record: AcpMachineTurnResult = {
         at: this.now(),
@@ -544,6 +589,7 @@ function main(): void {
         session_id: null,
         active_prompt_id: null,
         loading: false,
+        ready: false,
         last_result: null,
         exited: true,
         at: new Date().toISOString(),
@@ -561,6 +607,7 @@ function main(): void {
         session_id: null,
         active_prompt_id: null,
         loading: false,
+        ready: false,
         last_result: null,
         exited: true,
         at: new Date().toISOString(),
@@ -571,7 +618,12 @@ function main(): void {
     try { fs.unlinkSync(mcpFile); } catch { /* best effort after successful read */ }
   }
   // Inherit stderr so child diagnostics drain cleanly without blocking a piped stderr buffer.
-  const child: ChildProcess = spawn(command, commandArgs, { cwd, stdio: ["pipe", "pipe", "inherit"] });
+  const child: ChildProcess = spawn(command, commandArgs, {
+    cwd,
+    stdio: ["pipe", "pipe", "inherit"],
+    env: process.env,
+    ...(process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command) ? { shell: true } : {}),
+  });
   let timer: ReturnType<typeof setInterval> | null = null;
   let rlClosed = false;
   let childClosed = false;
@@ -601,6 +653,7 @@ function main(): void {
     mcpServers,
     initialModel: args.flag("--initial-model"),
     initialMode: args.flag("--initial-mode"),
+    writeScope: args.flag("--write-scope"),
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");
@@ -653,7 +706,8 @@ function main(): void {
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, () => { if (timer) { clearInterval(timer); timer = null; } child.kill(sig); });
   }
+  process.on("SIGHUP", () => { child.stdin?.end(); });
   host.start();
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) main();
+if (process.argv[1] && /acp-machine-host\.js$/i.test(process.argv[1])) main();

@@ -24,6 +24,8 @@ host ─ state derived from events ─> <launch>.acp-machine-state.json ─> acp
 
 ## 完了・再開・中断の不変条件
 
+- **起動準備完了の分離（`ready` vs `session_id`）**：`session/new` / `session/load` で `session_id` を得た後も、要求された初期設定（`--initial-mode` / `--initial-model` / `--initial-config`）がすべて成功するまで `ready: false` のまま維持し、`session_opened` の書き出し・`idle` 遷移・初回プロンプト／入力送信を行わない。起動途中の server request（承認待ち等）は `pending` へ公開して応答可能に保ち、設定が拒否された場合は `session_open_failed` を出して終了する（初回プロンプト未送・起動成功レシートなし）。
+- **read-only 制御の強制（`--write-scope read-only`）**：`write_scope: "read-only"` の席では新規起動・再開の両方で host へ `--write-scope read-only` を渡し、`set_mode` と mode を変更する `set_config_option`（`mode` および `category: "mode"` 等のモード系項目）を子プロセスへ転送せず `WRITE_SCOPE_READ_ONLY` で拒否する。非モード項目と書き込み可能な席の通常制御はそのまま許可する。
 - **完了相関**：ライブの `session/prompt` JSON-RPC 応答のみを当該 `prompt_id`・`session_id` の完了とし、`stopReason` とトランスポート失敗（子プロセス終了）を区別して `last_result` と `stream_cursor` をコミットしてから `idle` へ遷移する。`session/update`・無音・`session/load` リプレイ・`session/cancel` 送信・EOF を成功完了として数えない。
 - **キュー直列化**：`session/prompt` 実行中に届いた `user` 行はキューへ積み、現在ターンの終端応答後に順次送る（ベンダーごとの same-turn steer 仕様が確認されるまで割り込み扱いしない）。
 - **再開の安全性**：`mode: "load"` はエージェントが `loadSession: true` を宣言し `sessionId` が与えられた時だけ `session/load` を呼ぶ。未宣言・失敗時は `session_open_failed` を出して `exited` とし、`session/new` への黙ったフォールバックを行わない。

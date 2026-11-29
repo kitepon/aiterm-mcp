@@ -50,6 +50,8 @@ export interface AcpMachineStateFile {
   active_prompt_id: string | null;
   /** True only while session/load is replaying historical updates (never counted as live turn/completion). */
   loading: boolean;
+  /** True only after ACP handshake AND all requested initial settings (mode/model/config) complete. */
+  ready?: boolean;
   last_result: AcpMachineTurnResult | null;
   started?: AcpMachineStarted;
   exited: boolean;

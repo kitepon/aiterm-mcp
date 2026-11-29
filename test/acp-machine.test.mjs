@@ -19,7 +19,7 @@ import {
   waitAcpInputConsumed,
 } from "../dist/acp-machine-stream.js";
 
-function harness(options = { mode: "new", cwd: "/work" }) {
+function harness(options = { mode: "new", cwd: "/work" }, extraPorts = {}) {
   const sent = [];
   const stream = [];
   const states = [];
@@ -31,6 +31,7 @@ function harness(options = { mode: "new", cwd: "/work" }) {
     writeState: st => { states.push(structuredClone(st)); if (st.pending.length > 0) order.push("pending"); },
     id: () => `id-${++seq}`,
     now: () => "2026-11-29T00:00:00.000Z",
+    ...extraPorts,
   }, options);
   const reply = (req, result) => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }));
   const replyError = (req, error) => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: req.id, error }));
@@ -412,5 +413,126 @@ test("host: startup pending requests gate firstPrompt and never publish idle bef
   assert.equal(t2.lastState().session_id, null);
   t2.reply(t2.calls("session/new")[0], { sessionId: "S-START-B" });
   assert.equal(t2.lastState().state, "idle");
+  assert.equal(t2.lastState().ready, true);
   assert.equal(t2.lastState().session_id, "S-START-B");
+});
+
+test("host: startup readiness gates prompts and idle across delayed settings, startup permission, and rejected settings", () => {
+  // 1. Delayed initialMode + initialModel: session_id exists early, but ready stays false, no session_opened, and prompts queue until all settings finish.
+  const t1 = harness({ mode: "new", cwd: "/work", initialMode: "ask", initialModel: "m-2" });
+  t1.host.firstPrompt = "first-turn";
+  t1.host.start();
+  t1.reply(t1.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t1.reply(t1.calls("session/new")[0], {
+    sessionId: "S-CFG",
+    modes: { currentModeId: "agent", availableModes: [{ id: "agent" }, { id: "ask" }] },
+    models: { currentModelId: "m-1" },
+  });
+  assert.equal(t1.lastState().session_id, "S-CFG");
+  assert.equal(t1.lastState().ready, false);
+  assert.equal(t1.lastState().state, "starting");
+  assert.equal(t1.stream.some(l => l.includes('"aiterm":"session_opened"')), false, "session_opened must wait for settings");
+  assert.equal(t1.calls("session/set_mode").length, 1);
+  assert.equal(t1.calls("session/prompt").length, 0);
+
+  // An early caller user prompt queues behind settings instead of dispatching prematurely.
+  t1.input({ type: "user", uuid: "early-u", message: { role: "user", content: "early-turn" } });
+  assert.equal(t1.calls("session/prompt").length, 0, "user prompt must wait until settings complete");
+
+  // Pending server request during settings stays visible/answerable; answering returns to starting (not idle) while set_mode is still in flight.
+  t1.child({ jsonrpc: "2.0", id: 88, method: "session/request_permission", params: { title: "startup perm" } });
+  assert.equal(t1.lastState().state, "blocked");
+  assert.equal(t1.lastState().ready, false);
+  assert.equal(t1.lastState().pending[0].request_id, "88");
+  t1.input({ type: "response", request_id: "88", result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  assert.equal(t1.lastState().state, "starting", "answering startup permission before settings finish must return to starting, not idle");
+  assert.equal(t1.lastState().ready, false);
+  assert.equal(t1.calls("session/prompt").length, 0);
+
+  // set_mode succeeds -> set_model starts; still not ready.
+  t1.reply(t1.calls("session/set_mode")[0], {});
+  assert.equal(t1.calls("session/set_model").length, 1);
+  assert.equal(t1.lastState().ready, false);
+  assert.equal(t1.lastState().state, "starting");
+  assert.equal(t1.calls("session/prompt").length, 0);
+
+  // set_model succeeds -> ready becomes true, session_opened is written, firstPrompt dispatches before early-u.
+  t1.reply(t1.calls("session/set_model")[0], {});
+  assert.equal(t1.lastState().ready, true);
+  assert.equal(t1.lastState().state, "busy");
+  assert.equal(t1.stream.some(l => l.includes('"aiterm":"session_opened"')), true);
+  assert.equal(t1.calls("session/prompt").length, 1);
+  assert.equal(t1.calls("session/prompt")[0].params.prompt[0].text, "first-turn");
+  t1.reply(t1.calls("session/prompt")[0], { stopReason: "end_turn" });
+  assert.equal(t1.calls("session/prompt").length, 2);
+  assert.equal(t1.calls("session/prompt")[1].params.prompt[0].text, "early-turn");
+
+  // 2. Rejected settings reply fails open: no session_opened, no firstPrompt, fatal called.
+  let fatalCalled = false;
+  const t2 = harness({ mode: "new", cwd: "/work", initialMode: "ask" }, { onFatal: () => { fatalCalled = true; } });
+  t2.host.firstPrompt = "never-sent";
+  t2.host.start();
+  t2.reply(t2.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t2.reply(t2.calls("session/new")[0], {
+    sessionId: "S-FAIL",
+    modes: { currentModeId: "agent" },
+  });
+  t2.replyError(t2.calls("session/set_mode")[0], { code: -32602, message: "unsupported mode" });
+  assert.equal(fatalCalled, true);
+  assert.equal(t2.lastState().state, "exited");
+  assert.equal(t2.lastState().ready, false);
+  assert.equal(t2.calls("session/prompt").length, 0, "firstPrompt must never dispatch after settings rejection");
+  assert.equal(t2.stream.some(l => l.includes('"aiterm":"session_opened"')), false);
+  assert.ok(t2.stream.some(l => l.includes('"aiterm":"session_open_failed"') && l.includes('"stage":"initial_mode"')));
+});
+
+test("host: writeScope=read-only blocks set_mode and mode-changing config controls while preserving non-mode and writable controls", () => {
+  const ro = harness({ mode: "new", cwd: "/work", initialMode: "ask", writeScope: "read-only" });
+  ro.host.start();
+  ro.reply(ro.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  ro.reply(ro.calls("session/new")[0], {
+    sessionId: "S-RO",
+    modes: { currentModeId: "agent" },
+    configOptions: [
+      { id: "mode", category: "mode", currentValue: "agent" },
+      { id: "approval_policy", category: "mode", currentValue: "ask" },
+      { id: "reasoning_effort", category: "thought_level", currentValue: "medium" },
+    ],
+  });
+  ro.reply(ro.calls("session/set_mode")[0], {});
+  assert.equal(ro.lastState().ready, true);
+
+  // set_mode is refused without forwarding to child.
+  ro.input({ type: "control", request_id: "ro-mode", request: { subtype: "set_mode", modeId: "agent" } });
+  assert.equal(ro.calls("session/set_mode").length, 1, "only initial startup set_mode should reach child");
+  const modeResp = ro.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "control_response" && m.request_id === "ro-mode");
+  assert.equal(modeResp?.ok, false);
+  assert.equal(modeResp?.error?.code, "WRITE_SCOPE_READ_ONLY");
+
+  // set_config_option on "mode" and on category="mode" option are both refused.
+  ro.input({ type: "control", request_id: "ro-cfg-mode", request: { subtype: "set_config_option", configId: "mode", value: "agent" } });
+  ro.input({ type: "control", request_id: "ro-cfg-cat", request: { subtype: "set_config_option", configId: "approval_policy", value: "auto" } });
+  assert.equal(ro.calls("session/set_config_option").length, 0);
+  const cfgModeResp = ro.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "control_response" && m.request_id === "ro-cfg-mode");
+  const cfgCatResp = ro.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "control_response" && m.request_id === "ro-cfg-cat");
+  assert.equal(cfgModeResp?.ok, false);
+  assert.equal(cfgModeResp?.error?.code, "WRITE_SCOPE_READ_ONLY");
+  assert.equal(cfgCatResp?.ok, false);
+  assert.equal(cfgCatResp?.error?.code, "WRITE_SCOPE_READ_ONLY");
+
+  // Non-mode config option and set_model remain allowed on read-only seats.
+  ro.input({ type: "control", request_id: "ro-effort", request: { subtype: "set_config_option", configId: "reasoning_effort", value: "high" } });
+  ro.input({ type: "control", request_id: "ro-model", request: { subtype: "set_model", modelId: "m-2" } });
+  assert.equal(ro.calls("session/set_config_option").length, 1);
+  assert.equal(ro.calls("session/set_model").length, 1);
+
+  // Writable seat keeps ordinary mode controls.
+  const rw = harness({ mode: "new", cwd: "/work" });
+  rw.host.start();
+  rw.reply(rw.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  rw.reply(rw.calls("session/new")[0], { sessionId: "S-RW", modes: { currentModeId: "agent" } });
+  rw.input({ type: "control", request_id: "rw-mode", request: { subtype: "set_mode", modeId: "plan" } });
+  rw.input({ type: "control", request_id: "rw-cfg", request: { subtype: "set_config_option", configId: "mode", value: "agent" } });
+  assert.equal(rw.calls("session/set_mode").length, 1);
+  assert.equal(rw.calls("session/set_config_option").length, 1);
 });

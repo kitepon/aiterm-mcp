@@ -22,13 +22,13 @@ flowchart LR
 - **Launch & MCP wiring**:
   - Spawns `cursor-agent --approve-mcps --trust [--plugin-dir <caller_plugin_dir>] acp` under `acp-machine-host`.
   - User/project Cursor MCP configuration and Aiterm caller `--plugin-dir` work alongside ACP `session/new`.
-  - `write_scope: "read-only"` enforces `--initial-mode ask` via ACP `session/set_mode` before settling to `idle` (failing open if rejected; CLI `--mode` is ignored by `cursor-agent acp`).
-  - Explicit `model` is enforced via ACP `session/set_model` before settling to `idle` (CLI `--model` is ignored by `cursor-agent acp`).
+  - `write_scope: "read-only"` passes `--write-scope read-only` and `--initial-mode ask` to `acp-machine-host` on both fresh and resumed launches. The host applies `session/set_mode("ask")` before marking `ready: true`, and refuses subsequent `set_mode` and mode-changing `set_config_option` controls (`WRITE_SCOPE_READ_ONLY`) while keeping non-mode controls (`set_model`, non-mode config options) and writable-seat controls available.
+  - Explicit `model` is enforced via ACP `session/set_model` before marking `ready: true` (CLI `--model` is ignored by `cursor-agent acp`). Startup permission requests remain visible and answerable via `stream_read`/`stream_send`, while `ready` stays `false` and user prompts stay queued until all startup settings succeed. Any rejected startup setting fails open (`session_open_failed`) with no `session_opened`, no first prompt, and no launch receipt.
 - **Structured image attachments**: Validated `image` paths passed to `pty_send` / `agent_launch` are read via non-blocking POSIX `O_RDONLY | O_NONBLOCK` + same-fd `fstatSync` + single fixed buffer (`4 MiB`/file, `5 MiB`/total) before turn/steer reservation and sent as ACP v1 `{ type: "image", data, mimeType }` blocks. Text prompts are never parsed for paths.
 - **Completion & transcript**:
-  - `acp-machine-host` emits `{ aiterm: "session_opened", mode, session_id }` after `session/new` or `session/load` finishes, and `{ aiterm: "prompt_completed", ... }` only on live `session/prompt` completion.
-  - `observeAcpDone` watches `.acp-stream.jsonl` from the dispatch byte cursor for `prompt_completed` (`session/load` replay never triggers completion).
-  - `acpMachineTranscriptText` extracts `session/update` `agent_message_chunk` text blocks for the latest live completed turn.
+  - `acp-machine-host` emits `{ aiterm: "session_opened", mode, session_id }` only once handshake and initial settings succeed (`ready: true`), and `{ aiterm: "prompt_completed", ... }` only on live `session/prompt` completion.
+  - `observeAcpDone` is a read-only observer watching `.acp-stream.jsonl` from the dispatch byte cursor for `prompt_completed` (`session/load` replay never triggers completion, and it never writes seat metadata).
+  - `acpMachineTranscriptText` extracts `session/update` `agent_message_chunk` text blocks bound strictly to the selected completion's `prompt_id` so a concurrent subsequent completion cannot cross-pair text.
 - **Resume & fail-closed `session/load`**:
   - `pty_close(hibernate: true)` records `.lifecycle.json` (`hibernated`) with the bound `vendor_session_id` and `harness: "cursor-machine"`.
   - Resuming opens a new Aiterm `launch_id` with `--mode load --session <vendor_session_id>`.

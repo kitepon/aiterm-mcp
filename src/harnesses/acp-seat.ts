@@ -182,7 +182,7 @@ export async function observeAcpDone(
         start = nl + 1;
         const completed = parsePromptCompleted(line);
         if (!completed) continue;
-        bindAcpMachineSession(meta);
+        // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
         if (completed.is_error) return makeObservation("error", completed);
         if (completed.stop_reason === "cancelled") {
           return makeObservation("error", completed, "ACP turn cancelled", "cancelled");
@@ -197,8 +197,15 @@ export async function observeAcpDone(
   }
 }
 
-/** Extract the final assistant text of the latest completed live turn from the ACP stream file. */
-export function acpMachineTranscriptText(meta: Pick<AgentMetadata, "aiterm_session" | "launch_id">): string | null {
+/**
+ * Extract the final assistant text of a completed live turn from the ACP stream file.
+ * When `targetPromptId` is provided, extraction is bound strictly to that prompt's completion record
+ * so a newer completion landing between completion lookup and transcript read cannot cross-pair text.
+ */
+export function acpMachineTranscriptText(
+  meta: Pick<AgentMetadata, "aiterm_session" | "launch_id">,
+  targetPromptId?: string | null,
+): string | null {
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
   const size = safeStatSize(streamFile);
   if (size === 0) return null;
@@ -206,17 +213,17 @@ export function acpMachineTranscriptText(meta: Pick<AgentMetadata, "aiterm_sessi
     throw new AitermError("ACP stream file が大きすぎるため回答本文を読めません", 2);
   }
   const lines = fs.readFileSync(streamFile, "utf8").split("\n");
-  let lastDoneIdx = -1;
+  let targetDoneIdx = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     const completed = parsePromptCompleted(lines[i]);
-    if (completed && !completed.is_error && completed.stop_reason !== "cancelled") {
-      lastDoneIdx = i;
-      break;
-    }
+    if (!completed || completed.is_error || completed.stop_reason === "cancelled") continue;
+    if (targetPromptId != null && completed.prompt_id !== targetPromptId) continue;
+    targetDoneIdx = i;
+    break;
   }
-  if (lastDoneIdx < 0) return null;
+  if (targetDoneIdx < 0) return null;
   let turnStartIdx = 0;
-  for (let i = lastDoneIdx - 1; i >= 0; i--) {
+  for (let i = targetDoneIdx - 1; i >= 0; i--) {
     const line = lines[i];
     if (line.includes("\"prompt_completed\"") || line.includes("\"session_opened\"")) {
       try {
@@ -229,7 +236,7 @@ export function acpMachineTranscriptText(meta: Pick<AgentMetadata, "aiterm_sessi
     }
   }
   const chunks: string[] = [];
-  for (let i = turnStartIdx; i < lastDoneIdx; i++) {
+  for (let i = turnStartIdx; i < targetDoneIdx; i++) {
     const line = lines[i];
     if (!line.includes("agent_message_chunk")) continue;
     try {
@@ -328,6 +335,7 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   if (opts.authMethod) extraFlags.push("--auth-method", opts.authMethod);
   if (opts.initialModel) extraFlags.push("--initial-model", opts.initialModel);
   if (opts.initialMode) extraFlags.push("--initial-mode", opts.initialMode);
+  if (meta.write_scope) extraFlags.push("--write-scope", meta.write_scope);
 
   if (opts.mcpServers && opts.mcpServers.length > 0) {
     const mcpFile = `${stateFile}.mcp-servers`;

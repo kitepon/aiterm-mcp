@@ -7,6 +7,8 @@ import * as path from "node:path";
 import test from "node:test";
 
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
+import { agentEventPath, writeAgentMetadata } from "../dist/agent-shared.js";
+import { agentAcpMachineFilePath } from "../dist/acp-machine-stream.js";
 import {
   closeSession,
   hibernateAgentSession,
@@ -19,7 +21,12 @@ import {
   streamSend,
 } from "../dist/core.js";
 import { StreamLaunchMismatchError } from "../dist/errors.js";
-import { buildAcpMachineUserContent } from "../dist/harnesses/acp-seat.js";
+import {
+  acpMachineTranscriptText,
+  buildAcpMachineUserContent,
+  latestAcpCompletion,
+  observeAcpDone,
+} from "../dist/harnesses/acp-seat.js";
 import { cursorMachineLaunchArgv, cursorMachineResumeArgv } from "../dist/harnesses/cursor-machine.js";
 import { machineSeatDriver } from "../dist/machine-seat.js";
 
@@ -60,7 +67,10 @@ let activePromptId = null;
 let activeSessionId = null;
 let activeMode = "agent";
 let activeModel = "default[]";
+let activeEffort = "medium";
 let waitingPermission = null;
+let waitingStartupModeId = null;
+let waitingStartupModeTarget = null;
 let cancelled = false;
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -102,7 +112,12 @@ rl.on("line", (raw) => {
         sessionId: sid,
         modes: { currentModeId: activeMode, availableModes: [{ id: "agent", name: "Agent" }, { id: "plan", name: "Plan" }, { id: "ask", name: "Ask" }] },
         models: { currentModelId: activeModel, availableModels: [{ modelId: "default[]", name: "Auto" }, { modelId: "composer-2.5[fast=true]", name: "Composer 2.5" }] },
-        configOptions: [{ id: "mode", currentValue: activeMode }, { id: "model", currentValue: activeModel }],
+        configOptions: [
+          { id: "mode", category: "mode", currentValue: activeMode },
+          { id: "perm_mode", category: "mode", currentValue: activeMode },
+          { id: "model", category: "model", currentValue: activeModel },
+          { id: "effort", category: "thought_level", currentValue: activeEffort },
+        ],
       },
     });
     return;
@@ -129,13 +144,40 @@ rl.on("line", (raw) => {
       result: {
         modes: { currentModeId: activeMode, availableModes: [{ id: "agent", name: "Agent" }, { id: "plan", name: "Plan" }, { id: "ask", name: "Ask" }] },
         models: { currentModelId: activeModel, availableModels: [{ modelId: "default[]", name: "Auto" }] },
-        configOptions: [{ id: "mode", currentValue: activeMode }, { id: "model", currentValue: activeModel }],
+        configOptions: [
+          { id: "mode", category: "mode", currentValue: activeMode },
+          { id: "perm_mode", category: "mode", currentValue: activeMode },
+          { id: "model", category: "model", currentValue: activeModel },
+          { id: "effort", category: "thought_level", currentValue: activeEffort },
+        ],
       },
     });
     return;
   }
   if (msg.method === "session/set_mode") {
+    if (process.env.FAKE_CURSOR_REJECT_MODE === "1") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "mode rejected" } });
+      return;
+    }
+    if (process.env.FAKE_CURSOR_STARTUP_PERM === "1" && waitingStartupModeId === null) {
+      waitingStartupModeId = msg.id;
+      waitingStartupModeTarget = msg.params.modeId;
+      send({
+        jsonrpc: "2.0",
+        id: "startup-perm-1",
+        method: "session/request_permission",
+        params: { sessionId: activeSessionId, toolCall: { title: "Trust workspace" }, options: [{ optionId: "allow", kind: "allow_once" }] },
+      });
+      return;
+    }
     activeMode = msg.params.modeId;
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    if (msg.params?.configId === "mode" || msg.params?.configId === "perm_mode") activeMode = String(msg.params.value);
+    if (msg.params?.configId === "model") activeModel = String(msg.params.value);
+    if (msg.params?.configId === "effort") activeEffort = String(msg.params.value);
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
     return;
   }
@@ -180,6 +222,13 @@ rl.on("line", (raw) => {
     return;
   }
   // Client reply to our session/request_permission
+  if (msg.id === "startup-perm-1" && waitingStartupModeId !== null) {
+    const modeRpcId = waitingStartupModeId;
+    waitingStartupModeId = null;
+    activeMode = waitingStartupModeTarget;
+    send({ jsonrpc: "2.0", id: modeRpcId, result: {} });
+    return;
+  }
   if (msg.id === "perm-1" && waitingPermission !== null) {
     const promptId = waitingPermission;
     waitingPermission = null;
@@ -365,6 +414,265 @@ test("cursor-machine public launch, image send, stream fence, cancel+permission,
     try { closeSession(sid); } catch { /* already closed/hibernated */ }
     if (prevCursorBin === undefined) delete process.env.CURSOR_AGENT_BIN;
     else process.env.CURSOR_AGENT_BIN = prevCursorBin;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cursor-machine public read-only stream enforcement stays in force on fresh and resumed launches", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-cursor-ro-"));
+  const stateFile = path.join(dir, "cursor-db.json");
+  const logFile = path.join(dir, "cursor-events.jsonl");
+  const fakeBin = makeFakeCursorCli(dir, stateFile, logFile);
+
+  const prevCursorBin = process.env.CURSOR_AGENT_BIN;
+  process.env.CURSOR_AGENT_BIN = fakeBin;
+  const sid = `cur-ro-${process.pid}-${Date.now().toString(36).slice(-4)}`;
+
+  const waitControlResponse = async (reqId) => {
+    for (let i = 0; i < 40; i++) {
+      const r = await streamRead(sid, { max_lines: 400 });
+      for (const raw of r.lines) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed.aiterm === "control_response" && parsed.request_id === reqId) return parsed;
+        } catch { /* ignore */ }
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return null;
+  };
+
+  try {
+    await openAgentWithInitialPrompt("cursor", {
+      session_name: sid,
+      cwd: dir,
+      cursor_harness: "cursor-machine",
+      write_scope: "read-only",
+    });
+    const meta1 = loadAgentMetadata(sid);
+
+    // Fresh launch: set_mode and mode-changing set_config_option are refused via public stream boundary; non-mode config succeeds.
+    await streamSend(sid, [
+      { type: "control", request_id: "ro-f-mode", request: { subtype: "set_mode", modeId: "agent" } },
+      { type: "control", request_id: "ro-f-cfg1", request: { subtype: "set_config_option", configId: "mode", value: "agent" } },
+      { type: "control", request_id: "ro-f-cfg2", request: { subtype: "set_config_option", configId: "perm_mode", value: "agent" } },
+      { type: "control", request_id: "ro-f-effort", request: { subtype: "set_config_option", configId: "effort", value: "high" } },
+    ], meta1.launch_id);
+
+    assert.equal((await waitControlResponse("ro-f-mode"))?.error?.code, "WRITE_SCOPE_READ_ONLY");
+    assert.equal((await waitControlResponse("ro-f-cfg1"))?.error?.code, "WRITE_SCOPE_READ_ONLY");
+    assert.equal((await waitControlResponse("ro-f-cfg2"))?.error?.code, "WRITE_SCOPE_READ_ONLY");
+    assert.equal((await waitControlResponse("ro-f-effort"))?.ok, true);
+
+    const turn1 = await sendAgentMessage(sid, "RO_FRESH_TURN");
+    const done1 = await observeAgentDone(sid, { timeout: 15, cursor: turn1.event_cursor });
+    assert.equal(done1.outcome, "done");
+    assert.match(await readAgentTranscript(sid), /REPLY\[mode=ask,imgs=0\]:.*RO_FRESH_TURN/s);
+
+    // Hibernate -> Resume: read-only stays enforced on the new launch too!
+    const hib = await hibernateAgentSession(sid);
+    assert.equal(hib.outcome, "hibernated");
+    await openAgentWithInitialPrompt("cursor", {
+      session_name: sid,
+      cwd: dir,
+      cursor_harness: "cursor-machine",
+      require_existing_resume: true,
+    });
+    const meta2 = loadAgentMetadata(sid);
+    assert.notEqual(meta2.launch_id, meta1.launch_id);
+    assert.equal(meta2.vendor_session_id, meta1.vendor_session_id);
+
+    await streamSend(sid, [
+      { type: "control", request_id: "ro-r-mode", request: { subtype: "set_mode", modeId: "agent" } },
+      { type: "control", request_id: "ro-r-cfg", request: { subtype: "set_config_option", configId: "mode", value: "agent" } },
+    ], meta2.launch_id);
+    assert.equal((await waitControlResponse("ro-r-mode"))?.error?.code, "WRITE_SCOPE_READ_ONLY");
+    assert.equal((await waitControlResponse("ro-r-cfg"))?.error?.code, "WRITE_SCOPE_READ_ONLY");
+
+    const turn2 = await sendAgentMessage(sid, "RO_RESUMED_TURN");
+    const done2 = await observeAgentDone(sid, { timeout: 15, cursor: turn2.event_cursor });
+    assert.equal(done2.outcome, "done");
+    assert.match(await readAgentTranscript(sid), /REPLY\[mode=ask,imgs=0\]:.*RO_RESUMED_TURN/s);
+  } finally {
+    try { closeSession(sid); } catch { /* ignore */ }
+    if (prevCursorBin === undefined) delete process.env.CURSOR_AGENT_BIN;
+    else process.env.CURSOR_AGENT_BIN = prevCursorBin;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cursor-machine startup settings rejection fails without prompt, and startup permission blocks launch until answered", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-cursor-start-"));
+  const stateFile = path.join(dir, "cursor-db.json");
+  const logFile = path.join(dir, "cursor-events.jsonl");
+  const fakeBin = makeFakeCursorCli(dir, stateFile, logFile);
+
+  const prevCursorBin = process.env.CURSOR_AGENT_BIN;
+  const prevReject = process.env.FAKE_CURSOR_REJECT_MODE;
+  const prevPerm = process.env.FAKE_CURSOR_STARTUP_PERM;
+  process.env.CURSOR_AGENT_BIN = fakeBin;
+
+  const sidReject = `cur-rej-${process.pid}-${Date.now().toString(36).slice(-4)}`;
+  const sidPerm = `cur-prm-${process.pid}-${Date.now().toString(36).slice(-4)}`;
+
+  try {
+    // 1. Rejected initial_mode: no launch receipt, no first prompt sent, no leftover seat.
+    process.env.FAKE_CURSOR_REJECT_MODE = "1";
+    delete process.env.FAKE_CURSOR_STARTUP_PERM;
+    await assert.rejects(
+      () => openAgentWithInitialPrompt("cursor", {
+        session_name: sidReject,
+        cwd: dir,
+        cursor_harness: "cursor-machine",
+        write_scope: "read-only",
+        prompt: "MUST_NOT_BE_SENT",
+      }),
+      /AGENT_MACHINE_UNAVAILABLE.*initial_mode/,
+    );
+    const rejEvents = fs.readFileSync(logFile, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    assert.equal(rejEvents.some(e => e.method === "session/prompt"), false, "no first prompt on rejected settings");
+    assert.equal(observeSession(sidReject).exists, false, "failed seat must be cleaned up");
+
+    // 2. Pending permission during startup settings: launch waits while blocked, stays visible/answerable via stream, then completes.
+    delete process.env.FAKE_CURSOR_REJECT_MODE;
+    process.env.FAKE_CURSOR_STARTUP_PERM = "1";
+    let launchSettled = false;
+    const launchPromise = openAgentWithInitialPrompt("cursor", {
+      session_name: sidPerm,
+      cwd: dir,
+      cursor_harness: "cursor-machine",
+      write_scope: "read-only",
+      prompt: "AFTER_STARTUP_PERM",
+    }).then(res => { launchSettled = true; return res; });
+
+    let blockedMeta = null;
+    for (let i = 0; i < 100; i++) {
+      try {
+        const sr = await streamRead(sidPerm, { max_lines: 100 });
+        if (sr.state.state === "blocked" && sr.state.pending.some(p => p.request_id === "startup-perm-1")) {
+          blockedMeta = loadAgentMetadata(sidPerm);
+          break;
+        }
+      } catch { /* metadata/stream not yet created */ }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(blockedMeta, "startup permission request must be visible in streamRead while launch is still pending");
+    assert.equal(launchSettled, false, "launch must NOT succeed while blocked before startup configuration finishes");
+
+    await streamSend(sidPerm, [{
+      type: "response",
+      request_id: "startup-perm-1",
+      result: { outcome: { outcome: "selected", optionId: "allow" } },
+    }], blockedMeta.launch_id);
+
+    const [openedSid, , cursor] = await launchPromise;
+    assert.equal(openedSid, sidPerm);
+    assert.equal(launchSettled, true);
+    const done = await observeAgentDone(sidPerm, { timeout: 15, cursor: cursor ?? 0 });
+    assert.equal(done.outcome, "done");
+    assert.match(await readAgentTranscript(sidPerm), /REPLY\[mode=ask,imgs=0\]:.*AFTER_STARTUP_PERM/s);
+  } finally {
+    try { closeSession(sidReject); } catch { /* ignore */ }
+    try { closeSession(sidPerm); } catch { /* ignore */ }
+    if (prevCursorBin === undefined) delete process.env.CURSOR_AGENT_BIN;
+    else process.env.CURSOR_AGENT_BIN = prevCursorBin;
+    if (prevReject === undefined) delete process.env.FAKE_CURSOR_REJECT_MODE;
+    else process.env.FAKE_CURSOR_REJECT_MODE = prevReject;
+    if (prevPerm === undefined) delete process.env.FAKE_CURSOR_STARTUP_PERM;
+    else process.env.FAKE_CURSOR_STARTUP_PERM = prevPerm;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ACP transcript extraction binds to selected prompt_id across a concurrent second completion, and observeAcpDone is read-only", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-acp-corr-"));
+  const sid = `cur-corr-${process.pid}-${Date.now().toString(36).slice(-4)}`;
+  const launchId = "0123456789abcdef0123456789abcdef";
+  const meta = {
+    kind: "cursor",
+    aiterm_session: sid,
+    launch_id: launchId,
+    event_file: agentEventPath(sid, launchId),
+    created_at: new Date().toISOString(),
+    cwd: dir,
+    model: null,
+    vendor_session_id: null,
+    initial_prompt: "none",
+    hook_route: "shared_cursor_home",
+    completion_route: "cursor_transcript",
+    node_platform: process.platform,
+    cursor_home: dir,
+    cursor_harness: "cursor-machine",
+    agent_role: "subagent",
+    parent_session_id: "host-root",
+    delegation_depth: 1,
+    lineage: `host-root>cursor:${sid}`,
+    delegation_allowed: true,
+  };
+  try {
+    writeAgentMetadata(meta);
+    const streamFile = agentAcpMachineFilePath(sid, launchId, "stream");
+    const stateFile = agentAcpMachineFilePath(sid, launchId, "state");
+    fs.mkdirSync(path.dirname(streamFile), { recursive: true });
+    fs.writeFileSync(stateFile, JSON.stringify({
+      schema: "aiterm.acp-machine-state.v1",
+      state: "idle",
+      reason: null,
+      pending: [],
+      input_bytes_consumed: 0,
+      session_id: "vendor-session-1",
+      active_prompt_id: null,
+      loading: false,
+      ready: true,
+      last_result: null,
+      exited: false,
+      at: new Date().toISOString(),
+    }));
+    const chunkLine = (text) => JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "vendor-session-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } },
+    });
+    const doneLine = (promptId) => JSON.stringify({
+      aiterm: "prompt_completed",
+      at: new Date().toISOString(),
+      prompt_id: promptId,
+      session_id: "vendor-session-1",
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+    });
+    fs.writeFileSync(streamFile, [
+      JSON.stringify({ aiterm: "session_opened", mode: "new", session_id: "vendor-session-1" }),
+      chunkLine("TURN_ONE_TEXT"),
+      doneLine("prompt-1"),
+    ].join("\n") + "\n");
+
+    // 1. Select Turn 1 completion first, then simulate Turn 2 landing in the live stream BEFORE transcript extraction.
+    const selected = latestAcpCompletion(meta);
+    assert.equal(selected?.turn_id, "prompt-1");
+
+    fs.appendFileSync(streamFile, [chunkLine("TURN_TWO_TEXT"), doneLine("prompt-2")].join("\n") + "\n");
+    assert.equal(acpMachineTranscriptText(meta, selected.turn_id), "TURN_ONE_TEXT", "must extract Turn 1 text, never Turn 2");
+    assert.equal(acpMachineTranscriptText(meta, "prompt-2"), "TURN_TWO_TEXT");
+    assert.equal(acpMachineTranscriptText(meta, "missing-prompt"), null);
+
+    // 2. observeAcpDone must be strictly read-only and never overwrite metadata modified after waiter startup.
+    const staleSnapshot = { ...meta, model: null, vendor_session_id: null };
+    const updatedOnDisk = { ...meta, model: "gpt-5.6-luna", vendor_session_id: "vendor-session-1" };
+    writeAgentMetadata(updatedOnDisk);
+
+    const obs = await observeAcpDone(staleSnapshot, 5, 0);
+    assert.equal(obs.outcome, "done");
+    assert.equal(obs.turn_id, "prompt-1");
+    assert.equal(obs.vendor_session_id, "vendor-session-1");
+    const afterWait = loadAgentMetadata(sid);
+    assert.equal(afterWait.model, "gpt-5.6-luna", "observeAcpDone must not clobber newer metadata on disk");
+    assert.equal(afterWait.vendor_session_id, "vendor-session-1");
+  } finally {
+    try { fs.rmSync(agentAcpMachineFilePath(sid, launchId, "stream"), { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(agentAcpMachineFilePath(sid, launchId, "state"), { force: true }); } catch { /* ignore */ }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

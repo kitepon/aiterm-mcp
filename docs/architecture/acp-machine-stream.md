@@ -1,6 +1,6 @@
 # ACP machine seat: the stream as data
 
-> 契約（draft）。[claude-machine-stream](claude-machine-stream.md)・[codex-machine-stream](codex-machine-stream.md) と同じ cursor・state・pending の形。中身は ACP v1（JSON-RPC 2.0 over stdio）の行。
+> 契約（0.70.126）。[claude-machine-stream](claude-machine-stream.md)・[codex-machine-stream](codex-machine-stream.md) と同じ cursor・state・pending の形。中身は ACP v1（JSON-RPC 2.0 over stdio）の行。 ホストの `pending.method` は公開応答の `state.pending[].subtype` に写し、`tool_name` は `null` を返す。request ID、オフセットと元の行を保つ。
 
 ## データの置き場（席の起動ごと、state root の `agents/`）
 

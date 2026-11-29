@@ -46,7 +46,6 @@ import {
   codexMachineObserverScreen,
   readCodexStream,
   waitCodexInputConsumed,
-  type CodexStreamRead,
 } from "./codex-machine-stream.js";
 import {
   acpMachineObserverScreen,
@@ -59,7 +58,7 @@ import {
 
 export type MachineSeatRef = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
 export type MachineSeatFileKind = "stream" | "input" | "state";
-export type MachineStreamRead = ClaudeStreamRead | CodexStreamRead;
+export type MachineStreamRead = ClaudeStreamRead;
 export type MachineStreamSendItem =
   | ReturnType<typeof appendClaudeInput>[number]
   | ReturnType<typeof appendCodexInput>[number]
@@ -150,7 +149,12 @@ const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
   matches: isCodexMachine,
   filePath: agentCodexMachineFilePath,
   observerScreen: codexMachineObserverScreen,
-  readStream: readCodexStream,
+  async readStream(seat, opts) {
+    const result = await readCodexStream(seat, opts);
+    return { ...result, state: { ...result.state, pending: result.state.pending.map(request => ({
+      ...request, subtype: request.method, tool_name: null,
+    })) } };
+  },
   appendInput: appendCodexInput,
   waitInputConsumed: waitCodexInputConsumed,
   interrupt: seat => { appendCodexInput(seat, [{ type: "control", request: { subtype: "interrupt" } }]); },

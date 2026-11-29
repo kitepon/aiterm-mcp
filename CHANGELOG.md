@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.127] - 2026-11-29
+
+- Codex machine questions and approvals now pass public MCP stream validation by publishing the request method as `state.pending[].subtype` with `tool_name: null`. Native stream lines, request IDs, offsets, and the existing Claude and ACP response shapes are preserved.
+
 ## [0.70.126] - 2026-11-29
 
 - Add Cursor, Grok, and Antigravity machine seats over ACP v1 with structured image input, launch-bound events and answers, and same-thread resume. Forwarded ACP machine launches require Aiterm 0.70.126 on the receiving terminal.
@@ -3768,7 +3772,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.126...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.127...HEAD
+[0.70.127]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.126...v0.70.127
 [0.70.126]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.125...v0.70.126
 [0.70.125]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.124...v0.70.125
 [0.70.124]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.123...v0.70.124

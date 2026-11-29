@@ -1248,7 +1248,7 @@ registerRemoteAwareTool(
 const streamStateSchema = z.object({
   state: z.enum(["starting", "idle", "busy", "blocked", "exited"]),
   reason: z.enum(["tool_approval", "unknown_dialog"]).nullable(),
-  pending: z.array(z.object({ request_id: z.string(), subtype: z.string(), tool_name: z.string().nullable(), stream_offset: z.number().int().nonnegative(), stream_end: z.number().int().nonnegative() })),
+  pending: z.array(z.object({ request_id: z.string(), subtype: z.string(), tool_name: z.string().nullable(), method: z.string().optional(), stream_offset: z.number().int().nonnegative(), stream_end: z.number().int().nonnegative() })),
 });
 
 registerRemoteAwareTool(

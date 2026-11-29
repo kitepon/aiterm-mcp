@@ -1,0 +1,416 @@
+// Shared ACP v1 machine host & stream foundation tests.
+import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { acpMachineMarker, acpMachineMarkerLine } from "../dist/acp-machine.js";
+import { AcpMachineHost, parseAcpHostArgs } from "../dist/acp-machine-host.js";
+import {
+  agentAcpMachineFilePath,
+  acpMachineObserverScreen,
+  acpMachineView,
+  appendAcpInput,
+  readAcpStream,
+  readAcpStreamLine,
+  waitAcpInputConsumed,
+} from "../dist/acp-machine-stream.js";
+
+function harness(options = { mode: "new", cwd: "/work" }) {
+  const sent = [];
+  const stream = [];
+  const states = [];
+  const order = [];
+  let seq = 0;
+  const host = new AcpMachineHost({
+    toChild: l => sent.push(JSON.parse(l)),
+    appendStream: l => { stream.push(l); order.push("stream"); },
+    writeState: st => { states.push(structuredClone(st)); if (st.pending.length > 0) order.push("pending"); },
+    id: () => `id-${++seq}`,
+    now: () => "2026-11-29T00:00:00.000Z",
+  }, options);
+  const reply = (req, result) => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }));
+  const replyError = (req, error) => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: req.id, error }));
+  const child = obj => host.onChildLine(JSON.stringify(obj));
+  const input = obj => { const s = JSON.stringify(obj); host.onInputLine(s, Buffer.byteLength(s) + 1); };
+  const lastState = () => states.at(-1);
+  const calls = method => sent.filter(m => m.method === method);
+  return { host, sent, stream, states, order, reply, replyError, child, input, lastState, calls };
+}
+
+test("host: initialize advertises no unowned fs/terminal capabilities, redacts authenticate from stream, and opens session/new", () => {
+  const t = harness({ mode: "new", cwd: "/work", authMethod: "cursor_login" });
+  t.host.start();
+  const initReq = t.calls("initialize")[0];
+  assert.deepEqual(initReq.params.clientCapabilities, {}, "never advertise unowned fs/terminal capabilities");
+  t.reply(initReq, {
+    protocolVersion: 1,
+    agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+  });
+
+  const authReq = t.calls("authenticate")[0];
+  assert.equal(authReq.params.methodId, "cursor_login");
+  t.reply(authReq, { secret_token: "SHOULD_NOT_APPEAR_IN_STREAM" });
+  assert.equal(t.stream.some(l => l.includes("SHOULD_NOT_APPEAR_IN_STREAM")), false, "auth exchange is never retained in stream");
+
+  const newReq = t.calls("session/new")[0];
+  assert.deepEqual(newReq.params, { cwd: "/work", mcpServers: [] });
+  t.reply(newReq, {
+    sessionId: "sess-1",
+    models: { currentModelId: "model-a" },
+    modes: { currentModeId: "agent", availableModes: [{ id: "agent" }, { id: "plan" }] },
+    configOptions: [{ id: "model", currentValue: "model-a" }, { id: "mode", currentValue: "agent" }],
+  });
+
+  assert.equal(t.lastState().state, "idle");
+  assert.equal(t.lastState().session_id, "sess-1");
+  assert.deepEqual(t.lastState().started, {
+    session_id: "sess-1",
+    model: "model-a",
+    mode: "agent",
+    load_session: true,
+    image_capable: true,
+    config_option_ids: ["model", "mode"],
+    available_modes: ["agent", "plan"],
+  });
+});
+
+test("host: session/load keeps replay separate from live completion and refuses fallback when unadvertised or failed", () => {
+  // 1. Unadvertised loadSession -> exited, never falls back to session/new.
+  const t1 = harness({ mode: "load", cwd: "/work", sessionId: "sess-old" });
+  t1.host.start();
+  t1.reply(t1.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: false } });
+  assert.equal(t1.calls("session/load").length, 0);
+  assert.equal(t1.calls("session/new").length, 0, "must never silently fall back to session/new");
+  assert.equal(t1.lastState().state, "exited");
+
+  // 2. Failed session/load -> exited, never falls back to session/new.
+  const t2 = harness({ mode: "load", cwd: "/work", sessionId: "sess-missing" });
+  t2.host.start();
+  t2.reply(t2.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  t2.replyError(t2.calls("session/load")[0], { code: -32000, message: "not found" });
+  assert.equal(t2.calls("session/new").length, 0);
+  assert.equal(t2.lastState().state, "exited");
+  assert.equal(t2.lastState().loading, false);
+
+  // 3. Successful session/load: replayed updates occur while loading=true and never set last_result.
+  const t3 = harness({ mode: "load", cwd: "/work", sessionId: "sess-ok" });
+  t3.host.start();
+  t3.reply(t3.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  assert.equal(t3.lastState().loading, true);
+  t3.child({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-ok", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "old" } } } });
+  assert.equal(t3.lastState().last_result, null, "session/load replay is never a live completion");
+  t3.reply(t3.calls("session/load")[0], { models: { currentModelId: "grok-4.6" }, configOptions: [{ id: "model", currentValue: "grok-4.6" }] });
+  assert.equal(t3.lastState().loading, false);
+  assert.equal(t3.lastState().state, "idle");
+  assert.equal(t3.lastState().session_id, "sess-ok");
+  assert.equal(t3.lastState().last_result, null);
+});
+
+test("host: session/prompt correlates result, queues overlapping user lines, and records child EOF as transport error", () => {
+  const t = harness({ mode: "new", cwd: "/work" });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
+  t.reply(t.calls("session/new")[0], { sessionId: "S1" });
+
+  // Send first prompt with image block + queue a second prompt while first is active.
+  t.input({
+    type: "user",
+    uuid: "u-1",
+    message: { role: "user", content: [{ type: "text", text: "hi" }, { type: "image", data: "AA==", mimeType: "image/png" }] },
+  });
+  t.input({ type: "user", uuid: "u-2", message: { role: "user", content: "second" } });
+  assert.equal(t.calls("session/prompt").length, 1, "second user line is queued until active prompt completes");
+  assert.equal(t.lastState().state, "busy");
+  assert.equal(t.lastState().active_prompt_id, "u-1");
+
+  // Updates alone never complete the turn.
+  t.child({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "S1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } } } });
+  assert.equal(t.lastState().state, "busy");
+  assert.equal(t.lastState().last_result, null);
+
+  // Terminal response for u-1 commits last_result and drains queued u-2.
+  t.reply(t.calls("session/prompt")[0], { stopReason: "end_turn" });
+  assert.equal(t.lastState().last_result.prompt_id, "u-1");
+  assert.equal(t.lastState().last_result.stop_reason, "end_turn");
+  assert.equal(t.lastState().last_result.is_error, false);
+  assert.equal(t.lastState().last_result.transport_error, false);
+  assert.ok(t.lastState().last_result.stream_cursor > 0);
+  assert.equal(t.calls("session/prompt").length, 2, "queued u-2 starts after u-1 completes");
+  assert.equal(t.lastState().active_prompt_id, "u-2");
+
+  // Child EOF during active u-2 records transport_error=true in BOTH state and durable stream prompt_completed record.
+  t.host.onChildExit();
+  assert.equal(t.lastState().state, "exited");
+  assert.equal(t.lastState().last_result.prompt_id, "u-2");
+  assert.equal(t.lastState().last_result.is_error, true);
+  assert.equal(t.lastState().last_result.transport_error, true);
+  const eofRecord = t.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "prompt_completed" && m.prompt_id === "u-2");
+  assert.ok(eofRecord, "EOF during active prompt must also persist a correlated prompt_completed stream record");
+  assert.equal(eofRecord.is_error, true);
+  assert.equal(eofRecord.transport_error, true);
+});
+
+test("host: session/request_permission is published before its stream line (N102), waits for caller, and receives cancelled outcome on explicit session/cancel", () => {
+  const t = harness({ mode: "new", cwd: "/work" });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t.reply(t.calls("session/new")[0], { sessionId: "S1" });
+  t.input({ type: "user", uuid: "u-1", message: { role: "user", content: "run tool" } });
+  t.order.length = 0;
+
+  // Incoming permission request: pending published before stream line, never auto-answered.
+  const sentBefore = t.sent.length;
+  t.child({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { sessionId: "S1", toolCall: { title: "bash" } } });
+  assert.equal(t.order[0], "pending", "pending state must be published before the stream line (N102)");
+  assert.ok(t.order.indexOf("pending") < t.order.indexOf("stream"));
+  assert.equal(t.sent.length, sentBefore, "permission request is never auto-answered");
+  assert.equal(t.lastState().state, "blocked");
+  assert.equal(t.lastState().reason, "tool_approval");
+  assert.equal(t.lastState().pending[0].request_id, "99");
+
+  // Explicit cancel: sends session/cancel notification, answers pending permission with cancelled outcome, and awaits original prompt's terminal response.
+  t.input({ type: "control", request_id: "c-1", request: { subtype: "cancel" } });
+  assert.equal(t.calls("session/cancel").length, 1);
+  assert.deepEqual(t.calls("session/cancel")[0].params, { sessionId: "S1" });
+  const permReply = t.sent.find(m => m.id === 99 && m.result);
+  assert.deepEqual(permReply.result, { outcome: { outcome: "cancelled" } });
+  assert.equal(t.lastState().pending.length, 0);
+  assert.equal(t.lastState().state, "busy", "remains busy until original session/prompt returns its terminal response");
+
+  t.reply(t.calls("session/prompt")[0], { stopReason: "cancelled" });
+  assert.equal(t.lastState().state, "idle");
+  assert.equal(t.lastState().last_result.stop_reason, "cancelled");
+});
+
+test("host: set_mode, set_config_option, and set_model pin sessionId to this host", () => {
+  const t = harness({ mode: "new", cwd: "/work" });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t.reply(t.calls("session/new")[0], { sessionId: "S-OWN" });
+
+  t.input({ type: "control", request_id: "m1", request: { subtype: "set_mode", modeId: "plan" } });
+  assert.deepEqual(t.calls("session/set_mode")[0].params, { sessionId: "S-OWN", modeId: "plan" });
+  t.reply(t.calls("session/set_mode")[0], {});
+
+  t.input({ type: "control", request_id: "c1", request: { subtype: "set_config_option", configId: "reasoning_effort", value: "medium" } });
+  assert.deepEqual(t.calls("session/set_config_option")[0].params, { sessionId: "S-OWN", configId: "reasoning_effort", value: "medium" });
+  t.reply(t.calls("session/set_config_option")[0], {});
+
+  t.input({ type: "control", request_id: "md1", request: { subtype: "set_model", modelId: "grok-4.6" } });
+  assert.deepEqual(t.calls("session/set_model")[0].params, { sessionId: "S-OWN", modelId: "grok-4.6" });
+  t.reply(t.calls("session/set_model")[0], {});
+
+  const ctrlReplies = t.stream.map(l => JSON.parse(l)).filter(m => m.aiterm === "control_response");
+  assert.equal(ctrlReplies.length, 3);
+  assert.ok(ctrlReplies.every(r => r.ok === true));
+});
+
+test("stream/input/state helpers enforce cursor, pending responses, observer marker, and host args", async () => {
+  assert.deepEqual(acpMachineMarker(acpMachineMarkerLine("blocked", "tool_approval")), { state: "blocked", reason: "tool_approval" });
+  const parsed = parseAcpHostArgs(["--mode", "load", "--session", "S1", "--", "cursor-agent", "acp"]);
+  assert.equal(parsed.flag("--mode"), "load");
+  assert.equal(parsed.flag("--session"), "S1");
+  assert.deepEqual(parsed.child, ["cursor-agent", "acp"]);
+
+  const seat = { aiterm_session: "tacp", launch_id: "a".repeat(32) };
+  const statePath = agentAcpMachineFilePath(seat.aiterm_session, seat.launch_id, "state");
+  const streamPath = agentAcpMachineFilePath(seat.aiterm_session, seat.launch_id, "stream");
+  const line0 = '{"jsonrpc":"2.0","id":7,"method":"session/request_permission"}\n';
+  fs.writeFileSync(streamPath, line0 + '{"jsonrpc":"2.0","method":"session/update"}\n', { mode: 0o600 });
+  fs.writeFileSync(statePath, JSON.stringify({
+    schema: "aiterm.acp-machine-state.v1",
+    state: "blocked",
+    reason: "tool_approval",
+    pending: [{ request_id: "7", method: "session/request_permission", stream_offset: 0, stream_end: Buffer.byteLength(line0) }],
+    input_bytes_consumed: 0,
+    session_id: "S1",
+    active_prompt_id: "u1",
+    loading: false,
+    last_result: null,
+    exited: false,
+    at: "t1",
+  }), { mode: 0o600 });
+
+  assert.equal(acpMachineView(seat).state, "blocked");
+  assert.equal(acpMachineObserverScreen(seat), "[aiterm-machine] state=blocked reason=tool_approval");
+  assert.equal(readAcpStreamLine(seat, 0), line0.trim());
+
+  const r1 = await readAcpStream(seat, { max_lines: 1 });
+  assert.equal(r1.lines.length, 1);
+  assert.equal(r1.at_end, false);
+  const r2 = await readAcpStream(seat, { cursor: r1.cursor });
+  assert.equal(r2.lines.length, 1);
+  assert.equal(r2.at_end, true);
+
+  const items = appendAcpInput(seat, [
+    { type: "user", message: { role: "user", content: "hi" } },
+    { type: "control", request: { subtype: "cancel" } },
+    { type: "response", request_id: "7", result: { outcome: { outcome: "selected", optionId: "allow" } } },
+  ]);
+  assert.equal(items.length, 3);
+  assert.throws(() => appendAcpInput(seat, [{ type: "response", request_id: "999", result: {} }]), /STREAM_REQUEST_NOT_PENDING/);
+  assert.throws(() => appendAcpInput(seat, [{ type: "control", request: { subtype: "set_mode" } }]), /STREAM_INPUT_INVALID/);
+
+  // Simulate host consuming input.
+  fs.writeFileSync(statePath, JSON.stringify({
+    ...JSON.parse(fs.readFileSync(statePath, "utf8")),
+    input_bytes_consumed: items[2].input_cursor,
+  }), { mode: 0o600 });
+  assert.equal(await waitAcpInputConsumed(seat, items[2].input_cursor, 500), true);
+
+  // Response must carry exactly one of result or error.
+  assert.throws(() => appendAcpInput(seat, [{ type: "response", request_id: "7", result: {}, error: { code: -1 } }]), /STREAM_INPUT_INVALID/);
+  assert.throws(() => appendAcpInput(seat, [{ type: "response", request_id: "7" }]), /STREAM_INPUT_INVALID/);
+});
+
+test("host: durable per-prompt completions, protocolVersion/stopReason validation, safe auth errors, stale responses, and blocked queue guard", () => {
+  // 1. Unsupported protocolVersion -> failOpen + onFatal.
+  let fatalCalled = false;
+  const badVer = harness({ mode: "new", cwd: "/work" });
+  badVer.host.start();
+  badVer.reply(badVer.calls("initialize")[0], { protocolVersion: 2, agentCapabilities: {} });
+  assert.equal(badVer.lastState().state, "exited");
+
+  // 2. Auth error never leaks raw authReply.error.message to retained stream.
+  const badAuth = new AcpMachineHost({
+    toChild: l => {
+      const m = JSON.parse(l);
+      if (m.method === "initialize") badAuth.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } }));
+      if (m.method === "authenticate") badAuth.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: 401, message: "SECRET_OAUTH_TOKEN_XYZ" } }));
+    },
+    appendStream: l => { assert.equal(l.includes("SECRET_OAUTH_TOKEN_XYZ"), false, "auth error text must never leak into stream"); },
+    writeState: () => {},
+    onFatal: () => { fatalCalled = true; },
+  }, { mode: "new", cwd: "/work", authMethod: "cursor_login" });
+  badAuth.start();
+  assert.equal(fatalCalled, true);
+
+  // 3. Two back-to-back completions before first waiter reads both remain durably correlated in stream; invalid stopReason is protocol error.
+  const t = harness({ mode: "new", cwd: "/work" });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t.reply(t.calls("session/new")[0], { sessionId: "S2" });
+
+  t.input({ type: "user", uuid: "p-1", message: { role: "user", content: "first" } });
+  t.input({ type: "user", uuid: "p-2", message: { role: "user", content: "second" } });
+  t.reply(t.calls("session/prompt")[0], { stopReason: "end_turn" });
+  t.reply(t.calls("session/prompt")[1], { stopReason: "not_a_valid_reason" });
+
+  const completions = t.stream.map(l => JSON.parse(l)).filter(m => m.aiterm === "prompt_completed");
+  assert.equal(completions.length, 2, "both back-to-back completions must be durably preserved in stream");
+  assert.equal(completions[0].prompt_id, "p-1");
+  assert.equal(completions[0].stop_reason, "end_turn");
+  assert.equal(completions[0].is_error, false);
+  assert.equal(completions[1].prompt_id, "p-2");
+  assert.equal(completions[1].stop_reason, null);
+  assert.equal(completions[1].is_error, true);
+
+  // 4. Stale response emits response_not_pending instead of silently dropping.
+  t.input({ type: "response", request_id: "stale-99", result: {} });
+  assert.ok(t.stream.some(l => l.includes('"aiterm":"response_not_pending"') && l.includes('"stale-99"')));
+
+  // 5. Unresolved permission + queued user prompt: stays blocked and does NOT dispatch queued prompt until resolved.
+  t.input({ type: "user", uuid: "p-3", message: { role: "user", content: "third" } });
+  t.child({ jsonrpc: "2.0", id: 55, method: "session/request_permission", params: { sessionId: "S2" } });
+  t.input({ type: "user", uuid: "p-4", message: { role: "user", content: "fourth" } });
+  assert.equal(t.lastState().state, "blocked");
+  assert.equal(t.lastState().pending[0].request_id, "55");
+  assert.equal(t.calls("session/prompt").length, 3, "queued p-4 must not dispatch into blocked session");
+  t.input({ type: "response", request_id: "55", result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  t.reply(t.calls("session/prompt")[2], { stopReason: "end_turn" });
+  assert.equal(t.calls("session/prompt").length, 4, "p-4 dispatches once permission and p-3 finish");
+});
+
+test("cli: spawned acp-machine-host drains stdout on immediate child exit, stops on failed init, and rejects invalid --mcp-servers-file", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const hostEntry = path.join(here, "..", "dist", "acp-machine-host.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-acp-cli-"));
+
+  const fakeAcp = path.join(root, "fake-acp.mjs");
+  fs.writeFileSync(fakeAcp, [
+    `import readline from "node:readline";`,
+    `const mode = process.argv[2] || "ok";`,
+    `const send = o => process.stdout.write(JSON.stringify(o) + "\\n");`,
+    `readline.createInterface({ input: process.stdin }).on("line", line => {`,
+    `  let m; try { m = JSON.parse(line); } catch { return; }`,
+    `  if (m.method === "initialize") {`,
+    `    if (mode === "fail_init") return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "init refused" } });`,
+    `    return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });`,
+    `  }`,
+    `  if (m.method === "session/new") return send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "S-CLI" } });`,
+    `  if (m.method === "session/prompt") {`,
+    `    send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });`,
+    `    // Exit immediately after writing terminal response to verify stdout drains to EOF before exit.`,
+    `    process.exit(0);`,
+    `  }`,
+    `});`,
+  ].join("\n"));
+
+  try {
+    // 1. Prompt reply followed immediately by child exit: stdout must drain so last_result is end_turn (not transport_error).
+    const s1 = path.join(root, "1.stream.jsonl"), i1 = path.join(root, "1.input.jsonl"), st1 = path.join(root, "1.state.json");
+    const fp1 = path.join(root, "1.first-prompt");
+    fs.writeFileSync(fp1, "hello");
+    const r1 = spawnSync(process.execPath, [hostEntry, "--stream-file", s1, "--input-file", i1, "--state-file", st1, "--cwd", root, "--first-prompt-file", fp1, "--", process.execPath, fakeAcp, "ok"], { timeout: 10000 });
+    assert.equal(r1.status, 0);
+    const state1 = JSON.parse(fs.readFileSync(st1, "utf8"));
+    assert.equal(state1.last_result?.stop_reason, "end_turn");
+    assert.equal(state1.last_result?.transport_error, false);
+    const stream1 = fs.readFileSync(s1, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    assert.ok(stream1.some(m => m.aiterm === "prompt_completed" && m.stop_reason === "end_turn"));
+
+    // 2. Failed initialization: host emits session_open_failed, kills child, and exits non-zero.
+    const s2 = path.join(root, "2.stream.jsonl"), i2 = path.join(root, "2.input.jsonl"), st2 = path.join(root, "2.state.json");
+    const r2 = spawnSync(process.execPath, [hostEntry, "--stream-file", s2, "--input-file", i2, "--state-file", st2, "--cwd", root, "--", process.execPath, fakeAcp, "fail_init"], { timeout: 10000 });
+    assert.notEqual(r2.status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(st2, "utf8")).state, "exited");
+    assert.ok(fs.readFileSync(s2, "utf8").includes('"aiterm":"session_open_failed"'));
+
+    // 3. Invalid --mcp-servers-file: fails explicitly without deleting file, starting with empty list, or leaking file contents.
+    const s3 = path.join(root, "3.stream.jsonl"), i3 = path.join(root, "3.input.jsonl"), st3 = path.join(root, "3.state.json");
+    const badMcp = path.join(root, "bad-mcp.json");
+    fs.writeFileSync(badMcp, "{SECRET_MCP_HEADER_TOKEN_999");
+    const r3 = spawnSync(process.execPath, [hostEntry, "--stream-file", s3, "--input-file", i3, "--state-file", st3, "--cwd", root, "--mcp-servers-file", badMcp, "--", process.execPath, fakeAcp, "ok"], { timeout: 10000 });
+    assert.notEqual(r3.status, 0);
+    assert.equal(fs.existsSync(badMcp), true, "invalid --mcp-servers-file must not be silently deleted");
+    assert.equal(JSON.parse(fs.readFileSync(st3, "utf8")).state, "exited");
+    const stream3 = fs.readFileSync(s3, "utf8");
+    assert.ok(stream3.includes('"stage":"mcp_servers_file"'));
+    assert.equal(stream3.includes("SECRET_MCP_HEADER_TOKEN_999"), false, "malformed MCP file content must never leak into stream");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("host: startup pending requests gate firstPrompt and never publish idle before session open completes", () => {
+  // Ordering A: startup server request arrives before session/new finishes -> finishOpen keeps blocked and holds firstPrompt until answered.
+  const t1 = harness({ mode: "new", cwd: "/work" });
+  t1.host.firstPrompt = "hello first";
+  t1.host.start();
+  t1.reply(t1.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t1.child({ jsonrpc: "2.0", id: 70, method: "session/request_permission", params: { title: "startup check" } });
+  assert.equal(t1.lastState().state, "blocked");
+  t1.reply(t1.calls("session/new")[0], { sessionId: "S-START-A" });
+  assert.equal(t1.lastState().state, "blocked", "finishOpen must stay blocked while startup request is pending");
+  assert.equal(t1.calls("session/prompt").length, 0, "firstPrompt must wait behind pending startup request");
+  t1.input({ type: "response", request_id: "70", result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  assert.equal(t1.calls("session/prompt").length, 1, "firstPrompt dispatches once startup request is answered");
+  assert.equal(t1.lastState().state, "busy");
+
+  // Ordering B: startup server request arrives AND is answered BEFORE session/new completes -> returns to starting (never idle with session_id=null).
+  const t2 = harness({ mode: "new", cwd: "/work" });
+  t2.host.start();
+  t2.reply(t2.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t2.child({ jsonrpc: "2.0", id: 71, method: "session/request_permission", params: { title: "startup check" } });
+  assert.equal(t2.lastState().state, "blocked");
+  t2.input({ type: "response", request_id: "71", result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  assert.equal(t2.lastState().state, "starting", "answering startup request before session open must return to starting, not idle");
+  assert.equal(t2.lastState().session_id, null);
+  t2.reply(t2.calls("session/new")[0], { sessionId: "S-START-B" });
+  assert.equal(t2.lastState().state, "idle");
+  assert.equal(t2.lastState().session_id, "S-START-B");
+});

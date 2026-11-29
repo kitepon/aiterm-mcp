@@ -1,0 +1,607 @@
+#!/usr/bin/env node
+// Shared ACP v1 machine host. Runs inside the seat's native session (tmux / psmux) and holds one resident
+// ACP stdio child process (Cursor `cursor-agent acp`, Grok `grok agent stdio`, Antigravity `agy acp`).
+//   - Every non-auth stdout JSON-RPC line from the child is appended unchanged to the stream file;
+//   - Auth exchange lines are never written to the retained stream file;
+//   - Caller input lines (user / control / response) are translated into ACP v1 JSON-RPC;
+//   - Server-to-client requests (session/request_permission, etc.) are published to state.pending BEFORE their
+//     line reaches the stream (N102 invariant), with no auto-answer and no timeout during normal operation;
+//   - Explicit session/cancel replies { outcome: { outcome: "cancelled" } } to pending session/request_permission
+//     requests per ACP v1 spec and awaits the original session/prompt terminal response;
+//   - session/load replay is strictly separated from live turn activity and completion, and a failed or
+//     unadvertised load never falls back to session/new.
+// Contract: docs/architecture/acp-machine-host.md and docs/architecture/acp-machine-stream.md.
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import type {
+  AcpMachinePending,
+  AcpMachineReason,
+  AcpMachineStarted,
+  AcpMachineState,
+  AcpMachineStateFile,
+  AcpMachineTurnResult,
+} from "./acp-machine.js";
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type PendingEntry = AcpMachinePending & { rpcId: string | number };
+
+const VALID_STOP_REASONS = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
+
+export interface AcpMachineHostPorts {
+  /** One JSON-RPC line to the ACP child's stdin. */
+  toChild(line: string): void;
+  /** One stdout line (or host synthetic line), appended to the stream file. */
+  appendStream(line: string): void;
+  /** The state file, replaced atomically. */
+  writeState(state: AcpMachineStateFile): void;
+  /** Called on unrecoverable startup failure so the CLI entry point stops polling and terminates the child. */
+  onFatal?(): void;
+  now?: () => string;
+  id?: () => string;
+}
+
+export interface AcpMachineHostOptions {
+  mode: "new" | "load";
+  cwd: string;
+  /** Required when mode === "load". */
+  sessionId?: string | null;
+  /** Optional ACP auth methodId (e.g. "cursor_login") to run between initialize and session open. */
+  authMethod?: string | null;
+  /** Optional MCP servers list passed to session/new or session/load. */
+  mcpServers?: Json[];
+  /** Optional initial model/mode/config options applied after session open (before idle). */
+  initialModel?: string | null;
+  initialMode?: string | null;
+}
+
+export class AcpMachineHost {
+  private state: AcpMachineState = "starting";
+  private reason: AcpMachineReason | null = null;
+  private pending: PendingEntry[] = [];
+  private lastResult: AcpMachineTurnResult | null = null;
+  private inputBytes = 0;
+  private streamBytes = 0;
+  private exited = false;
+  private sessionId: string | null = null;
+  private activePromptId: string | null = null;
+  private activePromptRpcId: number | null = null;
+  private loading = false;
+  private started: AcpMachineStarted | undefined;
+  private queue: Json[] = [];
+  private nextId = 1;
+  private readonly calls = new Map<number, { handler: (message: Json) => void; redactStream?: boolean }>();
+  private readonly id: () => string;
+  private readonly now: () => string;
+  firstPrompt: string | null = null;
+
+  constructor(private readonly ports: AcpMachineHostPorts, private readonly options: AcpMachineHostOptions) {
+    this.id = ports.id ?? (() => randomUUID());
+    this.now = ports.now ?? (() => new Date().toISOString());
+  }
+
+  private publish(): void {
+    this.ports.writeState({
+      schema: "aiterm.acp-machine-state.v1",
+      state: this.state,
+      reason: this.reason,
+      pending: this.pending.map(({ rpcId: _rpcId, ...rest }) => rest),
+      input_bytes_consumed: this.inputBytes,
+      session_id: this.sessionId,
+      active_prompt_id: this.activePromptId,
+      loading: this.loading,
+      last_result: this.lastResult,
+      ...(this.started ? { started: this.started } : {}),
+      exited: this.exited,
+      at: this.now(),
+    });
+  }
+
+  private set(state: AcpMachineState, reason: AcpMachineReason | null = null): void {
+    if (this.state === state && this.reason === reason) return;
+    this.state = state;
+    this.reason = reason;
+    this.publish();
+  }
+
+  private append(line: string): void {
+    this.ports.appendStream(line);
+    this.streamBytes += Buffer.byteLength(line) + 1;
+  }
+
+  private call(method: string, params: Json, handler: (message: Json) => void, opts?: { redactStream?: boolean }): number {
+    const id = this.nextId++;
+    this.calls.set(id, { handler, redactStream: opts?.redactStream });
+    this.ports.toChild(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    return id;
+  }
+
+  private notify(method: string, params: Json): void {
+    this.ports.toChild(JSON.stringify({ jsonrpc: "2.0", method, params }));
+  }
+
+  private failOpen(stage: string, detail: unknown): void {
+    this.loading = false;
+    this.append(JSON.stringify({ aiterm: "session_open_failed", stage, error: detail }));
+    this.exited = true;
+    this.set("exited");
+    this.ports.onFatal?.();
+  }
+
+  /** ACP v1 handshake: initialize (advertising no unowned fs/terminal capabilities) -> optional authenticate -> session/new or session/load. */
+  start(): void {
+    this.publish();
+    this.call("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: "aiterm-acp-machine", version: "1.0.0" },
+    }, initReply => {
+      if (initReply.error) { this.failOpen("initialize", initReply.error); return; }
+      if (initReply.result?.protocolVersion !== 1) {
+        this.failOpen("initialize", { message: `unsupported ACP protocolVersion: ${String(initReply.result?.protocolVersion)}` });
+        return;
+      }
+      const caps = (initReply.result?.agentCapabilities ?? {}) as Json;
+      const loadSession = caps.loadSession === true || caps.load_session === true;
+      const imageCapable = caps.promptCapabilities?.image === true;
+
+      const openSession = () => {
+        const mcpServers = this.options.mcpServers ?? [];
+        if (this.options.mode === "load") {
+          const targetId = this.options.sessionId;
+          if (!targetId) { this.failOpen("session/load", { message: "load mode requires sessionId" }); return; }
+          if (!loadSession) {
+            this.failOpen("session/load", { message: "ACP agent does not advertise loadSession capability" });
+            return;
+          }
+          // Mark loading=true so historical session/update replay is never mistaken for a live turn.
+          this.loading = true;
+          this.publish();
+          this.call("session/load", { sessionId: targetId, cwd: this.options.cwd, mcpServers }, reply => {
+            this.loading = false;
+            if (reply.error) { this.failOpen("session/load", reply.error); return; }
+            this.finishOpen(targetId, reply.result ?? {}, loadSession, imageCapable);
+          });
+          return;
+        }
+        this.call("session/new", { cwd: this.options.cwd, mcpServers }, reply => {
+          if (reply.error || typeof reply.result?.sessionId !== "string" || !reply.result.sessionId) {
+            this.failOpen("session/new", reply.error ?? { message: "session/new returned no sessionId" });
+            return;
+          }
+          this.finishOpen(reply.result.sessionId, reply.result, loadSession, imageCapable);
+        });
+      };
+
+      if (this.options.authMethod) {
+        // Keep sensitive auth exchange and raw error text out of the retained stream file.
+        this.call("authenticate", { methodId: this.options.authMethod }, authReply => {
+          if (authReply.error) {
+            const code = typeof authReply.error?.code === "number" ? authReply.error.code : null;
+            this.failOpen("authenticate", { code, message: "authentication failed" });
+            return;
+          }
+          openSession();
+        }, { redactStream: true });
+      } else {
+        openSession();
+      }
+    });
+  }
+
+  private finishOpen(sessionId: string, result: Json, loadSession: boolean, imageCapable: boolean): void {
+    this.sessionId = sessionId;
+    const configOptions = Array.isArray(result.configOptions) ? result.configOptions : [];
+    const availableModes = Array.isArray(result.modes?.availableModes)
+      ? result.modes.availableModes.map((m: Json) => String(m.id ?? "")).filter(Boolean)
+      : [];
+    const model = typeof result.models?.currentModelId === "string"
+      ? result.models.currentModelId
+      : (typeof configOptions.find((c: Json) => c.id === "model")?.currentValue === "string"
+        ? configOptions.find((c: Json) => c.id === "model").currentValue : null);
+    const mode = typeof result.modes?.currentModeId === "string"
+      ? result.modes.currentModeId
+      : (typeof configOptions.find((c: Json) => c.id === "mode")?.currentValue === "string"
+        ? configOptions.find((c: Json) => c.id === "mode").currentValue : null);
+    this.started = {
+      session_id: sessionId,
+      model,
+      mode,
+      load_session: loadSession,
+      image_capable: imageCapable,
+      config_option_ids: configOptions.map((c: Json) => String(c.id ?? "")).filter(Boolean),
+      available_modes: availableModes,
+    };
+    if (this.firstPrompt !== null) {
+      const text = this.firstPrompt;
+      this.firstPrompt = null;
+      this.queue.unshift({ type: "user", message: { role: "user", content: text }, uuid: this.id() });
+    }
+    this.settle();
+    this.publish();
+    this.drain();
+  }
+
+  onInputLine(raw: string, bytes: number): void {
+    this.inputBytes += bytes;
+    if (!raw.trim()) { this.publish(); return; }
+    let line: Json;
+    try { line = JSON.parse(raw); } catch {
+      this.append(JSON.stringify({ aiterm: "input_invalid", raw }));
+      this.publish();
+      return;
+    }
+    if (line.type === "user") {
+      if (this.sessionId === null || this.activePromptId !== null || this.pending.length > 0) this.queue.push(line);
+      else this.sendPrompt(line);
+    } else if (line.type === "control") {
+      this.control(line);
+    } else if (line.type === "response") {
+      this.answerPending(line);
+    }
+    this.publish();
+  }
+
+  private promptBlocks(line: Json): Json[] {
+    const content = line.message?.content;
+    if (typeof content === "string") return [{ type: "text", text: content }];
+    return Array.isArray(content) ? content : [{ type: "text", text: String(content ?? "") }];
+  }
+
+  private sendPrompt(line: Json): void {
+    const promptId = typeof line.uuid === "string" && line.uuid ? line.uuid : this.id();
+    const prompt = this.promptBlocks(line);
+    const sentSessionId = this.sessionId;
+    this.activePromptId = promptId;
+    if (this.pending.length === 0) this.set("busy");
+    const rpcId = this.call("session/prompt", { sessionId: sentSessionId, prompt }, reply => {
+      // Only commit completion for the correlated active prompt request.
+      if (this.activePromptRpcId !== rpcId) return;
+      const rawStopReason = typeof reply.result?.stopReason === "string" ? reply.result.stopReason : null;
+      const validStopReason = rawStopReason !== null && VALID_STOP_REASONS.has(rawStopReason) ? rawStopReason : null;
+      const protocolError = !reply.error && validStopReason === null
+        ? `ACP protocol error: missing or invalid stopReason (${String(reply.result?.stopReason)})`
+        : null;
+      const errMsg = reply.error ? String(reply.error.message ?? JSON.stringify(reply.error)) : protocolError;
+      const isError = Boolean(reply.error || protocolError);
+      this.activePromptId = null;
+      this.activePromptRpcId = null;
+      const completedAt = this.now();
+      // Persist durable per-prompt correlation in the stream BEFORE advancing state or draining the next queued prompt.
+      const terminalCursor = this.streamBytes;
+      const record: AcpMachineTurnResult = {
+        at: completedAt,
+        prompt_id: promptId,
+        session_id: sentSessionId,
+        stop_reason: validStopReason,
+        error: errMsg,
+        is_error: isError,
+        transport_error: false,
+        stream_cursor: terminalCursor,
+      };
+      this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: rpcId, ...record }));
+      this.lastResult = { ...record, stream_cursor: this.streamBytes };
+      this.settle();
+      this.publish();
+      this.drain();
+    });
+    this.activePromptRpcId = rpcId;
+  }
+
+  private control(line: Json): void {
+    const id = typeof line.request_id === "string" ? line.request_id : `aiterm-${this.id()}`;
+    const request = (line.request ?? {}) as Json;
+    const reply = (ok: boolean, body: Json) => this.append(JSON.stringify({ aiterm: "control_response", request_id: id, ok, ...body }));
+    const forward = (method: string, params: Json) => this.call(method, params, message =>
+      message.error ? reply(false, { error: message.error }) : reply(true, { result: message.result ?? {} }),
+    );
+    switch (request.subtype) {
+      case "cancel": {
+        if (this.sessionId === null || this.activePromptId === null) {
+          reply(true, { result: { cancelled: false, reason: "no_active_turn" } });
+          return;
+        }
+        // ACP v1 spec: send session/cancel notification AND respond with cancelled outcome to all pending
+        // session/request_permission calls, then await the original session/prompt terminal response.
+        this.notify("session/cancel", { sessionId: this.sessionId });
+        const kept: PendingEntry[] = [];
+        for (const entry of this.pending) {
+          if (entry.method === "session/request_permission") {
+            this.ports.toChild(JSON.stringify({ jsonrpc: "2.0", id: entry.rpcId, result: { outcome: { outcome: "cancelled" } } }));
+          } else {
+            kept.push(entry);
+          }
+        }
+        this.pending = kept;
+        this.settleAfterPendingChange();
+        reply(true, { result: { cancelled: true, prompt_id: this.activePromptId } });
+        return;
+      }
+      case "set_mode": {
+        if (this.sessionId === null) { reply(false, { error: { message: "session not open" } }); return; }
+        const modeId = typeof request.modeId === "string" ? request.modeId : "";
+        if (!modeId) { reply(false, { error: { message: "set_mode requires modeId" } }); return; }
+        forward("session/set_mode", { sessionId: this.sessionId, modeId });
+        return;
+      }
+      case "set_config_option": {
+        if (this.sessionId === null) { reply(false, { error: { message: "session not open" } }); return; }
+        const configId = typeof request.configId === "string" ? request.configId : "";
+        if (!configId || request.value === undefined) { reply(false, { error: { message: "set_config_option requires configId and value" } }); return; }
+        forward("session/set_config_option", { sessionId: this.sessionId, configId, value: request.value });
+        return;
+      }
+      case "set_model": {
+        if (this.sessionId === null) { reply(false, { error: { message: "session not open" } }); return; }
+        const modelId = typeof request.modelId === "string" ? request.modelId : "";
+        if (!modelId) { reply(false, { error: { message: "set_model requires modelId" } }); return; }
+        forward("session/set_model", { sessionId: this.sessionId, modelId });
+        return;
+      }
+      default:
+        reply(false, { error: { message: `unknown control subtype: ${String(request.subtype)}` } });
+    }
+  }
+
+  private answerPending(line: Json): void {
+    const reqId = String(line.request_id);
+    const index = this.pending.findIndex(p => p.request_id === reqId);
+    if (index < 0) {
+      // Emit a correlated stream notice so a caller never mistakes input_bytes_consumed for an accepted answer.
+      this.append(JSON.stringify({ aiterm: "response_not_pending", request_id: reqId }));
+      return;
+    }
+    const [entry] = this.pending.splice(index, 1);
+    const body = line.error !== undefined ? { error: line.error } : { result: line.result ?? {} };
+    this.ports.toChild(JSON.stringify({ jsonrpc: "2.0", id: entry.rpcId, ...body }));
+    this.settleAfterPendingChange();
+    this.drain();
+  }
+
+  private settleAfterPendingChange(): void {
+    if (this.pending.length > 0) {
+      const next = this.pending[0];
+      this.set("blocked", next.method === "session/request_permission" ? "tool_approval" : "unknown_dialog");
+      return;
+    }
+    if (this.sessionId === null) {
+      this.set("starting");
+      return;
+    }
+    this.set(this.activePromptId !== null ? "busy" : "idle");
+  }
+
+  private settle(): void {
+    if (this.pending.length > 0) {
+      const next = this.pending[0];
+      this.set("blocked", next.method === "session/request_permission" ? "tool_approval" : "unknown_dialog");
+      return;
+    }
+    if (this.sessionId === null) {
+      this.set("starting");
+      return;
+    }
+    if (this.activePromptId !== null) {
+      this.set("busy");
+      return;
+    }
+    this.set("idle");
+  }
+
+  private drain(): void {
+    if (this.sessionId === null || this.activePromptId !== null || this.pending.length > 0 || this.queue.length === 0) return;
+    this.sendPrompt(this.queue.shift()!);
+  }
+
+  onChildLine(raw: string): void {
+    let message: Json | null = null;
+    try { message = JSON.parse(raw); } catch { /* appended below, unchanged */ }
+
+    // Check if this is a response to a redacted call (e.g. authenticate) before appending to stream.
+    const isReply = message && message.id !== undefined && message.method === undefined;
+    const callEntry = isReply && typeof message!.id === "number" ? this.calls.get(message!.id) : undefined;
+
+    const lineStart = this.streamBytes;
+    const isServerRequest = Boolean(message && message.id !== undefined && typeof message.method === "string");
+    if (isServerRequest) {
+      // Publish pending BEFORE appending the line to the stream (N102 ordering invariant). No auto-answer, no timeout.
+      const method = String(message!.method);
+      const reason: AcpMachineReason = method === "session/request_permission" ? "tool_approval" : "unknown_dialog";
+      this.pending = [...this.pending, {
+        request_id: String(message!.id),
+        rpcId: message!.id,
+        method,
+        stream_offset: lineStart,
+        stream_end: lineStart + Buffer.byteLength(raw) + 1,
+      }];
+      this.set("blocked", reason);
+      this.publish();
+    }
+
+    if (!callEntry?.redactStream) {
+      this.append(raw);
+    }
+
+    if (!message) return;
+    if (isReply && typeof message.id === "number" && callEntry) {
+      this.calls.delete(message.id);
+      callEntry.handler(message);
+    }
+  }
+
+  onChildExit(): void {
+    if (this.exited) return;
+    this.exited = true;
+    this.loading = false;
+    if (this.activePromptId !== null) {
+      const record: AcpMachineTurnResult = {
+        at: this.now(),
+        prompt_id: this.activePromptId,
+        session_id: this.sessionId,
+        stop_reason: null,
+        error: "ACP child process exited before session/prompt completed",
+        is_error: true,
+        transport_error: true,
+        stream_cursor: this.streamBytes,
+      };
+      this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: this.activePromptRpcId, ...record }));
+      this.lastResult = { ...record, stream_cursor: this.streamBytes };
+      this.activePromptId = null;
+      this.activePromptRpcId = null;
+    }
+    this.state = "exited";
+    this.reason = null;
+    this.pending = [];
+    this.publish();
+  }
+}
+
+export function parseAcpHostArgs(argv: string[]): { flag(name: string): string | null; child: string[] } {
+  const split = argv.indexOf("--");
+  const own = split < 0 ? argv : argv.slice(0, split);
+  return {
+    flag: name => { const i = own.indexOf(name); return i >= 0 && i + 1 < own.length ? own[i + 1] : null; },
+    child: split < 0 ? [] : argv.slice(split + 1),
+  };
+}
+
+function main(): void {
+  const args = parseAcpHostArgs(process.argv.slice(2));
+  const streamFile = args.flag("--stream-file"), inputFile = args.flag("--input-file"), stateFile = args.flag("--state-file");
+  const cwd = args.flag("--cwd") ?? process.cwd();
+  const mode = args.flag("--mode") === "load" ? "load" : "new";
+  const [command, ...commandArgs] = args.child;
+  if (!streamFile || !inputFile || !stateFile || !command) {
+    process.stderr.write("acp-machine-host: --stream-file --input-file --state-file -- <acp-command...>\n");
+    process.exit(2);
+  }
+  const streamFd = fs.openSync(streamFile, "a", 0o600);
+  fs.closeSync(fs.openSync(inputFile, "a", 0o600));
+  const writeState = (state: AcpMachineStateFile) => {
+    fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state), { mode: 0o600 });
+    fs.renameSync(`${stateFile}.tmp`, stateFile);
+  };
+  let mcpServers: Json[] = [];
+  const mcpFile = args.flag("--mcp-servers-file");
+  if (mcpFile) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(mcpFile, "utf8"));
+    } catch (err) {
+      // Never copy raw JSON parser error messages (which may quote file snippets containing secrets) into the retained stream.
+      const code = typeof (err as NodeJS.ErrnoException)?.code === "string" ? (err as NodeJS.ErrnoException).code : "JSON_PARSE_ERROR";
+      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { code, message: "invalid or unreadable --mcp-servers-file" } })}\n`);
+      writeState({
+        schema: "aiterm.acp-machine-state.v1",
+        state: "exited",
+        reason: null,
+        pending: [],
+        input_bytes_consumed: 0,
+        session_id: null,
+        active_prompt_id: null,
+        loading: false,
+        last_result: null,
+        exited: true,
+        at: new Date().toISOString(),
+      });
+      process.exit(2);
+    }
+    if (!Array.isArray(parsed)) {
+      fs.writeSync(streamFd, `${JSON.stringify({ aiterm: "session_open_failed", stage: "mcp_servers_file", error: { message: "--mcp-servers-file must contain a JSON array" } })}\n`);
+      writeState({
+        schema: "aiterm.acp-machine-state.v1",
+        state: "exited",
+        reason: null,
+        pending: [],
+        input_bytes_consumed: 0,
+        session_id: null,
+        active_prompt_id: null,
+        loading: false,
+        last_result: null,
+        exited: true,
+        at: new Date().toISOString(),
+      });
+      process.exit(2);
+    }
+    mcpServers = parsed;
+    try { fs.unlinkSync(mcpFile); } catch { /* best effort after successful read */ }
+  }
+  // Inherit stderr so child diagnostics drain cleanly without blocking a piped stderr buffer.
+  const child: ChildProcess = spawn(command, commandArgs, { cwd, stdio: ["pipe", "pipe", "inherit"] });
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let rlClosed = false;
+  let childClosed = false;
+  let exitCode: number | null = null;
+  let fatal = false;
+  const finalizeExit = () => {
+    if (!rlClosed || !childClosed) return;
+    if (timer) { clearInterval(timer); timer = null; }
+    host.onChildExit();
+    try { fs.closeSync(streamFd); } catch { /* ignore */ }
+    process.exit(fatal ? 1 : (exitCode ?? 1));
+  };
+  const host = new AcpMachineHost({
+    toChild: line => { if (!child.killed && child.stdin && !child.stdin.destroyed) child.stdin.write(`${line}\n`); },
+    appendStream: line => { fs.writeSync(streamFd, `${line}\n`); },
+    writeState,
+    onFatal: () => {
+      fatal = true;
+      if (timer) { clearInterval(timer); timer = null; }
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+    },
+  }, {
+    mode,
+    cwd,
+    sessionId: args.flag("--session"),
+    authMethod: args.flag("--auth-method"),
+    mcpServers,
+  });
+  const firstPrompt = args.flag("--first-prompt-file");
+  if (firstPrompt) {
+    host.firstPrompt = fs.readFileSync(firstPrompt, "utf8");
+    try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ }
+  }
+  // Drain stdout through readline to EOF before finalizing child exit so no terminal JSON-RPC reply is lost.
+  const rl = createInterface({ input: child.stdout! });
+  rl.on("line", line => host.onChildLine(line));
+  rl.on("close", () => { rlClosed = true; finalizeExit(); });
+  child.on("close", code => { exitCode = code; childClosed = true; finalizeExit(); });
+  child.on("error", error => {
+    process.stderr.write(`acp child did not start: ${error.message}\n`);
+    if (timer) { clearInterval(timer); timer = null; }
+    host.onChildExit();
+    try { fs.closeSync(streamFd); } catch { /* ignore */ }
+    process.exit(127);
+  });
+  let offset = 0;
+  let carry: Buffer = Buffer.alloc(0);
+  const pollInput = () => {
+    let size = 0;
+    try { size = fs.statSync(inputFile).size; } catch { return; }
+    if (size <= offset) return;
+    const fd = fs.openSync(inputFile, "r");
+    let chunk: Buffer;
+    try {
+      chunk = Buffer.alloc(size - offset);
+      const n = fs.readSync(fd, chunk, 0, chunk.length, offset);
+      offset += n;
+      chunk = chunk.subarray(0, n);
+    } finally { fs.closeSync(fd); }
+    const joined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+    let start = 0, nl: number;
+    while ((nl = joined.indexOf(10, start)) >= 0) {
+      host.onInputLine(joined.subarray(start, nl).toString("utf8"), nl + 1 - start);
+      start = nl + 1;
+    }
+    carry = joined.subarray(start);
+  };
+  timer = setInterval(pollInput, 50);
+  for (const sig of ["SIGTERM", "SIGINT"] as const) {
+    process.on(sig, () => { if (timer) { clearInterval(timer); timer = null; } child.kill(sig); });
+  }
+  host.start();
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) main();

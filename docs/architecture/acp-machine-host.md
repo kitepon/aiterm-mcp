@@ -1,0 +1,30 @@
+# ACP machine host foundation（Cursor / Grok / Antigravity 共通）
+
+> 基盤図（draft）。ACP v1（Agent Client Protocol、JSON-RPC 2.0 over stdio）をネイティブ実装する常駐エージェント（`cursor-agent acp`、`grok agent stdio`、`agy acp`）を、1 本の共通 host で駆動する構造。データの素通し契約は [claude-machine-host](claude-machine-host.md) / [codex-machine-host](codex-machine-host.md) と同じ（[ADR 0143](../adr/0143-machine-seat-stream-is-data.md)）。データの契約は [acp-machine-stream](acp-machine-stream.md)。実装は `src/acp-machine.ts`、`src/acp-machine-host.ts`、`src/acp-machine-stream.ts`。
+
+## 責務境界（共通基盤 vs ベンダーアダプタ）
+
+| 層 | 実コード | 責務 | 扱わないもの |
+| --- | --- | --- | --- |
+| 共通 ACP 基盤 | `acp-machine.ts`・`acp-machine-host.ts`・`acp-machine-stream.ts` | 1 席 1 常駐 ACP 子プロセス、stdio JSON-RPC、リクエスト相関、能力ネゴシエーション（未所有の fs/terminal 能力は宣言しない）、stream/input/state file、`session/prompt` 順序制御、`session/cancel`、`pending` 先行公開（N102） | ベンダー固有の起動 argv・認証方式選定・MCP/env 配線・完了証拠・resume proof・公開 tool 露出 |
+| ベンダーアダプタ（後続 PR） | `harnesses/cursor-machine.ts`・`grok-machine.ts`・`antigravity-machine.ts` | argv 構築、サブスク認証メソッド指定（`cursor_login` 等）、caller MCP/env 配線、完了・結果抽出・resume proof 検証、`MachineSeatDriver` 登録 | TUI ハーネスの既存経路やレシート形式の変更 |
+
+## データの流れ
+
+```
+acp-machine-host ─ spawn ─> <cursor-agent acp | grok agent stdio | agy acp> (stdin/stdout pipes)
+host ─ initialize(protocolVersion:1, clientCapabilities:{}) ─> child
+[optional] host ─ authenticate(methodId) ─> child (認証往復は stream file へ書かない)
+host ─ session/new | session/load(loadSession=true の時のみ; loading=true で replay をライブ完了から隔離) ─> child
+child stdout ─ line, unchanged (auth除く) ─> host ─> <launch>.acp-stream.jsonl ─> readAcpStream (cursor)
+child ─ server request (session/request_permission 等) ─> host ─ state.pending (offset/end) 先行公開 ─> state ; then line ─> stream (自動応答なし・時間切れなし)
+caller ─ user / control / response ─> <launch>.acp-input.jsonl ─> host ─ ACP JSON-RPC ─> child
+host ─ state derived from events ─> <launch>.acp-machine-state.json ─> acpMachineObserverScreen / view
+```
+
+## 完了・再開・中断の不変条件
+
+- **完了相関**：ライブの `session/prompt` JSON-RPC 応答のみを当該 `prompt_id`・`session_id` の完了とし、`stopReason` とトランスポート失敗（子プロセス終了）を区別して `last_result` と `stream_cursor` をコミットしてから `idle` へ遷移する。`session/update`・無音・`session/load` リプレイ・`session/cancel` 送信・EOF を成功完了として数えない。
+- **キュー直列化**：`session/prompt` 実行中に届いた `user` 行はキューへ積み、現在ターンの終端応答後に順次送る（ベンダーごとの same-turn steer 仕様が確認されるまで割り込み扱いしない）。
+- **再開の安全性**：`mode: "load"` はエージェントが `loadSession: true` を宣言し `sessionId` が与えられた時だけ `session/load` を呼ぶ。未宣言・失敗時は `session_open_failed` を出して `exited` とし、`session/new` への黙ったフォールバックを行わない。
+- **ACP v1 中断**：明示的な `cancel` control を受けたら `session/cancel` 通知を送り、さらに ACP v1 仕様どおり未回答の `session/request_permission` すべてに `{ outcome: { outcome: "cancelled" } }` を返して `pending` から外し、元の `session/prompt` の終端応答を待つ。

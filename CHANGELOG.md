@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.134] - 2026-11-30
+
 - Add optional `seat_role` (`"delegated" | "resident"`, default `"delegated"`) to `agent_launch` so host-managed top-level resident seats (`host-root`, depth 1) keep technical lineage and real nested delegation while letting the caller's `append_system_prompt` own reporting and handoff rules across all supported harnesses (including official Antigravity ACP).
 
 ## [0.70.133] - 2026-11-30
@@ -3803,7 +3805,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.133...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.134...HEAD
+[0.70.134]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.133...v0.70.134
 [0.70.133]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.132...v0.70.133
 [0.70.132]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.131...v0.70.132
 [0.70.131]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.130...v0.70.131

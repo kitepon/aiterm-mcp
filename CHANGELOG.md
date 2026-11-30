@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Exclude Windows OS console/ConPTY host plumbing (`conhost.exe`, `OpenConsole.exe`) from `core.ownExecProcesses` both under resident tool hosts (`codex-code-mode-host`, `codex-command-runner`) and inside exec-shell subtrees so idle Windows seats do not falsely report `conhost 0x4` as active `own_work` while preserving real child work.
+
 ## [0.70.137] - 2026-11-30
 
 - Support independent Turbo (`auto_approve: true`) and Supervised (`auto_approve: false`) approval selection during Claude Plan mode via host-handled `control_request` `set_auto_approve { enabled: boolean }` on `claude-machine`, projecting `state.effective.auto_approve` during `plan` while preserving native Plan restrictions, interactive `ExitPlanMode` owner approval, `AskUserQuestion` handling, and existing unattended defaults.

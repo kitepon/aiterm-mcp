@@ -186,3 +186,49 @@ test("input refusal: AGENT_LAUNCH_NOT_STARTED with phase input for every harness
     await client.close();
   }
 });
+
+test("Windows argv: large developer_instructions uses a per-seat -p profile file under CreateProcessW limit; cleanup removes it", () => {
+  const winHome = path.join(tmp, "win-codex-home");
+  fs.mkdirSync(winHome);
+  const configPath = path.join(winHome, "config.toml");
+  fs.writeFileSync(configPath, 'model = "gpt-6.2-sol"\n');
+  const bigPrompt = path.join(tmp, "big-prompt.md");
+  const body = `HEADER_RULE\n${"x".repeat(40_000)}\nFOOTER_RULE`;
+  fs.writeFileSync(bigPrompt, body);
+  const m = meta({ node_platform: "win32", codex_home: winHome, codex_caller_prompt_file: bigPrompt });
+
+  const argv = codex.codexAgentArgv("codex.exe", "gpt-6.2-sol", null, null, m);
+  const pIndex = argv.indexOf("-p");
+  assert.ok(pIndex !== -1, "uses -p profile flag on Windows for large instructions");
+  const profileName = argv[pIndex + 1];
+  assert.equal(profileName, codex.codexCallerProfileName(m.aiterm_session));
+  assert.ok(!argv.some(a => a.startsWith("developer_instructions=")), "does not inline large developer_instructions in argv");
+  assert.ok(argv.join(" ").length < 1024, "argv stays well below Windows 32,767-char CreateProcessW limit");
+
+  const profileFile = codex.codexCallerProfilePath(winHome, m.aiterm_session);
+  const profileText = fs.readFileSync(profileFile, "utf8");
+  assert.ok(profileText.startsWith('developer_instructions = "'));
+  const parsed = JSON.parse(profileText.slice("developer_instructions = ".length).trim());
+  assert.ok(parsed.startsWith("<aiterm_subagent_context>\n"));
+  assert.ok(parsed.endsWith(`\n\n${body}`));
+  assert.equal(fs.readFileSync(configPath, "utf8"), 'model = "gpt-6.2-sol"\n', "user config.toml is never modified");
+
+  // Resume also uses -p profile
+  const resumed = codex.codexResumeArgv("codex.exe", "gpt-6.2-sol", null, { ...m, vendor_session_id: "11111111-2222-4333-8444-555555555555" }, tmp);
+  assert.ok(resumed.includes("-p") && resumed.includes(profileName));
+  assert.ok(!resumed.some(a => a.startsWith("developer_instructions=")));
+
+  // inlineInstructions: true (codex-machine) keeps inline -c
+  const inlineArgv = codex.codexAgentArgv("codex.exe", "gpt-6.2-sol", null, null, m, { inlineInstructions: true });
+  assert.ok(!inlineArgv.includes("-p"));
+  assert.ok(inlineArgv.some(a => a.startsWith("developer_instructions=")));
+
+  // Linux keeps inline -c even for large instructions
+  const linuxArgv = codex.codexAgentArgv("codex", "gpt-6.2-sol", null, null, { ...m, node_platform: "linux" });
+  assert.ok(!linuxArgv.includes("-p"));
+  assert.ok(linuxArgv.some(a => a.startsWith("developer_instructions=")));
+
+  // Cleanup removes the per-seat profile file
+  codex.cleanupCodexCallerProfile(m.aiterm_session, winHome);
+  assert.equal(fs.existsSync(profileFile), false);
+});

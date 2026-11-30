@@ -1106,12 +1106,27 @@ export function refuseCodexCallerInput(prompt: string | null | undefined, mcp: u
   catch (e) { throw e instanceof AitermError ? launchInputRefusal("codex-cli", e.message) : e; }
 }
 
+const WINDOWS_INLINE_INSTRUCTIONS_MAX = 8192;
+
+export function codexCallerProfileName(session: string): string {
+  return `aiterm-seat-${createHash("sha256").update(session).digest("hex").slice(0, 16)}`;
+}
+
+export function codexCallerProfilePath(codexHome: string, session: string): string {
+  return path.join(codexHome, `${codexCallerProfileName(session)}.config.toml`);
+}
+
+export function cleanupCodexCallerProfile(session: string, codexHome: string = realCodexHome()): void {
+  fs.rmSync(codexCallerProfilePath(codexHome, session), { force: true });
+}
+
 export function codexAgentArgv(
   bin: string,
   model: string | null,
   effort: string | null,
   prompt: string | null,
   meta: AgentMetadata | null,
+  opts?: { inlineInstructions?: boolean },
 ): string[] {
   // A fork (ADR 0140) starts from the main's conversation; codexResumeArgv drops this pair again.
   const parts: string[] = meta?.kind === "codex" && meta.fork_of ? [bin, "fork", meta.fork_of.vendor_session_id] : [bin];
@@ -1127,7 +1142,19 @@ export function codexAgentArgv(
   if (effort) parts.push("-c", `model_reasoning_effort=${effort}`);
   if (meta?.kind === "codex" && meta.hook_route === "shared_codex_home") {
     // Aiterm's marker block stays first; the caller's text joins the same value (a second -c of the key would replace it).
-    parts.push("-c", `developer_instructions=${subagentInstruction(meta)}${meta.codex_caller_prompt_file ? `\n\n${fs.readFileSync(meta.codex_caller_prompt_file, "utf8")}` : ""}`);
+    const instructions = `${subagentInstruction(meta)}${meta.codex_caller_prompt_file ? `\n\n${fs.readFileSync(meta.codex_caller_prompt_file, "utf8")}` : ""}`;
+    // Windows CreateProcessW has a 32,767-char command-line limit; pass large developer_instructions via a per-seat -p profile layered over config.toml.
+    if (!opts?.inlineInstructions && (meta.node_platform ?? process.platform) === "win32" && instructions.length > WINDOWS_INLINE_INSTRUCTIONS_MAX) {
+      const codexHome = meta.codex_home ?? realCodexHome();
+      const profileName = codexCallerProfileName(meta.aiterm_session);
+      const profileFile = codexCallerProfilePath(codexHome, meta.aiterm_session);
+      fs.mkdirSync(codexHome, { recursive: true });
+      fs.writeFileSync(profileFile, `developer_instructions = ${toml(instructions)}\n`, { mode: 0o600 });
+      fs.chmodSync(profileFile, 0o600);
+      parts.push("-p", profileName);
+    } else {
+      parts.push("-c", `developer_instructions=${instructions}`);
+    }
   }
   if (meta?.kind === "codex" && meta.codex_caller_mcp_file)
     for (const override of codexMcpOverrides(JSON.parse(fs.readFileSync(meta.codex_caller_mcp_file, "utf8")), codexUserStdioServers(meta.codex_home ?? realCodexHome()))) parts.push("-c", override);

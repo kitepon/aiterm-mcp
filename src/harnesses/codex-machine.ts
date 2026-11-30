@@ -40,7 +40,7 @@ export type CodexMachineMode = "new" | "resume" | "fork";
 /** The pane runs codex-machine-host, which starts `codex [-c ...] app-server`. The launch overrides are the TUI's own (`codexAgentArgv`), minus what
  * the host sends as thread parameters: the model, the first prompt (a 0600 file the host reads once and deletes), the sandbox and the fork source. */
 export function codexMachineAgentArgv(bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata, mode: CodexMachineMode = "new"): string[] {
-  const tui = codexAgentArgv(bin, null, effort, null, meta);
+  const tui = codexAgentArgv(bin, null, effort, null, meta, { inlineInstructions: true });
   const overrides: string[] = [];
   let sandbox: string | null = null;
   for (let i = 1; i < tui.length; i++) {

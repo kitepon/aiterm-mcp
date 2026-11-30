@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.139] - 2026-11-30
+
 - Detect official Antigravity ACP (`antigravity-machine`, `agy acp`) third-party model quota exhaustion (`⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.` with optional `Resets in <duration>.`) in `observeAcpDone`, returning `outcome: "rate_limited"`, sanitized `rate_limit`, computed `reset_at`, `quota_exhaustion: { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" }`, and the terminal failure boundary while excluding quoted replies, tool turns, generic 429/ACP errors, and Gemini allowance.
 
 ## [0.70.138] - 2026-11-30
@@ -3823,7 +3825,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.138...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.139...HEAD
+[0.70.139]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.138...v0.70.139
 [0.70.138]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.137...v0.70.138
 [0.70.137]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.136...v0.70.137
 [0.70.136]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.135...v0.70.136

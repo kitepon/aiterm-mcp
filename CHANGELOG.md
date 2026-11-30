@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.138] - 2026-11-30
+
 - Exclude Windows OS console/ConPTY host plumbing (`conhost.exe`, `OpenConsole.exe`) from `core.ownExecProcesses` both under resident tool hosts (`codex-code-mode-host`, `codex-command-runner`) and inside exec-shell subtrees so idle Windows seats do not falsely report `conhost 0x4` as active `own_work` while preserving real child work.
 
 ## [0.70.137] - 2026-11-30
@@ -3819,7 +3821,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.137...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.138...HEAD
+[0.70.138]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.137...v0.70.138
 [0.70.137]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.136...v0.70.137
 [0.70.136]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.135...v0.70.136
 [0.70.135]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.134...v0.70.135

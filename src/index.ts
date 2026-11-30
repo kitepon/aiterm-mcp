@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { loadAgentMetadata } from "./agent-metadata-reader.js";
 import { FORWARD_ID, forwardRemoteSchema, remoteInputDescription, remoteInputSchema, terminalArgumentDescription, terminalArgumentSchema, type RemoteTarget, type TerminalArgument } from "./remote-contract.js";
-import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION,
+import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION, ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
   checkTerminalPlatform, closeEndsTerminalSeat, terminalRemoteTarget, unbindTerminalSession, versionAtLeast } from "./remote-terminal.js";
 import { terminalCwdFits } from "./remote-path.js";
 import { launchEnvValue } from "./private-env.js";
@@ -1583,12 +1583,12 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   // An Aiterm without fork_from would drop it and start a writable seat (ADR 0140), and one without Codex caller fields
   // would drop or refuse them: check the version first.
   // A remote that does not know the harness cannot name the refusal itself (its schema rejects the value): say it here, before anything is sent.
-  const needs = args.auto_approve !== undefined ? { minimum: "0.70.128", what: "auto_approve" }
+  const needs = args.auto_approve !== undefined ? { minimum: ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "auto_approve" }
     : harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
     : harness === "codex-machine" ? { minimum: CODEX_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness codex-machine" }
     : harness === "cursor-machine" ? { minimum: CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness cursor-machine" }
     : harness === "grok-machine" ? { minimum: GROK_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness grok-machine" }
-    : harness === "antigravity-machine" ? { minimum: ANTIGRAVITY_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness antigravity-machine" }
+    : harness === "antigravity-machine" ? { minimum: ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "harness antigravity-machine" }
     : args.fork_from ? { minimum: FORK_MINIMUM_VERSION, what: "fork_from" }
     : args.post_launch !== undefined ? { minimum: POST_LAUNCH_MINIMUM_VERSION, what: "post_launch" }
     : args.settings_env !== undefined ? { minimum: SETTINGS_ENV_MINIMUM_VERSION, what: "settings_env" }
@@ -1652,8 +1652,6 @@ const CODEX_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.124";
 const CURSOR_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 /** First release with the grok-machine ACP harness. An older Aiterm's agent_launch schema rejects the harness value. */
 const GROK_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
-/** First release with the antigravity-machine ACP harness. An older Aiterm's agent_launch schema rejects the harness value. */
-const ANTIGRAVITY_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 /** First release with stream_read / stream_send (a471, ruling 13). */
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 const MACHINE_STREAM_LAUNCH_MINIMUM_VERSION = "0.70.125";
@@ -1661,10 +1659,10 @@ const MACHINE_STREAM_LAUNCH_MINIMUM_VERSION = "0.70.125";
 const SETTINGS_ENV_MINIMUM_VERSION = "0.70.76";
 /** First release whose agent_launch takes append_system_prompt / mcp_config for codex-cli, and the first a terminal may run a Codex seat on. */
 const CODEX_REMOTE_MINIMUM_VERSION = "0.70.7";
-/** The oldest terminal Aiterm per harness: Grok, Cursor and Antigravity seats need 0.70.9 (checked before any private value is sent). */
+/** Oldest terminal Aiterm per harness, checked before the private line. */
 const TERMINAL_MINIMUM_VERSION: Record<string, string> = {
   "claude-code": REMOTE_MINIMUM_VERSION, "claude-machine": CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, "codex-cli": CODEX_REMOTE_MINIMUM_VERSION, "codex-machine": CODEX_MACHINE_HARNESS_MINIMUM_VERSION,
-  "grok-cli": REMOTE_CLI_OPS_VERSION, "grok-machine": GROK_MACHINE_HARNESS_MINIMUM_VERSION, "cursor-cli": REMOTE_CLI_OPS_VERSION, "cursor-machine": CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, "antigravity-cli": REMOTE_CLI_OPS_VERSION, "antigravity-machine": ANTIGRAVITY_MACHINE_HARNESS_MINIMUM_VERSION,
+  "grok-cli": REMOTE_CLI_OPS_VERSION, "grok-machine": GROK_MACHINE_HARNESS_MINIMUM_VERSION, "cursor-cli": REMOTE_CLI_OPS_VERSION, "cursor-machine": CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, "antigravity-cli": ANTIGRAVITY_REMOTE_MINIMUM_VERSION, "antigravity-machine": ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
 };
 const terminalVersions = new Map<string, string>();
 /** The private side of a remote launch (R5): env_vars values read from this process, and mcp_config header values moved to the private line. */

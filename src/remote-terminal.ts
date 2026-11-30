@@ -356,8 +356,10 @@ export const REMOTE_PATH_OPS_VERSION = "0.69.0";
 export const REMOTE_LIST_DIRS_VERSION = "0.70.0";
 // The first release whose terminal-side path operations know drive paths.
 export const REMOTE_WINDOWS_PATH_VERSION = "0.70.8";
-// The first release of the harness-generic cli_* ops, and the first a terminal may run Grok, Cursor and Antigravity seats on.
+// First harness-generic cli_* ops and first terminal release for Grok and Cursor CLI seats.
 export const REMOTE_CLI_OPS_VERSION = "0.70.9";
+// First remote release whose Antigravity adapter does not use print mode.
+export const ANTIGRAVITY_REMOTE_MINIMUM_VERSION = "0.70.130";
 
 function execSsh(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -535,8 +537,9 @@ export async function runRemoteCommand(host: CommandHost, op: RemoteCommandOp, t
   if (!cliOp.startsWith("cli_")) throw new RemoteTerminalError("COMMAND_UNSUPPORTED", "unknown op");
   const h = alias ? "claude-code" : harness;
   if (!h || !Object.hasOwn(CLI, h)) throw new RemoteTerminalError("COMMAND_INVALID", `${op} needs harness: one of ${CLI_HARNESSES.join(", ")}`);
-  if (!alias && !versionAtLeast(host.remoteVersion, REMOTE_CLI_OPS_VERSION))
-    throw new RemoteTerminalError("REMOTE_AITERM_TOO_OLD", `the terminal runs Aiterm ${host.remoteVersion}; ${REMOTE_CLI_OPS_VERSION} or later is required (update Aiterm on the terminal)`);
+  const minimum = h === "antigravity-cli" ? ANTIGRAVITY_REMOTE_MINIMUM_VERSION : REMOTE_CLI_OPS_VERSION;
+  if (!alias && !versionAtLeast(host.remoteVersion, minimum))
+    throw new RemoteTerminalError("REMOTE_AITERM_TOO_OLD", `the terminal runs Aiterm ${host.remoteVersion}; ${minimum} or later is required (update Aiterm on the terminal)`);
   const spec = CLI[h as CliHarness];
   if (cliOp === "cli_auth_status") return cliAuthStatus(host, h as CliHarness, spec);
   const cell = host.shell === "posix" ? "posix" : "windows";

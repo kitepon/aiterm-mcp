@@ -29,6 +29,10 @@ const s = new Server({ name: "aiterm-mcp", version: process.env.FAKE_VERSION }, 
 s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
 s.setRequestHandler(CallToolRequestSchema, async r => {
   fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ name: r.params.name, arguments: r.params.arguments, private_env: env }) + "\\n");
+  if (r.params.name === "agent_configure") return { content: [{ type: "text", text: "ok" }], structuredContent: {
+    schema: "aiterm.agent-configure-result.v1", harness: "claude-code", provider: "claude", session_id: r.params.arguments.session_id,
+    model: r.params.arguments.model, reasoning_effort: null, fast: false,
+  } };
   if (r.params.name === "pty_observe") return { content: [{ type: "text", text: "ok" }], structuredContent: { state: "busy" } };
   if (r.params.name !== "agent_launch") return { content: [{ type: "text", text: "ok" }], structuredContent: { schema: "aiterm.pty-list-result.v1", sessions: [] } };
   return { content: [{ type: "text", text: "session_id: fake_remote" }], structuredContent: { schema: "aiterm.agent-launch-result.v1", session_id: "fake_remote",
@@ -111,4 +115,34 @@ test("agent_stop with remote sends one stop key over that ssh while the seat is 
   });
   const keys = recorded().filter(call => call.name === "pty_key");
   assert.deepEqual(keys.map(call => call.arguments.key), ["C-c"]);
+});
+
+
+test("Antigravity existing remote preflights require 0.70.130 and session-only configure remains compatible", { skip }, async () => {
+  await withClient(async client => {
+    for (const version of ["0.70.128", "0.70.129", "0.70.130"]) {
+      fakeSsh(version); reset();
+      const plain = { host: host() }, pinned = { host: host(), ssh: pin };
+      for (const args of [
+        { harness: "antigravity-cli", remote: pinned, mcp_config },
+        { harness: "antigravity-machine", remote: plain },
+        { harness: "antigravity-machine", remote: plain, auto_approve: true },
+      ]) {
+        const before = recorded().length;
+        const result = await client.callTool({ name: "agent_launch", arguments: { ...args, cwd: "/x" } });
+        const issued = recorded().slice(before);
+        if (version === "0.70.130") {
+          assert.equal(result.isError, undefined, JSON.stringify(result.content));
+          assert.deepEqual(issued.map(entry => entry.name), ["pty_list", "agent_launch"]);
+        } else {
+          assert.equal(result.isError, true);
+          assert.equal(result._meta["aiterm/error_code"].code, "REMOTE_AITERM_TOO_OLD");
+          assert.deepEqual(issued.map(entry => [entry.name, entry.private_env]), [["pty_list", null]]);
+        }
+      }
+      const configure = await client.callTool({ name: "agent_configure", arguments: { session_id: "fixture", model: "fixture-model", remote: plain } });
+      assert.equal(configure.isError, undefined, JSON.stringify(configure.content));
+      assert.equal(recorded().at(-1).name, "agent_configure");
+    }
+  });
 });

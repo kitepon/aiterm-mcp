@@ -84,13 +84,13 @@ test("terminal harness gate: every one of the five harnesses reaches the binding
   });
 });
 
-test("grok, cursor and antigravity terminal launch: need Aiterm 0.70.9 (refused before any private value), then go to the terminal's agent_launch like codex; a CLI that is not logged in is AGENT_AUTH_REQUIRED", { skip }, async t => {
+test("grok and cursor terminal launch: need Aiterm 0.70.9 (refused before any private value), then go to the terminal's agent_launch like codex; a CLI that is not logged in is AGENT_AUTH_REQUIRED", { skip }, async t => {
   const savedPath = process.env.PATH, savedToken = process.env.BELLTEAM_MCP_TOKEN;
   process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
   process.env.BELLTEAM_MCP_TOKEN = "tok-123";
   t.after(() => { process.env.PATH = savedPath; if (savedToken === undefined) delete process.env.BELLTEAM_MCP_TOKEN; else process.env.BELLTEAM_MCP_TOKEN = savedToken; });
   await withClient(async client => {
-    for (const harness of ["grok-cli", "cursor-cli", "antigravity-cli"]) {
+    for (const harness of ["grok-cli", "cursor-cli"]) {
       const args = terminal => ({ harness, terminal, cwd: "/Users/k/p", prompt: "hi", env_vars: ["BELLTEAM_MCP_TOKEN"], append_system_prompt: "CALLER RULES", mcp_config });
       fakeSsh("0.70.8");
       const before = recorded().length;
@@ -170,31 +170,54 @@ test("codex terminal launch: needs Aiterm 0.70.7 on the terminal, then goes to i
   });
 });
 
-test("Antigravity Turbo refuses an older receiver before forwarding a private launch", { skip }, async t => {
+test("Antigravity terminal launch uses Aiterm 0.70.130 for CLI, ACP and Turbo", { skip }, async t => {
   const savedPath = process.env.PATH;
   process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
   t.after(() => { process.env.PATH = savedPath; });
   await withClient(async client => {
-    const args = terminal => ({
-      harness: "antigravity-machine", terminal, cwd: "/Users/k/p", auto_approve: true,
-      mcp_config: { mcpServers: { fixture: { url: "http://127.0.0.1:4181/mcp", headers: { "X-Fake": "fixture-only" } } } },
-    });
-    fakeSsh("0.70.127");
-    const before = recorded().length;
-    const old = await client.callTool({ name: "agent_launch", arguments: args(terminalFor()) });
-    assert.equal(old.isError, true);
-    assert.equal(old._meta["aiterm/error_code"].code, "REMOTE_AITERM_TOO_OLD");
-    const refusal = old._meta["aiterm/launch_error"];
-    assert.deepEqual([refusal.effect, refusal.session_created], ["not_started", false]);
-    assert.ok(recorded().slice(before).every(call => call.name === "pty_list" && call.private_env === null));
-
-    fakeSsh("0.70.128");
-    const accepted = await client.callTool({ name: "agent_launch", arguments: args(terminalFor()) });
-    assert.equal(accepted.isError, undefined, text(accepted));
-    const launch = recorded().slice(before).find(call => call.name === "agent_launch");
-    assert.equal(launch.arguments.harness, "antigravity-machine");
-    assert.equal(launch.arguments.auto_approve, true);
-    assert.equal(launch.private_env.AITERM_MCP_HEADER_0, "fixture-only");
-    rt.unbindTerminalSession("fake_codex");
+    for (const [harness, turbo] of [["antigravity-cli", undefined], ["antigravity-machine", undefined], ["antigravity-machine", true]]) {
+      const launch = terminal => client.callTool({ name: "agent_launch", arguments: {
+        harness, terminal, cwd: "/Users/k/p", ...(turbo === undefined ? {} : { auto_approve: turbo }),
+        mcp_config: { mcpServers: { fixture: { url: "http://127.0.0.1:4181/mcp", headers: { "X-Fake": "fixture-only" } } } },
+      } });
+      for (const version of ["0.70.128", "0.70.129"]) {
+        fakeSsh(version);
+        const before = recorded().length;
+        const old = await launch(terminalFor());
+        assert.equal(old.isError, true);
+        assert.equal(old._meta["aiterm/error_code"].code, "REMOTE_AITERM_TOO_OLD");
+        const refusal = old._meta["aiterm/launch_error"];
+        assert.deepEqual([refusal.effect, refusal.session_created], ["not_started", false]);
+        assert.ok(recorded().slice(before).every(call => call.name === "pty_list" && call.private_env === null));
+      }
+      fakeSsh("0.70.130");
+      const before = recorded().length;
+      const currentTerminal = terminalFor();
+      const accepted = await launch(currentTerminal);
+      assert.equal(accepted.isError, undefined, text(accepted));
+      const afterFirst = recorded().length;
+      const again = await launch(currentTerminal);
+      assert.equal(again.isError, undefined, text(again));
+      // Registered CLI reuses the cached listing version. Machine retains its existing per-launch preflight.
+      assert.deepEqual(recorded().slice(afterFirst).map(call => call.name),
+        harness === "antigravity-cli" ? ["agent_launch"] : ["pty_list", "agent_launch"]);
+      const request = recorded().slice(before).find(call => call.name === "agent_launch");
+      assert.equal(request.arguments.harness, harness);
+      assert.equal(request.arguments.auto_approve, turbo);
+      assert.equal(request.private_env.AITERM_MCP_HEADER_0, "fixture-only");
+      rt.unbindTerminalSession("fake_codex");
+    }
   });
+});
+
+
+test("legacy bound launch preserves the caller's nested target arguments", async () => {
+  const issued = [];
+  const bound = Object.create(rt.RemoteTerminalConnection.prototype);
+  Object.assign(bound, { remoteVersion: "0.70.129", client: { callTool: async request => { issued.push(request); return { content: [] }; } } });
+  for (const target of [{ remote: { host: "second-fixture" } }, { terminal: { ref: "second-fixture" } }]) {
+    const args = { harness: "antigravity-cli", ...target };
+    await bound.call("agent_launch", args);
+    assert.deepEqual(issued.at(-1), { name: "agent_launch", arguments: args });
+  }
 });

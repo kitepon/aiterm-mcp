@@ -16,7 +16,7 @@ const HARNESSES = ["claude-code", "codex-cli", "grok-cli", "cursor-cli", "antigr
 const BIN = { "claude-code": "claude", "codex-cli": "codex", "grok-cli": "grok", "cursor-cli": "cursor-agent", "antigravity-cli": "agy" };
 
 /** A connection stand-in: records every script exec() gets and answers from `answer(script)`. */
-function fake({ shell = "posix", platform = "linux", remoteVersion = "0.70.9", answer = () => ({ code: 0, stdout: "1.2.3\n", stderr: "" }) } = {}) {
+function fake({ shell = "posix", platform = "linux", remoteVersion = "0.70.130", answer = () => ({ code: 0, stdout: "1.2.3\n", stderr: "" }) } = {}) {
   const scripts = [];
   const self = Object.create(rt.RemoteTerminalConnection.prototype);
   Object.assign(self, { shell, platform, remoteVersion, exec: async script => { scripts.push(script); return answer(script); } });
@@ -31,6 +31,13 @@ test("cli ops: harness is required and checked, path and harness go only where t
     await assert.rejects(f.command(op, undefined, "gemini-cli"), code("COMMAND_INVALID"), `${op} unknown harness`);
     await assert.rejects(f.command(op, "/x", "grok-cli"), code("COMMAND_INVALID"), `${op} with path`);
     await assert.rejects(fake({ remoteVersion: "0.70.8" }).command(op, undefined, "grok-cli"), code("REMOTE_AITERM_TOO_OLD"), `${op} on 0.70.8`);
+  }
+  for (const version of ["0.70.128", "0.70.129"]) {
+    const old = fake({ remoteVersion: version });
+    for (const op of ["cli_version", "cli_install", "cli_update", "cli_auth_status"]) {
+      await assert.rejects(old.command(op, undefined, "antigravity-cli"), code("REMOTE_AITERM_TOO_OLD"));
+    }
+    assert.deepEqual(old.scripts, []);
   }
   for (const op of ["claude_version", "claude_install", "claude_update", "path_status", "list_dirs"])
     await assert.rejects(f.command(op, undefined, "claude-code"), code("COMMAND_INVALID"), `${op} takes no harness`);

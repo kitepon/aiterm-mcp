@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.136] - 2026-11-30
+
 - Complete 5-harness machine seat symmetry (`claude-machine`, `codex-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`): native ACP `agent_configure` for `cursor-machine` and `grok-machine`, machine-seat `fast` switching without TUI `/fast` fallback, 2-axis mode & auto-approve controls (`set_auto_approve` on ACP with `WRITE_SCOPE_READ_ONLY` enforcement, `approvalPolicy` in Codex `set_overrides`, and interactive Claude `set_permission_mode { mode: "plan" }` holding `ExitPlanMode` in `state.pending` for owner approval), and live `state.effective` projection in `stream_read`.
 
 ## [0.70.135] - 2026-11-30
@@ -3811,7 +3813,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.135...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.136...HEAD
+[0.70.136]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.135...v0.70.136
 [0.70.135]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.134...v0.70.135
 [0.70.134]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.133...v0.70.134
 [0.70.133]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.132...v0.70.133

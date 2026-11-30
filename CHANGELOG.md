@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add optional `quota_exhaustion` evidence to `aiterm-wait` for dispatch-bound Claude and Codex quota errors, supported Cursor CLI usage-limit messages, and Grok ACP's explicit free-allowance exhaustion. Existing wait outcomes and exit codes are preserved.
+
 ## [0.70.131] - 2026-11-30
 
 - Require Aiterm 0.70.130 at existing Antigravity remote launch and terminal CLI version checks.

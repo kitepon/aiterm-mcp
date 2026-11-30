@@ -338,7 +338,7 @@ if (args.join(" ") === "models") {
   });
 } else process.exitCode = 3;
 `, { mode: 0o755 });
-  if (process.platform === "win32") fs.writeFileSync(bin, `@echo off\r\n"${process.execPath}" "%~dp0fake-agy.cjs" %*\r\n`);
+  if (process.platform === "win32") fs.writeFileSync(bin, `@echo off\r\nset "dp0=%~dp0"\r\n"${process.execPath}" "%dp0%fake-agy.cjs" %*\r\n`);
   else fs.renameSync(script, bin);
   const client = new Client({ name: "agy-models-test", version: "1" });
   const models = harness => client.callTool({ name: "agent_models", arguments: { harness, cwd: dir } });

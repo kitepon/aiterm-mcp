@@ -16,7 +16,7 @@
 
 Function flow: public `agent_models` → `listAgentModels` → Antigravity catalog adapter → native `agy models`, plus a bounded `agy acp` metadata probe. The two Antigravity harness names expose the same existing model IDs, display names and effort values. CLI version comes from `agy --version`.
 
-Data flow: `agy models` TSV → validated IDs and display names. ACP initialize → authenticate with the existing account → empty `session/new` in the requested directory → current model and effort → exact catalog ID → `aiterm.agent-models.v1`. Prefer the complete ID from ACP models and use the model and thinking-level config options for ACP replies without it. Close the disposable child after reading the selection. The probe submits no prompts or settings changes. An unavailable or unrecognized selection returns the existing catalog error.
+Data flow: `agy models` TSV → validated IDs and display names. ACP initialize → reuse the CLI’s cached authentication in an empty `session/new` in the requested directory → current model and effort → exact catalog ID → `aiterm.agent-models.v1`. Prefer the complete ID from ACP models and use the model and thinking-level config options for ACP replies without it. Close the disposable child after reading the selection. The probe submits no prompts, sign-in requests, or settings changes. An unavailable or unrecognized selection returns the existing catalog error.
 
 The TUI launcher and configure path validate against `agy models`. An effort-only TUI launch reads the ACP default to identify which ID it validates. Configuration of a live TUI uses the observed composer for the selected model.
 

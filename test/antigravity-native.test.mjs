@@ -321,19 +321,16 @@ if (args.join(" ") === "models") {
 } else if (args.join(" ") === "--version") {
   console.log("1.5.20");
 } else if (args.join(" ") === "acp") {
-  const methods = ["initialize", "authenticate", "session/new"];
+  const methods = ["initialize", "session/new"];
   readline.createInterface({ input: process.stdin }).on("line", line => {
     const { id, method, params } = JSON.parse(line);
     record(method);
     if (method !== methods.shift()) process.exit(2);
     const reply = { jsonrpc: "2.0", id };
     if (method === "initialize") reply.result = { protocolVersion: 1 };
-    if (method === "authenticate" && params.methodId === "oauth-personal") {
-      if (fs.existsSync(${JSON.stringify(rejectAuth)})) reply.error = { code: -32000 };
-      else reply.result = {};
-    }
     if (method === "session/new" && Array.isArray(params.mcpServers) && params.mcpServers.length === 0) {
-      reply.result = { sessionId: "fixture", configOptions: [
+      if (fs.existsSync(${JSON.stringify(rejectAuth)})) reply.error = { code: -32000 };
+      else reply.result = { sessionId: "fixture", configOptions: [
         { id: "model", currentValue: "gemini-pro" }, { id: "thought_level", currentValue: "high" }
       ], ...(fs.existsSync(${JSON.stringify(configOnly)}) ? {} : { models: { currentModelId: "gemini-pro-low" } }) };
     }
@@ -365,9 +362,9 @@ if (args.join(" ") === "models") {
     const refused = await models("antigravity-cli");
     assert.ok(refused.isError);
     assert.match(refused.content[0].text, /MODEL_CATALOG_UNAVAILABLE/);
-    const query = [["models"], ["acp"], "initialize", "authenticate", "session/new", ["--version"]];
+    const query = [["models"], ["acp"], "initialize", "session/new", ["--version"]];
     assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse),
-      [...query, ...query, ["models"], ["acp"], "initialize", "authenticate"]);
+      [...query, ...query, ["models"], ["acp"], "initialize", "session/new"]);
   } finally {
     await client.close();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -46,10 +46,8 @@ async function probe(bin: string): Promise<void> {
       const { error, result } = reply.data;
       if (error || !result) break;
       if (expected === 1 && result.protocolVersion === 1) {
-        call(++expected, "authenticate", { methodId: "oauth-personal" });
-      } else if (expected === 2) {
         call(++expected, "session/new", { cwd, mcpServers: [] });
-      } else if (expected === 3 && result.sessionId) {
+      } else if (expected === 2 && result.sessionId) {
         const option = (id: string) => {
           const value = result.configOptions?.find(item => item.id === id)?.currentValue;
           return typeof value === "string" ? value : null;

@@ -27,3 +27,7 @@
 | busy | `session/prompt` 送信中 | server request 受信 → `blocked`。`session/prompt` 終端応答 → `last_result` コミット後に `idle`（またはキューの次ターン） |
 | blocked | server request（`pending` 先行公開） | `response` 受信または `cancel` による permission 取消 → `busy`（ターン中）または `idle` |
 | exited | open 失敗、または子プロセス終了（実行中 prompt があれば `transport_error: true` を記録） | 次回 wake で新起動 |
+
+## Grok subscription exhaustion
+
+The shared `observeAcpDone` reader follows the existing dispatch cursor in the launch stream. The host appends a raw `session/prompt` reply immediately before its `prompt_completed` row. The Grok matcher checks that the reply ID equals the completion's `rpc_id` and that the completion carries the bound session and a prompt ID. The error must carry xAI's explicit `subscription:free-usage-exhausted` detail with code `-32003`. The wait result keeps `error/acp_error` and adds the exhaustion evidence and its terminal boundary. A truncated stream, generic throttle, transport failure or context-usage update supplies no exhaustion evidence. The contract and recovery scope are in [Observation results](observation-results.md#subscription-exhaustion-evidence).

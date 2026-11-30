@@ -506,7 +506,9 @@ export interface AgentWaitObservation {
   /** Claude rate_limited from its limit record only: when the record says the limit resets (null if it does not parse). */
   reset_at?: string | null;
   /** Vendor-confirmed usage exhaustion for this dispatch. Scope labels are only present if named by the vendor. */
-  quota_exhaustion?: { source: "claude_transcript" | "codex_rollout" | "cursor_transcript"; group?: "Other Models" };
+  quota_exhaustion?:
+    | { source: "claude_transcript" | "codex_rollout" | "cursor_transcript"; group?: "Other Models" }
+    | { source: "grok_acp"; reason: "subscription:free-usage-exhausted" };
   // outcome=error の時だけ harness の記録にあるエラー本文（例: "API Error: 529 Overloaded ..."）。
   error: string | null;
   // outcome=error の時、harness が記録に書いたエラーの種類。Codex（task_completeのcodex_error_info。internal_server_error・

@@ -9,6 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { acpMachineMarker, acpMachineMarkerLine } from "../dist/acp-machine.js";
 import { AcpMachineHost, parseAcpHostArgs, resolveAcpChildSpawn } from "../dist/acp-machine-host.js";
+import { agentMetadataPath, writeAgentMetadata } from "../dist/agent-shared.js";
+import { observeAcpDone } from "../dist/harnesses/acp-seat.js";
 import {
   agentAcpMachineFilePath,
   acpMachineObserverScreen,
@@ -41,6 +43,69 @@ function harness(options = { mode: "new", cwd: "/work" }, extraPorts = {}) {
   const calls = method => sent.filter(m => m.method === method);
   return { host, sent, stream, states, order, reply, replyError, child, input, lastState, calls };
 }
+
+test("ACP wait exposes only a correlated Grok free-subscription error as quota exhaustion", async t => {
+  const meta = { aiterm_session: "grok-quota-test", launch_id: "a".repeat(32), kind: "grok",
+    grok_harness: "grok-machine", vendor_session_id: "sess-1" };
+  writeAgentMetadata(meta);
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  t.after(() => {
+    fs.rmSync(streamFile, { force: true });
+    fs.rmSync(agentMetadataPath(meta.aiterm_session, meta.launch_id), { force: true });
+  });
+
+  const marker = "subscription:free-usage-exhausted";
+  const run = async (error, { seat = meta, skipReply = false, wrongId = false, transport = false } = {}) => {
+    const h = harness();
+    h.host.start();
+    h.reply(h.calls("initialize")[0], { protocolVersion: 1 });
+    h.reply(h.calls("session/new")[0], { sessionId: "sess-1" });
+    const prefix = h.stream.join("\n") + "\n";
+    h.input({ type: "user", uuid: "prompt-1", message: { role: "user", content: "question" } });
+    if (transport) h.host.onChildExit();
+    else h.replyError(h.calls("session/prompt")[0], error);
+    const tail = h.stream.slice(transport ? -1 : -2);
+    if (wrongId) {
+      const reply = JSON.parse(tail[0]);
+      tail[0] = JSON.stringify({ ...reply, id: reply.id + 1 });
+    }
+    fs.writeFileSync(streamFile, prefix + tail.join("\n") + "\n");
+    const cursor = Buffer.byteLength(prefix + (skipReply ? tail[0] + "\n" : ""));
+    return { observation: await observeAcpDone(seat, 0, cursor), cursor };
+  };
+
+  for (const data of [`${marker} quota hit`, { message: `API error (status 429): ${marker}: quota hit`, promptUsage: {} }]) {
+    const { observation, cursor } = await run({ code: -32003, message: "Rate limited", data });
+    assert.equal(observation.outcome, "error");
+    assert.equal(observation.error_kind, "acp_error");
+    assert.equal(observation.rate_limit, null);
+    assert.equal(observation.reset_at, undefined);
+    assert.equal(observation.vendor_session_id, "sess-1");
+    assert.equal(observation.turn_id, "prompt-1");
+    assert.deepEqual(observation.quota_exhaustion, { source: "grok_acp", reason: marker });
+    assert.deepEqual(observation.failure, { category: "rate_limited", execution: "unknown", terminal: true,
+      future_effects: "unknown", boundary: { event_cursor: cursor, operation_id: null, turn_id: "prompt-1" } });
+  }
+
+  const exact = { code: -32003, message: "Rate limited", data: marker };
+  const negatives = [
+    [{ ...exact, data: { message: "Retry later", promptUsage: { contextWindow: 100 } } }],
+    [{ ...exact, data: `Echoed user input: ${marker}` }],
+    [{ ...exact, code: -32603 }],
+    [exact, { wrongId: true }],
+    [exact, { skipReply: true }],
+    [exact, { seat: { ...meta, vendor_session_id: "another-session" } }],
+    [exact, { seat: { ...meta, kind: "cursor", cursor_harness: "cursor-machine" } }],
+    [exact, { seat: { ...meta, kind: "antigravity", antigravity_harness: "antigravity-machine" } }],
+    [exact, { transport: true }],
+  ];
+  for (const [error, options] of negatives) {
+    const { observation } = await run(error, options);
+    assert.equal(observation.outcome, "error");
+    assert.equal(observation.error_kind, options?.transport ? "transport_error" : "acp_error");
+    assert.equal(observation.quota_exhaustion, undefined);
+  }
+});
 
 test("host: initialize advertises no unowned fs/terminal capabilities, redacts authenticate from stream, and opens session/new", () => {
   const t = harness({ mode: "new", cwd: "/work", authMethod: "cursor_login" });

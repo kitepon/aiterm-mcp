@@ -71,6 +71,7 @@ export function acpTurnBoundary(meta: Pick<AgentMetadata, "aiterm_session" | "la
 interface AcpPromptCompletedRecord {
   aiterm: "prompt_completed";
   at: string;
+  rpc_id: number | null;
   prompt_id: string | null;
   session_id: string | null;
   stop_reason: string | null;
@@ -87,6 +88,7 @@ function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
     return {
       aiterm: "prompt_completed",
       at: typeof parsed.at === "string" ? parsed.at : new Date().toISOString(),
+      rpc_id: typeof parsed.rpc_id === "number" ? parsed.rpc_id : null,
       prompt_id: typeof parsed.prompt_id === "string" ? parsed.prompt_id : null,
       session_id: typeof parsed.session_id === "string" ? parsed.session_id : null,
       stop_reason: typeof parsed.stop_reason === "string" ? parsed.stop_reason : null,
@@ -96,6 +98,20 @@ function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
     };
   } catch {
     return null;
+  }
+}
+
+function isGrokFreeQuotaReply(line: string, rpcId: number): boolean {
+  try {
+    const reply = JSON.parse(line);
+    if (reply?.jsonrpc !== "2.0" || reply.id !== rpcId || reply.method !== undefined || reply.error?.code !== -32003) return false;
+    const data = reply.error.data;
+    const detail = typeof data === "string" ? data : data?.message;
+    // xAI uses -32003 for every HTTP 429. Only its free-subscription marker establishes exhaustion.
+    return typeof detail === "string"
+      && /^(?:API error \(status 429\): )?subscription:free-usage-exhausted(?:[:\s]|$)/.test(detail);
+  } catch {
+    return false;
   }
 }
 
@@ -139,6 +155,8 @@ export async function observeAcpDone(
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   let offset = cursor ?? safeStatSize(streamFile);
   let carry: Buffer = Buffer.alloc(0);
+  let quotaCursor = meta.kind === "grok" && meta.grok_harness === "grok-machine" ? cursor ?? null : null;
+  let previousQuotaLine: string | null = null;
   const deadline = performance.now() + timeoutSeconds * 1000;
 
   const makeObservation = (
@@ -170,6 +188,8 @@ export async function observeAcpDone(
     if (size < offset) {
       offset = 0;
       carry = Buffer.alloc(0);
+      quotaCursor = null;
+      previousQuotaLine = null;
     }
     if (size > offset) {
       const chunk = readFileRange(streamFile, offset, size);
@@ -181,9 +201,29 @@ export async function observeAcpDone(
         const line = joined.subarray(start, nl).toString("utf8");
         start = nl + 1;
         const completed = parsePromptCompleted(line);
-        if (!completed) continue;
+        if (!completed) {
+          if (quotaCursor !== null) {
+            previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
+          }
+          continue;
+        }
         // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
-        if (completed.is_error) return makeObservation("error", completed);
+        if (completed.is_error) {
+          const observation = makeObservation("error", completed);
+          if (quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
+              && !completed.transport_error && completed.prompt_id && completed.session_id
+              && completed.session_id === meta.vendor_session_id && isGrokFreeQuotaReply(previousQuotaLine, completed.rpc_id)) {
+            observation.quota_exhaustion = { source: "grok_acp", reason: "subscription:free-usage-exhausted" };
+            observation.failure = {
+              category: "rate_limited",
+              execution: "unknown",
+              terminal: true,
+              future_effects: "unknown",
+              boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
+            };
+          }
+          return observation;
+        }
         if (completed.stop_reason === "cancelled") {
           return makeObservation("error", completed, "ACP turn cancelled", "cancelled");
         }

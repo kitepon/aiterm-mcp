@@ -110,6 +110,7 @@ async function readAcpMachineStream(
         stream_offset: p.stream_offset,
         stream_end: p.stream_end,
       })),
+      ...(res.state.effective ? { effective: res.state.effective } : {}),
     },
   };
 }

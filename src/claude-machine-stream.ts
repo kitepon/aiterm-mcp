@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { AitermError } from "./errors.js";
-import { claudeMachineMarkerLine, type ClaudeMachinePending, type ClaudeMachineReason, type ClaudeMachineState } from "./claude-machine.js";
+import { claudeMachineMarkerLine, type ClaudeMachinePending, type ClaudeMachineReason, type ClaudeMachineState, type ClaudeMachineStateFile } from "./claude-machine.js";
 import { agentClaudeMachineFilePath, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import type { AgentMetadata } from "./agent-shared.js";
 
@@ -29,12 +29,41 @@ const CONTROL_SUBTYPES = new Set([
   "reload_plugins",
 ]);
 
-export interface ClaudeMachineView { state: ClaudeMachineState; reason: ClaudeMachineReason | null; pending: ClaudeMachinePending[] }
+const CLAUDE_AVAILABLE_MODES = ["default", "acceptEdits", "plan", "bypassPermissions"];
+
+export interface ClaudeMachineEffective {
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  auto_approve: boolean;
+  available_modes: string[];
+}
+
+export interface ClaudeMachineView {
+  state: ClaudeMachineState;
+  reason: ClaudeMachineReason | null;
+  pending: ClaudeMachinePending[];
+  effective?: ClaudeMachineEffective;
+}
+
+function claudeEffective(file: ClaudeMachineStateFile): ClaudeMachineEffective | undefined {
+  if (!file.started && !file.current) return undefined;
+  const mode = file.current?.permission_mode ?? null;
+  return {
+    model: file.current?.model ?? file.started?.model ?? null,
+    effort: file.current?.effort ?? file.started?.effort ?? null,
+    mode,
+    auto_approve: mode === "bypassPermissions",
+    available_modes: [...CLAUDE_AVAILABLE_MODES],
+  };
+}
 
 /** The seat's state from the host's state file (derived from the events). No file yet = the host has not reported: starting. */
 export function claudeMachineView(seat: Seat): ClaudeMachineView {
   const file = readClaudeMachineState(seat);
-  return file ? { state: file.state, reason: file.reason, pending: file.pending } : { state: "starting", reason: null, pending: [] };
+  if (!file) return { state: "starting", reason: null, pending: [] };
+  const effective = claudeEffective(file);
+  return { state: file.state, reason: file.reason, pending: file.pending, ...(effective ? { effective } : {}) };
 }
 
 /** The state in the one-line form Aiterm's own screen-based observers already read for every harness. Not drawn anywhere. */
@@ -82,7 +111,8 @@ export async function readClaudeStream(seat: Seat, o: { cursor?: string; max_lin
       } finally { fs.closeSync(fd); }
     }
     const current = readClaudeMachineState(seat);
-    const state = current ? { state: current.state, reason: current.reason, pending: current.pending } : claudeMachineView(seat);
+    const effective = current ? claudeEffective(current) : undefined;
+    const state = current ? { state: current.state, reason: current.reason, pending: current.pending, ...(effective ? { effective } : {}) } : claudeMachineView(seat);
     const changed = current?.at !== before;
     if (lines.length > 0 || changed || performance.now() >= deadline)
       return { lines, cursor: `${seat.launch_id}:${offset}`, at_end: !more, state };

@@ -35,7 +35,7 @@ export interface CodexMachineHostOptions {
   denyQuestions?: boolean;
 }
 
-interface Overrides { model?: string; effort?: string; serviceTier?: string | null; mode?: "default" | "plan" }
+interface Overrides { model?: string; effort?: string; serviceTier?: string | null; mode?: "default" | "plan"; approvalPolicy?: "untrusted" | "on-request" | "never" | null }
 
 const QUERY_METHODS = new Set([
   "model/list",
@@ -64,6 +64,7 @@ export class CodexMachineHost {
   private starting = false; // a turn/start request is out and has not answered yet
   private queue: Json[] = []; // user lines that arrived while the thread was not ready or a turn/start was out
   private started: CodexMachineStateFile["started"] | undefined;
+  private startedApprovalPolicy: string | null = null;
   private untrusted: CodexMachineUntrustedHook[] | undefined;
   private rolloutPath: string | null = null;
   private revertedRollout: CodexMachineStateFile["reverted_rollout"] | undefined;
@@ -80,10 +81,19 @@ export class CodexMachineHost {
   }
 
   private publish(): void {
+    const hasCurrent = Boolean(this.started || Object.keys(this.overrides).length > 0 || this.startedApprovalPolicy !== null);
     this.ports.writeState({ schema: "aiterm.codex-machine-state.v1", state: this.state, reason: this.reason,
       pending: this.pending.map(({ rpcId: _rpcId, ...rest }) => rest), input_bytes_consumed: this.inputBytes, thread_id: this.threadId,
       turn_id: this.turnId, last_result: this.lastResult, exited: this.exited, at: this.now(),
-      ...(this.started ? { started: this.started } : {}), ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}),
+      ...(this.started ? { started: this.started } : {}),
+      ...(hasCurrent ? { current: {
+        model: this.overrides.model ?? this.started?.model ?? this.options.model ?? null,
+        effort: this.overrides.effort ?? this.started?.effort ?? null,
+        service_tier: this.overrides.serviceTier ?? null,
+        mode: this.overrides.mode ?? "default",
+        approval_policy: this.overrides.approvalPolicy !== undefined ? this.overrides.approvalPolicy : this.startedApprovalPolicy,
+      } } : {}),
+      ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}),
       ...(this.rolloutPath ? { rollout_path: this.rolloutPath } : {}),
       ...(this.revertedRollout ? { reverted_rollout: this.revertedRollout } : {}) });
   }
@@ -128,6 +138,7 @@ export class CodexMachineHost {
       this.threadId = thread.id;
       if (typeof thread.path === "string" && thread.path.length > 0) this.rolloutPath = thread.path;
       this.started = typeof reply.result.model === "string" ? { model: reply.result.model, effort: typeof reply.result.reasoningEffort === "string" ? reply.result.reasoningEffort : null } : undefined;
+      if (typeof reply.result.approvalPolicy === "string") this.startedApprovalPolicy = reply.result.approvalPolicy;
       this.ready = true;
       // idle is published with the hook list, so the launch receipt always has it (ruling c: listed, never a refusal).
       this.call("hooks/list", { cwds: [o.cwd] }, hooks => {
@@ -191,10 +202,11 @@ export class CodexMachineHost {
 
   /** The turn/start fields the overrides stand for. Plan mode is a collaborationMode of the turn (it carries the model, so it is built here); it is what offers the question tool. */
   private turnOverrides(): Json {
-    const { mode, ...rest } = this.overrides;
-    if (!mode) return rest;
-    const model = rest.model ?? this.started?.model ?? this.options.model;
-    return { ...rest, collaborationMode: { mode, settings: { model, ...(rest.effort ? { reasoning_effort: rest.effort } : {}) } } };
+    const { mode, approvalPolicy, ...rest } = this.overrides;
+    const base: Json = { ...rest, ...(typeof approvalPolicy === "string" ? { approvalPolicy } : {}) };
+    if (!mode) return base;
+    const model = base.model ?? this.started?.model ?? this.options.model;
+    return { ...base, collaborationMode: { mode, settings: { model, ...(base.effort ? { reasoning_effort: base.effort } : {}) } } };
   }
 
   private control(line: Json): void {
@@ -213,6 +225,8 @@ export class CodexMachineHost {
         if (typeof request.effort === "string") next.effort = request.effort;
         if (request.serviceTier === null || typeof request.serviceTier === "string") next.serviceTier = request.serviceTier;
         if (request.mode === "plan" || request.mode === "default") next.mode = request.mode;
+        if (request.approvalPolicy === null || request.approvalPolicy === "untrusted" || request.approvalPolicy === "on-request" || request.approvalPolicy === "never")
+          next.approvalPolicy = request.approvalPolicy;
         this.overrides = next;
         reply(true, { result: { applies_from: "next_turn", overrides: next } }); return;
       }

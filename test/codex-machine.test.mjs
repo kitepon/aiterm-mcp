@@ -789,3 +789,32 @@ test("public agent_launch with explicit empty prompt and image submits localImag
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("host: set_overrides supports approvalPolicy and publishes live current state", () => {
+  const t = makeHost();
+  t.ready();
+  assert.equal(t.last().current?.model, "gpt-6-luna");
+  assert.equal(t.last().current?.mode, "default");
+
+  // Switch to supervised (on-request) and plan mode.
+  t.input({ type: "control", request_id: "ov-1", request: { subtype: "set_overrides", mode: "plan", approvalPolicy: "on-request" } });
+  assert.equal(t.last().current?.mode, "plan");
+  assert.equal(t.last().current?.approval_policy, "on-request");
+
+  t.input({ type: "user", message: { role: "user", content: "plan this" } });
+  const turn1 = t.calls("turn/start").at(-1);
+  assert.equal(turn1.params.approvalPolicy, "on-request");
+  assert.equal(turn1.params.collaborationMode?.mode, "plan");
+  t.reply(turn1, { turn: { id: "t-ov-1" } });
+  t.child({ method: "turn/completed", params: { threadId: "T1", turn: { id: "t-ov-1", status: "completed" } } });
+
+  // Switch back to turbo (never) and default mode.
+  t.input({ type: "control", request_id: "ov-2", request: { subtype: "set_overrides", mode: "default", approvalPolicy: "never" } });
+  assert.equal(t.last().current?.mode, "default");
+  assert.equal(t.last().current?.approval_policy, "never");
+
+  t.input({ type: "user", message: { role: "user", content: "execute" } });
+  const turn2 = t.calls("turn/start").at(-1);
+  assert.equal(turn2.params.approvalPolicy, "never");
+  assert.equal(turn2.params.collaborationMode?.mode, "default");
+});

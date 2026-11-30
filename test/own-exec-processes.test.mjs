@@ -112,10 +112,19 @@ test("Windows: Codex pwsh with its UTF-8 console line, Grok pwsh without the hoo
   const native = row(11, 10, 1, `C:\\Users\\kite_\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe -c aiterm_launch_id="${LAUNCH}"`);
   const codexHook = `${PWSH} -NoProfile -Command "& \\"C:\\Program Files\\nodejs\\node.exe\\" \\"C:\\Users\\kite_\\.config\\claude-spotter\\bin\\spotter.mjs\\" codex-hook session-start"`;
   const codexExec = `${PWSH} -Command "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nsleep 15 ; echo marker-CENSUSF2 ."`;
-  assert.deepEqual(count("codex", shim, [native, row(20, 11, 3, codexHook), row(30, 11, 9, codexExec), row(31, 30, 9, "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4")]), [30, 31]);
+  assert.deepEqual(count("codex", shim, [native, row(20, 11, 3, codexHook), row(30, 11, 9, codexExec), row(31, 30, 9, "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4")]), [30],
+    "Windows conhost.exe console plumbing under an exec shell is excluded");
+  assert.deepEqual(count("codex", shim, [native, row(30, 11, 9, codexExec), row(31, 30, 9, "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4"), row(32, 30, 9, "C:\\Program Files\\nodejs\\node.exe build.mjs")]), [30, 32],
+    "real child work alongside conhost.exe is preserved");
+  // Resident Windows tool host with attached conhost.exe/OpenConsole.exe must read idle (0), while real tool-host child work is counted.
+  const winHost = row(60, 11, 3, "C:\\Users\\kite_\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex-code-mode-host.exe");
+  assert.deepEqual(count("codex", shim, [native, winHost, row(61, 60, 3, "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4"), row(62, 60, 3, '"C:\\Program Files\\WindowsApps\\OpenConsole.exe" --headless')]), [],
+    "conhost.exe / OpenConsole.exe under resident codex-code-mode-host is not own work");
+  assert.deepEqual(count("codex", shim, [native, winHost, row(61, 60, 3, "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4"), row(63, 60, 9, "C:\\Python312\\python.exe job.py")]), [63],
+    "real child under resident codex-code-mode-host is still counted");
   // Sandboxed (workspace-write): the command runner exists only to run the model's commands.
   const runner = row(40, 11, 9, "C:\\Users\\kite_\\.codex\\.sandbox-bin\\codex-command-runner-0.167.2.exe --pipe-in=\\\\.\\pipe\\codex-runner-ab12-in --pipe-out=\\\\.\\pipe\\codex-runner-ab12-out");
-  assert.deepEqual(count("codex", shim, [native, runner, row(41, 40, 9, `${PWSH} -NoProfile -Command "sleep 15"`)]), [41]);
+  assert.deepEqual(count("codex", shim, [native, runner, row(41, 40, 9, `${PWSH} -NoProfile -Command "sleep 15"`), row(42, 40, 9, "\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4")]), [41]);
   assert.deepEqual(count("codex", shim, [native, row(42, 11, 9, "C:\\Users\\kite_\\.codex\\.sandbox-bin\\codex-windows-sandbox-setup.exe --launch-payload-env")]), []);
 
   const grok = row(10, 5, 1, "C:\\Users\\kite_\\.local\\bin\\grok.exe --always-approve");

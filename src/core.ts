@@ -465,6 +465,8 @@ const AGENT_EXEC_SHELLS: Record<AgentKind, (command: string) => boolean> = {
 const EXEC_SHELL_NAMES = new Set([...SHELLS, "pwsh", "powershell", "cmd"]);
 // Sandboxes a harness puts between itself and its exec shell.
 const SANDBOX_WRAPPERS = new Set(["codex-linux-sandbox", "sandbox-exec"]);
+// Windows OS console/ConPTY host plumbing spawned by the kernel under console processes (never user work).
+const CONSOLE_PLUMBING = new Set(["conhost", "openconsole"]);
 // Hosts that exist only to run the model's tools: each child is own work.
 const toolHost = (kind: AgentKind, command: string): boolean => kind === "codex"
   && (codexHelperProcess(command) || /^codex-command-runner(?:-[\d.]+)?$/.test(commandExecutable(command)));
@@ -2014,6 +2016,7 @@ export function ownExecProcesses(meta: Pick<AgentMetadata, "kind" | "launch_id">
       if (seen.has(child.pid)) continue;
       seen.add(child.pid);
       const executable = commandExecutable(child.command);
+      if (CONSOLE_PLUMBING.has(executable)) continue;
       if (hosted || (EXEC_SHELL_NAMES.has(executable) && AGENT_EXEC_SHELLS[kind](child.command))) roots.push(child);
       else if (toolHost(kind, child.command)) walk(child, true);
       // The harness itself again (e.g. Codex's native binary under its npm shim): its executable name, or the launch's own
@@ -2026,7 +2029,7 @@ export function ownExecProcesses(meta: Pick<AgentMetadata, "kind" | "launch_id">
     }
   };
   walk(agent, false);
-  return roots.flatMap(root => processSubtree(rows, root.pid));
+  return roots.flatMap(root => processSubtree(rows, root.pid)).filter(row => !CONSOLE_PLUMBING.has(commandExecutable(row.command)));
 }
 
 // ---- own_work (a41, observation-results.md): what a seat started itself and has not finished ----

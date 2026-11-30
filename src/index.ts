@@ -1583,7 +1583,8 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   // An Aiterm without fork_from would drop it and start a writable seat (ADR 0140), and one without Codex caller fields
   // would drop or refuse them: check the version first.
   // A remote that does not know the harness cannot name the refusal itself (its schema rejects the value): say it here, before anything is sent.
-  const needs = args.auto_approve !== undefined ? { minimum: ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "auto_approve" }
+  const needs = args.seat_role === "resident" ? { minimum: SEAT_ROLE_MINIMUM_VERSION, what: "seat_role resident" }
+    : args.auto_approve !== undefined ? { minimum: ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "auto_approve" }
     : harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
     : harness === "codex-machine" ? { minimum: CODEX_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness codex-machine" }
     : harness === "cursor-machine" ? { minimum: CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness cursor-machine" }
@@ -1608,7 +1609,7 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   const delivery = args.prompt || args.throughline_source_session ? await deliveryForRequest(extra, true) : null;
   // A terminal's claude_agent takes append_system_prompt / mcp_config since 0.65.0; its agent_launch drops them until this release.
   // claude_agent has no fork_from, so a fork always goes through agent_launch.
-  const result = (target.trusted_ref || target.ssh) && harness === "claude-code" && !args.fork_from && args.post_launch === undefined
+  const result = (target.trusted_ref || target.ssh) && harness === "claude-code" && !args.fork_from && args.post_launch === undefined && args.seat_role === undefined
     ? await callRemoteTool(target, "claude_agent", args, 600_000, privateEnv)
     : await callRemoteTool(target, "agent_launch", { harness, ...args }, 600_000, privateEnv);
   const structured = result.structuredContent as any;
@@ -1657,6 +1658,8 @@ const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 const MACHINE_STREAM_LAUNCH_MINIMUM_VERSION = "0.70.125";
 /** First release whose claude_agent / agent_launch takes settings_env (a442f); an older one would drop it and start the seat without it. */
 const SETTINGS_ENV_MINIMUM_VERSION = "0.70.76";
+/** First release whose agent_launch takes seat_role ("delegated" | "resident"). */
+const SEAT_ROLE_MINIMUM_VERSION = "0.70.134";
 /** First release whose agent_launch takes append_system_prompt / mcp_config for codex-cli, and the first a terminal may run a Codex seat on. */
 const CODEX_REMOTE_MINIMUM_VERSION = "0.70.7";
 /** Oldest terminal Aiterm per harness, checked before the private line. */
@@ -1731,7 +1734,7 @@ async function launchAgent(
   grokHarness?: "grok-cli" | "grok-machine",
   antigravityHarness?: "antigravity-cli" | "antigravity-machine",
 ): Promise<any> {
-  const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, auto_approve, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch } = args;
+  const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, auto_approve, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch, seat_role } = args;
   const supportsWriteScope = kind !== "claude" && grokHarness !== "grok-machine";
   let delivery: DeliveryRequest | null = null;
   try {
@@ -1760,6 +1763,7 @@ async function launchAgent(
       env_vars,
       trust_project,
       auto_approve,
+      seat_role,
       before_send: async boundary => { inputId = boundary.input_id; await delivery?.before_send(boundary); },
       cwd: cwd ?? undefined,
       session_name: session_name ?? undefined,
@@ -1958,6 +1962,7 @@ server.registerTool(
       mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat. Secret header values: write ${NAME} and list NAME in env_vars. Codex, Grok, Cursor and Antigravity take only http servers {type?: \"http\", url, headers, replace?: boolean}: a literal header, 'Authorization: Bearer ${NAME}' or a header whose whole value is ${NAME}; other shapes, and a ${NAME} with no value at launch, are refused before the seat starts. A server the seat's own harness config already defines under the same name is dropped for this seat (listed in caller_mcp.dropped) unless its entry has replace: true; then it replaces that server (Codex: a user stdio server of that name runs Aiterm's relay to the given url instead). Cursor runs a server as plugin-aiterm-caller-<name> beside a same-name user server, so nothing is dropped there"),
       settings_env: z.record(z.string(), z.string()).optional().describe("claude-code only. Environment values (name -> value) written into this seat's per-launch Claude settings `env` block on every machine, and again on resume. Nothing is set when omitted. Not for secrets: AITERM_*, CLAUDE_CONFIG_DIR and names ending TOKEN/KEY/SECRET/PASSWORD/CREDENTIAL/AUTH are refused (use env_vars by name). A remote below 0.70.76 refuses with REMOTE_AITERM_TOO_OLD"),
       post_launch: postLaunchSchema.optional().describe("A command {command: string[]} run once after every launch and resume of this seat, by the Aiterm that created the native seat (a terminal-bound launch: the terminal's), as the seat's user in its cwd, no shell, 10 s (argv[0] \"node\" = the Node this Aiterm runs on). Environment: AITERM_SESSION_ID, AITERM_HOOK_EVENT (launch/resume), AITERM_SEAT_FORWARD_PORT (terminal-bound, when the seat has a route back), AITERM_SESSION_ALIVE (JSON argv of aiterm-session-alive), and the private values this launch consumed (env_vars, ${NAME} header references): never argv. It never fails the launch; the result carries post_launch {status, exit_code}. Not saved: send it on every launch and resume. Needs Aiterm 0.70.100 on the terminal."),
+      seat_role: z.enum(["delegated", "resident"]).optional().describe("起動席の役割。省略・\"delegated\"は従来のsub-agent向け報告指示を保つ。\"resident\"はトップレベルのホスト管理常駐席（host-root/depth 1）向けで、技術lineageと実委譲は保ちつつ親への報告指示を外して報告先の規定を呼び手（append_system_prompt）へ委ねる。ネスト委譲された子席（depth>=2）では拒否。別端末では0.70.134以上が必要"),
       fork_from: z.object({
         session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe("The main Aiterm seat on the same machine (the terminal or remote when given)"),
         fork_id: z.string().min(1).max(200).optional().describe("Caller's fork ID, passed to the seat as THROUGHLINE_FORK_ID"),

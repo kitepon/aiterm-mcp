@@ -8,6 +8,7 @@ import { AitermError } from "./errors.js";
 
 /** 既存launcher／stateとの互換に残す内部profile名。新規公開APIの選択軸は AgentHarness。 */
 export type AgentKind = "claude" | "codex" | "grok" | "cursor" | "antigravity";
+export type AgentSeatRole = "delegated" | "resident";
 export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "grok-cli" | "grok-machine" | "cursor-cli" | "cursor-machine" | "antigravity-cli" | "antigravity-machine";
 export type InitialPromptState = "none" | "not_sent" | "sent" | "pending" | "done" | "failed";
 
@@ -86,6 +87,8 @@ export interface AgentMetadata {
   hook_route: "shared_claude_settings" | "shared_codex_home" | "shared_grok_home" | "shared_cursor_home" | "shared_antigravity_home";
   completion_route?: "codex_transcript" | "grok_transcript" | "cursor_transcript";
   agent_role?: "subagent";
+  /** Launch intent: absent/"delegated" keeps standalone subagent reporting text; "resident" (host-root/depth 1 only) defers reporting rules to the caller. */
+  seat_role?: AgentSeatRole;
   parent_session_id?: string;
   delegation_depth?: number;
   lineage?: string;
@@ -597,16 +600,20 @@ export function subagentInstruction(meta: AgentMetadata, notes: readonly string[
   ) {
     throw new AitermError("sub-agent instructionに必要なlineage metadataがありません", 2);
   }
+  const resident = meta.seat_role === "resident" && meta.parent_session_id === "host-root" && meta.delegation_depth === 1;
   return [
     "<aiterm_subagent_context>",
-    "あなたはaitermから起動されたsub-agentであり、root agentではありません。",
+    ...(resident ? [] : ["あなたはaitermから起動されたsub-agentであり、root agentではありません。"]),
     `AITERM_AGENT_LAUNCH_ID=${meta.launch_id}`,
     `role=${meta.agent_role}`,
+    ...(resident ? ["seat_role=resident"] : []),
     `parent_session_id=${meta.parent_session_id}`,
     `delegation_depth=${meta.delegation_depth}`,
     `lineage=${meta.lineage}`,
     "delegation_allowed=true",
-    "任務の所有権を保ち、結果を親へ返してください。必要なら追加のsub-agentへ委譲してよいです。",
+    ...(resident
+      ? ["この席はホスト管理の常駐席です。報告先と引き継ぎ方法は呼び手（ホスト）の規範に従ってください。必要なら追加のsub-agentへ委譲してよいです。"]
+      : ["任務の所有権を保ち、結果を親へ返してください。必要なら追加のsub-agentへ委譲してよいです。"]),
     "ただし、同じ任務全体を同型agentへ反射的に丸投げして自己複製ループを作らないでください。",
     ...notes,
     "</aiterm_subagent_context>",

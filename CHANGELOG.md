@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add optional `seat_role` (`"delegated" | "resident"`, default `"delegated"`) to `agent_launch` so host-managed top-level resident seats (`host-root`, depth 1) keep technical lineage and real nested delegation while letting the caller's `append_system_prompt` own reporting and handoff rules across all supported harnesses (including official Antigravity ACP).
+
 ## [0.70.133] - 2026-11-30
 
 - Pass large Windows Codex `developer_instructions` (> 8,192 characters) via a per-seat `0600` `-p` profile file layered over `config.toml` (cleaned up on seat close) to avoid Windows `CreateProcessW`'s 32,767-character command-line limit while keeping `codex-machine` inline.

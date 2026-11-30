@@ -151,6 +151,7 @@ import {
   agentHarness,
   agentLineageFields,
   type AgentForkOf,
+  type AgentSeatRole,
 } from "./agent-shared.js";
 import type {
   AgentKind,
@@ -8502,7 +8503,7 @@ function antigravityCallerSecretNames(config: Record<string, unknown> | null | u
 }
 
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
-  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AntigravityResumeOverrides): Promise<AgentMetadata> {
+  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AntigravityResumeOverrides, seatRole?: AgentSeatRole): Promise<AgentMetadata> {
   const previous = loadAgentMetadata(name);
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
@@ -8605,6 +8606,9 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       next.vendor_session_id = previous.vendor_session_id; next.resumed_from = previous.launch_id;
       next.launch_operation_id = previous.launch_operation_id; next.launch_request_digest = previous.launch_request_digest;
       next.model = recipe.model; next.fast = false; next.agent_executable = recipe.executable;
+      if (previous.seat_role === "resident" || (seatRole === "resident" && previous.parent_session_id === "host-root" && previous.delegation_depth === 1)) {
+        next.seat_role = "resident";
+      }
       if (recipe.harness === "claude-machine") next.claude_harness = "claude-machine";
       if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
       if (recipe.harness === "cursor-machine") next.cursor_harness = "cursor-machine";
@@ -9531,6 +9535,7 @@ export function openAgent(
     cursor_harness?: "cursor-cli" | "cursor-machine" | null;
     grok_harness?: "grok-cli" | "grok-machine" | null;
     antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null;
+    seat_role?: AgentSeatRole;
     fork_of?: AgentForkOf;
   } = {},
 ): [string, string] {
@@ -9585,6 +9590,15 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
   }
   // 継承lineageの破損はsession作成前にfail loudする。root callerにはhost-root/depth 1を割り当てる。
   const lineageSeed = readAgentLineageSeed();
+  if (opts.seat_role === "resident" && (lineageSeed.parentSessionId !== "host-root" || lineageSeed.delegationDepth !== 1)) {
+    const requestedHarness = opts.claude_harness === "claude-machine" ? "claude-machine"
+      : opts.codex_harness === "codex-machine" ? "codex-machine"
+      : opts.cursor_harness === "cursor-machine" ? "cursor-machine"
+      : opts.grok_harness === "grok-machine" ? "grok-machine"
+      : opts.antigravity_harness === "antigravity-machine" ? "antigravity-machine"
+      : agentHarness(kind);
+    throw launchInputRefusal(requestedHarness, "seat_role:\"resident\"はトップレベルのホスト起動（host-root / depth 1）だけで使えます。ネスト委譲された子席には指定できません。");
+  }
   let bin: string | null;
   try {
     bin = resolveAgentBin(kind);
@@ -9755,6 +9769,9 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
               write(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
             }
             if (opts.fork_of) meta.fork_of = opts.fork_of;
+            if (opts.seat_role === "resident" && lineageContext.parentSessionId === "host-root" && lineageContext.delegationDepth === 1) {
+              meta.seat_role = "resident";
+            }
             if (opts.claude_harness === "claude-machine" && meta.kind === "claude") meta.claude_harness = "claude-machine";
             if (opts.codex_harness === "codex-machine" && meta.kind === "codex") meta.codex_harness = "codex-machine";
             if (opts.cursor_harness === "cursor-machine" && meta.kind === "cursor") meta.cursor_harness = "cursor-machine";
@@ -10053,6 +10070,7 @@ export async function openAgentWithInitialPrompt(
     cursor_harness?: "cursor-cli" | "cursor-machine" | null;
     grok_harness?: "grok-cli" | "grok-machine" | null;
     antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null;
+    seat_role?: AgentSeatRole;
     fork_from?: { session_id: string; fork_id?: string } | null;
   } = {},
 ): Promise<[string, string, number | null, boolean | null, InitialPromptDelivery, AgentStartupResult, AgentFastLaunchResult]> {
@@ -10164,7 +10182,7 @@ export async function openAgentWithInitialPrompt(
         }
         if (preparedLifecycle) commitWorkingAgentResume(previous, preparedLifecycle);
         const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined,
-          agyResume ? { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders } : undefined);
+          agyResume ? { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders } : undefined, opts.seat_role);
         return withAgentResumeTarget(resumed, async () => {
           const hint = `${agentLabel(kind)} を保存した同じ会話へ再開した。\n${attachHint(name)}`;
           const fastState: AgentFastLaunchResult = { fast: resumed.fast === true, fast_error: recipe.fast && resumed.fast !== true
@@ -10222,6 +10240,7 @@ export async function openAgentWithInitialPrompt(
     cursor_harness: opts.cursor_harness ?? null,
     grok_harness: opts.grok_harness ?? null,
     antigravity_harness: opts.antigravity_harness ?? null,
+    seat_role: opts.seat_role,
     ...(fork ? { fork_of: fork.fork_of } : {}),
   };
   // GrokとCursorは、起動の --model の値を利用者の既定へ書く（Cursorは版による）。起動の前後で、直前の値へ戻す。

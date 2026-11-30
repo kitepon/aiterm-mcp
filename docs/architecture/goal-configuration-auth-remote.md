@@ -35,7 +35,7 @@ Codexでactive v1 goalがある場合だけ、inspect→比較付きpause→現�
 | Codex | model/effort picker、advanced reasoning、変更前後の新しいnotice。fastは候補表示を確認してtoggle、結果を見て必要時もう一回だけ | modelだけなら現在effortを読む。menuを閉じるcleanupと、設定が変わった可能性を保つ。既定model/effort/service_tierを公式config API→必要なら該当file行で復元 |
 | Cursor | live catalog、base model→parameter editorの一歩ずつの移動と選択印→composer再描画 | modelとeffortの組合せ、Fast row不存在を区別。既定model項目は直前値へ戻す。復元前fileが無い場合の既存例外も保持 |
 | Grok | model/effort commandと新しいnotice/足元model表示、fastはcatalog内の対ID | 元設定のmodels既定だけ復元。fast候補が見えない時の既存一回再照会を保持する |
-| Antigravity | live catalog、現在modelと目標IDの画面確認、共有settingsのmodel復元 | fast=trueは未対応、falseは受入。effort suffixのcatalog整合を確認 |
+| Antigravity | live catalog、現在modelと目標IDの画面確認、共有settingsのmodel復元。[Catalog and ACP default](antigravity-machine-adapter.md#model-catalog) | fast=trueは未対応、falseは受入。effort suffixのcatalog整合を確認 |
 
 user-config lockは設定file横のdirectoryと経過時間による既存排他であり、agent-sendの出生identity/token排他とは別物。directory欠測/取得不可ではactionを通す既動作、古いlockの削除、期限とfinally解放をそのまま記録する。JSON復元は対象keyだけを戻し他keyの並行変更を保つ。coreの一部復元失敗はbest-effortで設定の返却を覆さないため、「成功なら全共有fileが必ず元bytes」とは主張しない。
 

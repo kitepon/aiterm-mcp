@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.133] - 2026-11-30
+
 - Pass large Windows Codex `developer_instructions` (> 8,192 characters) via a per-seat `0600` `-p` profile file layered over `config.toml` (cleaned up on seat close) to avoid Windows `CreateProcessW`'s 32,767-character command-line limit while keeping `codex-machine` inline.
 
 ## [0.70.132] - 2026-11-30
@@ -3799,7 +3801,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.132...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.133...HEAD
+[0.70.133]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.132...v0.70.133
 [0.70.132]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.131...v0.70.132
 [0.70.131]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.130...v0.70.131
 [0.70.130]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.129...v0.70.130

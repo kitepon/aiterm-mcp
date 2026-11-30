@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Complete 5-harness machine seat symmetry (`claude-machine`, `codex-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`): native ACP `agent_configure` for `cursor-machine` and `grok-machine`, machine-seat `fast` switching without TUI `/fast` fallback, 2-axis mode & auto-approve controls (`set_auto_approve` on ACP with `WRITE_SCOPE_READ_ONLY` enforcement, `approvalPolicy` in Codex `set_overrides`, and interactive Claude `set_permission_mode { mode: "plan" }` holding `ExitPlanMode` in `state.pending` for owner approval), and live `state.effective` projection in `stream_read`.
+
 ## [0.70.135] - 2026-11-30
 
 - Preserve `seat_role: "resident"` in `loadAgentMetadata` across post-launch metadata rewrites (such as Antigravity ACP `vendor_session_id` binding and resume) and ensure `antigravity-machine` launches register/refresh `antigravity-hook.js` via `mergeAntigravityHooks()`.

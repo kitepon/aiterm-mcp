@@ -6551,7 +6551,7 @@ export async function listAgentModels(
     case "codex": return codexModelChoices(bin, options.include_hidden === true);
     case "grok": return grokModelChoices(bin, cwd);
     case "cursor": return cursorModelChoices(bin, cwd);
-    case "antigravity": return antigravityModelChoices(bin, cwd);
+    case "antigravity": return antigravityModelChoices(bin, cwd, true);
   }
 }
 
@@ -9636,10 +9636,12 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     const auth = antigravityAuthStatus(bin, cwd ?? process.cwd());
     if (auth.status === "unauthenticated") throw launchAuthRequired("antigravity-cli", `${auth.message}`);
     if (auth.status !== "authenticated") throw new AitermError(`ANTIGRAVITY_AUTH_REQUIRED: ${auth.message}`, 2);
-    const catalog = antigravityModelChoices(bin, cwd ?? process.cwd());
+    const catalog = antigravityModelChoices(bin, cwd ?? process.cwd(), model === null && effort !== null);
     const selected = model ?? catalog.default_model;
     const choice = catalog.models.find(item => item.id === selected);
-    if (!choice || (effort && !choice.efforts.includes(effort))) throw new AitermError("Antigravity modelとeffortの組み合わせがcatalogにありません", 2);
+    if (selected !== null && (!choice || (effort && !choice.efforts.includes(effort)))) {
+      throw new AitermError("Antigravity modelとeffortの組み合わせがcatalogにありません", 2);
+    }
     mergeAntigravityHooks();
   }
   // Windows agent launches run in a native PowerShell pane. Accepted shebang

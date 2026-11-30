@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Read the Antigravity catalog default through ACP without running the CLI in print mode.
+
 ## [0.70.129] - 2026-11-29
 
 - Expose a bound Antigravity workspace-trust choice before the separate relogin sign-out confirmation.

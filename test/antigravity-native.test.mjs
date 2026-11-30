@@ -37,14 +37,14 @@ test('Antigravity distinguishes native generation, tool work, idle and blocked i
 });
 
 test('Antigravity catalog preserves real effort-specific IDs and selected model', () => {
-  const catalog = antigravityCatalog('gemini-4-argon-medium\tGemini 4 Argon (Medium)\r\ngemini-4-argon-high\tGemini 4 Argon (High)\r\n', 'gemini-4-argon-medium\tGemini 4 Argon (Medium)\n');
+  const catalog = antigravityCatalog('gemini-4-argon-medium\tGemini 4 Argon (Medium)\r\ngemini-4-argon-high\tGemini 4 Argon (High)\r\n', 'gemini-4-argon-medium');
   assert.equal(catalog.default_model, 'gemini-4-argon-medium');
   assert.deepEqual(catalog.models.map(m => [m.id, m.efforts, m.default_effort]), [
     ['gemini-4-argon-medium', ['medium'], 'medium'], ['gemini-4-argon-high', ['high'], 'high'],
   ]);
-  assert.throws(() => antigravityCatalog('Please sign in', 'x\tX'), /MODEL_CATALOG_INVALID/);
-  assert.throws(() => antigravityCatalog('x\tX\nx\tX', 'x\tX'), /重複/);
-  assert.throws(() => antigravityCatalog('x\tX', 'y\tY'), /既定model/);
+  assert.throws(() => antigravityCatalog('Please sign in', 'x'), /MODEL_CATALOG_INVALID/);
+  assert.throws(() => antigravityCatalog('x\tX\nx\tX', 'x'), /重複/);
+  assert.throws(() => antigravityCatalog('x\tX', 'y'), /既定model/);
 });
 
 test('Antigravity authentication has explicit menus, wrapped OAuth URL and code input', () => {
@@ -300,4 +300,76 @@ test('Antigravity: a quota-stopped turn is rate_limited with the limit line; ano
   const failed = await observeAgentDone(meta.aiterm_session, { timeout: 0, cursor: offset });
   assert.deepEqual([failed.outcome, failed.error, failed.rate_limit], ['error', 'Antigravity execution ended: ERROR: tool crashed', null]);
   assert.equal(antigravityQuotaLimit(undefined), null);
+});
+
+test("public Antigravity model catalogs read the default through ACP and never run print mode", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-models-"));
+  const script = path.join(dir, "fake-agy.cjs");
+  const bin = path.join(dir, process.platform === "win32" ? "agy.cmd" : "agy");
+  const log = path.join(dir, "calls.jsonl");
+  const configOnly = path.join(dir, "config-only");
+  const rejectAuth = path.join(dir, "reject-auth");
+  const hashbang = process.platform === "win32" ? "" : "#!/usr/bin/env node\n";
+  fs.writeFileSync(script, hashbang + `
+const fs = require("node:fs");
+const readline = require("node:readline");
+const record = value => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(value) + "\\n");
+const args = process.argv.slice(2);
+record(args);
+if (args.join(" ") === "models") {
+  console.log("gemini-pro-low\\tGemini Pro (Low)\\ngemini-pro-high\\tGemini Pro (High)");
+} else if (args.join(" ") === "--version") {
+  console.log("1.5.20");
+} else if (args.join(" ") === "acp") {
+  const methods = ["initialize", "authenticate", "session/new"];
+  readline.createInterface({ input: process.stdin }).on("line", line => {
+    const { id, method, params } = JSON.parse(line);
+    record(method);
+    if (method !== methods.shift()) process.exit(2);
+    const reply = { jsonrpc: "2.0", id };
+    if (method === "initialize") reply.result = { protocolVersion: 1 };
+    if (method === "authenticate" && params.methodId === "oauth-personal") {
+      if (fs.existsSync(${JSON.stringify(rejectAuth)})) reply.error = { code: -32000 };
+      else reply.result = {};
+    }
+    if (method === "session/new" && Array.isArray(params.mcpServers) && params.mcpServers.length === 0) {
+      reply.result = { sessionId: "fixture", configOptions: [
+        { id: "model", currentValue: "gemini-pro" }, { id: "thought_level", currentValue: "high" }
+      ], ...(fs.existsSync(${JSON.stringify(configOnly)}) ? {} : { models: { currentModelId: "gemini-pro-low" } }) };
+    }
+    console.log(JSON.stringify(reply));
+  });
+} else process.exitCode = 3;
+`, { mode: 0o755 });
+  if (process.platform === "win32") fs.writeFileSync(bin, `@echo off\r\n"${process.execPath}" "%~dp0fake-agy.cjs" %*\r\n`);
+  else fs.renameSync(script, bin);
+  const client = new Client({ name: "agy-models-test", version: "1" });
+  const models = harness => client.callTool({ name: "agent_models", arguments: { harness, cwd: dir } });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [path.resolve("dist/index.js")],
+      env: { ...process.env, ANTIGRAVITY_BIN: bin }, stderr: "pipe",
+    }));
+    for (const [harness, selected] of [["antigravity-cli", "gemini-pro-low"], ["antigravity-machine", "gemini-pro-high"]]) {
+      const response = await models(harness);
+      assert.ok(!response.isError, JSON.stringify(response));
+      const result = response.structuredContent;
+      assert.equal(result.schema, "aiterm.agent-models.v1");
+      assert.equal(result.harness, harness);
+      assert.equal(result.harness_version, "1.5.20");
+      assert.equal(result.default_model, selected);
+      assert.deepEqual(result.models.map(row => [row.id, row.efforts]), [["gemini-pro-low", ["low"]], ["gemini-pro-high", ["high"]]]);
+      fs.writeFileSync(configOnly, "");
+    }
+    fs.writeFileSync(rejectAuth, "");
+    const refused = await models("antigravity-cli");
+    assert.ok(refused.isError);
+    assert.match(refused.content[0].text, /MODEL_CATALOG_UNAVAILABLE/);
+    const query = [["models"], ["acp"], "initialize", "authenticate", "session/new", ["--version"]];
+    assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse),
+      [...query, ...query, ["models"], ["acp"], "initialize", "authenticate"]);
+  } finally {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

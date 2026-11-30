@@ -9667,8 +9667,8 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     if (selected !== null && (!choice || (effort && !choice.efforts.includes(effort)))) {
       throw new AitermError("Antigravity modelとeffortの組み合わせがcatalogにありません", 2);
     }
-    mergeAntigravityHooks();
   }
+  if (kind === "antigravity") mergeAntigravityHooks();
   // Windows agent launches run in a native PowerShell pane. Accepted shebang
   // wrappers use noninteractive Git Bash in that pane; there is no WSL bridge.
   // 未検証リスク: npm グローバル導入の codex.cmd/.bat シムの対話 TUI 描画は実 Windows でしか確認

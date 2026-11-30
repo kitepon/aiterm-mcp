@@ -52,13 +52,17 @@ function loadAgentLineageFields(m: Partial<AgentMetadata>, required: boolean): R
   ) {
     throw new AitermError("agent metadata のsub-agent lineageが不正です", 2);
   }
-  return agentLineageFields({
-    agentRole: "subagent",
-    parentSessionId: m.parent_session_id,
-    delegationDepth: m.delegation_depth as number,
-    lineage: m.lineage,
-    delegationAllowed: true,
-  });
+  return {
+    ...agentLineageFields({
+      agentRole: "subagent",
+      parentSessionId: m.parent_session_id,
+      delegationDepth: m.delegation_depth as number,
+      lineage: m.lineage,
+      delegationAllowed: true,
+    }),
+    ...(m.seat_role === "resident" && m.parent_session_id === "host-root" && m.delegation_depth === 1
+      ? { seat_role: "resident" as const } : {}),
+  };
 }
 
 /** A fork seat's source (ADR 0140). Malformed is refused: dropping it would resume the fork writable. */

@@ -5,7 +5,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { agentMetadataPath, subagentInstruction } from "../dist/agent-shared.js";
+import { agentEventPath, agentMetadataPath, subagentInstruction, writeAgentMetadata } from "../dist/agent-shared.js";
+import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import { claudeAgentArgv } from "../dist/harnesses/claude.js";
 import { codexAgentArgv } from "../dist/harnesses/codex.js";
 import { grokAgentArgv } from "../dist/harnesses/grok.js";
@@ -110,6 +111,7 @@ test("resident seat_role applies across Claude, Codex, Grok, Cursor, and Antigra
     const agyMeta = baseMeta({
       kind: "antigravity",
       aiterm_session: "seat-agy",
+      event_file: agentEventPath("seat-agy", "0123456789abcdef0123456789abcdef"),
       hook_route: "shared_antigravity_home",
       lineage: "host-root>antigravity:seat-agy",
       antigravity_home: agyHome,
@@ -135,6 +137,14 @@ test("resident seat_role applies across Claude, Codex, Grok, Cursor, and Antigra
     const sysMsg = out?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
     assert.match(sysMsg, /seat_role=resident/);
     assert.doesNotMatch(sysMsg, /結果を親へ返してください/);
+
+    // Verify loadAgentMetadata preserves seat_role across metadata rewrites (e.g. assertAcpMachineCameUp vendor_session_id bind & resume)
+    const reloaded = loadAgentMetadata("seat-agy");
+    assert.equal(reloaded.seat_role, "resident");
+    writeAgentMetadata({ ...reloaded, vendor_session_id: convId });
+    const afterRewrite = loadAgentMetadata("seat-agy");
+    assert.equal(afterRewrite.seat_role, "resident");
+    assert.equal(afterRewrite.vendor_session_id, convId);
   } finally {
     if (prevBase === undefined) delete process.env.AITERM_STATE_BASE; else process.env.AITERM_STATE_BASE = prevBase;
     fs.rmSync(tmp, { recursive: true, force: true });

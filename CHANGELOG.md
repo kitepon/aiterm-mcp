@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Preserve `seat_role: "resident"` in `loadAgentMetadata` across post-launch metadata rewrites (such as Antigravity ACP `vendor_session_id` binding and resume) and ensure `antigravity-machine` launches register/refresh `antigravity-hook.js` via `mergeAntigravityHooks()`.
+
 ## [0.70.134] - 2026-11-30
 
 - Add optional `seat_role` (`"delegated" | "resident"`, default `"delegated"`) to `agent_launch` so host-managed top-level resident seats (`host-root`, depth 1) keep technical lineage and real nested delegation while letting the caller's `append_system_prompt` own reporting and handoff rules across all supported harnesses (including official Antigravity ACP).

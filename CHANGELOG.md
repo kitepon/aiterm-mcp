@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.137] - 2026-11-30
+
 - Support independent Turbo (`auto_approve: true`) and Supervised (`auto_approve: false`) approval selection during Claude Plan mode via host-handled `control_request` `set_auto_approve { enabled: boolean }` on `claude-machine`, projecting `state.effective.auto_approve` during `plan` while preserving native Plan restrictions, interactive `ExitPlanMode` owner approval, `AskUserQuestion` handling, and existing unattended defaults.
 
 ## [0.70.136] - 2026-11-30
@@ -3815,7 +3817,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.136...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.137...HEAD
+[0.70.137]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.136...v0.70.137
 [0.70.136]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.135...v0.70.136
 [0.70.135]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.134...v0.70.135
 [0.70.134]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.133...v0.70.134

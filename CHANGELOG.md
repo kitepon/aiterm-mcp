@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Require Aiterm 0.70.130 at existing Antigravity remote launch and terminal CLI version checks.
+
 ## [0.70.130] - 2026-11-30
 
 - Read the Antigravity catalog default through ACP without running the CLI in print mode.

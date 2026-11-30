@@ -224,6 +224,7 @@ import {
   codexAgentArgv,
   codexResumeArgv,
   writeCodexCallerFiles,
+  cleanupCodexCallerProfile,
   refuseCodexCallerInput,
   codexLaunchNote,
   codexPaneObservation,
@@ -718,6 +719,8 @@ function readForkSource(name: string): ForkSource | null {
 
 function cleanupAgentState(name: string): void {
   assertSessionName(name);
+  const codexHome = tryLoadAgentMetadata(name)?.codex_home;
+  try { cleanupCodexCallerProfile(name, codexHome); } catch { /* best-effort */ }
   agentMetadataNegativeCache.delete(name);
   const dir = existingAgentsDir();
   if (!dir) return;

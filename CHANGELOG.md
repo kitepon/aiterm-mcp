@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Detect official Antigravity ACP (`antigravity-machine`, `agy acp`) third-party model quota exhaustion (`⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.` with optional `Resets in <duration>.`) in `observeAcpDone`, returning `outcome: "rate_limited"`, sanitized `rate_limit`, computed `reset_at`, `quota_exhaustion: { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" }`, and the terminal failure boundary while excluding quoted replies, tool turns, generic 429/ACP errors, and Gemini allowance.
+
 ## [0.70.138] - 2026-11-30
 
 - Exclude Windows OS console/ConPTY host plumbing (`conhost.exe`, `OpenConsole.exe`) from `core.ownExecProcesses` both under resident tool hosts (`codex-code-mode-host`, `codex-command-runner`) and inside exec-shell subtrees so idle Windows seats do not falsely report `conhost 0x4` as active `own_work` while preserving real child work.

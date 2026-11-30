@@ -115,6 +115,39 @@ function isGrokFreeQuotaReply(line: string, rpcId: number): boolean {
   }
 }
 
+const AGY_THIRD_PARTY_QUOTA_RE =
+  /^\u26a0\s*(Third-party quota reached\.\s+Please switch to Gemini models or upgrade your subscription to increase your limits\.(?:\s+Resets in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.)?)$/;
+
+function parseAgyResetDurationMs(spec: string | undefined): number | null {
+  if (!spec) return null;
+  const match = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(spec);
+  if (!match || !match[0]) return null;
+  const days = Number(match[1] ?? 0);
+  const hours = Number(match[2] ?? 0);
+  const minutes = Number(match[3] ?? 0);
+  const seconds = Number(match[4] ?? 0);
+  return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+}
+
+function matchAntigravityThirdPartyQuota(text: string): { message: string; resetDurationMs: number | null } | null {
+  const match = AGY_THIRD_PARTY_QUOTA_RE.exec(text.trim());
+  if (!match) return null;
+  return { message: match[1], resetDurationMs: parseAgyResetDurationMs(match[2]) };
+}
+
+function isAcpEndTurnReply(line: string, rpcId: number): boolean {
+  try {
+    const reply = JSON.parse(line);
+    return reply?.jsonrpc === "2.0"
+      && reply.id === rpcId
+      && reply.method === undefined
+      && reply.error === undefined
+      && reply.result?.stopReason === "end_turn";
+  } catch {
+    return false;
+  }
+}
+
 /** Latest live prompt_completed record in the launch's ACP stream (session/load replay never emits prompt_completed). */
 export function latestAcpCompletion(meta: AgentMetadata): AgentDoneEvent | null {
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
@@ -155,8 +188,13 @@ export async function observeAcpDone(
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   let offset = cursor ?? safeStatSize(streamFile);
   let carry: Buffer = Buffer.alloc(0);
-  let quotaCursor = meta.kind === "grok" && meta.grok_harness === "grok-machine" ? cursor ?? null : null;
+  const isGrok = meta.kind === "grok" && meta.grok_harness === "grok-machine";
+  const isAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
+  let quotaCursor = (isGrok || isAntigravity) ? cursor ?? null : null;
   let previousQuotaLine: string | null = null;
+  let previousReplyLine: string | null = null;
+  let agyText = "";
+  let agyDisqualified = false;
   const deadline = performance.now() + timeoutSeconds * 1000;
 
   const makeObservation = (
@@ -190,6 +228,9 @@ export async function observeAcpDone(
       carry = Buffer.alloc(0);
       quotaCursor = null;
       previousQuotaLine = null;
+      previousReplyLine = null;
+      agyText = "";
+      agyDisqualified = false;
     }
     if (size > offset) {
       const chunk = readFileRange(streamFile, offset, size);
@@ -203,14 +244,35 @@ export async function observeAcpDone(
         const completed = parsePromptCompleted(line);
         if (!completed) {
           if (quotaCursor !== null) {
-            previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
+            if (isGrok) previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
+            if (isAntigravity) {
+              previousReplyLine = line;
+              if (!agyDisqualified && line.includes("session/update")) {
+                try {
+                  const msg = JSON.parse(line);
+                  if (msg?.method === "session/update" && msg.params?.sessionId === meta.vendor_session_id) {
+                    const update = msg.params.update;
+                    if (update?.sessionUpdate === "agent_message_chunk") {
+                      if (update.content?.type === "text" && typeof update.content.text === "string") {
+                        agyText += update.content.text;
+                        if (agyText.length > 512) agyDisqualified = true;
+                      } else {
+                        agyDisqualified = true;
+                      }
+                    } else if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update" || update?.sessionUpdate === "agent_thought_chunk") {
+                      agyDisqualified = true;
+                    }
+                  }
+                } catch { /* ignore malformed update */ }
+              }
+            }
           }
           continue;
         }
         // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
         if (completed.is_error) {
           const observation = makeObservation("error", completed);
-          if (quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
+          if (isGrok && quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
               && !completed.transport_error && completed.prompt_id && completed.session_id
               && completed.session_id === meta.vendor_session_id && isGrokFreeQuotaReply(previousQuotaLine, completed.rpc_id)) {
             observation.quota_exhaustion = { source: "grok_acp", reason: "subscription:free-usage-exhausted" };
@@ -226,6 +288,34 @@ export async function observeAcpDone(
         }
         if (completed.stop_reason === "cancelled") {
           return makeObservation("error", completed, "ACP turn cancelled", "cancelled");
+        }
+        if (isAntigravity && quotaCursor !== null && !agyDisqualified && previousReplyLine !== null
+            && completed.rpc_id !== null && !completed.transport_error && completed.stop_reason === "end_turn"
+            && completed.prompt_id && completed.session_id && completed.session_id === meta.vendor_session_id
+            && isAcpEndTurnReply(previousReplyLine, completed.rpc_id)) {
+          const matched = matchAntigravityThirdPartyQuota(agyText);
+          if (matched) {
+            const atMs = completed.at ? Date.parse(completed.at) : Number.NaN;
+            const resetAt = matched.resetDurationMs !== null && Number.isFinite(atMs)
+              ? new Date(atMs + matched.resetDurationMs).toISOString()
+              : null;
+            const observation = makeObservation("rate_limited", completed, null, null);
+            observation.rate_limit = matched.message;
+            observation.reset_at = resetAt;
+            observation.quota_exhaustion = {
+              source: "antigravity_acp",
+              group: "third_party",
+              reason: "third_party_quota_reached",
+            };
+            observation.failure = {
+              category: "rate_limited",
+              execution: "unknown",
+              terminal: true,
+              future_effects: "unknown",
+              boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
+            };
+            return observation;
+          }
         }
         return makeObservation("done", completed);
       }

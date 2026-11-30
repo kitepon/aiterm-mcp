@@ -877,3 +877,240 @@ test("host: set_auto_approve toggles permission auto-selection, tracks live curr
   assert.equal(roResp?.ok, false);
   assert.equal(roResp?.error?.code, "WRITE_SCOPE_READ_ONLY");
 });
+
+test("observeAcpDone: Antigravity official agy acp third-party quota banner produces typed quota_exhaustion with reset_at and excludes quoted/generic/Gemini turns", async t => {
+  const launchId = "f1e2d3c4b5a697887766554433221100";
+  const meta = {
+    aiterm_session: `agy-quota-${process.pid}`,
+    launch_id: launchId,
+    kind: "antigravity",
+    antigravity_harness: "antigravity-machine",
+    vendor_session_id: "3a503823-168b-4f96-8616-00715cc4a220",
+  };
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  const metaFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
+  fs.mkdirSync(path.dirname(streamFile), { recursive: true });
+  fs.writeFileSync(metaFile, JSON.stringify(meta));
+  t.after(() => {
+    fs.rmSync(streamFile, { force: true });
+    fs.rmSync(metaFile, { force: true });
+  });
+
+  const runLines = async (lines, { seat = meta, cursor = 0 } = {}) => {
+    fs.writeFileSync(streamFile, `${lines.map(l => JSON.stringify(l)).join("\n")}\n`);
+    return observeAcpDone(seat, 1, cursor);
+  };
+
+  // 1. Exact captured official agy acp 1.5.20 third-party quota exhaustion sequence (159h43m9s).
+  const exact = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: "\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 159h43m9s.\n",
+          },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 7 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 7,
+      at: "2026-11-30T21:23:57.253Z",
+      prompt_id: "49d99f44-c450-4c87-9319-1fdf1411aaef",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 497259,
+    },
+  ]);
+  assert.equal(exact.outcome, "rate_limited");
+  assert.equal(exact.rate_limit, "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 159h43m9s.");
+  assert.equal(exact.reset_at, "2026-12-07T13:07:06.253Z");
+  assert.deepEqual(exact.quota_exhaustion, {
+    source: "antigravity_acp",
+    group: "third_party",
+    reason: "third_party_quota_reached",
+  });
+  assert.deepEqual(exact.failure, {
+    category: "rate_limited",
+    execution: "unknown",
+    terminal: true,
+    future_effects: "unknown",
+    boundary: { event_cursor: 0, operation_id: null, turn_id: "49d99f44-c450-4c87-9319-1fdf1411aaef" },
+  });
+
+  // 2. Without Resets in -> reset_at is null, quota_exhaustion still emitted.
+  const noReset = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.\n" },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 8 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 8,
+      at: "2026-11-30T21:25:00.000Z",
+      prompt_id: "p-no-reset",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 100,
+    },
+  ]);
+  assert.equal(noReset.outcome, "rate_limited");
+  assert.equal(noReset.reset_at, null);
+  assert.equal(noReset.quota_exhaustion?.source, "antigravity_acp");
+
+  // 3. Quoted notice inside normal assistant prose must NOT trigger quota_exhaustion.
+  const quoted = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "The user reported: ⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 159h43m9s." },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 9 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 9,
+      at: "2026-11-30T21:26:00.000Z",
+      prompt_id: "p-quoted",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 200,
+    },
+  ]);
+  assert.equal(quoted.outcome, "done");
+  assert.equal(quoted.quota_exhaustion, undefined);
+
+  // 4. Turn with a tool_call before the notice must NOT trigger quota_exhaustion.
+  const withTool = await runLines([
+    { jsonrpc: "2.0", method: "session/update", params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "read_file" } } },
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 1h0m0s.\n" },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 10 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 10,
+      at: "2026-11-30T21:27:00.000Z",
+      prompt_id: "p-tool",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 300,
+    },
+  ]);
+  assert.equal(withTool.outcome, "done");
+  assert.equal(withTool.quota_exhaustion, undefined);
+
+  // 5. Generic ACP 429 JSON-RPC error or Gemini wording must NOT trigger third-party quota_exhaustion.
+  const generic429 = await runLines([
+    { jsonrpc: "2.0", id: 11, error: { code: -32003, message: "Too Many Requests", data: "HTTP 429 rate limited" } },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 11,
+      at: "2026-11-30T21:28:00.000Z",
+      prompt_id: "p-429",
+      session_id: meta.vendor_session_id,
+      stop_reason: null,
+      error: "Too Many Requests",
+      is_error: true,
+      transport_error: false,
+      stream_cursor: 400,
+    },
+  ]);
+  assert.equal(generic429.outcome, "error");
+  assert.equal(generic429.quota_exhaustion, undefined);
+
+  const geminiNotice = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Gemini quota reached. Resets in 1h.\n" } },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 12 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 12,
+      at: "2026-11-30T21:29:00.000Z",
+      prompt_id: "p-gemini",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 500,
+    },
+  ]);
+  assert.equal(geminiNotice.outcome, "done");
+  assert.equal(geminiNotice.quota_exhaustion, undefined);
+
+  // 6. Mismatched rpc_id must NOT trigger quota_exhaustion.
+  const wrongRpc = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 1h0m0s.\n" },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 99 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 13,
+      at: "2026-11-30T21:30:00.000Z",
+      prompt_id: "p-wrong-rpc",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 600,
+    },
+  ]);
+  assert.equal(wrongRpc.outcome, "done");
+  assert.equal(wrongRpc.quota_exhaustion, undefined);
+});

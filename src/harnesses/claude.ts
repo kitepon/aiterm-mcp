@@ -920,6 +920,7 @@ export interface ClaudeApiError {
   parent_uuid: string | null;
   /** The CLI's own error kind (`error` field, e.g. "rate_limit"); the limit record carries no apiErrorStatus. */
   kind: string | null;
+  quota_exhausted?: true;
 }
 
 export function claudeApiErrorFromLine(line: string): ClaudeApiError | null {
@@ -938,7 +939,14 @@ export function claudeApiErrorFromLine(line: string): ClaudeApiError | null {
       ? content.map((part: any) => (typeof part?.text === "string" ? part.text : "")).join("")
       : "";
   const status = record?.apiErrorStatus;
+  const quotaExhausted = (status == null || status === 429) && (
+    record.apiError === "usage_limit_reached"
+    || (record.apiError === "model_requires_usage_credits" && /^You're out of usage credits\./.test(text))
+    || /^You've hit your (?:5-hour|weekly|session|daily|usage) limit(?:\s*·|\.|$)/.test(text)
+    || /^You've reached your [a-z0-9 .-]+ limit\. Run \/usage-credits\b/i.test(text)
+  );
   return {
+    ...(quotaExhausted ? { quota_exhausted: true } : {}),
     text: text.trim() || (status != null ? `API Error: ${String(status)}` : "API Error"),
     at: typeof record?.timestamp === "string" ? record.timestamp : null,
     status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,

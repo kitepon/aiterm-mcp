@@ -326,6 +326,7 @@ test("Cursor adapter: 誤りで終わったturnは完了ではなくerror・利�
     second({ type: "turn_ended", status: "error", error: "[resource_exhausted] Error" });
     const exhausted = await observeCursorDone(meta, 0, 1, () => "");
     assert.deepEqual([exhausted.outcome, exhausted.error_kind], ["error", "resource_exhausted"]);
+    assert.equal(exhausted.quota_exhaustion, undefined);
 
     // 利用上限。画面から読めた時と同じ返りに揃える。
     const limit = "You've hit your usage limit You've saved $766 on API model usage this month with Ultra. Switch to a different model or set a Spend Limit to continue with Sonnet. Your usage limits will reset when your monthly cycle ends on 10/17/2026.";
@@ -334,9 +335,16 @@ test("Cursor adapter: 誤りで終わったturnは完了ではなくerror・利�
     assert.equal(limited.outcome, "rate_limited");
     assert.equal(limited.rate_limit, limit);
     assert.equal(limited.error, null);
+    assert.deepEqual(limited.quota_exhaustion, { source: "cursor_transcript" });
+    assert.deepEqual(limited.failure.boundary, { event_cursor: 1, operation_id: null, turn_id: "cursor:2" });
+    const stale = await observeCursorDone(meta, 0, 0, () => "");
+    assert.equal(stale.outcome, "rate_limited");
+    assert.equal(stale.quota_exhaustion, undefined);
     second({ type: "turn_ended", status: "error", error: "Other Models usage limit reached\nSwitched to grok-4.6 after reaching Other Models usage limit." });
     const switched = await observeCursorDone(meta, 0, 1, () => "");
     assert.equal(switched.outcome, "rate_limited");
+    assert.deepEqual(switched.quota_exhaustion, { source: "cursor_transcript", group: "Other Models" });
+    assert.equal(switched.reset_at, undefined);
     assert.equal(switched.rate_limit, "Other Models usage limit reached Switched to grok-4.6 after reaching Other Models usage limit.");
 
     // 席で止めたturnは、今までどおり完了。

@@ -971,7 +971,8 @@ export async function observeCodexDone(
                 boundary: requestedCursor == null || completedAfter !== null ? null : {
                   event_cursor: requestedCursor, operation_id: null, turn_id: done.turn_id },
                 terminal: true, future_effects: "unknown" as const } : undefined;
-              if (limited) return { ...observation("rate_limited", done, limited), failure };
+              if (limited) return { ...observation("rate_limited", done, limited), failure,
+                ...(failure?.boundary && done.vendor_session_id && done.turn_id ? { quota_exhaustion: { source: "codex_rollout" } } : {}) };
               // サービスの誤りや通信の失敗で終わったturnも、Codexはtask_completeを書く（errorつき、回答は無い）。
               // 完了として返すと、失敗が空の回答に見える。Claude CodeのAPIエラーと同じく、typedな終了として返す（ADR 0103）。
               const failed = codexTurnError(record);

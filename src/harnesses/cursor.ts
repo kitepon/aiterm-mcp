@@ -294,7 +294,18 @@ export async function observeCursorDone(
         if (done) {
           // 誤りで終わったturnを完了として返すと、失敗が空の回答に見える。Codexと同じく、typedな終了として返す（ADR 0106）。
           const failed = cursorTurnError(state.terminalRecord);
-          if (failed?.limit) return observation("rate_limited", done, failed.message);
+          if (failed?.limit) {
+            const observed = observation("rate_limited", done, failed.message);
+            const otherModels = /^Other Models usage limit reached\b/.test(failed.message);
+            const explicitQuota = otherModels || /^You've hit your usage limit(?:[ .·]|$)/.test(failed.message);
+            if (explicitQuota && requestedCursor != null && state.userTurns === requestedCursor + 1 && harnessSessionId) {
+              observed.quota_exhaustion = { source: "cursor_transcript", ...(otherModels ? { group: "Other Models" } : {}) };
+              observed.failure = { category: "rate_limited", execution: "unknown",
+                boundary: { event_cursor: requestedCursor, operation_id: null, turn_id: done.turn_id },
+                terminal: true, future_effects: "unknown" };
+            }
+            return observed;
+          }
           return failed ? observation("error", done, null, failed.message, failed.kind) : observation("done", done);
         }
       }

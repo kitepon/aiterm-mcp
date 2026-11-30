@@ -5053,8 +5053,12 @@ async function observeAgentDoneInternal(
   const timeout = o.timeout ?? DEFAULT_AGENT_DONE_TIMEOUT;
   if (o.steer != null) {
     if (operationId) throw new AitermError("steer は operation_id と併用できません", 2);
-    const plain = (cursor: number, timeoutSeconds: number): Promise<AgentWaitObservation> =>
-      observeAgentDone(name, { timeout: timeoutSeconds, cursor, signal: o.signal, expected_launch_id: meta.launch_id });
+    const plain = async (cursor: number, timeoutSeconds: number): Promise<AgentWaitObservation> => {
+      const { quota_exhaustion: _quota, ...result } = await observeAgentDone(name, {
+        timeout: timeoutSeconds, cursor, signal: o.signal, expected_launch_id: meta.launch_id,
+      });
+      return result;
+    };
     const entry = readSteerEntry(meta, o.steer);
     if (!entry) {
       if (meta.kind === "grok") throw new AitermError("STEER_NOT_FOUND: Grokの差し込み控えがありません。旧turnの完了は使いません。", 2);
@@ -5122,29 +5126,33 @@ async function observeAgentDoneInternal(
     ev: AgentDoneEvent | null = null,
     rateLimit: string | null = null,
     apiError: ClaudeApiError | null = null,
-  ): AgentWaitObservation => ({
-    schema: "aiterm.agent-wait-result.v1",
-    session_id: meta.aiterm_session,
-    launch_id: meta.launch_id,
-    vendor: meta.kind,
-    harness: agentHarness(meta),
-    outcome,
-    operation_id: ev?.operation_id ?? operationId,
-    ...(o.input_id ? { input_id: o.input_id } : {}),
-    vendor_session_id: ev?.vendor_session_id ?? meta.vendor_session_id ?? null,
-    turn_id: ev?.turn_id ?? null,
-    malformed_events: malformedEvents,
-    at: ev?.at ?? apiError?.at ?? null,
-    rate_limit: rateLimit ?? (outcome === "rate_limited" ? apiError?.text ?? null : null),
-    ...(outcome === "rate_limited" && apiError?.at ? { reset_at: claudeLimitResetAt(apiError.text, Date.parse(apiError.at)) } : {}),
-    error: outcome === "rate_limited" ? null : apiError?.text ?? null,
-    error_kind: apiError?.status ? `http_${apiError.status}` : null,
-    ...(apiError ? { failure: { category: claudeFailureCategory(apiError), execution: sawExecution ? "started" as const : "unknown" as const,
-      boundary: transcriptBound && sawUser && apiError.session_id === meta.vendor_session_id && parentUuid !== null && apiError.parent_uuid === parentUuid && apiError.uuid !== null ? {
-        event_cursor: marker!.eventCursor!, operation_id: operationId, turn_id: null, input_id: marker!.inputId } : null,
-      terminal: transcriptBound && sawUser && apiError.session_id === meta.vendor_session_id && parentUuid !== null && apiError.parent_uuid === parentUuid && apiError.uuid !== null,
-      future_effects: "unknown" as const } } : {}),
-  });
+  ): AgentWaitObservation => {
+    const boundError = apiError && transcriptBound && sawUser && apiError.session_id === meta.vendor_session_id
+      && parentUuid !== null && apiError.parent_uuid === parentUuid && apiError.uuid !== null;
+    const certifiedQuota = boundError && apiError.quota_exhausted === true;
+    return {
+      schema: "aiterm.agent-wait-result.v1",
+      session_id: meta.aiterm_session,
+      launch_id: meta.launch_id,
+      vendor: meta.kind,
+      harness: agentHarness(meta),
+      outcome,
+      operation_id: ev?.operation_id ?? operationId,
+      ...(o.input_id ? { input_id: o.input_id } : {}),
+      vendor_session_id: ev?.vendor_session_id ?? meta.vendor_session_id ?? null,
+      turn_id: ev?.turn_id ?? null,
+      malformed_events: malformedEvents,
+      at: ev?.at ?? apiError?.at ?? null,
+      rate_limit: rateLimit ?? (outcome === "rate_limited" ? apiError?.text ?? null : null),
+      ...(outcome === "rate_limited" && apiError?.at ? { reset_at: claudeLimitResetAt(apiError.text, Date.parse(apiError.at)) } : {}),
+      error: outcome === "rate_limited" ? null : apiError?.text ?? null,
+      error_kind: apiError?.status ? `http_${apiError.status}` : null,
+      ...(apiError ? { failure: { category: claudeFailureCategory(apiError), execution: sawExecution ? "started" : "unknown",
+        boundary: boundError ? { event_cursor: marker!.eventCursor!, operation_id: operationId, turn_id: null, input_id: marker!.inputId } : null,
+        terminal: !!boundError, future_effects: "unknown" } } : {}),
+      ...(certifiedQuota ? { quota_exhaustion: { source: "claude_transcript" } } : {}),
+    };
+  };
   for (;;) {
     o.signal?.throwIfAborted();
     if (!fs.existsSync(metadataFile)) return observation("closed");

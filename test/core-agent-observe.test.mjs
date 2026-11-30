@@ -44,10 +44,18 @@ test("Claude: a pre-wait API failure keeps its input binding; an old waiter cann
     append(error());
     const failed = await core.observeAgentDone(sid, { cursor: receipt.event_cursor, input_id: receipt.input_id, timeout: 0 });
     assert.equal(failed.outcome, "rate_limited"); assert.equal(failed.error_kind, "http_429");
+    assert.deepEqual(failed.quota_exhaustion, { source: "claude_transcript" });
     assert.deepEqual(failed.failure, { category: "rate_limited", execution: "unknown", terminal: true, future_effects: "unknown",
       boundary: { event_cursor: receipt.event_cursor, operation_id: null, turn_id: null, input_id: receipt.input_id } });
     assert.deepEqual((await core.observeAgentDone(sid, { cursor: receipt.event_cursor, input_id: receipt.input_id, timeout: 0 })).failure, failed.failure);
     await assert.rejects(core.observeAgentDone(sid, { cursor: receipt.event_cursor, input_id: "f".repeat(32), timeout: 0 }), /AGENT_WAIT_INPUT_CHANGED/);
+    const beforeLastError = fs.readFileSync(transcript, "utf8").trimEnd().split("\n").slice(0, -1).join("\n");
+    fs.writeFileSync(transcript, beforeLastError + "\n");
+    append(error({ message: { content: "429 Too Many Requests" } }));
+    const throttle = await core.observeAgentDone(sid, { cursor: receipt.event_cursor, input_id: receipt.input_id, timeout: 0 });
+    assert.equal(throttle.outcome, "rate_limited");
+    assert.equal(throttle.failure.terminal, true);
+    assert.equal(throttle.quota_exhaustion, undefined);
     const marker = path.join(path.dirname(meta.event_file), `${sid}.${meta.launch_id}.claude-operation.json`);
     const next = JSON.parse(fs.readFileSync(marker)); next.input_id = "e".repeat(32); fs.writeFileSync(marker, JSON.stringify(next));
     await assert.rejects(core.observeAgentDone(sid, { cursor: receipt.event_cursor, input_id: receipt.input_id, timeout: 0 }), /AGENT_WAIT_INPUT_CHANGED/);
@@ -72,6 +80,7 @@ test("Claude: a limit record that still fires Stop ends the wait as rate_limited
     const failed = await core.observeAgentDone(sid, { cursor: first.event_cursor, input_id: first.input_id, timeout: 0 });
     assert.equal(failed.outcome, "rate_limited"); assert.equal(failed.rate_limit, text); assert.equal(failed.error, null);
     assert.equal(failed.failure.category, "rate_limited");
+    assert.equal(failed.quota_exhaustion, undefined, "Stop already consumed the input boundary before this waiter started");
     // The next turn answers normally: the earlier limit record must not turn its Stop into an error.
     const second = await core.dispatchAgentTurn(sid, "CLAUDE_AFTER_LIMIT");
     append({ type: "user", uuid: "u2", parentUuid: "e1", message: { content: "second" } });
@@ -105,6 +114,7 @@ test("Claude: a limit hold (no Stop) is a terminal rate_limited end that pty_lis
     assert.doesNotThrow(() => core.sendKey(sid, "Escape"), "the limit ended the turn: Escape cancels the hold");
     const ended = await core.observeAgentDone(sid, { cursor: receipt.event_cursor, input_id: receipt.input_id, timeout: 0 });
     assert.equal(ended.outcome, "rate_limited"); assert.equal(ended.rate_limit, text); assert.equal(ended.reset_at, held.reset_at);
+    assert.deepEqual(ended.quota_exhaustion, { source: "claude_transcript" });
     append({ type: "system", subtype: "informational", content: "Automatic continue cancelled · /rate-limit-options to re-arm", level: "notice" });
     assert.equal(row().limit_end.hold, "cancelled");
     append({ type: "user", uuid: "c1", parentUuid: "e1", message: { content: "<command-name>/rate-limit-options</command-name>" } });
@@ -286,6 +296,17 @@ test("observeAgentDone: Codexの利用上限はtask_completeの記録で見分�
       assert.equal(limited.outcome, "rate_limited", JSON.stringify(limited));
       assert.equal(limited.rate_limit, message);
       assert.equal(limited.turn_id, "limit-turn");
+      assert.deepEqual(limited.quota_exhaustion, { source: "codex_rollout" });
+      assert.equal(limited.failure.boundary.event_cursor, receipt.event_cursor);
+      assert.equal(limited.reset_at, undefined);
+      const publicWait = spawnSync(process.execPath, [path.join(process.cwd(), "dist", "aiterm-wait-cli.js"),
+        "--session", sid, "--launch", meta.launch_id, "--cursor", String(receipt.event_cursor), "--timeout", "0"],
+      { encoding: "utf8", timeout: 10_000 });
+      assert.equal(publicWait.status, 6, publicWait.stderr);
+      const publicResult = JSON.parse(publicWait.stdout);
+      assert.equal(publicResult.launch_id, meta.launch_id);
+      assert.deepEqual(publicResult.quota_exhaustion, limited.quota_exhaustion);
+      assert.deepEqual(publicResult.failure.boundary, limited.failure.boundary);
       // 利用上限の返りは変えない（errorの欄は使わない）。
       assert.equal(limited.error, null);
       assert.equal(limited.error_kind, null);
@@ -303,6 +324,7 @@ test("observeAgentDone: Codexのturnがサービスの誤りや通信の失敗�
       await markFakeAgentReady(sid, "codex");
       // 実物（2026-10-07、codex 0.160.1）と同じ形。回答は無く、task_completeにerrorが付く。
       const cases = [
+        [{ message: "429 Too Many Requests", codex_error_info: "rate_limit_exceeded" }, "429 Too Many Requests", "rate_limit_exceeded"],
         [{ message: "We’re currently experiencing high demand, which may cause temporary errors.", codex_error_info: "internal_server_error" },
           "We’re currently experiencing high demand, which may cause temporary errors.", "internal_server_error"],
         [{ message: "unexpected status 401 Unauthorized: fixture: token expired, url: http://127.0.0.1:43221/v1/responses",
@@ -322,6 +344,7 @@ test("observeAgentDone: Codexのturnがサービスの誤りや通信の失敗�
         assert.equal(failed.error, text);
         assert.equal(failed.error_kind, kind);
         assert.equal(failed.rate_limit, null);
+        assert.equal(failed.quota_exhaustion, undefined);
         assert.equal(failed.turn_id, `failed-turn-${index}`);
       }
       // 誤りで終わった後の席は、次の文を普通に受けて完了を返す。

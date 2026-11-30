@@ -43,6 +43,17 @@ timeout=0の一回観測で未完ならrunning、それ以外はtimeout。取消
 
 wait CLIはdone0/running5/timeout3/closed4/rate_limited6/error7/not_taken8、自身の失敗1。rate limitをauth欠測から補う旧Grok互換は期待launchなしの場合だけで、現在viewportの陽性証拠を必要とする。exitだけを回答本文や正常終了の証明にはしない。
 
+### Subscription exhaustion evidence
+
+| Provider input | Owner | Public result |
+| --- | --- | --- |
+| Claude native API-error row with a verified exhaustion code or quota wording | Claude parser and `observeAgentDoneInternal` | Correlate to the dispatched input's transcript chain while its boundary is available. A Stop that consumes the marker before observation keeps the legacy result. An optional `quota_exhaustion: {source:"claude_transcript"}` marks the terminal result. Use its existing `reset_at` when present. |
+| Codex native `task_complete` with `usage_limit_exceeded` | Codex rollout observer | With a receipt cursor and known vendor session and turn, add `quota_exhaustion: {source:"codex_rollout"}`. Existing machine account quota query remains the separately scoped recovery read. |
+| Cursor CLI `turn_ended` with captured native exhaustion wording | Cursor transcript observer | With exactly one new user turn after the dispatched cursor and a known native session, add `quota_exhaustion: {source:"cursor_transcript"}` and the existing terminal failure boundary shape. Carry the native `Other Models` group when the error names it. |
+| Grok and generic ACP records | Existing harness observers | Existing outcomes remain available. No subscription exhaustion evidence is inferred from a pane or generic ACP failure. |
+
+Data flow: public command receipt and expected launch → wait observer → scoped vendor terminal record → optional exhaustion on the existing wait JSON → Execution's saved account and selection for that launch. Only ordinary receipt-based waits supply the field. The result authorizes no replay. Recovery uses a vendor reset or a separately verified availability read for the original account and applicable meter. Aiterm does not infer that account or model group from mutable seat configuration. Screen-only matches and ordinary throttling retain their existing public outcomes.
+
 ### Claude answer bound to one input (Kiro request, 2026-11-08)
 
 `pty_read(agent_transcript:true, input_id)` binds the read to the Claude input that `pty_send` returned in its dispatch receipt. Unbound reads mean "latest turn of the seat", so the next input (its active marker, or its overwrite of the single per-launch `claude-result.json`) breaks a read that started after the earlier turn ended.

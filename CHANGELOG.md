@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.132] - 2026-11-30
+
 - Add optional `quota_exhaustion` evidence to `aiterm-wait` for dispatch-bound Claude and Codex quota errors, supported Cursor CLI usage-limit messages, and Grok ACP's explicit free-allowance exhaustion. Existing wait outcomes and exit codes are preserved.
 
 ## [0.70.131] - 2026-11-30
@@ -3795,7 +3797,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.131...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.132...HEAD
+[0.70.132]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.131...v0.70.132
 [0.70.131]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.130...v0.70.131
 [0.70.130]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.129...v0.70.130
 [0.70.129]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.128...v0.70.129

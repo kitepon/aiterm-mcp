@@ -15,8 +15,8 @@ export interface ClaudeMachineStateFile {
   last_result: { at: string; subtype: unknown; terminal_reason: unknown; is_error: boolean } | null;
   /** The model and effort claude reports as applied (control_request get_settings, asked once at start); absent until answered. A default-launched seat's resume recipe is made from it (a477). */
   started?: { model: string; effort: string | null };
-  /** Live effective model, effort, and permission mode tracked from init/status/get_settings/control requests. */
-  current?: { model: string | null; effort: string | null; permission_mode: string | null };
+  /** Live effective model, effort, permission mode, and optional host plan auto-approve policy tracked from init/status/get_settings/control requests. */
+  current?: { model: string | null; effort: string | null; permission_mode: string | null; plan_auto_approve?: boolean };
   exited: boolean;
   at: string;
 }

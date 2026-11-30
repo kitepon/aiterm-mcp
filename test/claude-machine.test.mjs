@@ -762,3 +762,98 @@ test("host: tracks live current model/effort/permission_mode and holds ExitPlanM
   host.onInputLine(setEffort, Buffer.byteLength(setEffort) + 1);
   assert.deepEqual(lastState.current, { model: "claude-opus-4-6", effort: "high", permission_mode: "bypassPermissions" });
 });
+
+test("host & stream: set_auto_approve separates Plan+Turbo and Plan+Supervised while keeping interactive ExitPlanMode and AskUserQuestion owner approval", () => {
+  const seat = { aiterm_session: `claude-plan-axes-${process.pid}`, launch_id: "0123456789abcdef0123456789abcdef" };
+  const statePath = agentClaudeMachineFilePath(seat.aiterm_session, seat.launch_id, "state");
+  const inputPath = agentClaudeMachineFilePath(seat.aiterm_session, seat.launch_id, "input");
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  try {
+    const sent = [];
+    const stream = [];
+    const writeState = s => { fs.writeFileSync(statePath, JSON.stringify(s)); };
+    const host = new ClaudeMachineHost({
+      toClaude: line => sent.push(JSON.parse(line)),
+      appendStream: line => stream.push(JSON.parse(line)),
+      writeState,
+      now: () => "2026-11-30T00:00:00.000Z",
+      id: () => "id1",
+    });
+    host.start();
+    host.onChildLine(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: sent[0].request_id, response: {} } }));
+    host.onChildLine(JSON.stringify({ type: "system", subtype: "init", model: "claude-sonnet-4-6", permissionMode: "bypassPermissions" }));
+    assert.equal(claudeMachineView(seat).effective?.auto_approve, true);
+
+    // 1) Default unattended EnterPlanMode (no set_auto_approve sent): Bash and ExitPlanMode auto-allow, AskUserQuestion holds.
+    host.onChildLine(JSON.stringify({ type: "system", subtype: "status", permissionMode: "plan" }));
+    assert.equal(claudeMachineView(seat).effective?.mode, "plan");
+    assert.equal(claudeMachineView(seat).effective?.auto_approve, true);
+    const sentBeforeDefaultBash = sent.length;
+    host.onChildLine(JSON.stringify({ type: "control_request", request_id: "bash-def", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } }));
+    assert.equal(sent.length, sentBeforeDefaultBash + 1);
+    assert.equal(sent.at(-1).response?.response?.behavior, "allow");
+    host.onChildLine(JSON.stringify({ type: "control_request", request_id: "exit-def", request: { subtype: "can_use_tool", tool_name: "ExitPlanMode", input: {} } }));
+    assert.equal(sent.at(-1).response?.response?.behavior, "allow");
+    host.onChildLine(JSON.stringify({ type: "system", subtype: "status", permissionMode: "bypassPermissions" }));
+
+    // 2) Order independence: set_auto_approve(false) before set_permission_mode("plan") -> Plan + Supervised.
+    const sentBeforeAutoOff = sent.length;
+    const autoOff = JSON.stringify({ type: "control_request", request_id: "auto-off", request: { subtype: "set_auto_approve", enabled: false } });
+    host.onInputLine(autoOff, Buffer.byteLength(autoOff) + 1);
+    assert.equal(sent.length, sentBeforeAutoOff, "set_auto_approve must not be forwarded to claude stdin");
+    assert.deepEqual(stream.at(-1), {
+      type: "control_response",
+      response: { subtype: "success", request_id: "auto-off", response: { auto_approve: false } },
+    });
+    // Outside plan, effective.auto_approve still reflects native permissionMode (bypassPermissions = true).
+    assert.equal(claudeMachineView(seat).effective?.auto_approve, true);
+
+    const planReq = JSON.stringify({ type: "control_request", request_id: "c-plan", request: { subtype: "set_permission_mode", mode: "plan" } });
+    host.onInputLine(planReq, Buffer.byteLength(planReq) + 1);
+    assert.equal(claudeMachineView(seat).effective?.mode, "plan");
+    assert.equal(claudeMachineView(seat).effective?.auto_approve, false);
+
+    // In Plan + Supervised, Bash can_use_tool holds in pending for owner approval.
+    const sentBeforeSupBash = sent.length;
+    host.onChildLine(JSON.stringify({ type: "control_request", request_id: "bash-sup", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "git status" } } }));
+    assert.equal(sent.length, sentBeforeSupBash, "Plan + Supervised must not auto-allow Bash");
+    assert.equal(claudeMachineView(seat).state, "blocked");
+    assert.equal(claudeMachineView(seat).reason, "tool_approval");
+    assert.equal(claudeMachineView(seat).pending[0]?.request_id, "bash-sup");
+    const allowSupBash = JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "bash-sup", response: { behavior: "allow", updatedInput: { command: "git status" } } } });
+    host.onInputLine(allowSupBash, Buffer.byteLength(allowSupBash) + 1);
+    assert.equal(claudeMachineView(seat).pending.length, 0);
+
+    // AskUserQuestion also holds in pending.
+    host.onChildLine(JSON.stringify({ type: "control_request", request_id: "ask-1", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input: { questions: [] } } }));
+    assert.equal(claudeMachineView(seat).pending[0]?.tool_name, "AskUserQuestion");
+    const answerAsk = JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "ask-1", response: { behavior: "allow", updatedInput: { questions: [], answers: {} } } } });
+    host.onInputLine(answerAsk, Buffer.byteLength(answerAsk) + 1);
+
+    // 3) Switch to Plan + Turbo via set_auto_approve(true): Bash auto-allows, ExitPlanMode still holds for owner approval.
+    const autoOn = JSON.stringify({ type: "control_request", request_id: "auto-on", request: { subtype: "set_auto_approve", enabled: true } });
+    host.onInputLine(autoOn, Buffer.byteLength(autoOn) + 1);
+    assert.equal(claudeMachineView(seat).effective?.mode, "plan");
+    assert.equal(claudeMachineView(seat).effective?.auto_approve, true);
+
+    const sentBeforeTurboBash = sent.length;
+    host.onChildLine(JSON.stringify({ type: "control_request", request_id: "bash-turbo", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } }));
+    assert.equal(sent.length, sentBeforeTurboBash + 1, "Plan + Turbo auto-allows Bash");
+    assert.equal(sent.at(-1).response?.response?.behavior, "allow");
+
+    const sentBeforeExit = sent.length;
+    host.onChildLine(JSON.stringify({ type: "control_request", request_id: "exit-turbo", request: { subtype: "can_use_tool", tool_name: "ExitPlanMode", input: { plan: "p" } } }));
+    assert.equal(sent.length, sentBeforeExit, "Plan + Turbo must still hold interactive ExitPlanMode for owner approval");
+    assert.equal(claudeMachineView(seat).pending[0]?.tool_name, "ExitPlanMode");
+
+    // 4) appendClaudeInput validates set_auto_approve boolean enabled.
+    const items = appendClaudeInput(seat, [{ type: "control_request", request: { subtype: "set_auto_approve", enabled: false } }]);
+    assert.equal(items.length, 1);
+    assert.throws(
+      () => appendClaudeInput(seat, [{ type: "control_request", request: { subtype: "set_auto_approve", enabled: "yes" } }]),
+      /STREAM_INPUT_INVALID/,
+    );
+  } finally {
+    for (const f of [statePath, inputPath]) { try { fs.unlinkSync(f); } catch {} }
+  }
+});

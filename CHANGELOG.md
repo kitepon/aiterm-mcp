@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Support independent Turbo (`auto_approve: true`) and Supervised (`auto_approve: false`) approval selection during Claude Plan mode via host-handled `control_request` `set_auto_approve { enabled: boolean }` on `claude-machine`, projecting `state.effective.auto_approve` during `plan` while preserving native Plan restrictions, interactive `ExitPlanMode` owner approval, `AskUserQuestion` handling, and existing unattended defaults.
+
 ## [0.70.136] - 2026-11-30
 
 - Complete 5-harness machine seat symmetry (`claude-machine`, `codex-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`): native ACP `agent_configure` for `cursor-machine` and `grok-machine`, machine-seat `fast` switching without TUI `/fast` fallback, 2-axis mode & auto-approve controls (`set_auto_approve` on ACP with `WRITE_SCOPE_READ_ONLY` enforcement, `approvalPolicy` in Codex `set_overrides`, and interactive Claude `set_permission_mode { mode: "plan" }` holding `ExitPlanMode` in `state.pending` for owner approval), and live `state.effective` projection in `stream_read`.

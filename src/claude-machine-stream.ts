@@ -19,6 +19,7 @@ const CONTROL_SUBTYPES = new Set([
   "set_model",
   "apply_flag_settings",
   "set_permission_mode",
+  "set_auto_approve",
   "set_max_thinking_tokens",
   "get_settings",
   "get_context_usage",
@@ -53,7 +54,7 @@ function claudeEffective(file: ClaudeMachineStateFile): ClaudeMachineEffective |
     model: file.current?.model ?? file.started?.model ?? null,
     effort: file.current?.effort ?? file.started?.effort ?? null,
     mode,
-    auto_approve: mode === "bypassPermissions",
+    auto_approve: mode === "plan" ? (file.current?.plan_auto_approve ?? true) : mode === "bypassPermissions",
     available_modes: [...CLAUDE_AVAILABLE_MODES],
   };
 }
@@ -158,6 +159,8 @@ function checkStreamInput(line: unknown, pending: ClaudeMachinePending[]): { jso
       throw sendError("STREAM_INPUT_INVALID", "mcp_toggle requires non-empty string serverName and boolean enabled");
     if (request.subtype === "stop_task" && !nonEmptyStr(request.task_id))
       throw sendError("STREAM_INPUT_INVALID", "stop_task requires non-empty string task_id");
+    if (request.subtype === "set_auto_approve" && typeof request.enabled !== "boolean")
+      throw sendError("STREAM_INPUT_INVALID", "set_auto_approve requires boolean enabled");
     if (typeof json.request_id !== "string") json.request_id = `aiterm-${randomUUID()}`;
     return { json, item: { type: "control_request", request_id: json.request_id as string } };
   }

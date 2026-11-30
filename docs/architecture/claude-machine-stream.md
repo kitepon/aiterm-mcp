@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | `<session>.<launch>.claude-stream.jsonl` | host | claudeのstdoutの**1行＝1 JSON**を、改変せず追記（0600）。改行まで書けた行だけが読める |
 | `<session>.<launch>.claude-input.jsonl` | Aiterm（stream_sendと既存の送信路） | claudeへ渡すJSON行。hostが先頭から順に1度だけ読み、そのままstdinへ書く |
-| `<session>.<launch>.claude-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.claude-machine-state.v1", state, reason, pending:[{request_id, subtype, tool_name}], input_bytes_consumed, last_result, started?, current?:{model,effort,permission_mode}, exited, at}` |
+| `<session>.<launch>.claude-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.claude-machine-state.v1", state, reason, pending:[{request_id, subtype, tool_name}], input_bytes_consumed, last_result, started?, current?:{model,effort,permission_mode,plan_auto_approve?}, exited, at}` |
 
 新しい起動（resume・wake）は新しい `<launch>` のfileを作る。cursorは起動をまたがない。
 
@@ -55,7 +55,7 @@ The optional `expected_launch_id` binds an answer to the launch that produced it
 | `type` | 許す中身 | 用途 |
 | --- | --- | --- |
 | `user` | `message`（role user、content）、`parent_tool_use_id`（null）、`uuid`・`priority`（任意） | 発話・steer（実行中なら同じturnへ入る）。`/goal …` もここ |
-| `control_request` | `request.subtype` が `interrupt`・`set_model`・`apply_flag_settings`・`set_permission_mode`・`set_max_thinking_tokens`・`get_settings`・`get_context_usage`・`mcp_status`・`mcp_reconnect`・`mcp_toggle`・`stop_task`・`reload_plugins` | 中断、model／effort／fast変更、設定・コンテキスト・MCP 状態取得、席ローカルな MCP 再接続／切替、タスク停止、plugin 再読込 |
+| `control_request` | `request.subtype` が `interrupt`・`set_model`・`apply_flag_settings`・`set_permission_mode`・`set_auto_approve`（`{enabled: boolean}`、ホスト内で完結し Claude の stdin へは渡さない。Plan 中の `can_use_tool` 自動許可のみ切替、`ExitPlanMode`/`AskUserQuestion` は対象外）・`set_max_thinking_tokens`・`get_settings`・`get_context_usage`・`mcp_status`・`mcp_reconnect`・`mcp_toggle`・`stop_task`・`reload_plugins` | 中断、model／effort／fast変更、Plan 中の自動承認切替、設定・コンテキスト・MCP 状態取得、席ローカルな MCP 再接続／切替、タスク停止、plugin 再読込 |
 | `control_response` | `response: {subtype:"success"|"error", request_id, response}`。`request_id` が `state.pending` にある時だけ | `can_use_tool`（Bash許可、AskUserQuestionの選択＝`updatedInput.answers`、ExitPlanMode）および MCP `elicitation` への答え |
 
 出力: `{ accepted, items:[{ type, uuid|request_id, input_cursor }] }`。hostがstdinへ書き終えるまでの受付は、state fileの `input_bytes_consumed` で分かる（Aitermの待ち `waitClaudeInputConsumed` は5秒の期限の後にもう1度だけ読む。serverのevent loopが期限を越えて止まっても、hostが受け取った入力を「受け取らなかった」と返さない）（`stream_read` の `state` には出さない。`wait_ms` つきの読みで足りる）。待っていない `request_id` の答えは `STREAM_REQUEST_NOT_PENDING`。
@@ -98,7 +98,7 @@ Stop hookが失敗した番（a535、0.70.121）: `agent_done` を書くのはSt
 - thinking: 既定は空文（Opus・Sonnet・Fableで測定）。hostがinitializeの直後に `set_max_thinking_tokens`（`max_thinking_tokens: null`、`thinking_display: "summarized"`）を送るので、streamのthinking blockに要約の文が入る。`stream_send` でも同じ要求を送れる。
 - forkの席は答える人がいないので、hostがAskUserQuestionを即denyする（forkは止まらない）。
 - AskUserQuestionの答え: `updatedInput` は元のinput（`questions`）に `answers` を足した物。単一選択は選んだlabel、複数選択はlabelを `, ` で繋ぐ、Otherは自由文そのもの（3つとも実測）。
-- プランモード（a471-planmode-auto、2026-11-21、オーナー指示）: claudeは席を `--dangerously-skip-permissions` で起こすが、モデルが `EnterPlanMode` を呼ぶと `system/status`（`permissionMode:"plan"`）の後、道具ごと（Bash、作業ディレクトリ外のRead）に `can_use_tool` を出す（本番のMint席で実測。`bypassPermissions` の間は1件も出ない）。無人の席では誰も答えないので、hostは `permissionMode` が `plan` の間の `can_use_tool` を、AskUserQuestion以外すべて `allow`（`updatedInput` は元のinput）で答える。`bypassPermissions` の席と同じ動き（新しい制限ではない）。モデル自律の `EnterPlanMode` に対する `ExitPlanMode` は今まで通り許可し、`updatedPermissions` で `bypassPermissions` へ戻す。一方、呼び手が `control_request` `set_permission_mode { mode: "plan" }` で明示的にプランモードへ入った場合は、`ExitPlanMode` を自動許可せず `state.pending` へ載せてオーナーの承認を待つ。AskUserQuestionは人の答えが要るので、これまで通り `state.pending` に載せる。`permissionMode` は `system/init`・`system/status`・`set_permission_mode` から追う。
+- プランモード（a471-planmode-auto、2026-11-21、オーナー指示）: claudeは席を `--dangerously-skip-permissions` で起こすが、モデルが `EnterPlanMode` を呼ぶと `system/status`（`permissionMode:"plan"`）の後、道具ごと（Bash、作業ディレクトリ外のRead）に `can_use_tool` を出す（本番のMint席で実測。`bypassPermissions` の間は1件も出ない）。無人の席では誰も答えないので、既定（`plan_auto_approve` 未指定または `true`）では host が `permissionMode` が `plan` の間の `can_use_tool` を AskUserQuestion 以外すべて `allow`（`updatedInput` は元のinput）で答える。呼び手が `control_request` `set_auto_approve { enabled: false }` を送った場合、host は Plan 中の `can_use_tool` を自動許可せず `state.pending`（`blocked` / `tool_approval`）へ載せてオーナーの承認を待つ。`state.effective.auto_approve` は `mode === "plan"` の間 `plan_auto_approve ?? true` を、それ以外は `mode === "bypassPermissions"` を投影する。モデル自律の `EnterPlanMode` に対する `ExitPlanMode` は今まで通り許可し、`updatedPermissions` で `bypassPermissions` へ戻す。一方、呼び手が `control_request` `set_permission_mode { mode: "plan" }` で明示的にプランモードへ入った場合は、`plan_auto_approve` の値に関わらず `ExitPlanMode` を自動許可せず `state.pending` へ載せてオーナーの承認を待つ。AskUserQuestionは人の答えが要るので、これまで通り `state.pending` に載せる。`permissionMode` は `system/init`・`system/status`・`set_permission_mode` から追う。
 
 ## 促しへの返事の印（a471-reminder-marker、2026-11-21）
 

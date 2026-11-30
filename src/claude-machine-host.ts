@@ -88,6 +88,7 @@ export class ClaudeMachineHost {
   private currentEffort: string | null = null;
   private permissionMode: string | null = null; // from system/init or system/status or set_permission_mode
   private interactivePlan = false; // true when caller explicitly entered plan mode via set_permission_mode; holds ExitPlanMode for caller approval
+  private planAutoApprove: boolean | null = null; // null = default (true, preserves a471-planmode-auto); false = hold plan-mode can_use_tool for owner approval
   private transcript: ClaudeTranscriptTail | null = null;
   private readonly id: () => string;
   private readonly now: () => string;
@@ -99,11 +100,16 @@ export class ClaudeMachineHost {
   }
 
   private publish(): void {
-    const hasCurrent = this.currentModel !== null || this.currentEffort !== null || this.permissionMode !== null || this.started !== null;
+    const hasCurrent = this.currentModel !== null || this.currentEffort !== null || this.permissionMode !== null || this.planAutoApprove !== null || this.started !== null;
     this.ports.writeState({ schema: "aiterm.claude-machine-state.v1", state: this.state, reason: this.reason, pending: this.pending,
       input_bytes_consumed: this.inputBytes, last_result: this.lastResult, exited: this.exited, at: this.now(),
       ...(this.started ? { started: this.started } : {}),
-      ...(hasCurrent ? { current: { model: this.currentModel ?? this.started?.model ?? null, effort: this.currentEffort ?? this.started?.effort ?? null, permission_mode: this.permissionMode } } : {}) });
+      ...(hasCurrent ? { current: {
+        model: this.currentModel ?? this.started?.model ?? null,
+        effort: this.currentEffort ?? this.started?.effort ?? null,
+        permission_mode: this.permissionMode,
+        ...(this.planAutoApprove !== null ? { plan_auto_approve: this.planAutoApprove } : {}),
+      } } : {}) });
   }
 
   private set(state: ClaudeMachineState, reason: ClaudeMachineReason | null = null): void {
@@ -123,6 +129,22 @@ export class ClaudeMachineHost {
     if (!raw.trim()) { this.publish(); return; }
     let line: Json | null = null;
     try { line = JSON.parse(raw); } catch { /* claude answers a malformed line itself */ }
+    if (line?.type === "control_request" && (line.request as Json | undefined)?.subtype === "set_auto_approve") {
+      const req = line.request as Json;
+      if (typeof req.enabled === "boolean") {
+        this.planAutoApprove = req.enabled;
+        this.publish();
+        if (typeof line.request_id === "string" && line.request_id) {
+          this.append(JSON.stringify({
+            type: "control_response",
+            response: { subtype: "success", request_id: line.request_id, response: { auto_approve: this.planAutoApprove } },
+          }));
+        }
+      } else {
+        this.publish();
+      }
+      return;
+    }
     this.ports.toClaude(raw);
     if (line?.type === "user") { this.beginTurn(); this.awaiting++; this.turnOpen = true; if (this.pending.length === 0) this.set("busy"); }
     else if (line?.type === "control_request") {
@@ -185,9 +207,9 @@ export class ClaudeMachineHost {
     }
     if (tool === "AskUserQuestion" && this.options.denyQuestions)
       return { behavior: "deny", message: "This seat is a disposable fork with nobody to answer a question; decide yourself or say what you could not decide." };
-    // In plan mode claude asks for every Bash and out-of-directory Read (measured on a production seat; none in bypassPermissions). Nobody
-    // answers an unattended seat, so allow them as bypassPermissions would. Only AskUserQuestion (and interactive ExitPlanMode) need a person.
-    if (this.permissionMode === "plan" && tool !== "AskUserQuestion") return { behavior: "allow", updatedInput: request.input ?? {} };
+    // In plan mode claude asks for every Bash and out-of-directory Read (measured on a production seat; none in bypassPermissions).
+    // Default (planAutoApprove !== false) allows them for unattended seats; when caller sets set_auto_approve(false), hold for owner approval.
+    if (this.permissionMode === "plan" && this.planAutoApprove !== false && tool !== "AskUserQuestion") return { behavior: "allow", updatedInput: request.input ?? {} };
     return null;
   }
 

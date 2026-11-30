@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pass large Windows Codex `developer_instructions` (> 8,192 characters) via a per-seat `0600` `-p` profile file layered over `config.toml` (cleaned up on seat close) to avoid Windows `CreateProcessW`'s 32,767-character command-line limit while keeping `codex-machine` inline.
+
 ## [0.70.132] - 2026-11-30
 
 - Add optional `quota_exhaustion` evidence to `aiterm-wait` for dispatch-bound Claude and Codex quota errors, supported Cursor CLI usage-limit messages, and Grok ACP's explicit free-allowance exhaustion. Existing wait outcomes and exit codes are preserved.

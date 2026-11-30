@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.135] - 2026-11-30
+
 - Preserve `seat_role: "resident"` in `loadAgentMetadata` across post-launch metadata rewrites (such as Antigravity ACP `vendor_session_id` binding and resume) and ensure `antigravity-machine` launches register/refresh `antigravity-hook.js` via `mergeAntigravityHooks()`.
 
 ## [0.70.134] - 2026-11-30
@@ -3807,7 +3809,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.134...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.135...HEAD
+[0.70.135]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.134...v0.70.135
 [0.70.134]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.133...v0.70.134
 [0.70.133]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.132...v0.70.133
 [0.70.132]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.131...v0.70.132

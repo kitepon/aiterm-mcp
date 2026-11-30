@@ -84,7 +84,10 @@ export class ClaudeMachineHost {
   private awaiting = 0; // user messages sent that no result has covered yet
   private stopHooks = new Set<string>();
   private started: { model: string; effort: string | null } | null = null; // from the get_settings answer
-  private permissionMode: string | null = null; // from system/status; the seat starts in bypassPermissions, EnterPlanMode makes it "plan"
+  private currentModel: string | null = null;
+  private currentEffort: string | null = null;
+  private permissionMode: string | null = null; // from system/init or system/status or set_permission_mode
+  private interactivePlan = false; // true when caller explicitly entered plan mode via set_permission_mode; holds ExitPlanMode for caller approval
   private transcript: ClaudeTranscriptTail | null = null;
   private readonly id: () => string;
   private readonly now: () => string;
@@ -96,9 +99,11 @@ export class ClaudeMachineHost {
   }
 
   private publish(): void {
+    const hasCurrent = this.currentModel !== null || this.currentEffort !== null || this.permissionMode !== null || this.started !== null;
     this.ports.writeState({ schema: "aiterm.claude-machine-state.v1", state: this.state, reason: this.reason, pending: this.pending,
       input_bytes_consumed: this.inputBytes, last_result: this.lastResult, exited: this.exited, at: this.now(),
-      ...(this.started ? { started: this.started } : {}) });
+      ...(this.started ? { started: this.started } : {}),
+      ...(hasCurrent ? { current: { model: this.currentModel ?? this.started?.model ?? null, effort: this.currentEffort ?? this.started?.effort ?? null, permission_mode: this.permissionMode } } : {}) });
   }
 
   private set(state: ClaudeMachineState, reason: ClaudeMachineReason | null = null): void {
@@ -120,7 +125,30 @@ export class ClaudeMachineHost {
     try { line = JSON.parse(raw); } catch { /* claude answers a malformed line itself */ }
     this.ports.toClaude(raw);
     if (line?.type === "user") { this.beginTurn(); this.awaiting++; this.turnOpen = true; if (this.pending.length === 0) this.set("busy"); }
+    else if (line?.type === "control_request") {
+      const req = line.request as Json | undefined;
+      if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
+        this.permissionMode = req.mode;
+        this.interactivePlan = req.mode === "plan";
+      } else if (req?.subtype === "set_model" && typeof req.model === "string") {
+        this.currentModel = req.model || null;
+      } else if (req?.subtype === "apply_flag_settings" && req.settings && typeof req.settings === "object") {
+        const effortLevel = (req.settings as Json).effortLevel;
+        if (typeof effortLevel === "string" || effortLevel === null) this.currentEffort = effortLevel || null;
+      }
+    }
     else if (line?.type === "control_response") {
+      const answered = this.pending.find(p => p.request_id === line!.response?.request_id);
+      if (answered?.tool_name === "ExitPlanMode") {
+        this.interactivePlan = false;
+        const perms = line.response?.response?.updatedPermissions;
+        if (Array.isArray(perms)) {
+          for (const perm of perms) {
+            if (perm && typeof perm === "object" && (perm as Json).type === "setMode" && typeof (perm as Json).mode === "string")
+              this.permissionMode = String((perm as Json).mode);
+          }
+        }
+      }
       const before = this.pending.length;
       this.pending = this.pending.filter(p => p.request_id !== line!.response?.request_id);
       if (this.pending.length !== before) this.settleAfterAnswer();
@@ -149,12 +177,16 @@ export class ClaudeMachineHost {
   /** The answer for a request the host gives itself (an unattended seat has nobody to ask), or null when it waits for the caller. */
   private autoAnswer(request: Json): Json | null {
     const tool = String(request.tool_name ?? "");
-    if (tool === "ExitPlanMode") // the PermissionRequest hook answers it as option 1 for an unattended seat; same policy here
+    if (tool === "ExitPlanMode") {
+      // When the caller explicitly entered plan mode via set_permission_mode, hold ExitPlanMode for caller approval.
+      if (this.interactivePlan) return null;
+      // Otherwise (unattended EnterPlanMode), answer as option 1 like the PermissionRequest hook.
       return { behavior: "allow", updatedInput: request.input ?? {}, updatedPermissions: [{ type: "setMode", mode: "bypassPermissions", destination: "session" }] };
+    }
     if (tool === "AskUserQuestion" && this.options.denyQuestions)
       return { behavior: "deny", message: "This seat is a disposable fork with nobody to answer a question; decide yourself or say what you could not decide." };
     // In plan mode claude asks for every Bash and out-of-directory Read (measured on a production seat; none in bypassPermissions). Nobody
-    // answers an unattended seat, so allow them as bypassPermissions would. Only AskUserQuestion needs a person.
+    // answers an unattended seat, so allow them as bypassPermissions would. Only AskUserQuestion (and interactive ExitPlanMode) need a person.
     if (this.permissionMode === "plan" && tool !== "AskUserQuestion") return { behavior: "allow", updatedInput: request.input ?? {} };
     return null;
   }
@@ -197,6 +229,8 @@ export class ClaudeMachineHost {
         const applied = String(event.response?.request_id ?? "").startsWith("host-settings-") && event.response.subtype === "success" ? event.response.response?.applied : null;
         if (applied && typeof applied.model === "string" && applied.model) {
           this.started = { model: applied.model, effort: typeof applied.effort === "string" && applied.effort ? applied.effort : null };
+          if (!this.currentModel) this.currentModel = this.started.model;
+          if (!this.currentEffort) this.currentEffort = this.started.effort;
           this.publish();
           return;
         }
@@ -232,7 +266,17 @@ export class ClaudeMachineHost {
         return;
       }
       case "system": {
-        if (event.subtype === "status" && typeof event.permissionMode === "string") this.permissionMode = event.permissionMode;
+        if (event.subtype === "init") {
+          let dirty = false;
+          if (typeof event.permissionMode === "string" && this.permissionMode !== event.permissionMode) { this.permissionMode = event.permissionMode; dirty = true; }
+          if (typeof event.model === "string" && event.model && !this.currentModel) { this.currentModel = event.model; dirty = true; }
+          if (dirty) this.publish();
+        }
+        if (event.subtype === "status" && typeof event.permissionMode === "string" && this.permissionMode !== event.permissionMode) {
+          this.permissionMode = event.permissionMode;
+          if (event.permissionMode !== "plan") this.interactivePlan = false;
+          this.publish();
+        }
         if (event.hook_event === "Stop" && event.subtype === "hook_started") this.stopHooks.add(String(event.hook_id));
         if (event.hook_event === "Stop" && event.subtype === "hook_response") { this.stopHooks.delete(String(event.hook_id)); this.settle(); }
         return;

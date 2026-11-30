@@ -717,3 +717,48 @@ test("public agent_launch and pty_send deliver image-only base64 blocks and leav
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("host: tracks live current model/effort/permission_mode and holds ExitPlanMode when caller explicitly entered plan mode", () => {
+  const sent = [];
+  let lastState = null;
+  const host = new ClaudeMachineHost({
+    toClaude: line => sent.push(JSON.parse(line)),
+    appendStream: () => {},
+    writeState: s => { lastState = s; },
+    now: () => "2026-11-30T00:00:00.000Z",
+    id: () => "id1",
+  });
+  host.start();
+  host.onChildLine(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: sent[0].request_id, response: {} } }));
+  host.onChildLine(JSON.stringify({ type: "system", subtype: "init", model: "claude-sonnet-4-6", permissionMode: "bypassPermissions" }));
+  assert.deepEqual(lastState.current, { model: "claude-sonnet-4-6", effort: null, permission_mode: "bypassPermissions" });
+
+  // Caller switches to plan mode explicitly via set_permission_mode.
+  const planReq = JSON.stringify({ type: "control_request", request_id: "c-plan", request: { subtype: "set_permission_mode", mode: "plan" } });
+  host.onInputLine(planReq, Buffer.byteLength(planReq) + 1);
+  assert.equal(lastState.current.permission_mode, "plan");
+
+  // ExitPlanMode now holds in pending for caller approval instead of auto-allowing.
+  const sentBefore = sent.length;
+  host.onChildLine(JSON.stringify({ type: "control_request", request_id: "exit-1", request: { subtype: "can_use_tool", tool_name: "ExitPlanMode", input: { plan: "step 1" } } }));
+  assert.equal(sent.length, sentBefore, "interactive plan ExitPlanMode must not auto-answer");
+  assert.equal(lastState.state, "blocked");
+  assert.equal(lastState.pending.length, 1);
+  assert.equal(lastState.pending[0].tool_name, "ExitPlanMode");
+
+  // Caller approves ExitPlanMode with bypassPermissions -> clears pending and updates permission_mode.
+  const approve = JSON.stringify({
+    type: "control_response",
+    response: { subtype: "success", request_id: "exit-1", response: { behavior: "allow", updatedPermissions: [{ type: "setMode", mode: "bypassPermissions", destination: "session" }] } },
+  });
+  host.onInputLine(approve, Buffer.byteLength(approve) + 1);
+  assert.equal(lastState.pending.length, 0);
+  assert.equal(lastState.current.permission_mode, "bypassPermissions");
+
+  // Caller updates model & effort via control requests -> live current updates immediately.
+  const setModel = JSON.stringify({ type: "control_request", request_id: "c-m", request: { subtype: "set_model", model: "claude-opus-4-6" } });
+  host.onInputLine(setModel, Buffer.byteLength(setModel) + 1);
+  const setEffort = JSON.stringify({ type: "control_request", request_id: "c-e", request: { subtype: "apply_flag_settings", settings: { effortLevel: "high" } } });
+  host.onInputLine(setEffort, Buffer.byteLength(setEffort) + 1);
+  assert.deepEqual(lastState.current, { model: "claude-opus-4-6", effort: "high", permission_mode: "bypassPermissions" });
+});

@@ -54,6 +54,13 @@ export interface AcpMachineStateFile {
   ready?: boolean;
   last_result: AcpMachineTurnResult | null;
   started?: AcpMachineStarted;
+  /** Current effective settings tracked live by the host (updated on set_mode/set_model/set_config_option/set_auto_approve and session/update). */
+  current?: {
+    model: string | null;
+    mode: string | null;
+    effort: string | null;
+    auto_approve: boolean;
+  };
   exited: boolean;
   at: string;
 }

@@ -20,7 +20,7 @@ const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 
 const STREAM_READ_MAX_BYTES = 8 * 1024 * 1024;
 const SEND_MAX_LINES = 20;
-const CONTROL_SUBTYPES = new Set(["cancel", "set_mode", "set_config_option", "set_model"]);
+const CONTROL_SUBTYPES = new Set(["cancel", "set_mode", "set_config_option", "set_model", "set_auto_approve"]);
 
 export type AcpMachineFileKind = "stream" | "input" | "state";
 
@@ -37,11 +37,37 @@ export function readAcpMachineState(seat: Seat): AcpMachineStateFile | null {
   } catch { return null; }
 }
 
-export interface AcpMachineView { state: AcpMachineState; reason: AcpMachineReason | null; pending: AcpMachinePending[] }
+export interface AcpMachineEffective {
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  auto_approve: boolean;
+  available_modes: string[];
+}
+
+export interface AcpMachineView {
+  state: AcpMachineState;
+  reason: AcpMachineReason | null;
+  pending: AcpMachinePending[];
+  effective?: AcpMachineEffective;
+}
+
+function acpEffective(file: AcpMachineStateFile): AcpMachineEffective | undefined {
+  if (!file.started && !file.current) return undefined;
+  return {
+    model: file.current?.model ?? file.started?.model ?? null,
+    effort: file.current?.effort ?? null,
+    mode: file.current?.mode ?? file.started?.mode ?? null,
+    auto_approve: file.current?.auto_approve ?? false,
+    available_modes: file.started?.available_modes ?? [],
+  };
+}
 
 export function acpMachineView(seat: Seat): AcpMachineView {
   const file = readAcpMachineState(seat);
-  return file ? { state: file.state, reason: file.reason, pending: file.pending } : { state: "starting", reason: null, pending: [] };
+  if (!file) return { state: "starting", reason: null, pending: [] };
+  const effective = acpEffective(file);
+  return { state: file.state, reason: file.reason, pending: file.pending, ...(effective ? { effective } : {}) };
 }
 
 export function acpMachineObserverScreen(seat: Seat): string {
@@ -80,7 +106,8 @@ export async function readAcpStream(seat: Seat, o: { cursor?: string; max_lines?
       } finally { fs.closeSync(fd); }
     }
     const current = readAcpMachineState(seat);
-    const state = current ? { state: current.state, reason: current.reason, pending: current.pending } : acpMachineView(seat);
+    const effective = current ? acpEffective(current) : undefined;
+    const state = current ? { state: current.state, reason: current.reason, pending: current.pending, ...(effective ? { effective } : {}) } : acpMachineView(seat);
     if (lines.length > 0 || current?.at !== before || performance.now() >= deadline)
       return { lines, cursor: `${seat.launch_id}:${offset}`, at_end: !more, state };
     await sleep(100);
@@ -121,6 +148,8 @@ function checkAcpInput(line: unknown, pending: AcpMachinePending[]): { json: Rec
       throw sendError("STREAM_INPUT_INVALID", "set_config_option requires non-empty string configId and value");
     if (request.subtype === "set_model" && !nonEmptyStr(request.modelId))
       throw sendError("STREAM_INPUT_INVALID", "set_model requires non-empty string modelId");
+    if (request.subtype === "set_auto_approve" && typeof request.enabled !== "boolean")
+      throw sendError("STREAM_INPUT_INVALID", "set_auto_approve requires boolean enabled");
     if (typeof json.request_id !== "string") json.request_id = `aiterm-${randomUUID()}`;
     return { json, item: { type: "control", request_id: json.request_id as string } };
   }

@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { AitermError } from "./errors.js";
-import { codexMachineMarkerLine, type CodexMachinePending, type CodexMachineReason, type CodexMachineState } from "./codex-machine.js";
+import { codexMachineMarkerLine, type CodexMachinePending, type CodexMachineReason, type CodexMachineState, type CodexMachineStateFile } from "./codex-machine.js";
 import { agentCodexMachineFilePath, readCodexMachineState } from "./harnesses/codex-machine.js";
 import type { AgentMetadata } from "./agent-shared.js";
 
@@ -16,12 +16,40 @@ const STREAM_READ_MAX_BYTES = 8 * 1024 * 1024;
 const SEND_MAX_LINES = 20;
 const CONTROL_SUBTYPES = new Set(["interrupt", "set_overrides", "goal", "revert", "compact", "review", "query"]);
 
-export interface CodexMachineView { state: CodexMachineState; reason: CodexMachineReason | null; pending: CodexMachinePending[] }
+const CODEX_AVAILABLE_MODES = ["default", "plan"];
+
+export interface CodexMachineEffective {
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  auto_approve: boolean;
+  available_modes: string[];
+}
+
+export interface CodexMachineView {
+  state: CodexMachineState;
+  reason: CodexMachineReason | null;
+  pending: CodexMachinePending[];
+  effective?: CodexMachineEffective;
+}
+
+function codexEffective(file: CodexMachineStateFile): CodexMachineEffective | undefined {
+  if (!file.started && !file.current) return undefined;
+  return {
+    model: file.current?.model ?? file.started?.model ?? null,
+    effort: file.current?.effort ?? file.started?.effort ?? null,
+    mode: file.current?.mode ?? "default",
+    auto_approve: file.current?.approval_policy === "never",
+    available_modes: [...CODEX_AVAILABLE_MODES],
+  };
+}
 
 /** The seat's state from the host's state file (derived from the events). No file yet = the host has not reported: starting. */
 export function codexMachineView(seat: Seat): CodexMachineView {
   const file = readCodexMachineState(seat);
-  return file ? { state: file.state, reason: file.reason, pending: file.pending } : { state: "starting", reason: null, pending: [] };
+  if (!file) return { state: "starting", reason: null, pending: [] };
+  const effective = codexEffective(file);
+  return { state: file.state, reason: file.reason, pending: file.pending, ...(effective ? { effective } : {}) };
 }
 
 /** The state in the one-line form Aiterm's own screen-based observers already read for every harness. Not drawn anywhere. */
@@ -69,7 +97,8 @@ export async function readCodexStream(seat: Seat, o: { cursor?: string; max_line
       } finally { fs.closeSync(fd); }
     }
     const current = readCodexMachineState(seat);
-    const state = current ? { state: current.state, reason: current.reason, pending: current.pending } : codexMachineView(seat);
+    const effective = current ? codexEffective(current) : undefined;
+    const state = current ? { state: current.state, reason: current.reason, pending: current.pending, ...(effective ? { effective } : {}) } : codexMachineView(seat);
     const changed = current?.at !== before;
     if (lines.length > 0 || changed || performance.now() >= deadline)
       return { lines, cursor: `${seat.launch_id}:${offset}`, at_end: !more, state };

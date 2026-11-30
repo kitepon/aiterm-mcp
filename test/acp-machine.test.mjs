@@ -818,3 +818,62 @@ test("host: verifyLoadViaList follows session/list nextCursor pagination to a la
   const listFailEvent = t4.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "session_open_failed" && m.stage === "session/load");
   assert.deepEqual(listFailEvent?.error, { code: -32001, message: "session/load failed" });
 });
+
+test("host: set_auto_approve toggles permission auto-selection, tracks live current state, and refuses on read-only", () => {
+  const t = harness({ mode: "new", cwd: "/work", autoApprove: false });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t.reply(t.calls("session/new")[0], {
+    sessionId: "S-AUTO",
+    modes: { currentModeId: "agent", availableModes: [{ id: "agent" }, { id: "plan" }, { id: "ask" }] },
+    models: { currentModelId: "sonnet-4" },
+  });
+  assert.deepEqual(t.lastState().current, { model: "sonnet-4", mode: "agent", effort: null, auto_approve: false });
+
+  // While auto_approve=false, permission request holds in pending.
+  t.child({
+    jsonrpc: "2.0", id: "perm-1", method: "session/request_permission",
+    params: { options: [{ optionId: "allow-once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] },
+  });
+  assert.equal(t.lastState().state, "blocked");
+  assert.equal(t.lastState().pending.length, 1);
+  t.input({ type: "response", request_id: "perm-1", result: { outcome: { outcome: "selected", optionId: "allow-once" } } });
+  assert.equal(t.lastState().pending.length, 0);
+
+  // Enable auto_approve via control: next permission request is auto-selected without holding in pending.
+  t.input({ type: "control", request_id: "auto-on", request: { subtype: "set_auto_approve", enabled: true } });
+  assert.equal(t.lastState().current?.auto_approve, true);
+  const autoResp = t.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "control_response" && m.request_id === "auto-on");
+  assert.equal(autoResp?.ok, true);
+  assert.equal(autoResp?.result?.auto_approve, true);
+
+  const sentBefore = t.sent.length;
+  t.child({
+    jsonrpc: "2.0", id: "perm-2", method: "session/request_permission",
+    params: { options: [{ optionId: "allow-once-2", kind: "allow_once" }, { optionId: "deny-2", kind: "reject_once" }] },
+  });
+  assert.equal(t.lastState().pending.length, 0, "auto-approved permission must not hold in pending");
+  assert.equal(t.lastState().state, "idle");
+  const autoReply = t.sent.slice(sentBefore).find(m => m.id === "perm-2");
+  assert.deepEqual(autoReply?.result, { outcome: { outcome: "selected", optionId: "allow-once-2" } });
+
+  // Mode, model, and effort updates reflect in live current state.
+  t.input({ type: "control", request_id: "m1", request: { subtype: "set_mode", modeId: "plan" } });
+  t.reply(t.calls("session/set_mode")[0], {});
+  t.input({ type: "control", request_id: "m2", request: { subtype: "set_model", modelId: "opus-4" } });
+  t.reply(t.calls("session/set_model")[0], {});
+  t.input({ type: "control", request_id: "m3", request: { subtype: "set_config_option", configId: "reasoning_effort", value: "high" } });
+  t.reply(t.calls("session/set_config_option")[0], {});
+  assert.deepEqual(t.lastState().current, { model: "opus-4", mode: "plan", effort: "high", auto_approve: true });
+
+  // Read-only seat refuses set_auto_approve.
+  const ro = harness({ mode: "new", cwd: "/work", initialMode: "ask", writeScope: "read-only" });
+  ro.host.start();
+  ro.reply(ro.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  ro.reply(ro.calls("session/new")[0], { sessionId: "S-RO-AUTO", modes: { currentModeId: "agent" } });
+  ro.reply(ro.calls("session/set_mode")[0], {});
+  ro.input({ type: "control", request_id: "ro-auto", request: { subtype: "set_auto_approve", enabled: true } });
+  const roResp = ro.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "control_response" && m.request_id === "ro-auto");
+  assert.equal(roResp?.ok, false);
+  assert.equal(roResp?.error?.code, "WRITE_SCOPE_READ_ONLY");
+});

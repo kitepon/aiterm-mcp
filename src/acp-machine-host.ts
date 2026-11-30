@@ -60,6 +60,8 @@ export interface AcpMachineHostOptions {
   initialConfigs?: Array<{ configId: string; value: string }>;
   /** When true, verify mode="load" target sessionId exists in session/list before calling session/load (guards agents like agy that silently create empty sessions on unknown load IDs). */
   verifyLoadViaList?: boolean;
+  /** When true (and writeScope !== "read-only"), auto-approve session/request_permission requests without holding in state.pending. */
+  autoApprove?: boolean;
 }
 
 export class AcpMachineHost {
@@ -76,6 +78,10 @@ export class AcpMachineHost {
   private activePromptRpcId: number | null = null;
   private loading = false;
   private started: AcpMachineStarted | undefined;
+  private autoApprove: boolean;
+  private currentModel: string | null = null;
+  private currentMode: string | null = null;
+  private currentEffort: string | null = null;
   private readonly modeConfigIds = new Set<string>(["mode"]);
   private queue: Json[] = [];
   private nextId = 1;
@@ -87,6 +93,7 @@ export class AcpMachineHost {
   constructor(private readonly ports: AcpMachineHostPorts, private readonly options: AcpMachineHostOptions) {
     this.id = ports.id ?? (() => randomUUID());
     this.now = ports.now ?? (() => new Date().toISOString());
+    this.autoApprove = options.autoApprove === true && options.writeScope !== "read-only";
   }
 
   private publish(): void {
@@ -101,7 +108,15 @@ export class AcpMachineHost {
       loading: this.loading,
       ready: this.ready,
       last_result: this.lastResult,
-      ...(this.started ? { started: this.started } : {}),
+      ...(this.started ? {
+        started: this.started,
+        current: {
+          model: this.currentModel,
+          mode: this.currentMode,
+          effort: this.currentEffort,
+          auto_approve: this.autoApprove,
+        },
+      } : {}),
       exited: this.exited,
       at: this.now(),
     });
@@ -274,6 +289,11 @@ export class AcpMachineHost {
       ? result.modes.currentModeId
       : (typeof configOptions.find((c: Json) => c.id === "mode")?.currentValue === "string"
         ? configOptions.find((c: Json) => c.id === "mode").currentValue : null);
+    const effortOpt = configOptions.find((c: Json) => c.id === "reasoning_effort" || c.id === "thought_level");
+    const effort = typeof effortOpt?.currentValue === "string" ? effortOpt.currentValue : null;
+    this.currentModel = model;
+    this.currentMode = mode;
+    this.currentEffort = effort;
     this.started = {
       session_id: sessionId,
       model,
@@ -294,6 +314,7 @@ export class AcpMachineHost {
         this.call("session/set_mode", { sessionId, modeId: targetMode }, reply => {
           if (reply.error) { this.failOpen("initial_mode", reply.error); return; }
           if (this.started) this.started.mode = targetMode;
+          this.currentMode = targetMode;
           runNext();
         });
       });
@@ -309,6 +330,7 @@ export class AcpMachineHost {
         this.call(method, params, reply => {
           if (reply.error) { this.failOpen("initial_model", reply.error); return; }
           if (this.started) this.started.model = targetModel;
+          this.currentModel = targetModel;
           runNext();
         });
       });
@@ -318,6 +340,9 @@ export class AcpMachineHost {
       steps.push(() => {
         this.call("session/set_config_option", { sessionId, configId: cfg.configId, value: cfg.value }, reply => {
           if (reply.error) { this.failOpen(`initial_config:${cfg.configId}`, reply.error); return; }
+          if (cfg.configId === "reasoning_effort" || cfg.configId === "thought_level") this.currentEffort = cfg.value;
+          else if (cfg.configId === "model") this.currentModel = cfg.value;
+          else if (cfg.configId === "mode") this.currentMode = cfg.value;
           runNext();
         });
       });
@@ -450,7 +475,12 @@ export class AcpMachineHost {
         }
         const modeId = typeof request.modeId === "string" ? request.modeId : "";
         if (!modeId) { reply(false, { error: { message: "set_mode requires modeId" } }); return; }
-        forward("session/set_mode", { sessionId: this.sessionId, modeId });
+        this.call("session/set_mode", { sessionId: this.sessionId, modeId }, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          this.currentMode = modeId;
+          this.publish();
+          reply(true, { result: message.result ?? {} });
+        });
         return;
       }
       case "set_config_option": {
@@ -461,14 +491,39 @@ export class AcpMachineHost {
           reply(false, { error: { code: "WRITE_SCOPE_READ_ONLY", message: `set_config_option(${configId}) is forbidden on a read-only seat` } });
           return;
         }
-        forward("session/set_config_option", { sessionId: this.sessionId, configId, value: request.value });
+        this.call("session/set_config_option", { sessionId: this.sessionId, configId, value: request.value }, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          const strVal = typeof request.value === "string" ? request.value : null;
+          if (configId === "model" && strVal) this.currentModel = strVal;
+          else if (configId === "mode" && strVal) this.currentMode = strVal;
+          else if ((configId === "reasoning_effort" || configId === "thought_level") && strVal) this.currentEffort = strVal;
+          if (Array.isArray(message.result?.configOptions)) this.syncConfigOptions(message.result.configOptions);
+          this.publish();
+          reply(true, { result: message.result ?? {} });
+        });
         return;
       }
       case "set_model": {
         if (!this.ready || this.sessionId === null) { reply(false, { error: { message: "session not ready" } }); return; }
         const modelId = typeof request.modelId === "string" ? request.modelId : "";
         if (!modelId) { reply(false, { error: { message: "set_model requires modelId" } }); return; }
-        forward("session/set_model", { sessionId: this.sessionId, modelId });
+        this.call("session/set_model", { sessionId: this.sessionId, modelId }, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          this.currentModel = modelId;
+          this.publish();
+          reply(true, { result: message.result ?? {} });
+        });
+        return;
+      }
+      case "set_auto_approve": {
+        if (typeof request.enabled !== "boolean") { reply(false, { error: { message: "set_auto_approve requires boolean enabled" } }); return; }
+        if (request.enabled && this.isReadOnly()) {
+          reply(false, { error: { code: "WRITE_SCOPE_READ_ONLY", message: "set_auto_approve(true) is forbidden on a read-only seat" } });
+          return;
+        }
+        this.autoApprove = request.enabled;
+        this.publish();
+        reply(true, { result: { auto_approve: this.autoApprove } });
         return;
       }
       default:
@@ -526,12 +581,41 @@ export class AcpMachineHost {
     this.sendPrompt(this.queue.shift()!);
   }
 
+  private syncConfigOptions(configOptions: unknown): void {
+    if (!Array.isArray(configOptions)) return;
+    for (const entry of configOptions) {
+      if (!entry || typeof entry !== "object") continue;
+      const opt = entry as Json;
+      if (typeof opt.currentValue !== "string") continue;
+      if (opt.id === "model") this.currentModel = opt.currentValue;
+      else if (opt.id === "mode") this.currentMode = opt.currentValue;
+      else if (opt.id === "reasoning_effort" || opt.id === "thought_level") this.currentEffort = opt.currentValue;
+    }
+  }
+
+  private autoApproveOptionId(params: Json | undefined): string | null {
+    const options = Array.isArray(params?.options) ? params.options : [];
+    const allowOnce = options.filter((opt: Json) => opt?.kind === "allow_once" && typeof opt.optionId === "string" && opt.optionId.length > 0);
+    if (allowOnce.length === 1) return allowOnce[0].optionId as string;
+    const allowAlways = options.filter((opt: Json) => opt?.kind === "allow_always" && typeof opt.optionId === "string" && opt.optionId.length > 0);
+    if (allowAlways.length === 1) return allowAlways[0].optionId as string;
+    return null;
+  }
+
   onChildLine(raw: string): void {
     let message: Json | null = null;
     try { message = JSON.parse(raw); } catch { /* appended below, unchanged */ }
 
-    if (message?.method === "session/update" && message?.params?.update?.sessionUpdate === "config_option_update") {
-      this.recordModeConfigIds(message.params.update.configOptions);
+    if (message?.method === "session/update") {
+      const update = message.params?.update;
+      if (update?.sessionUpdate === "config_option_update") {
+        this.recordModeConfigIds(update.configOptions);
+        this.syncConfigOptions(update.configOptions);
+        this.publish();
+      } else if (update?.sessionUpdate === "current_mode_update" && typeof update.currentModeId === "string") {
+        this.currentMode = update.currentModeId;
+        this.publish();
+      }
     }
 
     // Check if this is a response to a redacted call (e.g. authenticate) before appending to stream.
@@ -540,23 +624,34 @@ export class AcpMachineHost {
 
     const lineStart = this.streamBytes;
     const isServerRequest = Boolean(message && message.id !== undefined && typeof message.method === "string");
+    let autoApprovedOption: string | null = null;
     if (isServerRequest) {
-      // Publish pending BEFORE appending the line to the stream (N102 ordering invariant). No auto-answer, no timeout.
       const method = String(message!.method);
-      const reason: AcpMachineReason = method === "session/request_permission" ? "tool_approval" : "unknown_dialog";
-      this.pending = [...this.pending, {
-        request_id: String(message!.id),
-        rpcId: message!.id,
-        method,
-        stream_offset: lineStart,
-        stream_end: lineStart + Buffer.byteLength(raw) + 1,
-      }];
-      this.set("blocked", reason);
-      this.publish();
+      if (this.autoApprove && !this.isReadOnly() && method === "session/request_permission") {
+        autoApprovedOption = this.autoApproveOptionId(message!.params as Json | undefined);
+      }
+      if (!autoApprovedOption) {
+        // Publish pending BEFORE appending the line to the stream (N102 ordering invariant). No auto-answer, no timeout.
+        const reason: AcpMachineReason = method === "session/request_permission" ? "tool_approval" : "unknown_dialog";
+        this.pending = [...this.pending, {
+          request_id: String(message!.id),
+          rpcId: message!.id,
+          method,
+          stream_offset: lineStart,
+          stream_end: lineStart + Buffer.byteLength(raw) + 1,
+        }];
+        this.set("blocked", reason);
+        this.publish();
+      }
     }
 
     if (!callEntry?.redactStream) {
       this.append(raw);
+    }
+
+    if (autoApprovedOption && message) {
+      this.ports.toChild(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { outcome: { outcome: "selected", optionId: autoApprovedOption } } }));
+      return;
     }
 
     if (!message) return;
@@ -866,6 +961,7 @@ function main(): void {
       return eq > 0 ? [{ configId: spec.slice(0, eq), value: spec.slice(eq + 1) }] : [];
     }),
     verifyLoadViaList: args.has("--verify-load-list"),
+    autoApprove: args.has("--auto-approve"),
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");

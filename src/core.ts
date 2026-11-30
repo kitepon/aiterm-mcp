@@ -21,6 +21,7 @@ import { settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings } from "./harnesses/claude-machine.js";
 import { isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { isCursorMachine } from "./harnesses/cursor-machine.js";
+import { isGrokMachine } from "./harnesses/grok-machine.js";
 import { GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED } from "./harnesses/grok-machine.js";
 import {
   acpMachineStartedSettings,
@@ -325,6 +326,7 @@ import {
   cursorPromptHooksRunning,
   cursorUsageLimit,
   CURSOR_SUBMIT_SEQUENCE,
+  cursorModelArgument,
   validateCursorModelEffort,
 } from "./harnesses/cursor.js";
 import { interimFromNow, interimFromToken, readInterimWords, recordInterimBoundary } from "./interim-words.js";
@@ -6800,6 +6802,57 @@ async function switchAgentFast(name: string, meta: AgentMetadata, target: boolea
     if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLIに低遅延fast切替の公式契約はありません（/boostは別の実行方式です）");
     recordAgentFast(meta, false); return false;
   }
+  if (isClaudeMachine(meta)) {
+    await configureClaudeMachineSeat(name, { model: null, effort: null, fast: target });
+    recordAgentFast(meta, target);
+    return target;
+  }
+  if (isCodexMachine(meta)) {
+    const answer = await codexControlRequest(meta, { subtype: "set_overrides", serviceTier: target ? "priority" : "default" });
+    if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", `Codex machine hostがfast設定を受け付けませんでした。`);
+    recordAgentFast(meta, target);
+    return target;
+  }
+  if (isCursorMachine(meta)) {
+    const state = readAcpMachineState(meta);
+    const rawModel = meta.model ?? state?.current?.model ?? state?.started?.model ?? null;
+    const baseModel = rawModel ? rawModel.replace(/-fast$/, "") : null;
+    if (!baseModel) {
+      if (target) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursor machine席の現在modelを確認できません。");
+      recordAgentFast(meta, false); return false;
+    }
+    const modelArg = cursorModelArgument(baseModel, null, target)!;
+    const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+    const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_model", modelId: modelArg } }]);
+    const answer = await waitAcpControlReply(meta, item.request_id!, offset);
+    if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursor ACPがfast設定を受け付けませんでした。");
+    recordAgentFast(meta, target);
+    return target;
+  }
+  if (isGrokMachine(meta)) {
+    const bin = meta.agent_executable ?? resolveAgentBin("grok");
+    const state = readAcpMachineState(meta);
+    const currentModel = meta.model ?? state?.current?.model ?? state?.started?.model ?? null;
+    if (bin && currentModel) {
+      const fastIds = (await grokCatalogForFast(bin, meta.cwd ?? process.cwd(), currentModel)).fast_ids ?? {};
+      const nextModel = target
+        ? (modelIsFastVariant("grok", currentModel) ? currentModel : fastIds[currentModel] ?? null)
+        : (Object.entries(fastIds).find(([, fastId]) => fastId === currentModel)?.[0] ?? currentModel);
+      if (!nextModel) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Grok の ${currentModel} にfast版のmodelがありません。`);
+      if (nextModel !== (state?.current?.model ?? state?.started?.model)) {
+        const configIds = state?.started?.config_option_ids ?? [];
+        const request: Record<string, unknown> = configIds.includes("model")
+          ? { subtype: "set_config_option", configId: "model", value: nextModel }
+          : { subtype: "set_model", modelId: nextModel };
+        const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+        const [item] = appendAcpInput(meta, [{ type: "control", request }]);
+        const answer = await waitAcpControlReply(meta, item.request_id!, offset);
+        if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Grok ACPがfast設定を受け付けませんでした。");
+      }
+    }
+    recordAgentFast(meta, target);
+    return target;
+  }
   const state = meta.kind === "claude" ? await switchClaudeFast(name, meta, target, verified)
     : meta.kind === "codex" ? await switchCodexFast(name, meta, target, verified)
     : meta.kind === "cursor" ? await switchCursorFast(name, meta, target)
@@ -7674,6 +7727,165 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
       reasoning_effort: typeof observedEffort === "string" ? observedEffort : null } } : {}) };
 }
 
+async function configureCursorMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
+  beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
+  validateCursorModelEffort(model, effort);
+  if (!model && effort) throw new AitermError("Cursorのreasoning_effort変更にはmodelも指定してください", 2);
+  const bin = meta.agent_executable ?? resolveAgentBin("cursor");
+  if (model && bin) {
+    assertCursorModelAvailable(bin, meta.cwd ?? process.cwd(), model, effort);
+    if (fast === true && !modelIsFastVariant("cursor", model)) {
+      const fastIds = Object.keys(cursorModelChoices(bin, meta.cwd ?? process.cwd()).fast_ids ?? {});
+      if (!fastIds.some(key => key === model || key.startsWith(`${model}-`))) {
+        throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor の ${model} にfast版がありません。設定は変えていません。`);
+      }
+    }
+  }
+  const idle = () => {
+    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
+      throw new ExecutionError("EXECUTION_STALE_GENERATION");
+    const state = readAcpMachineState(meta);
+    return state?.ready && state.state === "idle" && (!meta.vendor_session_id || state.session_id === meta.vendor_session_id) ? state : null;
+  };
+  const initial = idle();
+  if (!initial) return null;
+  const rawEffectiveModel = model ?? meta.model ?? initial.current?.model ?? initial.started?.model ?? null;
+  const baseModel = rawEffectiveModel ? rawEffectiveModel.replace(/-fast$/, "") : null;
+  const effectiveFast = fast ?? (meta.fast === true);
+  const modelArg = baseModel ? cursorModelArgument(baseModel, effort, effectiveFast) : null;
+  if (modelArg) {
+    const issued = await withExecutionNativeAdmission(name, () => {
+      if (!idle()) throw agentConfigureNotReady(name);
+      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+      beforeChange();
+      beforeExecutionEffect(name);
+      const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_model", modelId: modelArg } }]);
+      return { requestId: item.request_id!, offset };
+    });
+    const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
+    if (answer.ok !== true)
+      throw new AitermError(`CURSOR_ACP_CONFIG_REFUSED: 公式ACPがmodel設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+  }
+  if (model) withExecutionPreparation(name, () => {
+    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+    meta.model = model;
+    writeAgentMetadata(meta);
+  });
+  if (fast !== null) recordAgentFast(meta, fast);
+  return {
+    schema: "aiterm.agent-configure-result.v1",
+    session_id: name,
+    provider: "cursor",
+    harness: "cursor-machine",
+    model,
+    reasoning_effort: effort,
+    fast: typeof meta.fast === "boolean" ? meta.fast : null,
+    applies_from: "next_turn",
+  };
+}
+
+async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
+  beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
+  const bin = meta.agent_executable ?? resolveAgentBin("grok");
+  let nextModel = model;
+  if (model && bin) {
+    assertGrokModelAvailable(bin, meta.cwd ?? process.cwd(), model);
+    if ((fast ?? (meta.fast === true)) && !modelIsFastVariant("grok", model)) {
+      const fastIds = (await grokCatalogForFast(bin, meta.cwd ?? process.cwd(), model)).fast_ids ?? {};
+      if (fastIds[model]) nextModel = fastIds[model];
+      else if (fast === true) {
+        throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
+          `Grok の ${model} にfast版のmodelがありません（fast版があるmodel: ${Object.keys(fastIds).join(", ") || "なし"}）。設定は変えていません。`);
+      }
+    }
+  }
+  const idle = () => {
+    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
+      throw new ExecutionError("EXECUTION_STALE_GENERATION");
+    const state = readAcpMachineState(meta);
+    return state?.ready && state.state === "idle" && (!meta.vendor_session_id || state.session_id === meta.vendor_session_id) ? state : null;
+  };
+  const initial = idle();
+  if (!initial) return null;
+  if (!model && fast !== null && bin) {
+    const currentModel = meta.model ?? initial.current?.model ?? initial.started?.model ?? null;
+    if (currentModel) {
+      const fastIds = (await grokCatalogForFast(bin, meta.cwd ?? process.cwd(), currentModel)).fast_ids ?? {};
+      if (fast === true) {
+        if (modelIsFastVariant("grok", currentModel)) nextModel = currentModel;
+        else if (fastIds[currentModel]) nextModel = fastIds[currentModel];
+        else throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Grok の ${currentModel} にfast版のmodelがありません。設定は変えていません。`);
+      } else {
+        const base = Object.entries(fastIds).find(([, fastId]) => fastId === currentModel)?.[0];
+        if (base) nextModel = base;
+      }
+    }
+  }
+  let configIds = initial.started?.config_option_ids ?? [];
+  let confirmedModel: string | null = nextModel;
+  let confirmedEffort: string | null = effort;
+  if (nextModel) {
+    const request: Record<string, unknown> = configIds.includes("model")
+      ? { subtype: "set_config_option", configId: "model", value: nextModel }
+      : { subtype: "set_model", modelId: nextModel };
+    const issued = await withExecutionNativeAdmission(name, () => {
+      if (!idle()) throw agentConfigureNotReady(name);
+      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+      beforeChange();
+      beforeExecutionEffect(name);
+      const [item] = appendAcpInput(meta, [{ type: "control", request }]);
+      return { requestId: item.request_id!, offset };
+    });
+    const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
+    if (answer.ok !== true)
+      throw new AitermError(`GROK_ACP_CONFIG_REFUSED: 公式ACPがmodel設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+    const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
+    if (Array.isArray(reported)) {
+      configIds = reported.flatMap(option => typeof option?.id === "string" ? [option.id] : []);
+      const found = reported.find(option => option?.id === "model")?.currentValue;
+      if (typeof found === "string") confirmedModel = found;
+    }
+  }
+  if (effort) {
+    if (configIds.length > 0 && !configIds.includes("reasoning_effort"))
+      throw new AitermError("GROK_ACP_CONFIG_UNSUPPORTED: reasoning_effort はこのmodelの設定にありません。", 2);
+    const issued = await withExecutionNativeAdmission(name, () => {
+      if (!idle()) throw agentConfigureNotReady(name);
+      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+      beforeChange();
+      beforeExecutionEffect(name);
+      const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId: "reasoning_effort", value: effort } }]);
+      return { requestId: item.request_id!, offset };
+    });
+    const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
+    if (answer.ok !== true)
+      throw new AitermError(`GROK_ACP_CONFIG_REFUSED: 公式ACPがreasoning_effort設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+    const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
+    if (Array.isArray(reported)) {
+      const found = reported.find(option => option?.id === "reasoning_effort")?.currentValue;
+      if (typeof found === "string") confirmedEffort = found;
+    }
+  }
+  if (model) withExecutionPreparation(name, () => {
+    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+    meta.model = model;
+    writeAgentMetadata(meta);
+  });
+  if (fast !== null) recordAgentFast(meta, fast);
+  else if (model) recordAgentFast(meta, nextModel !== model || modelIsFastVariant("grok", model));
+  return {
+    schema: "aiterm.agent-configure-result.v1",
+    session_id: name,
+    provider: "grok",
+    harness: "grok-machine",
+    model,
+    reasoning_effort: effort,
+    fast: typeof meta.fast === "boolean" ? meta.fast : null,
+    applies_from: "next_turn",
+    ...(confirmedModel ? { acp_readback: { model: confirmedModel, reasoning_effort: confirmedEffort } } : {}),
+  };
+}
+
 /** 返りの null は、席の画面が番の最中を示していて、何も打っていない時。 */
 async function configureAgentInLock(
   name: string,
@@ -7688,6 +7900,8 @@ async function configureAgentInLock(
   if (isCodexMachine(meta)) return configureCodexMachineSeat(name, meta, model, effort, fast, beforeChange);
   if (meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine")
     return configureAntigravityMachineSeat(name, meta, model, effort, fast, beforeChange);
+  if (isCursorMachine(meta)) return configureCursorMachineSeat(name, meta, model, effort, fast, beforeChange);
+  if (isGrokMachine(meta)) return configureGrokMachineSeat(name, meta, model, effort, fast, beforeChange);
   let seatEnv: NodeJS.ProcessEnv | null | undefined;
   const claudeSeatEnv = () => seatEnv === undefined ? (seatEnv = claudeSeatCatalogEnv(name, meta)) : seatEnv;
   // Codexは回答を流している間、動作中の行を出さない（ADR 0101）。送信と同じく記録の番の開始を見て、動いている席へ命令を打たない。

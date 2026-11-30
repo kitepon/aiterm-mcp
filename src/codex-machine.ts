@@ -24,6 +24,8 @@ export interface CodexMachineStateFile {
   last_result: { at: string; status: string; error_info: string | null } | null;
   /** The model and effort the thread reports (thread/start or thread/resume reply). */
   started?: { model: string; effort: string | null };
+  /** Live effective overrides and thread defaults (model, effort, service_tier, mode, approval_policy). */
+  current?: { model: string | null; effort: string | null; service_tier: string | null; mode: "default" | "plan"; approval_policy: string | null };
   /** Set by hooks/list after the thread is ready; absent until asked. */
   untrusted_hooks?: CodexMachineUntrustedHook[];
   /** Authoritative rollout path reported by thread/start|resume|fork (updated on thread/revert). */

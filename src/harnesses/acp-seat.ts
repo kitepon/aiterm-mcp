@@ -339,35 +339,41 @@ export function acpMachineTranscriptText(
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
   const size = safeStatSize(streamFile);
   if (size === 0) return null;
-  if (size > ACP_TRANSCRIPT_MAX_BYTES) {
-    throw new AitermError("ACP stream file が大きすぎるため回答本文を読めません", 2);
-  }
-  const lines = fs.readFileSync(streamFile, "utf8").split("\n");
-  let targetDoneIdx = -1;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const completed = parsePromptCompleted(lines[i]);
-    if (!completed || completed.is_error || completed.stop_reason === "cancelled") continue;
-    if (targetPromptId != null && completed.prompt_id !== targetPromptId) continue;
-    targetDoneIdx = i;
-    break;
-  }
-  if (targetDoneIdx < 0) return null;
-  let turnStartIdx = 0;
-  for (let i = targetDoneIdx - 1; i >= 0; i--) {
-    const line = lines[i];
+  let targetEndOffset = -1;
+  let turnStartOffset: number | null = null;
+  let oversized = false;
+  scanLinesNewestFirst(streamFile, (line, offset) => {
+    if (targetEndOffset < 0) {
+      const completed = parsePromptCompleted(line);
+      if (!completed || completed.is_error || completed.stop_reason === "cancelled") return undefined;
+      if (targetPromptId != null && completed.prompt_id !== targetPromptId) return undefined;
+      targetEndOffset = offset;
+      return undefined;
+    }
     if (line.includes("\"prompt_completed\"") || line.includes("\"session_opened\"")) {
       try {
         const parsed = JSON.parse(line) as { aiterm?: string };
         if (parsed?.aiterm === "prompt_completed" || parsed?.aiterm === "session_opened") {
-          turnStartIdx = i + 1;
-          break;
+          turnStartOffset = Math.min(targetEndOffset, offset + Buffer.byteLength(line, "utf8") + 1);
+          if (targetEndOffset - turnStartOffset > ACP_TRANSCRIPT_MAX_BYTES) oversized = true;
+          return true;
         }
       } catch { /* ignore */ }
     }
+    if (targetEndOffset - offset > ACP_TRANSCRIPT_MAX_BYTES) {
+      oversized = true;
+      return true;
+    }
+    return undefined;
+  }, ACP_STREAM_READ_CHUNK_BYTES);
+  if (targetEndOffset < 0) return null;
+  const startOffset = turnStartOffset ?? 0;
+  if (oversized || targetEndOffset - startOffset > ACP_TRANSCRIPT_MAX_BYTES) {
+    throw new AitermError("ACP stream file が大きすぎるため回答本文を読めません", 2);
   }
+  const lines = readFileRange(streamFile, startOffset, targetEndOffset).toString("utf8").split("\n");
   const chunks: string[] = [];
-  for (let i = turnStartIdx; i < targetDoneIdx; i++) {
-    const line = lines[i];
+  for (const line of lines) {
     if (!line.includes("agent_message_chunk")) continue;
     try {
       const msg = JSON.parse(line) as {

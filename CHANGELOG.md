@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Bound `acpMachineTranscriptText` (`pty_read(agent_transcript:true)` on ACP machine seats) to the target `prompt_completed` turn slice via backwards chunk scanning instead of rejecting whole `.acp-stream.jsonl` files larger than `ACP_TRANSCRIPT_MAX_BYTES` (32 MiB), so resumed ACP seats with large `session/load` replay prefixes still return bound prompt answers while keeping the 32 MiB per-prompt bound.
+
 ## [0.70.140] - 2026-12-01
 
 - Security: pin `cross-spawn` to `^7.1.2` (addressing CVE-2026-137199 / BugHub `CaseGroup::9e965304661c05b5044a3af335d436bb`) and update `@modelcontextprotocol/sdk` (`^1.32.2`), `zod` (`^4.6.6`), `ws` (`8.23.1`), and transitive production dependencies so `npm audit --omit=dev` reports 0 vulnerabilities.

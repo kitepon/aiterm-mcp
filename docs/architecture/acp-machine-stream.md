@@ -6,7 +6,7 @@
 
 | file | 書く人 | 中身 |
 | --- | --- | --- |
-| `<session>.<launch>.acp-stream.jsonl` | host | ACP 子プロセスの stdout 行（認証応答を除く）を改変せず 1 行＝1 JSON で追記（0600）。host が足す行は `{"aiterm":"session_opened",…}`・`{"aiterm":"prompt_completed",…}`・`{"aiterm":"control_response",…}`・`{"aiterm":"response_not_pending",…}`・`session_open_failed`・`input_invalid` の 6 種のみ |
+| `<session>.<launch>.acp-stream.jsonl` | host | ACP 子プロセスの stdout 行（認証応答を除く）を改変せず 1 行＝1 JSON で追記（0600）。host が足す行は `{"aiterm":"session_opened",…}`・`{"aiterm":"prompt_completed",…}`・`{"aiterm":"control_response",…}`・`{"aiterm":"response_not_pending",…}`・`session_open_failed`・`input_invalid` の 6 種のみ。`pty_read(agent_transcript:true)`（`acpMachineTranscriptText`）はファイル全体を上限判定せず、末尾から対象 `prompt_completed` と直前の `prompt_completed`/`session_opened` 境界までをチャンク走査し、対象ターン単体の範囲（上限 32 MiB）だけを読む（`session/load` リプレイでファイル全体が 32 MiB を超えても対象プロンプトの回答本文を返す） |
 | `<session>.<launch>.acp-input.jsonl` | Aiterm | host へ渡す JSON 行。host が先頭から順に 1 度だけ読む |
 | `<session>.<launch>.acp-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.acp-machine-state.v1", state, reason, pending:[{request_id, method, stream_offset, stream_end}], input_bytes_consumed, session_id, active_prompt_id, loading, last_result:{at,prompt_id,session_id,stop_reason,error,is_error,transport_error,stream_cursor}, started?, current?:{model,mode,effort,auto_approve}, exited, at}` |
 

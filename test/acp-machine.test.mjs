@@ -1114,3 +1114,49 @@ test("observeAcpDone: Antigravity official agy acp third-party quota banner prod
   assert.equal(wrongRpc.outcome, "done");
   assert.equal(wrongRpc.quota_exhaustion, undefined);
 });
+
+test("acpMachineTranscriptText: extracts bound prompt from >32 MiB ACP stream with large session/load replay and still bounds single oversized prompt", async t => {
+  const { acpMachineTranscriptText } = await import("../dist/harnesses/acp-seat.js");
+  const launchId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const meta = { aiterm_session: `acp-big-stream-${process.pid}`, launch_id: launchId };
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  fs.mkdirSync(path.dirname(streamFile), { recursive: true });
+  t.after(() => fs.rmSync(streamFile, { force: true }));
+
+  // Write >33 MiB of session/load replay before session_opened, followed by two small live turns.
+  const replayLine = `${JSON.stringify({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId: "S-BIG", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "X".repeat(65_000) } } },
+  })}\n`;
+  const fd = fs.openSync(streamFile, "w");
+  try {
+    for (let i = 0; i < 535; i++) fs.writeSync(fd, replayLine); // ~34.8 MiB (> 32 MiB ACP_TRANSCRIPT_MAX_BYTES)
+    const tail = [
+      { aiterm: "session_opened", mode: "load", session_id: "S-BIG" },
+      { jsonrpc: "2.0", method: "session/update", params: { sessionId: "S-BIG", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first bound reply" } } } },
+      { aiterm: "prompt_completed", rpc_id: 1, at: "2026-12-01T00:00:01.000Z", prompt_id: "p-1", session_id: "S-BIG", stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 1 },
+      { jsonrpc: "2.0", method: "session/update", params: { sessionId: "S-BIG", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "second bound reply" } } } },
+      { aiterm: "prompt_completed", rpc_id: 2, at: "2026-12-01T00:00:02.000Z", prompt_id: "p-2", session_id: "S-BIG", stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2 },
+    ];
+    fs.writeSync(fd, `${tail.map(l => JSON.stringify(l)).join("\n")}\n`);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.ok(fs.statSync(streamFile).size > 32 * 1024 * 1024, "stream file must exceed 32 MiB");
+  assert.equal(acpMachineTranscriptText(meta, "p-1"), "first bound reply");
+  assert.equal(acpMachineTranscriptText(meta, "p-2"), "second bound reply");
+  assert.equal(acpMachineTranscriptText(meta, null), "second bound reply");
+  assert.equal(acpMachineTranscriptText(meta, "p-missing"), null);
+
+  // A single bound prompt whose own span exceeds 32 MiB is still refused.
+  const hugeFd = fs.openSync(streamFile, "w");
+  try {
+    fs.writeSync(hugeFd, `${JSON.stringify({ aiterm: "session_opened", mode: "new", session_id: "S-HUGE" })}\n`);
+    for (let i = 0; i < 535; i++) fs.writeSync(hugeFd, replayLine);
+    fs.writeSync(hugeFd, `${JSON.stringify({ aiterm: "prompt_completed", rpc_id: 3, at: "2026-12-01T00:00:03.000Z", prompt_id: "p-huge", session_id: "S-HUGE", stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 3 })}\n`);
+  } finally {
+    fs.closeSync(hugeFd);
+  }
+  assert.throws(() => acpMachineTranscriptText(meta, "p-huge"), /大きすぎる/);
+});

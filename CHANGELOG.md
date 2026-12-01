@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.140] - 2026-12-01
+
 - Security: pin `cross-spawn` to `^7.1.2` (addressing CVE-2026-137199 / BugHub `CaseGroup::9e965304661c05b5044a3af335d436bb`) and update `@modelcontextprotocol/sdk` (`^1.32.2`), `zod` (`^4.6.6`), `ws` (`8.23.1`), and transitive production dependencies so `npm audit --omit=dev` reports 0 vulnerabilities.
 
 ## [0.70.139] - 2026-11-30
@@ -3827,7 +3829,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.139...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.140...HEAD
+[0.70.140]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.139...v0.70.140
 [0.70.139]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.138...v0.70.139
 [0.70.138]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.137...v0.70.138
 [0.70.137]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.136...v0.70.137

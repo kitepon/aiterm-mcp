@@ -112,6 +112,24 @@ export function ownTelemetryFailure(telemetryCode: RuntimeErrorCode, error: unkn
   throw telemetryOwnedFailure(telemetryCode, error, fallbackCode);
 }
 
+export type VendorLauncherStage = "metadata_prepare" | "launch_argv" | "pane_send";
+
+const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** Sanitized single-line stderr diagnostic for AITERM.VENDOR_LAUNCHER_FAILED (no prompt, argv, path, or secrets). */
+export function formatVendorLauncherDiagnostic(kind: string, stage: VendorLauncherStage, error: unknown): string {
+  const safeKind = SAFE_DIAG_TOKEN.test(kind) ? kind : "unknown";
+  const rawName = error instanceof Error ? error.name : "";
+  const safeName = SAFE_DIAG_TOKEN.test(rawName) ? rawName : "Error";
+  const rawCode = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  const safeCode = typeof rawCode === "string" && SAFE_DIAG_TOKEN.test(rawCode)
+    ? rawCode
+    : typeof rawCode === "number" && Number.isInteger(rawCode)
+      ? String(rawCode)
+      : "none";
+  return `aiterm: vendor_launcher_failed kind=${safeKind} stage=${stage} error=${safeName} code=${safeCode}\n`;
+}
+
 export function ptyDependencyError(message: string, observe = true): never {
   const error = new AitermError(message, 2);
   if (observe) ownTelemetryFailure("AITERM.PTY_DEPENDENCY_UNAVAILABLE", error, 2);

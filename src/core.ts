@@ -88,7 +88,7 @@ import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
-import { AitermError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError } from "./errors.js";
+import { AitermError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, type VendorLauncherStage } from "./errors.js";
 import {
   isWin,
   SOCKDIR,
@@ -9939,6 +9939,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         throw error;
       }
       let launchNote = "";
+      let launchStage: VendorLauncherStage = "metadata_prepare";
       try {
         const lineageContext = createAgentLineageContext(kind, sid, lineageSeed);
         if (hasExecutionCreationScope()) beforeExecutionEffect(sid);
@@ -10029,6 +10030,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         });
         if (meta && hasExecutionCreationScope()) bindExecutionCreatedLaunch({ session_id: sid, launch_id: meta.launch_id });
         launchNote = buildAgentLaunchNote(kind, model, effort, meta);
+        launchStage = "launch_argv";
         let full: string;
         if (paneShell === "pwsh") {
           const prompt = opts.prompt ?? null;
@@ -10059,6 +10061,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
           full = command;
         }
         if (meta) agentLaunchLines.set(sid, atomicShellMultiline(full, paneShell));
+        launchStage = "pane_send";
         // force:true はagent sessionへの手動介入を表す。起動コマンド自体はAitermが組み立てて、sanitizeせずに送る。
         send(sid, full, {
           enter: true,
@@ -10071,6 +10074,9 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
           ...(meta && opts.prompt ? { beforePtyWrite: () => recordAgentInput(meta) } : {}),
         });
       } catch (e) {
+        if (!(e instanceof ExecutionError)) {
+          process.stderr.write(formatVendorLauncherDiagnostic(kind, launchStage, e));
+        }
         const failure = e instanceof ExecutionError ? e : telemetryOwnedFailure("AITERM.VENDOR_LAUNCHER_FAILED", e);
         // 起動コマンドを投入できなかった session は空のまま残る＝残骸を作らない。片付けてから元エラーを伝える。
         try {

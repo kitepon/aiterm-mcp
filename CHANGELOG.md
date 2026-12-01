@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Emit a single sanitized stderr diagnostic line (`aiterm: vendor_launcher_failed kind=... stage=... error=... code=...`, without prompt, argv, paths, or secrets) when `AITERM.VENDOR_LAUNCHER_FAILED` is recorded during `openAgent`, so future occurrences can identify the failing stage (`metadata_prepare`, `launch_argv`, or `pane_send`) and error code.
+
 ## [0.70.141] - 2026-12-01
 
 - Bound `acpMachineTranscriptText` (`pty_read(agent_transcript:true)` on ACP machine seats) to the target `prompt_completed` turn slice via backwards chunk scanning instead of rejecting whole `.acp-stream.jsonl` files larger than `ACP_TRANSCRIPT_MAX_BYTES` (32 MiB), so resumed ACP seats with large `session/load` replay prefixes still return bound prompt answers while keeping the 32 MiB per-prompt bound.

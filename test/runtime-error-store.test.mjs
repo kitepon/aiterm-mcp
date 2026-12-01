@@ -505,3 +505,23 @@ test("canonical config が実FIFOでも telemetry child 隔離により main pro
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("formatVendorLauncherDiagnostic emits sanitized kind/stage/error/code with no path or secret leakage", async () => {
+  const { formatVendorLauncherDiagnostic } = await import("../dist/errors.js");
+  const err = Object.assign(new Error("secret=/tmp/token-123 failed"), { code: "ENOENT" });
+  err.name = "SystemError";
+  const line = formatVendorLauncherDiagnostic("claude", "metadata_prepare", err);
+  assert.equal(line, "aiterm: vendor_launcher_failed kind=claude stage=metadata_prepare error=SystemError code=ENOENT\n");
+  assert.ok(!line.includes("secret") && !line.includes("/tmp/token-123"));
+
+  const unsafe = Object.assign(new Error("secret"), { code: "bad code\nwith/path" });
+  unsafe.name = "Evil\nName";
+  assert.equal(
+    formatVendorLauncherDiagnostic("grok bad", "pane_send", unsafe),
+    "aiterm: vendor_launcher_failed kind=unknown stage=pane_send error=Error code=none\n",
+  );
+  assert.equal(
+    formatVendorLauncherDiagnostic("codex", "launch_argv", { code: 2 }),
+    "aiterm: vendor_launcher_failed kind=codex stage=launch_argv error=Error code=2\n",
+  );
+});

@@ -99,11 +99,15 @@
     "ci:dependencies": "node scripts/install-ci-dependencies.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "aiterm-steer-delivery": "^0.5.3",
+    "cross-spawn": "^7.1.2",
     "string-width": "7.2.0",
-    "ws": "8.21.3",
-    "zod": "^4.4.3"
+    "ws": "8.23.1",
+    "zod": "^4.6.6"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   },
   "devDependencies": {
     "@types/node": "^25.9.1",

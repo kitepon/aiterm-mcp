@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Security: pin `cross-spawn` to `^7.1.2` (addressing CVE-2026-137199 / BugHub `CaseGroup::9e965304661c05b5044a3af335d436bb`) and update `@modelcontextprotocol/sdk` (`^1.32.2`), `zod` (`^4.6.6`), `ws` (`8.23.1`), and transitive production dependencies so `npm audit --omit=dev` reports 0 vulnerabilities.
+
 ## [0.70.139] - 2026-11-30
 
 - Detect official Antigravity ACP (`antigravity-machine`, `agy acp`) third-party model quota exhaustion (`⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.` with optional `Resets in <duration>.`) in `observeAcpDone`, returning `outcome: "rate_limited"`, sanitized `rate_limit`, computed `reset_at`, `quota_exhaustion: { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" }`, and the terminal failure boundary while excluding quoted replies, tool turns, generic 429/ACP errors, and Gemini allowance.

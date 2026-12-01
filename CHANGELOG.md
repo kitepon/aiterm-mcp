@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.141] - 2026-12-01
+
 - Bound `acpMachineTranscriptText` (`pty_read(agent_transcript:true)` on ACP machine seats) to the target `prompt_completed` turn slice via backwards chunk scanning instead of rejecting whole `.acp-stream.jsonl` files larger than `ACP_TRANSCRIPT_MAX_BYTES` (32 MiB), so resumed ACP seats with large `session/load` replay prefixes still return bound prompt answers while keeping the 32 MiB per-prompt bound.
 
 ## [0.70.140] - 2026-12-01
@@ -3831,7 +3833,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.140...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.141...HEAD
+[0.70.141]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.140...v0.70.141
 [0.70.140]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.139...v0.70.140
 [0.70.139]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.138...v0.70.139
 [0.70.138]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.137...v0.70.138

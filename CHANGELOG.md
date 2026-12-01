@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.142] - 2026-12-01
+
 - Emit a single sanitized stderr diagnostic line (`aiterm: vendor_launcher_failed kind=... stage=... error=... code=...`, without prompt, argv, paths, or secrets) when `AITERM.VENDOR_LAUNCHER_FAILED` is recorded during `openAgent`, so future occurrences can identify the failing stage (`metadata_prepare`, `launch_argv`, or `pane_send`) and error code.
 
 ## [0.70.141] - 2026-12-01
@@ -3835,7 +3837,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.141...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.142...HEAD
+[0.70.142]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.141...v0.70.142
 [0.70.141]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.140...v0.70.141
 [0.70.140]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.139...v0.70.140
 [0.70.139]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.138...v0.70.139

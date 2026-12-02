@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Restrict Antigravity background task opens in `applyAntigravityStepLine` to `GENERIC` `RUNNING` steps with anchored `Tool is running as a background task with task id: <uuid>/task-<n>` lines (preventing phantom task opens from `DONE` tool outputs quoting docs/transcripts), and expire finite one-shot `Timer:` tasks past `duration + 15s` in `liveTasks` when silently cancelled early by `TimerCondition` (#124).
+
 ## [0.70.144] - 2026-12-02
 
 - Close cancelled Antigravity background tasks in `applyAntigravityStepLine` on `Task "<ID>" cancelled.` / `canceled.` and `Task id "<ID>" was canceled` / `was cancelled`, so seats that kill background commands via `manage_task` no longer stay marked as working (#123).

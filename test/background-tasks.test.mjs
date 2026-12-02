@@ -109,3 +109,26 @@ test("Antigravity transcript: a background task is open from its 'running as a b
     content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-13T17:16:46Z sender=aebdf7bd-04db-47dc-a690-0e9d2b0ebf3d/task-3 priority=MESSAGE_PRIORITY_HIGH content=Task id \"aebdf7bd-04db-47dc-a690-0e9d2b0ebf3d/task-3\" finished with result:\nCommand exited with code 0." }), open, done);
   assert.equal(open.size, 0);
 });
+
+test("Antigravity transcript: one-shot Timer closes on its sender message and server restart clears open tasks", () => {
+  const open = new Map(), done = new Set();
+  const timerId = "ebf06653-d321-4203-acbb-42e3e91beec7/task-275";
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 275, type: "GENERIC", status: "RUNNING", created_at: "2026-12-02T14:19:14Z",
+    content: `Created At: 2026-12-02T14:19:14Z\nTool is running as a background task with task id: ${timerId}\nTask Description: Timer: 1m 30s, Prompt: Re-check Rabbit SSH` }), open, done);
+  assert.equal(open.size, 1);
+  // One-shot schedule Timer fires without "Task id ... finished with result".
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 277, type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-12-02T14:20:45Z",
+    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T14:20:45Z sender=${timerId} priority=MESSAGE_PRIORITY_HIGH content=Re-check Rabbit SSH\n</SYSTEM_MESSAGE>` }), open, done);
+  assert.equal(open.size, 0, "fired one-shot Timer must close");
+
+  // A non-Timer shell task must NOT close on a non-finished sender notice, but MUST clear on server restart.
+  const shellId = "ebf06653-d321-4203-acbb-42e3e91beec7/task-300";
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 300, type: "GENERIC", status: "RUNNING", created_at: "2026-12-02T14:25:00Z",
+    content: `Created At: 2026-12-02T14:25:00Z\nTool is running as a background task with task id: ${shellId}\nTask Description: long build` }), open, done);
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 301, type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-12-02T14:26:00Z",
+    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T14:26:00Z sender=${shellId} priority=MESSAGE_PRIORITY_LOW content=Still running\n</SYSTEM_MESSAGE>` }), open, done);
+  assert.equal(open.size, 1, "non-Timer task stays open on progress notice");
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 302, type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-12-02T14:27:00Z",
+    content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T14:27:00Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.\n</SYSTEM_MESSAGE>" }), open, done);
+  assert.equal(open.size, 0, "server restart notice clears open tasks");
+});

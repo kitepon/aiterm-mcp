@@ -209,16 +209,26 @@ export function codexBackgroundTasks(meta: AgentMetadata): BackgroundTasks | nul
 }
 
 /**
- * Apply one Antigravity transcript step (agy 1.5.8, captured 2026-11-14): a step whose content says "Tool is running as a
- * background task with task id: <ID>" opens it (label = its "Task Description"); a later message carrying
- * `Task id "<ID>" finished` closes it.
+ * Apply one Antigravity transcript step (agy 1.5.8+, captured 2026-11-14 / 2026-12-02): a step whose content says
+ * "Tool is running as a background task with task id: <ID>" opens it (label = its "Task Description"); a later message
+ * carrying `Task id "<ID>" finished`, a one-shot `Timer:` delivery from `sender=<ID>`, or a server-restart stop notice
+ * closes it.
  */
 export function applyAntigravityStepLine(line: string, open: Map<string, BackgroundTask>, done: Set<string>): void {
-  if (!line.includes("background task with task id") && !line.includes("finished with result")) return;
+  if (!line.includes("background task with task id") && !line.includes("finished with result")
+    && !line.includes("sender=") && !line.includes("background tasks have been stopped due to server restart")) return;
   let row: any;
   try { row = JSON.parse(line); } catch { return; }
   const content = typeof row?.content === "string" ? row.content : "";
+  if (content.includes("All your subagents and background tasks have been stopped due to server restart.")) {
+    for (const id of open.keys()) done.add(id);
+    open.clear();
+  }
   for (const match of content.matchAll(/Task id "([^"]+)" finished/g)) { done.add(match[1]); open.delete(match[1]); }
+  for (const match of content.matchAll(/\[Message\]\s+timestamp=\S+\s+sender=(\S+)/g)) {
+    const id = match[1];
+    if (open.get(id)?.label.startsWith("Timer:")) { done.add(id); open.delete(id); }
+  }
   const started = /running as a background task with task id: (\S+)/.exec(content);
   const at = typeof row?.created_at === "string" && Number.isFinite(Date.parse(row.created_at)) ? new Date(row.created_at).toISOString() : null;
   if (started && at && !done.has(started[1]) && !open.has(started[1]))

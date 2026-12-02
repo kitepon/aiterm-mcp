@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.145] - 2026-12-02
+
 - Restrict Antigravity background task opens in `applyAntigravityStepLine` to `GENERIC` `RUNNING` steps with anchored `Tool is running as a background task with task id: <uuid>/task-<n>` lines (preventing phantom task opens from `DONE` tool outputs quoting docs/transcripts), and expire finite one-shot `Timer:` tasks past `duration + 15s` in `liveTasks` when silently cancelled early by `TimerCondition` (#124).
 
 ## [0.70.144] - 2026-12-02
@@ -3847,7 +3849,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.144...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.145...HEAD
+[0.70.145]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.144...v0.70.145
 [0.70.144]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.143...v0.70.144
 [0.70.143]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.142...v0.70.143
 [0.70.142]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.141...v0.70.142

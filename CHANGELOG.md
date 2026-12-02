@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Close Antigravity one-shot `Timer:` background tasks in `applyAntigravityStepLine` when their `[Message] timestamp=... sender=<ID>` delivery arrives, and clear open Antigravity background tasks on server-restart stop notices, so idle Antigravity seats are no longer stuck reporting `background_work_or_unknown` (#122).
+
 ## [0.70.142] - 2026-12-01
 
 - Emit a single sanitized stderr diagnostic line (`aiterm: vendor_launcher_failed kind=... stage=... error=... code=...`, without prompt, argv, paths, or secrets) when `AITERM.VENDOR_LAUNCHER_FAILED` is recorded during `openAgent`, so future occurrences can identify the failing stage (`metadata_prepare`, `launch_argv`, or `pane_send`) and error code.

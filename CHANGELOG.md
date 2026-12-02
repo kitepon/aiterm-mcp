@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.143] - 2026-12-02
+
 - Close Antigravity one-shot `Timer:` background tasks in `applyAntigravityStepLine` when their `[Message] timestamp=... sender=<ID>` delivery arrives, and clear open Antigravity background tasks on server-restart stop notices, so idle Antigravity seats are no longer stuck reporting `background_work_or_unknown` (#122).
 
 ## [0.70.142] - 2026-12-01
@@ -3839,7 +3841,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.142...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.143...HEAD
+[0.70.143]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.142...v0.70.143
 [0.70.142]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.141...v0.70.142
 [0.70.141]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.140...v0.70.141
 [0.70.140]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.139...v0.70.140

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Close cancelled Antigravity background tasks in `applyAntigravityStepLine` on `Task "<ID>" cancelled.` / `canceled.` and `Task id "<ID>" was canceled` / `was cancelled`, so seats that kill background commands via `manage_task` no longer stay marked as working (#123).
+
 ## [0.70.143] - 2026-12-02
 
 - Close Antigravity one-shot `Timer:` background tasks in `applyAntigravityStepLine` when their `[Message] timestamp=... sender=<ID>` delivery arrives, and clear open Antigravity background tasks on server-restart stop notices, so idle Antigravity seats are no longer stuck reporting `background_work_or_unknown` (#122).

@@ -79,10 +79,33 @@ function readRecord(file: string, apply: LineApply): TranscriptState | null {
   return state;
 }
 
+const ANTIGRAVITY_TIMER_GRACE_MS = 15_000;
+
+/** Parse a one-shot Antigravity `Timer: 1m 30s, ...` label into milliseconds; null if not a finite Timer label. */
+export function parseAntigravityTimerMs(label: string): number | null {
+  const head = /^Timer:\s*((?:\d+[hms]\s*)+)(?:,|$)/.exec(label);
+  if (!head) return null;
+  let ms = 0;
+  for (const [, n, unit] of head[1].matchAll(/(\d+)([hms])/g)) {
+    const v = Number(n);
+    ms += unit === "h" ? v * 3_600_000 : unit === "m" ? v * 60_000 : v * 1000;
+  }
+  return ms > 0 ? ms : null;
+}
+
 /** Tasks opened since this launch's metadata was created (earlier ones belonged to an earlier process), and the oldest. */
-function liveTasks(meta: AgentMetadata, state: TranscriptState): BackgroundTasks {
+function liveTasks(meta: AgentMetadata, state: TranscriptState, now = Date.now()): BackgroundTasks {
   const start = Date.parse(meta.created_at);
-  const live = [...state.open.values()].filter(task => !Number.isFinite(start) || Date.parse(task.since) >= start - 1000);
+  const live = [...state.open.values()].filter(task => {
+    const since = Date.parse(task.since);
+    if (Number.isFinite(start) && since < start - 1000) return false;
+    // Antigravity TimerCondition cancels a one-shot Timer silently without any transcript close line.
+    if (meta.kind === "antigravity" && task.label.startsWith("Timer:")) {
+      const dur = parseAntigravityTimerMs(task.label);
+      if (dur !== null && Number.isFinite(since) && since + dur + ANTIGRAVITY_TIMER_GRACE_MS < now) return false;
+    }
+    return true;
+  });
   const oldest = representativeTask(live);
   return { count: live.length, oldest };
 }
@@ -231,10 +254,11 @@ export function applyAntigravityStepLine(line: string, open: Map<string, Backgro
     const id = match[1];
     if (open.get(id)?.label.startsWith("Timer:")) { done.add(id); open.delete(id); }
   }
-  const started = /running as a background task with task id: (\S+)/.exec(content);
+  const started = row?.type === "GENERIC" && row?.status === "RUNNING"
+    ? /^Tool is running as a background task with task id: ([0-9a-f-]+\/task-\d+)$/m.exec(content) : null;
   const at = typeof row?.created_at === "string" && Number.isFinite(Date.parse(row.created_at)) ? new Date(row.created_at).toISOString() : null;
   if (started && at && !done.has(started[1]) && !open.has(started[1]))
-    open.set(started[1], { kind: "shell", label: taskLabel(/Task Description: (.*)/.exec(content)?.[1], "shell"), since: at });
+    open.set(started[1], { kind: "shell", label: taskLabel(/^Task Description: (.*)$/m.exec(content)?.[1], "shell"), since: at });
 }
 
 /** Antigravity's own count of unfinished background tasks of this seat, from the bound conversation's transcript. */

@@ -1,6 +1,7 @@
 import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
@@ -150,4 +151,46 @@ test("Antigravity transcript: cancelled background tasks close on manage_task ki
   bt.applyAntigravityStepLine(JSON.stringify({ step_index: 49, type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-12-02T16:11:10Z",
     content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T16:11:10Z sender=${id2} priority=MESSAGE_PRIORITY_LOW content=Task id "${id2}" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>` }), open, done);
   assert.equal(open.size, 0, "system cancel notice closes the task");
+});
+
+test("Antigravity transcript: DONE tool output quoting task text never opens a phantom task, and expired TimerCondition timers clear", async () => {
+  const open = new Map(), done = new Set();
+  // Reading docs or another transcript (status=DONE) must never open a phantom task.
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 1827, type: "GENERIC", status: "DONE", created_at: "2026-12-02T16:32:39Z",
+    content: "Showing lines 140-145\n142: a step whose content says `Tool is running as a background task with task id: <ID>` opens a shell task" }), open, done);
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 1828, type: "GENERIC", status: "DONE", created_at: "2026-12-02T16:32:40Z",
+    content: "Tool is running as a background task with task id: da1e9491-e938-4d85-8f9c-10e1d79e86ca/task-409" }), open, done);
+  assert.equal(open.size, 0, "non-RUNNING steps must not open tasks");
+
+  assert.equal(bt.parseAntigravityTimerMs("Timer: 45s, Prompt: check"), 45_000);
+  assert.equal(bt.parseAntigravityTimerMs("Timer: 1m 30s, Prompt: re-check"), 90_000);
+  assert.equal(bt.parseAntigravityTimerMs("Timer: 1h 2m 3s, Prompt: long"), 3_723_000);
+  assert.equal(bt.parseAntigravityTimerMs("python3 -c 'print(1)'"), null);
+
+  // End-to-end: a TimerCondition timer that silently cancelled without any close line expires once past duration + grace.
+  const { antigravityBindingFile } = await import("../dist/harnesses/antigravity.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bt-agy-timer-"));
+  const convId = "19fb5d2a-8628-4eef-aeee-253a83a5fc19";
+  const logDir = path.join(dir, "brain", convId, ".system_generated", "logs");
+  fs.mkdirSync(logDir, { recursive: true });
+  const transcript = path.join(logDir, "transcript_full.jsonl");
+  const oldAt = new Date(Date.now() - 120_000).toISOString();
+  fs.writeFileSync(transcript, JSON.stringify({
+    step_index: 69, type: "GENERIC", status: "RUNNING", created_at: oldAt,
+    content: `Created At: ${oldAt}\nTool is running as a background task with task id: ${convId}/task-69\nTask Description: Timer: 45s, Prompt: Check merge`,
+  }) + "\n");
+  const meta = {
+    kind: "antigravity", aiterm_session: "bt-agy-timer-test", launch_id: "00000000000000000000000000000001", cwd: dir,
+    created_at: new Date(Date.now() - 180_000).toISOString(),
+    vendor_session_id: convId, antigravity_home: dir,
+  };
+  const bindingFile = antigravityBindingFile(meta);
+  fs.mkdirSync(path.dirname(bindingFile), { recursive: true });
+  fs.writeFileSync(bindingFile, JSON.stringify({ conversation_id: convId, transcript }));
+  try {
+    assert.deepEqual(bt.antigravityBackgroundTasks(meta), { count: 0, oldest: null });
+  } finally {
+    fs.rmSync(bindingFile, { force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

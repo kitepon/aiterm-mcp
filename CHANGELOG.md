@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.144] - 2026-12-02
+
 - Close cancelled Antigravity background tasks in `applyAntigravityStepLine` on `Task "<ID>" cancelled.` / `canceled.` and `Task id "<ID>" was canceled` / `was cancelled`, so seats that kill background commands via `manage_task` no longer stay marked as working (#123).
 
 ## [0.70.143] - 2026-12-02
@@ -3843,7 +3845,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.143...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.144...HEAD
+[0.70.144]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.143...v0.70.144
 [0.70.143]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.142...v0.70.143
 [0.70.142]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.141...v0.70.142
 [0.70.141]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.140...v0.70.141

@@ -132,3 +132,22 @@ test("Antigravity transcript: one-shot Timer closes on its sender message and se
     content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T14:27:00Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.\n</SYSTEM_MESSAGE>" }), open, done);
   assert.equal(open.size, 0, "server restart notice clears open tasks");
 });
+
+test("Antigravity transcript: cancelled background tasks close on manage_task kill and system cancel notice", () => {
+  const open = new Map(), done = new Set();
+  const id1 = "d6e15aff-6336-446e-8e86-40aa6bc11b2d/task-45";
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 45, type: "GENERIC", status: "RUNNING", created_at: "2026-12-02T16:10:32Z",
+    content: `Created At: 2026-12-02T16:10:32Z\nTool is running as a background task with task id: ${id1}\nTask Description: python3 -c 'print(1)'` }), open, done);
+  assert.equal(open.size, 1);
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 47, type: "GENERIC", status: "DONE", created_at: "2026-12-02T16:10:54Z",
+    content: `Created At: 2026-12-02T16:10:54Z\nCompleted At: 2026-12-02T16:10:58Z\nTask "${id1}" cancelled.` }), open, done);
+  assert.equal(open.size, 0, "manage_task kill result closes the task");
+
+  const id2 = "d6e15aff-6336-446e-8e86-40aa6bc11b2d/task-46";
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 46, type: "GENERIC", status: "RUNNING", created_at: "2026-12-02T16:11:00Z",
+    content: `Created At: 2026-12-02T16:11:00Z\nTool is running as a background task with task id: ${id2}\nTask Description: python3 -c 'print(2)'` }), open, done);
+  assert.equal(open.size, 1);
+  bt.applyAntigravityStepLine(JSON.stringify({ step_index: 49, type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-12-02T16:11:10Z",
+    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T16:11:10Z sender=${id2} priority=MESSAGE_PRIORITY_LOW content=Task id "${id2}" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>` }), open, done);
+  assert.equal(open.size, 0, "system cancel notice closes the task");
+});

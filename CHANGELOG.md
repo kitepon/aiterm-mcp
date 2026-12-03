@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.146] - 2026-12-03
+
 - Detect the official Antigravity ACP Individual (account) quota banner (`⚠ Individual quota reached. Please upgrade your subscription to increase your limits.` with optional `Resets in <duration>.`) in `observeAcpDone` the same way as the third-party banner, returning `outcome: "rate_limited"`, `rate_limit`, computed `reset_at`, `quota_exhaustion: { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" }`, and the terminal failure boundary, so the limit line is no longer delivered as a normal reply.
 
 ## [0.70.145] - 2026-12-02
@@ -3851,7 +3853,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.145...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.146...HEAD
+[0.70.146]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.145...v0.70.146
 [0.70.145]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.144...v0.70.145
 [0.70.144]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.143...v0.70.144
 [0.70.143]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.142...v0.70.143

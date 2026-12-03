@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.149] - 2026-12-03
+
 - Enable real mid-turn live steering on `antigravity-machine` (`agy acp`) via `acp-machine-host --concurrent-steer`: when a `user` steer arrives during an active turn (and no permission request is pending), `acp-machine-host` immediately sends the concurrent `session/prompt` to `agy acp` (triggering `agy`'s native lease-supersede steer), tracks superseded prompt IDs (`steered: true`, `superseded_prompt_ids`), suppresses the superseded prompt's premature completion, and resolves steered waiters as `placement: "same_turn"` (falling back to `placement: "next_turn"` when the previous turn had already completed before the steer arrived).
 
 ## [0.70.148] - 2026-12-03
@@ -3863,7 +3865,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.148...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.149...HEAD
+[0.70.149]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.148...v0.70.149
 [0.70.148]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.147...v0.70.148
 [0.70.147]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.146...v0.70.147
 [0.70.146]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.145...v0.70.146

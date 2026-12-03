@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.147] - 2026-12-03
+
 - Clear queued prompts in `acp-machine-host` on `cancel` (and on `onChildExit`) while emitting durable `prompt_completed` records (`rpc_id: null`, `stop_reason: "cancelled"` or `transport_error: true`, `prompt_id: entry.uuid`) so stopped queued prompts never drain into the child and steer waiters terminate cleanly; correlate ACP machine steers (`antigravity-machine`, `cursor-machine`, `grok-machine`) by `prompt_id` in `observeSteerDone` (`placement: "next_turn"`) and allow `pty_read(agent_transcript:true, input_ref)` on ACP machine seats (#126).
 
 ## [0.70.146] - 2026-12-03
@@ -3855,7 +3857,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.146...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.147...HEAD
+[0.70.147]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.146...v0.70.147
 [0.70.146]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.145...v0.70.146
 [0.70.145]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.144...v0.70.145
 [0.70.144]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.143...v0.70.144

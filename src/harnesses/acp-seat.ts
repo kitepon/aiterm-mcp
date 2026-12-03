@@ -184,6 +184,7 @@ export async function observeAcpDone(
   timeoutSeconds: number,
   cursor?: number | null,
   signal?: AbortSignal,
+  targetPromptId?: string | null,
 ): Promise<AgentWaitObservation> {
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
@@ -271,6 +272,13 @@ export async function observeAcpDone(
           continue;
         }
         // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
+        if (targetPromptId != null && completed.prompt_id !== targetPromptId) {
+          previousQuotaLine = null;
+          previousReplyLine = null;
+          agyText = "";
+          agyDisqualified = false;
+          continue;
+        }
         if (completed.is_error) {
           const observation = makeObservation("error", completed);
           if (isGrok && quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
@@ -351,7 +359,10 @@ export function acpMachineTranscriptText(
     }
     if (line.includes("\"prompt_completed\"") || line.includes("\"session_opened\"")) {
       try {
-        const parsed = JSON.parse(line) as { aiterm?: string };
+        const parsed = JSON.parse(line) as { aiterm?: string; rpc_id?: number | null; stop_reason?: string | null };
+        if (parsed?.aiterm === "prompt_completed" && parsed.rpc_id === null && parsed.stop_reason === "cancelled") {
+          return undefined;
+        }
         if (parsed?.aiterm === "prompt_completed" || parsed?.aiterm === "session_opened") {
           turnStartOffset = Math.min(targetEndOffset, offset + Buffer.byteLength(line, "utf8") + 1);
           if (targetEndOffset - turnStartOffset > ACP_TRANSCRIPT_MAX_BYTES) oversized = true;

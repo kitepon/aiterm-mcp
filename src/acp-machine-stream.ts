@@ -134,7 +134,7 @@ function checkAcpInput(line: unknown, pending: AcpMachinePending[]): { json: Rec
     const message = json.message as { role?: unknown; content?: unknown } | undefined;
     if (!message || message.role !== "user" || !(typeof message.content === "string" ? message.content.length > 0 : Array.isArray(message.content) && message.content.length > 0))
       throw sendError("STREAM_INPUT_INVALID", "user needs message {role:\"user\", content}");
-    if (typeof json.uuid !== "string") json.uuid = randomUUID();
+    if (typeof json.uuid !== "string" || !json.uuid) json.uuid = randomUUID();
     return { json, item: { type: "user", uuid: json.uuid as string } };
   }
   if (json.type === "control") {

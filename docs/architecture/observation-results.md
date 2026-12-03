@@ -68,18 +68,20 @@ Data flow: public command receipt and expected launch → wait observer → scop
 | Read | harnesses/claude.readClaudeResultText | result file must match that event's digest/bytes; a later turn already written → `AITERM_TRANSCRIPT_INPUT_REPLACED` (terminal for this input, no older copy kept) |
 | Return | unchanged `aiterm.pty-read-result.v1` structuredContent | same text / answer_empty / correlation fields as the unbound read |
 
-### Claude answer bound to one steer (Kiro request, 2026-11-19)
+### Claude & ACP machine answer bound to one steer (Kiro request, 2026-11-19; ACP machine extension 2026-12-03)
 
-`pty_read(agent_transcript:true, input_ref)` (0.70.107: the argument `steer_id` is gone; 0.70.105-0.70.106 took both under one meaning) reads the answer of the turn that a `pty_send` steer (_meta `aiterm/steer`) started, when `aiterm-wait --steer` ended with placement `next_turn`. Under a flood the next steered message has already started another turn, so the unbound read answered `TRANSCRIPT_TURN_ACTIVE` and the seat's answer never reached the chat (Z111: 61 of 293).
+`pty_read(agent_transcript:true, input_ref)` (0.70.107: the argument `steer_id` is gone; 0.70.105-0.70.106 took both under one meaning) reads the answer of the turn that a `pty_send` steer (_meta `aiterm/steer`) started, when `aiterm-wait --steer` ended with placement `next_turn`. Under a flood the next steered message has already started another turn, so the unbound read answered `TRANSCRIPT_TURN_ACTIVE` (Claude) or mismatched `turn_id` (ACP machine) and the seat's answer never reached the chat.
+
+For ACP machine seats (`antigravity-machine`, `cursor-machine`, `grok-machine`), `acp-machine-host` always queues `user` lines received during an active turn and dispatches each as a separate `session/prompt` with `prompt_id = line.uuid`. `steerRunningTurn` generates `prompt_id`, passes it as `uuid` on the queued `user` line, and stores it in `SteerEntry.prompt_id`. `observeSteerDone` waits for that `prompt_id`'s `prompt_completed` via `observeAcpDone` and reports `placement: "next_turn"`. `pty_read(agent_transcript:true, input_ref)` resolves that `prompt_id` and reads its exact turn text via `acpMachineTranscriptText(meta, turnId)`.
 
 | Step | Owner | Result |
 | --- | --- | --- |
-| Validate | index pty_read schema → readAgentTranscriptResult | `input_ref` is 16 lowercase hex, Claude session only, not with `operation_id` / `input_id`; otherwise argument error |
+| Validate | index pty_read schema → readAgentTranscriptResult | `input_ref` is 16 lowercase hex, Claude or ACP machine session, not with `operation_id` / `input_id`; otherwise argument error |
 | Find | steer-follow.readSteerEntry | no ledger entry → `STEER_NOT_FOUND` |
-| Follow | steer-follow.observeSteerDone (timeout 0, reads the whole backlog) | same words and rules as `aiterm-wait --steer`; the active operation marker is not consulted |
+| Follow | steer-follow.observeSteerDone (timeout 0, reads the whole backlog) | same words and rules as `aiterm-wait --steer`; Claude does not consult the active operation marker; ACP machine matches `entry.prompt_id` in the ACP stream |
 | Not an answer | readAgentTranscriptResult | `same_turn` → `AITERM_TRANSCRIPT_STEER_SAME_TURN`; `not_taken` → `AITERM_TRANSCRIPT_STEER_NOT_TAKEN`; turn error → `AITERM_TRANSCRIPT_STEER_TURN_FAILED` |
 | None yet | readAgentTranscriptResult | running / rate limit hold → `AITERM_TRANSCRIPT_INPUT_PENDING` |
-| Read | harnesses/claude.readClaudeResultText | the Stop event that ended the steered turn; result file must still hold its digest, else `AITERM_TRANSCRIPT_INPUT_REPLACED` |
+| Read | harnesses/claude.readClaudeResultText / harnesses/acp-seat.acpMachineTranscriptText | Claude: the Stop event that ended the steered turn (else `AITERM_TRANSCRIPT_INPUT_REPLACED`). ACP machine: the exact `prompt_id` turn text from the ACP stream |
 
 The remote and terminals routes forward `pty_read` unchanged, so the field reaches the seat's own Aiterm. A remote Aiterm older than this version drops the unknown field and answers as an unbound read.
 

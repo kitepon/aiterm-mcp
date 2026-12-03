@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Detect the official Antigravity ACP Individual (account) quota banner (`⚠ Individual quota reached. Please upgrade your subscription to increase your limits.` with optional `Resets in <duration>.`) in `observeAcpDone` the same way as the third-party banner, returning `outcome: "rate_limited"`, `rate_limit`, computed `reset_at`, `quota_exhaustion: { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" }`, and the terminal failure boundary, so the limit line is no longer delivered as a normal reply.
+
 ## [0.70.145] - 2026-12-02
 
 - Restrict Antigravity background task opens in `applyAntigravityStepLine` to `GENERIC` `RUNNING` steps with anchored `Tool is running as a background task with task id: <uuid>/task-<n>` lines (preventing phantom task opens from `DONE` tool outputs quoting docs/transcripts), and expire finite one-shot `Timer:` tasks past `duration + 15s` in `liveTasks` when silently cancelled early by `TimerCondition` (#124).

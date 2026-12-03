@@ -947,6 +947,40 @@ test("observeAcpDone: Antigravity official agy acp third-party quota banner prod
     boundary: { event_cursor: 0, operation_id: null, turn_id: "49d99f44-c450-4c87-9319-1fdf1411aaef" },
   });
 
+  // 1b. Captured agy acp Individual (account) quota banner, 2026-12-03 bot-f39f4ec8 rpc 14.
+  const individual = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 57m43s.\n" },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 14 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 14,
+      at: "2026-12-03T01:20:23.900Z",
+      prompt_id: "4d30344e-bc54-4219-b617-e1d19fcf6668",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 3518208,
+    },
+  ]);
+  assert.equal(individual.outcome, "rate_limited");
+  assert.equal(individual.rate_limit, "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 57m43s.");
+  assert.equal(individual.reset_at, "2026-12-03T02:18:06.900Z");
+  assert.deepEqual(individual.quota_exhaustion, { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" });
+  assert.equal(individual.failure?.terminal, true);
+  assert.equal(individual.failure?.category, "rate_limited");
+
   // 2. Without Resets in -> reset_at is null, quota_exhaustion still emitted.
   const noReset = await runLines([
     {

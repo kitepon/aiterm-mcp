@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Clear queued prompts in `acp-machine-host` on `cancel` (and on `onChildExit`) while emitting durable `prompt_completed` records (`rpc_id: null`, `stop_reason: "cancelled"` or `transport_error: true`, `prompt_id: entry.uuid`) so stopped queued prompts never drain into the child and steer waiters terminate cleanly; correlate ACP machine steers (`antigravity-machine`, `cursor-machine`, `grok-machine`) by `prompt_id` in `observeSteerDone` (`placement: "next_turn"`) and allow `pty_read(agent_transcript:true, input_ref)` on ACP machine seats (#126).
+
 ## [0.70.146] - 2026-12-03
 
 - Detect the official Antigravity ACP Individual (account) quota banner (`⚠ Individual quota reached. Please upgrade your subscription to increase your limits.` with optional `Resets in <duration>.`) in `observeAcpDone` the same way as the third-party banner, returning `outcome: "rate_limited"`, `rate_limit`, computed `reset_at`, `quota_exhaustion: { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" }`, and the terminal failure boundary, so the limit line is no longer delivered as a normal reply.

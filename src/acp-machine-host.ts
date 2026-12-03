@@ -701,6 +701,21 @@ export class AcpMachineHost {
       this.activePromptId = null;
       this.activePromptRpcId = null;
     }
+    const dropped = this.queue.splice(0);
+    for (const entry of dropped) {
+      const promptId = typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null;
+      const record: AcpMachineTurnResult = {
+        at: this.now(),
+        prompt_id: promptId,
+        session_id: this.sessionId,
+        stop_reason: null,
+        error: "ACP child process exited before queued prompt started",
+        is_error: true,
+        transport_error: true,
+        stream_cursor: this.streamBytes,
+      };
+      this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: null, ...record }));
+    }
     this.state = "exited";
     this.reason = null;
     this.pending = [];

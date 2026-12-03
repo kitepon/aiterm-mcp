@@ -1322,3 +1322,30 @@ test("steer: ACP machine observeSteerDone tracks prompt_id as next_turn, skips e
   assert.equal(obs3.turn_id, "p-steer-3");
   assert.equal(obs3.steer?.placement, "next_turn");
 });
+
+test("host: child exit clears queued prompts and emits transport_error prompt_completed for active and queued prompts", () => {
+  const t = harness({ mode: "new", cwd: "/work" });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t.reply(t.calls("session/new")[0], { sessionId: "S-EXIT-Q" });
+
+  t.input({ type: "user", uuid: "p-active", message: { role: "user", content: "first" } });
+  t.input({ type: "user", uuid: "p-q1", message: { role: "user", content: "queued 1" } });
+  t.input({ type: "user", uuid: "p-q2", message: { role: "user", content: "queued 2" } });
+  assert.equal(t.calls("session/prompt").length, 1);
+
+  t.host.onChildExit();
+
+  const completions = t.stream
+    .map(l => JSON.parse(l))
+    .filter(m => m.aiterm === "prompt_completed");
+  assert.deepEqual(
+    completions.map(m => ({ prompt_id: m.prompt_id, is_error: m.is_error, transport_error: m.transport_error })),
+    [
+      { prompt_id: "p-active", is_error: true, transport_error: true },
+      { prompt_id: "p-q1", is_error: true, transport_error: true },
+      { prompt_id: "p-q2", is_error: true, transport_error: true },
+    ],
+  );
+  assert.equal(t.lastState().state, "exited");
+});

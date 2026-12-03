@@ -115,8 +115,9 @@ function isGrokFreeQuotaReply(line: string, rpcId: number): boolean {
   }
 }
 
-const AGY_THIRD_PARTY_QUOTA_RE =
-  /^\u26a0\s*(Third-party quota reached\.\s+Please switch to Gemini models or upgrade your subscription to increase your limits\.(?:\s+Resets in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.)?)$/;
+// agy prints one of two account-quota banners: third-party models, or the account's own (Individual) quota.
+const AGY_QUOTA_RE =
+  /^\u26a0\s*((Third-party quota reached\.\s+Please switch to Gemini models or upgrade|Individual quota reached\.\s+Please upgrade) your subscription to increase your limits\.(?:\s+Resets in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.)?)$/;
 
 function parseAgyResetDurationMs(spec: string | undefined): number | null {
   if (!spec) return null;
@@ -129,10 +130,10 @@ function parseAgyResetDurationMs(spec: string | undefined): number | null {
   return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
 }
 
-function matchAntigravityThirdPartyQuota(text: string): { message: string; resetDurationMs: number | null } | null {
-  const match = AGY_THIRD_PARTY_QUOTA_RE.exec(text.trim());
+function matchAntigravityQuota(text: string): { message: string; individual: boolean; resetDurationMs: number | null } | null {
+  const match = AGY_QUOTA_RE.exec(text.trim());
   if (!match) return null;
-  return { message: match[1], resetDurationMs: parseAgyResetDurationMs(match[2]) };
+  return { message: match[1], individual: match[2].startsWith("Individual"), resetDurationMs: parseAgyResetDurationMs(match[3]) };
 }
 
 function isAcpEndTurnReply(line: string, rpcId: number): boolean {
@@ -293,7 +294,7 @@ export async function observeAcpDone(
             && completed.rpc_id !== null && !completed.transport_error && completed.stop_reason === "end_turn"
             && completed.prompt_id && completed.session_id && completed.session_id === meta.vendor_session_id
             && isAcpEndTurnReply(previousReplyLine, completed.rpc_id)) {
-          const matched = matchAntigravityThirdPartyQuota(agyText);
+          const matched = matchAntigravityQuota(agyText);
           if (matched) {
             const atMs = completed.at ? Date.parse(completed.at) : Number.NaN;
             const resetAt = matched.resetDurationMs !== null && Number.isFinite(atMs)
@@ -302,11 +303,9 @@ export async function observeAcpDone(
             const observation = makeObservation("rate_limited", completed, null, null);
             observation.rate_limit = matched.message;
             observation.reset_at = resetAt;
-            observation.quota_exhaustion = {
-              source: "antigravity_acp",
-              group: "third_party",
-              reason: "third_party_quota_reached",
-            };
+            observation.quota_exhaustion = matched.individual
+              ? { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" }
+              : { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" };
             observation.failure = {
               category: "rate_limited",
               execution: "unknown",

@@ -512,7 +512,8 @@ export interface AgentWaitObservation {
   quota_exhaustion?:
     | { source: "claude_transcript" | "codex_rollout" | "cursor_transcript"; group?: "Other Models" }
     | { source: "grok_acp"; reason: "subscription:free-usage-exhausted" }
-    | { source: "antigravity_acp"; group: "third_party"; reason: "third_party_quota_reached" };
+    | { source: "antigravity_acp"; group: "third_party"; reason: "third_party_quota_reached" }
+    | { source: "antigravity_acp"; group: "individual"; reason: "individual_quota_reached" };
   // outcome=error の時だけ harness の記録にあるエラー本文（例: "API Error: 529 Overloaded ..."）。
   error: string | null;
   // outcome=error の時、harness が記録に書いたエラーの種類。Codex（task_completeのcodex_error_info。internal_server_error・

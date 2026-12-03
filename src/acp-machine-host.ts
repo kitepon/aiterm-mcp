@@ -62,6 +62,8 @@ export interface AcpMachineHostOptions {
   verifyLoadViaList?: boolean;
   /** When true (and writeScope !== "read-only"), auto-approve session/request_permission requests without holding in state.pending. */
   autoApprove?: boolean;
+  /** When true (e.g. agy acp), send incoming user lines immediately as concurrent session/prompt to steer the active turn instead of queueing behind activePromptId. */
+  concurrentSteer?: boolean;
 }
 
 export class AcpMachineHost {
@@ -79,6 +81,8 @@ export class AcpMachineHost {
   private loading = false;
   private started: AcpMachineStarted | undefined;
   private autoApprove: boolean;
+  private readonly concurrentSteer: boolean;
+  private supersededPromptIds: string[] = [];
   private currentModel: string | null = null;
   private currentMode: string | null = null;
   private currentEffort: string | null = null;
@@ -94,6 +98,7 @@ export class AcpMachineHost {
     this.id = ports.id ?? (() => randomUUID());
     this.now = ports.now ?? (() => new Date().toISOString());
     this.autoApprove = options.autoApprove === true && options.writeScope !== "read-only";
+    this.concurrentSteer = options.concurrentSteer === true;
   }
 
   private publish(): void {
@@ -382,7 +387,8 @@ export class AcpMachineHost {
       return;
     }
     if (line.type === "user") {
-      if (!this.ready || this.sessionId === null || this.activePromptId !== null || this.pending.length > 0) this.queue.push(line);
+      const canSteer = this.concurrentSteer && this.activePromptId !== null;
+      if (!this.ready || this.sessionId === null || (!canSteer && this.activePromptId !== null) || this.pending.length > 0) this.queue.push(line);
       else this.sendPrompt(line);
     } else if (line.type === "control") {
       this.control(line);
@@ -402,6 +408,9 @@ export class AcpMachineHost {
     const promptId = typeof line.uuid === "string" && line.uuid ? line.uuid : this.id();
     const prompt = this.promptBlocks(line);
     const sentSessionId = this.sessionId;
+    if (this.activePromptId !== null) {
+      this.supersededPromptIds.push(this.activePromptId);
+    }
     this.activePromptId = promptId;
     if (this.pending.length === 0) this.set("busy");
     const rpcId = this.call("session/prompt", { sessionId: sentSessionId, prompt }, reply => {
@@ -416,6 +425,7 @@ export class AcpMachineHost {
       const isError = Boolean(reply.error || protocolError);
       this.activePromptId = null;
       this.activePromptRpcId = null;
+      const superseded = this.supersededPromptIds.splice(0);
       const completedAt = this.now();
       // Persist durable per-prompt correlation in the stream BEFORE advancing state or draining the next queued prompt.
       const terminalCursor = this.streamBytes;
@@ -428,6 +438,7 @@ export class AcpMachineHost {
         is_error: isError,
         transport_error: false,
         stream_cursor: terminalCursor,
+        ...(superseded.length > 0 ? { steered: true, superseded_prompt_ids: superseded } : {}),
       };
       this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: rpcId, ...record }));
       this.lastResult = { ...record, stream_cursor: this.streamBytes };
@@ -596,7 +607,7 @@ export class AcpMachineHost {
   }
 
   private drain(): void {
-    if (!this.ready || this.sessionId === null || this.activePromptId !== null || this.pending.length > 0 || this.queue.length === 0) return;
+    if (!this.ready || this.sessionId === null || (!this.concurrentSteer && this.activePromptId !== null) || this.pending.length > 0 || this.queue.length === 0) return;
     this.sendPrompt(this.queue.shift()!);
   }
 
@@ -686,6 +697,7 @@ export class AcpMachineHost {
     this.loading = false;
     this.ready = false;
     if (this.activePromptId !== null) {
+      const superseded = this.supersededPromptIds.splice(0);
       const record: AcpMachineTurnResult = {
         at: this.now(),
         prompt_id: this.activePromptId,
@@ -695,6 +707,7 @@ export class AcpMachineHost {
         is_error: true,
         transport_error: true,
         stream_cursor: this.streamBytes,
+        ...(superseded.length > 0 ? { steered: true, superseded_prompt_ids: superseded } : {}),
       };
       this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: this.activePromptRpcId, ...record }));
       this.lastResult = { ...record, stream_cursor: this.streamBytes };
@@ -996,6 +1009,7 @@ function main(): void {
     }),
     verifyLoadViaList: args.has("--verify-load-list"),
     autoApprove: args.has("--auto-approve"),
+    concurrentSteer: args.has("--concurrent-steer"),
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");

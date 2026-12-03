@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Enable real mid-turn live steering on `antigravity-machine` (`agy acp`) via `acp-machine-host --concurrent-steer`: when a `user` steer arrives during an active turn (and no permission request is pending), `acp-machine-host` immediately sends the concurrent `session/prompt` to `agy acp` (triggering `agy`'s native lease-supersede steer), tracks superseded prompt IDs (`steered: true`, `superseded_prompt_ids`), suppresses the superseded prompt's premature completion, and resolves steered waiters as `placement: "same_turn"` (falling back to `placement: "next_turn"` when the previous turn had already completed before the steer arrived).
+
 ## [0.70.148] - 2026-12-03
 
 - Restrict unpinned `remote.ssh_options` to an explicit allowlist of non-executing OpenSSH option keys (`isAllowedSshOption` in `src/remote-contract.ts`, also enforced in `sshInvocation` with `REMOTE_SSH_OPTION_FORBIDDEN`) and pass `-o PermitLocalCommand=no` and `-o ProxyCommand=none` (preserving `ProxyJump` under OpenSSH first-match-wins) to prevent local command execution via SSH argument injection (`ProxyCommand`, `LocalCommand`, `PermitLocalCommand`, `KnownHostsCommand`, `Include`, `PKCS11Provider`, `SecurityKeyProvider`, etc.).

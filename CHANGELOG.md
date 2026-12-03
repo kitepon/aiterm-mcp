@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Restrict unpinned `remote.ssh_options` to an explicit allowlist of non-executing OpenSSH option keys (`isAllowedSshOption` in `src/remote-contract.ts`, also enforced in `sshInvocation` with `REMOTE_SSH_OPTION_FORBIDDEN`) and pass `-o PermitLocalCommand=no` and `-o ProxyCommand=none` (preserving `ProxyJump` under OpenSSH first-match-wins) to prevent local command execution via SSH argument injection (`ProxyCommand`, `LocalCommand`, `PermitLocalCommand`, `KnownHostsCommand`, `Include`, `PKCS11Provider`, `SecurityKeyProvider`, etc.).
+
 ## [0.70.147] - 2026-12-03
 
 - Clear queued prompts in `acp-machine-host` on `cancel` (and on `onChildExit`) while emitting durable `prompt_completed` records (`rpc_id: null`, `stop_reason: "cancelled"` or `transport_error: true`, `prompt_id: entry.uuid`) so stopped queued prompts never drain into the child and steer waiters terminate cleanly; correlate ACP machine steers (`antigravity-machine`, `cursor-machine`, `grok-machine`) by `prompt_id` in `observeSteerDone` (`placement: "next_turn"`) and allow `pty_read(agent_transcript:true, input_ref)` on ACP machine seats (#126).

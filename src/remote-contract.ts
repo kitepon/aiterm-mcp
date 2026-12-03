@@ -2,8 +2,49 @@ import { z } from "zod";
 
 // ssh_configの接続名、DNS名、IPv4/IPv6。先頭の`-`はsshのoptionとして解釈されるため受け付けない。
 const hostPattern = /^(?!-)[A-Za-z0-9._%:\[\]-]{1,255}$/;
-const sshOptionPattern = /^[A-Za-z][A-Za-z0-9]*=[^\r\n]*$/;
+const sshOptionPattern = /^[A-Za-z][A-Za-z0-9]*=[^\r\n\0]*$/;
 const envNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Non-executing OpenSSH -o option keys allowed in unpinned remote.ssh_options (prevents ProxyCommand/LocalCommand/Include injection). */
+export const ALLOWED_SSH_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "addressfamily",
+  "batchmode",
+  "bindaddress",
+  "bindinterface",
+  "checkhostip",
+  "compression",
+  "connecttimeout",
+  "connectionattempts",
+  "forwardagent",
+  "gssapiauthentication",
+  "hashknownhosts",
+  "hostkeyalias",
+  "hostname",
+  "identitiesonly",
+  "identityagent",
+  "identityfile",
+  "ipqos",
+  "kbdinteractiveauthentication",
+  "loglevel",
+  "passwordauthentication",
+  "port",
+  "preferredauthentications",
+  "proxyjump",
+  "pubkeyauthentication",
+  "serveralivecountmax",
+  "serveraliveinterval",
+  "stricthostkeychecking",
+  "tcpkeepalive",
+  "updatehostkeys",
+  "user",
+  "userknownhostsfile",
+]);
+
+export function isAllowedSshOption(option: string): boolean {
+  if (!sshOptionPattern.test(option)) return false;
+  const eq = option.indexOf("=");
+  return eq > 0 && ALLOWED_SSH_OPTION_KEYS.has(option.slice(0, eq).toLowerCase());
+}
 
 const pinnedPath = z.string().regex(/^(\/|[A-Za-z]:[\\/])[^\s"'`]*$/, "must be an absolute path without spaces or quotes");
 
@@ -25,7 +66,9 @@ export const remoteTargetSchema = z.object({
   port: z.number().int().min(1).max(65535).optional(),
   identity_file: z.string().min(1).optional(),
   passphrase_env: z.string().regex(envNamePattern).optional(),
-  ssh_options: z.array(z.string().regex(sshOptionPattern)).max(32).optional(),
+  ssh_options: z.array(z.string().refine(isAllowedSshOption, {
+    message: "ssh_options only allows safe non-executing OpenSSH options (ProxyCommand, LocalCommand, PermitLocalCommand, KnownHostsCommand, Include, etc. are forbidden)",
+  })).max(32).optional(),
   ssh: pinnedSshSchema.optional().describe("Pinned ssh: {known_hosts_file, host_key_alias?, identity_agent | identity_file, strict_host_key?: true} (absolute paths). Strict host checking against that file with that one identity, no user ssh config. Not combinable with identity_file, ssh_options, passphrase or passphrase_env. Needs Aiterm 0.70.101 on the other computer."),
   // Set only by Aiterm from a terminal binding (remote-terminal.md); never accepted from tool input.
   trusted_ref: z.string().uuid().optional(),

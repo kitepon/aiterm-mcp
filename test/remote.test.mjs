@@ -25,8 +25,44 @@ test("接続先はoptionとして解釈される形と改行入りのsshオプ�
   assert.equal(remoteInputSchema.safeParse({ host: "rabbit" }).success, true);
   assert.equal(remoteInputSchema.safeParse({ host: "-oProxyCommand=sh" }).success, false);
   assert.equal(remoteInputSchema.safeParse({ host: "rabbit", ssh_options: ["ProxyJump=main-server"] }).success, true);
+  assert.equal(remoteInputSchema.safeParse({ host: "rabbit", ssh_options: ["ConnectTimeout=10", "ServerAliveInterval=30", "StrictHostKeyChecking=yes"] }).success, true);
   assert.equal(remoteInputSchema.safeParse({ host: "rabbit", ssh_options: ["Port=22\nProxyCommand=sh"] }).success, false);
   assert.equal(remoteInputSchema.safeParse({ host: "rabbit", passphrase: "a", passphrase_env: "B" }).success, false);
+  for (const dangerous of [
+    "ProxyCommand=touch /tmp/pwn",
+    "proxycommand=sh -c id",
+    "LocalCommand=id",
+    "PermitLocalCommand=yes",
+    "KnownHostsCommand=/bin/sh",
+    "Include=/tmp/evil.conf",
+    "Match=all",
+    "PKCS11Provider=/tmp/evil.so",
+    "SecurityKeyProvider=/tmp/evil.so",
+    "RemoteCommand=id",
+    "ControlPath=/tmp/hijack",
+    "ControlMaster=yes",
+  ]) {
+    assert.equal(remoteInputSchema.safeParse({ host: "rabbit", ssh_options: [dangerous] }).success, false, `schema must reject ${dangerous}`);
+    assert.throws(() => sshInvocation({ host: "rabbit", ssh_options: [dangerous] }, "true"), /REMOTE_SSH_OPTION_FORBIDDEN/, `sshInvocation must reject ${dangerous}`);
+  }
+});
+
+test("sshInvocationはPermitLocalCommand=noとProxyCommand=noneを先勝ちで付与しつつProxyJumpを維持する", () => {
+  const plain = sshInvocation({ host: "rabbit", ssh_options: ["ConnectTimeout=10"] }, "true").args;
+  const permitIdx = plain.indexOf("PermitLocalCommand=no");
+  const proxyNoneIdx = plain.indexOf("ProxyCommand=none");
+  const userIdx = plain.indexOf("ConnectTimeout=10");
+  assert.ok(permitIdx > 0 && proxyNoneIdx > 0 && userIdx > 0);
+  assert.ok(permitIdx < userIdx, "PermitLocalCommand=no must precede user ssh_options");
+  assert.ok(proxyNoneIdx < userIdx, "ProxyCommand=none must precede user ssh_options when ProxyJump is absent");
+
+  const jumped = sshInvocation({ host: "rabbit", ssh_options: ["ProxyJump=main-server"] }, "true").args;
+  const jumpPermitIdx = jumped.indexOf("PermitLocalCommand=no");
+  const jumpIdx = jumped.indexOf("ProxyJump=main-server");
+  const jumpProxyNoneIdx = jumped.indexOf("ProxyCommand=none");
+  assert.ok(jumpPermitIdx > 0 && jumpIdx > 0 && jumpProxyNoneIdx > 0);
+  assert.ok(jumpPermitIdx < jumpIdx, "PermitLocalCommand=no must precede ProxyJump");
+  assert.ok(jumpIdx < jumpProxyNoneIdx, "ProxyJump must precede ProxyCommand=none so OpenSSH keeps ProxyJump active");
 });
 
 test("パスフレーズが無ければBatchModeで止め、接続名の前で引数を区切る", () => {

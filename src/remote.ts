@@ -15,8 +15,8 @@ import { RemoteTerminalError, SshStdioTransport, classifySshFailure, pinnedSshAr
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string; bin: Record<string, string> };
 
-import { remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
-export { remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
+import { isAllowedSshOption, remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
+export { isAllowedSshOption, remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
 
 // 平文で受け取ったパスフレーズは、このMCP processのメモリにだけ置く。ControlMasterが落ちた後の再接続に使う。
 const passphrases = new Map<string, string>();
@@ -112,7 +112,18 @@ export function sshInvocation(target: RemoteTarget, remoteCommand: string, optio
   if (target.user) args.push("-l", target.user);
   if (target.port) args.push("-p", String(target.port));
   if (target.identity_file) args.push("-i", target.identity_file, "-o", "IdentitiesOnly=yes");
-  for (const option of target.ssh_options ?? []) args.push("-o", option);
+  const userOptions = target.ssh_options ?? [];
+  for (const option of userOptions) {
+    if (!isAllowedSshOption(option)) {
+      throw new AitermError(`REMOTE_SSH_OPTION_FORBIDDEN: ssh_options option is not allowed: ${option.split("=")[0]}`, 2);
+    }
+  }
+  const hasProxyJump = userOptions.some((option) => option.slice(0, option.indexOf("=")).toLowerCase() === "proxyjump");
+  // OpenSSH uses first-match-wins: disable LocalCommand before user options, and disable ProxyCommand before user options unless ProxyJump is requested.
+  args.push("-o", "PermitLocalCommand=no");
+  if (!hasProxyJump) args.push("-o", "ProxyCommand=none");
+  for (const option of userOptions) args.push("-o", option);
+  if (hasProxyJump) args.push("-o", "ProxyCommand=none");
   args.push("--", target.host, remoteCommand);
   return { args, env };
 }

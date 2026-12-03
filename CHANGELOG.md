@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.148] - 2026-12-03
+
 - Restrict unpinned `remote.ssh_options` to an explicit allowlist of non-executing OpenSSH option keys (`isAllowedSshOption` in `src/remote-contract.ts`, also enforced in `sshInvocation` with `REMOTE_SSH_OPTION_FORBIDDEN`) and pass `-o PermitLocalCommand=no` and `-o ProxyCommand=none` (preserving `ProxyJump` under OpenSSH first-match-wins) to prevent local command execution via SSH argument injection (`ProxyCommand`, `LocalCommand`, `PermitLocalCommand`, `KnownHostsCommand`, `Include`, `PKCS11Provider`, `SecurityKeyProvider`, etc.).
 
 ## [0.70.147] - 2026-12-03
@@ -3859,7 +3861,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.147...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.148...HEAD
+[0.70.148]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.147...v0.70.148
 [0.70.147]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.146...v0.70.147
 [0.70.146]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.145...v0.70.146
 [0.70.145]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.144...v0.70.145

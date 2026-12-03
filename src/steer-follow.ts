@@ -246,7 +246,8 @@ export async function observeSteerDone(
   if (meta.kind === "codex") return observeCodexSteerDone(meta, entry, timeoutSeconds, deps);
   if (meta.kind === "claude") return observeClaudeSteerDone(meta, entry, timeoutSeconds, deps, out);
   if (isAcpMachineSeat(meta) && entry.prompt_id) {
-    const obs = await observeAcpDone(meta, timeoutSeconds, entry.event_cursor, deps.signal, entry.prompt_id);
+    const acpMeta = { sameTurn: false };
+    const obs = await observeAcpDone(meta, timeoutSeconds, entry.event_cursor, deps.signal, entry.prompt_id, acpMeta);
     if (obs.outcome === "done" && out) {
       out.done = {
         type: "agent_done",
@@ -261,7 +262,7 @@ export async function observeSteerDone(
         at: obs.at ?? new Date().toISOString(),
       };
     }
-    return { ...obs, steer: fate("next_turn", obs.at) };
+    return { ...obs, steer: fate(acpMeta.sameTurn ? "same_turn" : "next_turn", obs.at) };
   }
   if (meta.kind === "grok") {
     const deadline = performance.now() + timeoutSeconds * 1000;

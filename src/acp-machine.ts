@@ -26,6 +26,10 @@ export interface AcpMachineTurnResult {
   transport_error: boolean;
   /** Byte offset in the stream file right after the terminal line was committed. */
   stream_cursor: number;
+  /** True when this prompt superseded an in-flight prompt on the same turn via concurrent live steer. */
+  steered?: boolean;
+  /** Earlier prompt_id(s) superseded by this prompt on the same turn. */
+  superseded_prompt_ids?: string[];
 }
 
 /** Session metadata reported by initialize + session/new or session/load. */

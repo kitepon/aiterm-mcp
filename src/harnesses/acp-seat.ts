@@ -78,6 +78,8 @@ interface AcpPromptCompletedRecord {
   error: string | null;
   is_error: boolean;
   transport_error: boolean;
+  steered?: boolean;
+  superseded_prompt_ids?: string[];
 }
 
 function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
@@ -95,6 +97,10 @@ function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
       error: typeof parsed.error === "string" ? parsed.error : null,
       is_error: parsed.is_error === true,
       transport_error: parsed.transport_error === true,
+      ...(parsed.steered === true ? { steered: true } : {}),
+      ...(Array.isArray(parsed.superseded_prompt_ids)
+        ? { superseded_prompt_ids: parsed.superseded_prompt_ids.filter((v): v is string => typeof v === "string" && v.length > 0) }
+        : {}),
     };
   } catch {
     return null;
@@ -185,6 +191,7 @@ export async function observeAcpDone(
   cursor?: number | null,
   signal?: AbortSignal,
   targetPromptId?: string | null,
+  outMeta?: { sameTurn: boolean },
 ): Promise<AgentWaitObservation> {
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
@@ -272,12 +279,19 @@ export async function observeAcpDone(
           continue;
         }
         // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
-        if (targetPromptId != null && completed.prompt_id !== targetPromptId) {
-          previousQuotaLine = null;
-          previousReplyLine = null;
-          agyText = "";
-          agyDisqualified = false;
-          continue;
+        if (targetPromptId != null) {
+          const matchedDirectly = completed.prompt_id === targetPromptId;
+          const matchedSuperseded = completed.superseded_prompt_ids?.includes(targetPromptId) === true;
+          if (!matchedDirectly && !matchedSuperseded) {
+            previousQuotaLine = null;
+            previousReplyLine = null;
+            agyText = "";
+            agyDisqualified = false;
+            continue;
+          }
+          if (outMeta && (completed.steered === true || matchedSuperseded)) {
+            outMeta.sameTurn = true;
+          }
         }
         if (completed.is_error) {
           const observation = makeObservation("error", completed);
@@ -460,6 +474,7 @@ export interface AcpHostLaunchOptions {
   initialConfigs?: Array<{ configId: string; value: string }>;
   verifyLoadViaList?: boolean;
   autoApprove?: boolean;
+  concurrentSteer?: boolean;
   prompt?: string | Array<Record<string, unknown>> | null;
   mcpServers?: Array<Record<string, unknown>> | null;
 }
@@ -490,6 +505,7 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   }
   if (opts.verifyLoadViaList) extraFlags.push("--verify-load-list");
   if (opts.autoApprove) extraFlags.push("--auto-approve");
+  if (opts.concurrentSteer) extraFlags.push("--concurrent-steer");
 
   if (opts.mcpServers && opts.mcpServers.length > 0) {
     const mcpFile = `${stateFile}.mcp-servers`;

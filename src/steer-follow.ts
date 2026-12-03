@@ -42,7 +42,9 @@ import {
   codexFailureCategory,
 } from "./harnesses/codex.js";
 import { interimFromToken, parseInterimFrom } from "./interim-words.js";
+import { observeAcpDone } from "./harnesses/acp-seat.js";
 import { grokEventsTranscript, grokSessionDirectory, grokUserPrompt } from "./harnesses/grok.js";
+import { isAcpMachineSeat } from "./machine-seat.js";
 import type { InterimFrom } from "./interim-words.js";
 
 /** 差し込みの返りの_metaで返すキー。 */
@@ -75,6 +77,8 @@ export interface SteerEntry {
   /** Grok: compare the entire input and only history appended after admission. */
   body_digest?: string;
   history_cursor?: number;
+  /** ACP machine seats: UUID of the queued user prompt executed as its own next turn. */
+  prompt_id?: string;
 }
 
 export function steerLedgerPath(name: string, launchId: string): string {
@@ -104,7 +108,7 @@ function parseSteerEntry(line: string): SteerEntry | null {
 /**
  * 差し込みを打つ直前に、位置と文の頭を控える。書けなかった時はnull（差し込みは止めない。呼び手は待つ手がかりを受け取らないだけ）。
  */
-export function recordSteer(meta: AgentMetadata, from: InterimFrom, body: string): SteerEntry | null {
+export function recordSteer(meta: AgentMetadata, from: InterimFrom, body: string, promptId?: string): SteerEntry | null {
   try {
     const file = steerLedgerPath(meta.aiterm_session, meta.launch_id);
     const entry: SteerEntry = {
@@ -114,6 +118,7 @@ export function recordSteer(meta: AgentMetadata, from: InterimFrom, body: string
       event_cursor: from.event_cursor,
       interim_from: interimFromToken(from),
       needle: steerNeedle(body),
+      ...(promptId ? { prompt_id: promptId } : {}),
       ...(meta.kind === "grok" ? {
         body_digest: createHash("sha256").update(squeeze(body)).digest("hex"),
         history_cursor: safeStatSize(path.join(grokSessionDirectory(meta) ?? "", "chat_history.jsonl")),
@@ -240,6 +245,24 @@ export async function observeSteerDone(
 ): Promise<AgentWaitObservation> {
   if (meta.kind === "codex") return observeCodexSteerDone(meta, entry, timeoutSeconds, deps);
   if (meta.kind === "claude") return observeClaudeSteerDone(meta, entry, timeoutSeconds, deps, out);
+  if (isAcpMachineSeat(meta) && entry.prompt_id) {
+    const obs = await observeAcpDone(meta, timeoutSeconds, entry.event_cursor, deps.signal, entry.prompt_id);
+    if (obs.outcome === "done" && out) {
+      out.done = {
+        type: "agent_done",
+        vendor: meta.kind,
+        aiterm_session: meta.aiterm_session,
+        launch_id: meta.launch_id,
+        vendor_session_id: obs.vendor_session_id,
+        turn_id: obs.turn_id,
+        operation_id: null,
+        reason: "end_turn",
+        done_status: "turn_done",
+        at: obs.at ?? new Date().toISOString(),
+      };
+    }
+    return { ...obs, steer: fate("next_turn", obs.at) };
+  }
   if (meta.kind === "grok") {
     const deadline = performance.now() + timeoutSeconds * 1000;
     for (;;) {

@@ -4742,8 +4742,8 @@ export async function readAgentTranscriptResult(
     throw new AitermError("input_id付き回収はClaude agent sessionだけで、operation_idと併用せず32桁の小文字16進で指定してください", 2);
   }
   const steerId = o.steer_id ?? null;
-  if (steerId !== null && (!/^[0-9a-f]{16}$/.test(steerId) || meta.kind !== "claude" || operationId || inputId !== null || o.completion)) {
-    throw new AitermError("steer_id付き回収はClaude agent sessionだけで、operation_id・input_idと併用せず16桁の小文字16進で指定してください", 2);
+  if (steerId !== null && (!/^[0-9a-f]{16}$/.test(steerId) || (meta.kind !== "claude" && !isAcpMachineSeat(meta)) || operationId || inputId !== null || o.completion)) {
+    throw new AitermError("steer_id付き回収はClaudeまたはACP machine agent sessionだけで、operation_id・input_idと併用せず16桁の小文字16進で指定してください", 2);
   }
   const bound = inputId !== null ? `input ${inputId}` : steerId !== null ? `steer ${steerId}` : null;
   const inputPending = (): never => {
@@ -5615,6 +5615,8 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   images?: readonly string[];
   /** 予約・記録の前に読み込み済みとした claude-machine の user.message.content。 */
   preparedClaudeContent?: string | Array<Record<string, unknown>>;
+  /** ACP machine seats: explicit prompt UUID so steer-follow correlates the exact queued prompt_completed. */
+  promptUuid?: string;
   // Cursorの入力欄へ本文が現れなかった時の文言の主語。
   subject: string;
 }): Promise<void> {
@@ -5634,7 +5636,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       o.checkInput?.(false);
       o.beforePaste?.();
       if (o.inputMeta) recordAgentInput(o.inputMeta);
-      return driver.appendInput(machine, [{ type: "user", message: { role: "user", content } }])[0].input_cursor;
+      return driver.appendInput(machine, [{ type: "user", ...(o.promptUuid ? { uuid: o.promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor;
     });
     if (!(await driver.waitInputConsumed(machine, end)))
       throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
@@ -9323,11 +9325,11 @@ function agentSendTurnRunning(meta: AgentMetadata, screen: string): boolean {
  * 完了の位置は、そこから今までの待ちを始めると「打った後の最初の完了」で返る位置。Cursorの位置はuser発話の数で、
  * 差し込みが新しいuser発話として書かれない時も今の番の終わりで返るよう、今の番の手前を指す。
  */
-function recordSteerPosition(meta: AgentMetadata, body: string): AgentSteerReceipt["follow"] {
+function recordSteerPosition(meta: AgentMetadata, body: string, promptId?: string): AgentSteerReceipt["follow"] {
   try {
     const completion = agentCompletionCursor(meta);
     const cursor = meta.kind === "cursor" ? Math.max(0, completion - 1) : completion;
-    const entry = recordSteer(meta, interimFromNow(meta, cursor), body);
+    const entry = recordSteer(meta, interimFromNow(meta, cursor), body, promptId);
     return entry ? { steer_id: entry.steer_id, event_cursor: entry.event_cursor, interim_from: entry.interim_from } : null;
   } catch {
     return null;
@@ -9348,6 +9350,7 @@ async function steerRunningTurn(
       ? buildAcpMachineUserContent(`${prefaced.typedPreface ?? ""}${text}`, o.images)
       : buildClaudeMachineUserContent(`${prefaced.typedPreface ?? ""}${text}`, o.images))
     : undefined;
+  const acpPromptId = isAcpMachineSeat(meta) && (o.follow || meta.kind === "grok") ? randomUUID() : undefined;
   const receipt: AgentSteerReceipt = {
     schema: "aiterm.agent-steer.v1" as const,
     session_id: meta.aiterm_session,
@@ -9355,7 +9358,7 @@ async function steerRunningTurn(
     vendor: meta.kind,
     harness: agentHarness(meta),
     pane_input_recovery: o.pane_input_recovery,
-    ...(o.follow || meta.kind === "grok" ? { follow: recordSteerPosition(meta, text) } : {}),
+    ...(o.follow || meta.kind === "grok" ? { follow: recordSteerPosition(meta, text, acpPromptId) } : {}),
   };
   // Claudeのoperation相関は変えない。差し込みは実行中turnの一部であり、新しいturnを予約しない。
   await submitAgentComposerText(name, meta.kind, text, {
@@ -9364,6 +9367,7 @@ async function steerRunningTurn(
     inputMeta: meta,
     images: o.images,
     preparedClaudeContent,
+    promptUuid: acpPromptId,
     checkInput: started => assertAgentSendHarness(name, meta, started),
   });
   // GrokとCursorは実行中の送信を待ち行列へ入れる。そのままだと現在turnの完了後に別turnとして動き、

@@ -447,8 +447,27 @@ export class AcpMachineHost {
     );
     switch (request.subtype) {
       case "cancel": {
+        const dropped = this.queue.splice(0);
+        for (const entry of dropped) {
+          const promptId = typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null;
+          const record: AcpMachineTurnResult = {
+            at: this.now(),
+            prompt_id: promptId,
+            session_id: this.sessionId,
+            stop_reason: "cancelled",
+            error: null,
+            is_error: false,
+            transport_error: false,
+            stream_cursor: this.streamBytes,
+          };
+          this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: null, ...record }));
+        }
         if (this.sessionId === null || this.activePromptId === null) {
-          reply(true, { result: { cancelled: false, reason: "no_active_turn" } });
+          if (dropped.length > 0) {
+            reply(true, { result: { cancelled: true, prompt_id: null, dropped_queued: dropped.length } });
+          } else {
+            reply(true, { result: { cancelled: false, reason: "no_active_turn" } });
+          }
           return;
         }
         // ACP v1 spec: send session/cancel notification AND respond with cancelled outcome to all pending
@@ -464,7 +483,7 @@ export class AcpMachineHost {
         }
         this.pending = kept;
         this.settleAfterPendingChange();
-        reply(true, { result: { cancelled: true, prompt_id: this.activePromptId } });
+        reply(true, { result: { cancelled: true, prompt_id: this.activePromptId, ...(dropped.length > 0 ? { dropped_queued: dropped.length } : {}) } });
         return;
       }
       case "set_mode": {

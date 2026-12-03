@@ -1194,3 +1194,131 @@ test("acpMachineTranscriptText: extracts bound prompt from >32 MiB ACP stream wi
   }
   assert.throws(() => acpMachineTranscriptText(meta, "p-huge"), /大きすぎる/);
 });
+
+test("host: cancel clears queued prompts, emits cancelled prompt_completed for each dropped prompt, and never drains them after active turn cancels", () => {
+  const t = harness({ mode: "new", cwd: "/work" });
+  t.host.start();
+  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  t.reply(t.calls("session/new")[0], { sessionId: "S-CANCEL-Q" });
+
+  // Send 1 active prompt + 2 queued prompts while turn 1 is running.
+  t.input({ type: "user", uuid: "p-active", message: { role: "user", content: "first" } });
+  t.input({ type: "user", uuid: "p-q1", message: { role: "user", content: "queued 1" } });
+  t.input({ type: "user", uuid: "p-q2", message: { role: "user", content: "queued 2" } });
+  assert.equal(t.calls("session/prompt").length, 1);
+
+  // Cancel: must clear queue, emit cancelled prompt_completed for p-q1 and p-q2, and cancel p-active.
+  t.input({ type: "control", request_id: "c-1", request: { subtype: "cancel" } });
+  const c1Resp = t.stream.map(l => JSON.parse(l)).find(m => m.aiterm === "control_response" && m.request_id === "c-1");
+  assert.equal(c1Resp?.ok, true);
+  assert.deepEqual(c1Resp?.result, { cancelled: true, prompt_id: "p-active", dropped_queued: 2 });
+
+  const droppedCompletions = t.stream
+    .map(l => JSON.parse(l))
+    .filter(m => m.aiterm === "prompt_completed" && m.rpc_id === null);
+  assert.deepEqual(
+    droppedCompletions.map(m => ({ prompt_id: m.prompt_id, stop_reason: m.stop_reason })),
+    [
+      { prompt_id: "p-q1", stop_reason: "cancelled" },
+      { prompt_id: "p-q2", stop_reason: "cancelled" },
+    ],
+  );
+
+  // When active turn finishes with stopReason=cancelled, NO queued prompt may drain.
+  t.reply(t.calls("session/prompt")[0], { stopReason: "cancelled" });
+  assert.equal(t.calls("session/prompt").length, 1, "dropped queued prompts must never drain after cancel");
+  assert.equal(t.lastState().state, "idle");
+
+  // Fresh prompt after cancel works normally.
+  t.input({ type: "user", uuid: "p-fresh", message: { role: "user", content: "fresh" } });
+  assert.equal(t.calls("session/prompt").length, 2);
+  t.reply(t.calls("session/prompt")[1], { stopReason: "end_turn" });
+  assert.equal(t.lastState().state, "idle");
+});
+
+test("steer: ACP machine observeSteerDone tracks prompt_id as next_turn, skips earlier turn completions, handles cancelled drops, and reads exact prompt text via steer_id", async t => {
+  const { recordSteer, observeSteerDone, steerLedgerPath } = await import("../dist/steer-follow.js");
+  const { acpMachineTranscriptText } = await import("../dist/harnesses/acp-seat.js");
+  const { agentEventPath } = await import("../dist/agent-shared.js");
+  const { readAgentTranscriptResult } = await import("../dist/core.js");
+  const launchId = "c0d1e2f30415263748596a7b8c9d0e1f";
+  const sessionName = `acp-steer-${process.pid}`;
+  const vendorSessionId = "11111111-2222-4333-8444-555555555555";
+  const meta = {
+    schema: "aiterm.agent-session.v1",
+    aiterm_session: sessionName,
+    launch_id: launchId,
+    kind: "antigravity",
+    antigravity_harness: "antigravity-machine",
+    hook_route: "shared_antigravity_home",
+    antigravity_home: "/tmp/agy-home",
+    vendor_session_id: vendorSessionId,
+    event_file: agentEventPath(sessionName, launchId),
+    agent_role: "subagent",
+    parent_session_id: "root-parent",
+    delegation_depth: 1,
+    lineage: `root-parent>${sessionName}`,
+    delegation_allowed: true,
+    created_at: "2026-12-03T00:00:00.000Z",
+    cwd: "/work",
+  };
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  const ledgerFile = steerLedgerPath(meta.aiterm_session, meta.launch_id);
+  const metaFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
+  fs.mkdirSync(path.dirname(streamFile), { recursive: true });
+  writeAgentMetadata(meta);
+  t.after(() => {
+    fs.rmSync(streamFile, { force: true });
+    fs.rmSync(ledgerFile, { force: true });
+    fs.rmSync(metaFile, { force: true });
+    fs.rmSync(path.join(path.dirname(metaFile), `${meta.aiterm_session}.current.json`), { force: true });
+  });
+
+  // Initial stream: session opened, active turn p-1 in progress.
+  fs.writeFileSync(streamFile, `${JSON.stringify({ aiterm: "session_opened", mode: "new", session_id: vendorSessionId })}\n`);
+  const cursorBeforeSteer = fs.statSync(streamFile).size;
+  const entry2 = recordSteer(meta, { event_cursor: cursorBeforeSteer, unit: "byte", boundary: cursorBeforeSteer }, "steered prompt 2", "p-steer-2");
+  const entry3 = recordSteer(meta, { event_cursor: cursorBeforeSteer, unit: "byte", boundary: cursorBeforeSteer }, "steered prompt 3", "p-steer-3");
+  assert.ok(entry2?.prompt_id === "p-steer-2");
+  assert.ok(entry3?.prompt_id === "p-steer-3");
+
+  // Append turn 1 (active), turn 2 (steered), and turn 3 (cancelled drop).
+  const lines = [
+    { jsonrpc: "2.0", method: "session/update", params: { sessionId: vendorSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer 1" } } } },
+    { aiterm: "prompt_completed", rpc_id: 1, at: "2026-12-03T00:00:01.000Z", prompt_id: "p-active-1", session_id: vendorSessionId, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 1 },
+    { jsonrpc: "2.0", method: "session/update", params: { sessionId: vendorSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer 2 (steered)" } } } },
+    { aiterm: "prompt_completed", rpc_id: 2, at: "2026-12-03T00:00:02.000Z", prompt_id: "p-steer-2", session_id: vendorSessionId, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2 },
+    { aiterm: "prompt_completed", rpc_id: null, at: "2026-12-03T00:00:03.000Z", prompt_id: "p-steer-3", session_id: vendorSessionId, stop_reason: "cancelled", error: null, is_error: false, transport_error: false, stream_cursor: 3 },
+    { jsonrpc: "2.0", method: "session/update", params: { sessionId: vendorSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer 4 (later)" } } } },
+    { aiterm: "prompt_completed", rpc_id: 4, at: "2026-12-03T00:00:04.000Z", prompt_id: "p-later-4", session_id: vendorSessionId, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 4 },
+  ];
+  fs.appendFileSync(streamFile, `${lines.map(l => JSON.stringify(l)).join("\n")}\n`);
+
+  const deps = {
+    plain: async () => { throw new Error("ACP machine steer must not fall back to plain same_turn"); },
+    parseDone: () => null,
+    rateLimit: () => null,
+    turnIdle: () => true,
+  };
+
+  // Steer 2 skips p-active-1 and resolves as next_turn bound to p-steer-2.
+  const out2 = { done: null };
+  const obs2 = await observeSteerDone(meta, entry2, 1, deps, out2);
+  assert.equal(obs2.outcome, "done");
+  assert.equal(obs2.turn_id, "p-steer-2");
+  assert.equal(obs2.steer?.placement, "next_turn");
+  assert.equal(out2.done?.turn_id, "p-steer-2");
+  assert.equal(acpMachineTranscriptText(meta, obs2.turn_id), "answer 2 (steered)");
+
+  // readAgentTranscriptResult with steer_id reads p-steer-2 even though p-later-4 already completed.
+  const transcript2 = await readAgentTranscriptResult(meta.aiterm_session, { steer_id: entry2.steer_id, raw: true });
+  assert.equal(transcript2.turn_id, "p-steer-2");
+  assert.equal(transcript2.text, "answer 2 (steered)");
+
+  // Steer 3 (cancelled queued prompt) resolves cleanly as error/cancelled rather than hanging.
+  const obs3 = await observeSteerDone(meta, entry3, 1, deps);
+  assert.equal(obs3.outcome, "error");
+  assert.equal(obs3.error_kind, "cancelled");
+  assert.equal(obs3.turn_id, "p-steer-3");
+  assert.equal(obs3.steer?.placement, "next_turn");
+});

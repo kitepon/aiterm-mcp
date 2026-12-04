@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.151] - 2026-12-04
+
 - A slow process table no longer makes `pty_send` fail. On macbook (2026-12-04, load average in the hundreds) `/bin/ps -axww` ran past its 10 s bound and 109 sends to seats such as bot-2f6bcecc returned `OSのprocess一覧を取得できません {"probe":"table","code":"ETIMEDOUT",…}` unsent (BugHub b740c850). The input admission check (`assertAgentSendHarness`) and the startup/resume readiness check (`prepareAgentInput`) now read an unreadable table as unknown (`native_pane_process_unresolved`, harness not proven exited) and the send goes on; only a proven exit refuses, as before. The settle of an old `stopping` record at the send entry (`settleInterruptedStop` / `closeOrphanedStopPane`) still needs the table to prove the pane before it closes anything; when it cannot read it, the send now returns `AGENT_SEND_BUSY: agent session '<name>' は…文字列は送信していません。少し後で再度 pty_send してください。` (the unsent form BellTeam already retries), and the next send that reads the table settles and goes through. `pty_observe`, hibernate and close keep their behaviour; the 10 s `ps` bound is unchanged.
 
 ## [0.70.150] - 2026-12-04
@@ -3871,7 +3873,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.150...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.151...HEAD
+[0.70.151]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.150...v0.70.151
 [0.70.150]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.149...v0.70.150
 [0.70.149]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.148...v0.70.149
 [0.70.148]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.147...v0.70.148

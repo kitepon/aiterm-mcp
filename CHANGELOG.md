@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A seat no longer stays unreachable after an idle stop that killed the agent but ended before it closed the native session. Volume and Viper on macbook stayed in `stopping` from 2026-12-03 23:41 JST with only the pane's root `bash` left (`Killed: 9`), so `pty_list` read no turn, every send, close and hibernate refused with `AGENT_RESUME_UNCONFIRMED`, and nothing moved them. Now, when the `stopping` record is older than two minutes, the native is the recorded one and its pane is the recorded root process with no children left, the next send, close or hibernate closes that native (the stop's remaining effect, under the same identity checks) and records `hibernated`; a send then resumes the same conversation. A recent record, or a pane that still runs anything, is left alone.
+
 ## [0.70.149] - 2026-12-03
 
 - Enable real mid-turn live steering on `antigravity-machine` (`agy acp`) via `acp-machine-host --concurrent-steer`: when a `user` steer arrives during an active turn (and no permission request is pending), `acp-machine-host` immediately sends the concurrent `session/prompt` to `agy acp` (triggering `agy`'s native lease-supersede steer), tracks superseded prompt IDs (`steered: true`, `superseded_prompt_ids`), suppresses the superseded prompt's premature completion, and resolves steered waiters as `placement: "same_turn"` (falling back to `placement: "next_turn"` when the previous turn had already completed before the steer arrived).

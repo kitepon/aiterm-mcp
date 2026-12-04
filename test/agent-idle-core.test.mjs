@@ -10,7 +10,8 @@ import {AsyncResource} from 'node:async_hooks';
 import * as core from '../dist/core.js';
 import {agentMetadataPath,agentEventPath,writeAgentMetadata,ensureStateRoot,publishAgentGeneration} from '../dist/agent-shared.js';
 import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
-import {readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
+import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
+import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
 import {requireExecutionEffectScope,withExecutionEffectScope} from '../dist/execution-effect.js';
 import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
 import {readAgentActivity} from '../dist/agent-activity.js';
@@ -1077,3 +1078,33 @@ test('a stopping record whose pane is still alive is left alone',{skip,timeout:1
  const saved=readAgentLifecycle(f.meta);writeAgentLifecycle(f.meta,{...saved,state:'stopping',pane:{...saved.pane,pid:process.pid,started_identity:readRuntimeProcesses().find(row=>row.pid===process.pid).started_identity}});
  assert.throws(()=>core.closeSessionResult(f.name),/AGENT_RESUME_UNCONFIRMED/);assert.equal(readAgentLifecycle(f.meta).state,'stopping');
 });
+
+// Volume/Viper on macbook (2026-12-03): the stop KILLed the agent but ended before closing the native; the pane's bash stayed alive.
+async function orphanedStop(t,{age=180000,orphan=true}={}){
+ const f=await fixture(t);
+ const nativeId=core.observeExecutionNativeSessions().sessions.find(row=>row.session_id===f.name).native_id;
+ const panePid=Number(spawnSync(resolveTmux(),['-S',SOCK,'display-message','-p','-t',nativeId,'#{pane_pid}'],{encoding:'utf8'}).stdout.trim());
+ let rows=readRuntimeProcesses(true);const root=rows.find(row=>row.pid===panePid);
+ const agent=rows.find(row=>row.parent_pid===panePid);assert.ok(root&&agent,'fixture pane is a shell running the agent');
+ if(orphan){process.kill(-agent.process_group_id,'SIGKILL');
+  for(const until=Date.now()+5000;readRuntimeProcesses().some(row=>row.parent_pid===panePid)&&Date.now()<until;)await sleep(40);}
+ writeAgentLifecycle(f.meta,{schema:'aiterm.agent-lifecycle.v1',launch_id:f.meta.launch_id,state:'stopping',socket:SOCK,
+  at:new Date(Date.now()-age).toISOString(),anchor:new Date(Date.now()-age-1000).toISOString(),native_id:nativeId,
+  pane:{pid:root.pid,process_group_id:root.process_group_id,started_identity:root.started_identity,argv_digest:root.argv_digest},
+  recipe_digest:agentResumeRecipeDigest(readAgentResumeRecipe(f.meta)),resume_proof_digest:codexResumeProofDigest(captureCodexResumeProof(f.meta))});
+ return {...f,nativeId};
+}
+const nativeAlive=name=>core.observeExecutionNativeSessions().sessions.some(row=>row.session_id===name);
+for(const via of ['hibernate','close','send'])test(`an old stopping record whose pane is only the childless root shell finishes the stop (${via})`,{skip,timeout:30000},async t=>{
+ const f=await orphanedStop(t);
+ if(via==='hibernate'){assert.equal((await core.hibernateAgentSession(f.name)).outcome,'hibernated');assert.equal(readAgentLifecycle(f.meta).state,'hibernated');assert.equal(nativeAlive(f.name),false);}
+ if(via==='close'){assert.equal(core.closeSessionResult(f.name).outcome,'closed');assert.equal(nativeAlive(f.name),false);}
+ if(via==='send'){const receipt=await core.sendAgentMessage(f.name,'after-orphaned-stop',{raw:true});assert.notEqual(receipt.launch_id,f.meta.launch_id);
+  assert.deepEqual(fs.readFileSync(f.keys,'utf8').trim().split('\n'),['after-orphaned-stop']);}
+});
+for(const [label,options] of [['a recent record (a stop may still run)',{age:1000}],['an agent still running under the pane',{orphan:false}]])
+ test(`a stopping record with a live native is left alone: ${label}`,{skip,timeout:20000},async t=>{
+  const f=await orphanedStop(t,options);
+  assert.throws(()=>core.closeSessionResult(f.name),/AGENT_RESUME_UNCONFIRMED/);
+  assert.equal(readAgentLifecycle(f.meta).state,'stopping');assert.equal(nativeAlive(f.name),true);
+ });

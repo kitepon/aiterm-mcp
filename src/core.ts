@@ -8631,6 +8631,35 @@ function commitWorkingAgentResume(previous: AgentMetadata, lifecycle: AgentLifec
   withExecutionPreparation(name, () => writeAgentLifecycle(previous, lifecycle));
 }
 
+// Far beyond a live stop (TERM grace 5 s, KILL wait 2 s, then the native close), also under a heavily loaded host.
+const STOP_STALE_MS = 120_000;
+
+/**
+ * Volume/Viper on macbook (2026-12-03): the idle stop KILLed the agent host but its process ended before it closed the native,
+ * leaving "stopping" with the recorded pane root (an interactive bash) alive and childless. Every send, close and hibernate refused
+ * and nothing else would ever move it. Finish that last effect, only when the record is old, the native is the recorded one and its
+ * pane is the recorded root with nothing left under it. Returns whether the native is now closed.
+ */
+function closeOrphanedStopPane(meta: AgentMetadata, lifecycle: AgentLifecycle, nativeId: string): boolean {
+  if (!("pane" in lifecycle) || nativeId !== lifecycle.native_id || !(Date.now() - Date.parse(lifecycle.at) >= STOP_STALE_MS)) return false;
+  const proof = readAgentResumeNative(meta);
+  if (!proof) return false;
+  const rows = readRuntimeProcesses(), root = rows.find(row => row.pid === lifecycle.pane.pid && !row.zombie);
+  if (!root || root.started_identity !== lifecycle.pane.started_identity || processSubtree(rows, root.pid).length !== 1) return false;
+  try {
+    withExecutionPreparation(meta.aiterm_session, () => {
+      if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw new AgentResumeUnavailableError(meta.aiterm_session);
+      withNativeSessionTarget(proof, () => verifyAgentResumeNative(loadAgentMetadata(meta.aiterm_session), proof, meta.launch_id, true), () => {
+        bindExecutionNativeTarget(meta.aiterm_session, nativeId);
+        beforeExecutionEffect(meta.aiterm_session);
+        if (tmux("kill-session", "-t", nativeId).code !== 0) throw new AgentResumeUnavailableError(meta.aiterm_session);
+      }, true);
+    });
+  } catch { return false; } // not proven: the seat stays refused, never guessed
+  const after = observeExecutionNativeSessions();
+  return after.state === "known" && !after.sessions.some(row => row.session_id === meta.aiterm_session);
+}
+
 /**
  * An idle stop whose effect finished but whose process ended before it wrote hibernated leaves "stopping" behind, and
  * every send, close and hibernate refused on it (bot-632c5d04, 2026-11-15). When the recorded pane process is gone and
@@ -8641,9 +8670,10 @@ function settleInterruptedStop(meta: AgentMetadata): AgentLifecycle | null {
   const lifecycle = readAgentLifecycle(meta);
   if (lifecycle?.state !== "stopping" || lifecycle.socket !== SOCK || readAgentResumeAttempt(meta)) return null;
   const native = observeExecutionNativeSessions();
-  if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) return null;
-  const pane = lifecycle.pane;
-  if (readRuntimeProcesses().some(row => row.pid === pane.pid && row.started_identity === pane.started_identity)) return null;
+  if (native.state !== "known") return null;
+  const pane = lifecycle.pane, current = native.sessions.find(row => row.session_id === meta.aiterm_session);
+  if (current && !closeOrphanedStopPane(meta, lifecycle, current.native_id)) return null;
+  if (!current && readRuntimeProcesses().some(row => row.pid === pane.pid && row.started_identity === pane.started_identity)) return null;
   const settled: AgentLifecycle = { ...lifecycle, state: "hibernated", at: new Date().toISOString() };
   withExecutionPreparation(meta.aiterm_session, () => {
     if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw new AgentResumeUnavailableError(meta.aiterm_session);

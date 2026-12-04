@@ -1102,6 +1102,36 @@ for(const via of ['hibernate','close','send'])test(`an old stopping record whose
  if(via==='send'){const receipt=await core.sendAgentMessage(f.name,'after-orphaned-stop',{raw:true});assert.notEqual(receipt.launch_id,f.meta.launch_id);
   assert.deepEqual(fs.readFileSync(f.keys,'utf8').trim().split('\n'),['after-orphaned-stop']);}
 });
+// b740c850 (macbook 2026-12-04, load in the hundreds): `ps -axww` ran past its bound and pty_send failed with the raw probe error.
+function slowProcessTable(t){
+ const original=childProcess.spawnSync,state={reads:0};
+ t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+  if(binary==='/bin/ps'&&args[0]==='-axww'){state.reads++;
+   return {pid:0,output:[null,'',''],stdout:'',stderr:'',status:null,signal:'SIGTERM',error:Object.assign(new Error('spawnSync /bin/ps ETIMEDOUT'),{code:'ETIMEDOUT'})};}
+  return original(binary,args,options);
+ });syncBuiltinESMExports();
+ const restore=()=>{t.mock.restoreAll();syncBuiltinESMExports();};t.after(restore);
+ return {state,restore};
+}
+for(const dormant of [false,true])test(`an unreadable process table does not stop a send to a ${dormant?'hibernated':'live idle'} seat`,{skip,timeout:30000},async t=>{
+ const f=await fixture(t);if(dormant)assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ const slow=slowProcessTable(t);
+ await core.sendAgentMessage(f.name,'while-ps-is-slow',{raw:true});
+ assert.ok(slow.state.reads>0,'the send path read the table');
+ assert.deepEqual(fs.readFileSync(f.keys,'utf8').trim().split('\n'),['while-ps-is-slow']);
+});
+test('an old stopping record is not settled on an unreadable process table: the send is refused as unsent and goes through once the table reads',{skip,timeout:30000},async t=>{
+ const f=await orphanedStop(t),slow=slowProcessTable(t);
+ await assert.rejects(core.sendAgentMessage(f.name,'during-slow-table',{raw:true}),error=>{
+  assert.ok(error.message.startsWith(`AGENT_SEND_BUSY: agent session '${f.name}' は`),error.message);
+  assert.ok(error.message.includes('文字列は送信していません。'));assert.ok(error.message.includes('"code":"ETIMEDOUT"'));return true;
+ });
+ assert.ok(slow.state.reads>0);assert.equal(readAgentLifecycle(f.meta).state,'stopping');assert.equal(nativeAlive(f.name),true);
+ assert.equal(fs.existsSync(f.keys),false);
+ slow.restore();
+ const receipt=await core.sendAgentMessage(f.name,'after-slow-table',{raw:true});assert.notEqual(receipt.launch_id,f.meta.launch_id);
+ assert.deepEqual(fs.readFileSync(f.keys,'utf8').trim().split('\n'),['after-slow-table']);
+});
 for(const [label,options] of [['a recent record (a stop may still run)',{age:1000}],['an agent still running under the pane',{orphan:false}]])
  test(`a stopping record with a live native is left alone: ${label}`,{skip,timeout:20000},async t=>{
   const f=await orphanedStop(t,options);

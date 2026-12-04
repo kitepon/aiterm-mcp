@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.150] - 2026-12-04
+
 - A seat no longer stays unreachable after an idle stop that killed the agent but ended before it closed the native session. Volume and Viper on macbook stayed in `stopping` from 2026-12-03 23:41 JST with only the pane's root `bash` left (`Killed: 9`), so `pty_list` read no turn, every send, close and hibernate refused with `AGENT_RESUME_UNCONFIRMED`, and nothing moved them. Now, when the `stopping` record is older than two minutes, the native is the recorded one and its pane is the recorded root process with no children left, the next send, close or hibernate closes that native (the stop's remaining effect, under the same identity checks) and records `hibernated`; a send then resumes the same conversation. A recent record, or a pane that still runs anything, is left alone.
 
 ## [0.70.149] - 2026-12-03
@@ -3867,7 +3869,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.149...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.150...HEAD
+[0.70.150]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.149...v0.70.150
 [0.70.149]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.148...v0.70.149
 [0.70.148]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.147...v0.70.148
 [0.70.147]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.146...v0.70.147

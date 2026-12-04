@@ -17,7 +17,7 @@ Stop hookはv3 markerのinput_idをagent_doneへ保持し、bound waiterは成�
 | 問い | 窓口と所有 | 何を返すか / 何を確定しないか |
 | --- | --- | --- |
 | どの席・起動か | `pty_list` / core.listSessionsResult、metadataとactive pointer | session/launch/harness/vendor ID。MCP入口はidle clock維持も呼ぶ（`maintainAgentIdleClocks`: tmuxで生きている席だけ、全clock ownerを1回のprocess読みで確かめ、ownerの居ない席だけcheckerを起こす。0.70.16。前は休止・閉じた席にも毎回checkerを起こしていた）。単なる一覧表示をfresh操作admissionへ代用しない |
-| 今そこにいるか | `pty_observe` → observeSession / observeSessionNative | 正規native一覧→pane PID/dead→process表→launch argvまたはsubtreeからharnessを選択。0件/複数候補/Windows終了追跡はfalse/null/ambiguousを区別する。raw画面/argvを返さない |
+| 今そこにいるか | `pty_observe` → observeSession / observeSessionNative | 正規native一覧→pane PID/dead→process表→launch argvまたはsubtreeからharnessを選択。0件/複数候補/Windows終了追跡はfalse/null/ambiguousを区別する。raw画面/argvを返さない。入力の受付（`assertAgentSendHarness`）と起動・復帰の準備（`prepareAgentInput`）だけは、process表を読めない（`ProcessProbeError`、例: ETIMEDOUT）時に例外でなく`unknown` / `native_pane_process_unresolved`・harness_alive null として読み、送信を止めない（死亡と確かめた時だけ断る。b740c850）。`pty_observe`・休止の確かめ・managed seat turnは従来どおり |
 | 何をしているか | observeNativeSession → agentPaneObservation → harness parser | busy/idle/blocked/unknownとreason。stopped processもblocked。画面のidleだけでturn完了や本人性を確定しない |
 | 前回との差 | activity cursor → decodeActivityCursor | sessionとpane出生identityが一致する時だけoutput digest/CPU差分を返す。processが消えた差分はcomplete=false。初回・作り直したpaneはnull。起動控えの親/argv shapeで既存足場の立て直しを除く |
 | 子の作業が終わったか | observeAgentDone / aiterm-wait | 固定launch/cursor/operationからdone/running/timeout/closed/rate_limited/error/not_taken。終了観測と成功/本文は別。CLI exitはこのoutcomeの射影 |

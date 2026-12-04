@@ -82,7 +82,7 @@ import { isCursorMcpClient } from "aiterm-steer-delivery";
 import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
-import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 import { recordRuntimeError, type RuntimeErrorCode } from "./runtime-error-store.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
@@ -2217,7 +2217,7 @@ export function absentHarnessAlive(meta: AgentMetadata, platform: NodeJS.Platfor
 }
 
 // Input admission needs the same native ownership proof, without activity capture or child-delivery scans.
-function observeSessionNative(name: string) {
+function observeSessionNative(name: string, tableUnknown = false) {
   assertSessionName(name);
   const listed = nativeSessionExists(name);
   const result: SessionObservation = {
@@ -2243,7 +2243,14 @@ function observeSessionNative(name: string) {
     result.state = "dead"; result.reason = "pane_dead"; result.harness_alive = meta ? false : null;
     return { result, native: null };
   }
-  const rows = readRuntimeProcesses();
+  let rows: RuntimeProcess[];
+  try { rows = readRuntimeProcesses(); }
+  catch (error) {
+    // Input admission (b740c850): a process table that cannot be read in time is unknown, never a proven exit.
+    if (!tableUnknown || !(error instanceof ProcessProbeError)) throw error;
+    result.pane_alive = null; result.state = "unknown"; result.reason = "native_pane_process_unresolved";
+    return { result, native: null };
+  }
   const root = rows.find(row => row.pid === panePid);
   result.pane_alive = root ? true : null;
   result.state = "unknown"; result.reason = root ? "ordinary_pty" : "native_pane_process_unresolved";
@@ -2269,10 +2276,10 @@ function observeSessionNative(name: string) {
   return { result, native: { rows, root, subtree, meta, agent } };
 }
 
-function observeNativeSession(name: string, cursor?: string): SessionObservation {
+function observeNativeSession(name: string, cursor?: string, tableUnknown = false): SessionObservation {
   assertSessionName(name);
   const previous = cursor === undefined ? null : decodeActivityCursor(cursor, name);
-  const { result, native } = observeSessionNative(name);
+  const { result, native } = observeSessionNative(name, tableUnknown);
   if (!native) return result;
   const { rows, root, subtree, meta, agent } = native;
   const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
@@ -4107,7 +4114,12 @@ async function withAgentSendLock<T>(name: string, run: () => Promise<T>, untouch
       if (current?.launch_id !== launchId && !resumed) throw new ExecutionError("EXECUTION_STALE_GENERATION");
       return await agentSendOwner.run(mine, async () => {
         const held = tryLoadAgentMetadata(name);
-        if (held) settleInterruptedStop(held);
+        try { if (held) settleInterruptedStop(held); }
+        catch (error) {
+          // Kept (protects a live stop's pane from a wrong-target close): "stopping" stays until the table reads again, so not sent, try again.
+          if (!(error instanceof ProcessProbeError)) throw error;
+          throw new AitermError(`AGENT_SEND_BUSY: agent session '${name}' は止める処理の記録が残っていて、その片付けを確かめられません（${error.message}）。${untouched}`, 2);
+        }
         const meta = pinResume ? held : null;
         if (meta && !readAgentLifecycle(meta)) {
           const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "復帰対象のnativeを確認できません。本文は送信していません。", name, meta.launch_id);
@@ -5815,9 +5827,11 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     ready = await wait();
   }
   if (!ready.ready && !ready.steer) return blockedStartup(agentPaneObservation(meta.kind, ready.lastScreen).reason, ready.lastScreen);
-  const live = observeNativeSession(name);
-  if (live.harness_alive !== true || live.harness_process === null
-    || (live.state !== "idle" && !(ready.steer && live.state === "busy" && (meta.kind === "claude" || codexRunningTurn(meta) !== null))))
+  const live = observeNativeSession(name, undefined, true);
+  // The pane is alive and its screen ready; a harness process that cannot be resolved (an unreadable table) is unknown, not exited.
+  const unresolved = live.state === "unknown" && live.reason === "native_pane_process_unresolved" && live.harness_alive === null;
+  if (!unresolved && (live.harness_alive !== true || live.harness_process === null
+    || (live.state !== "idle" && !(ready.steer && live.state === "busy" && (meta.kind === "claude" || codexRunningTurn(meta) !== null)))))
     return blockedStartup(live.reason, ready.lastScreen);
   return { status: "ready", reason: ready.steer ? "turn_running" : "composer_ready" };
 }
@@ -9309,7 +9323,7 @@ async function sendAgentMessageInLock(
 // Unknown native process observations remain unknown; only proven exit is a
 // death refusal. This check runs before waiting and inside each input admission.
 function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted = false, waiting = false): boolean {
-  const current = observeSessionNative(name).result;
+  const current = observeSessionNative(name, true).result;
   if (current.exists && current.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const starting = current.reason === "harness_start_unconfirmed";
   if (!current.exists || current.harness_alive === false || (starting && !waiting)) {

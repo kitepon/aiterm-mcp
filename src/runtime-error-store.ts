@@ -33,6 +33,13 @@ export const RUNTIME_ERROR_DEFINITIONS = Object.freeze({
   "AITERM.VENDOR_LAUNCHER_FAILED": Object.freeze({
     component: "vendor-launcher", message_template: "Optional vendor launcher failed", severity: "warn",
   }),
+  // The two stages before the launch command is typed (BugHub 92d5a562: the stage reached only stderr, which nothing keeps).
+  "AITERM.VENDOR_LAUNCHER_PREPARE_FAILED": Object.freeze({
+    component: "vendor-launcher", message_template: "Optional vendor launcher preparation failed", severity: "warn",
+  }),
+  "AITERM.VENDOR_LAUNCHER_ARGV_FAILED": Object.freeze({
+    component: "vendor-launcher", message_template: "Optional vendor launch command could not be built", severity: "warn",
+  }),
   "AITERM.VENDOR_LAUNCHER_UNRESOLVED": Object.freeze({
     component: "vendor-launcher", message_template: "Optional vendor launcher path is not usable", severity: "warn",
   }),

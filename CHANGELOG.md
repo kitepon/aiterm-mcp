@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
+
 ## [0.70.152] - 2026-12-05
 
 - A failed vendor launch now names its stage in the recorded kind (BugHub factory::mac-kite::aiterm-mcp::92d5a562..., ADR 0102 addendum). `AITERM.VENDOR_LAUNCHER_FAILED` kept rising on the Mac (count 280, last 2026-11-29 at 0.70.124), and the stage line added in 0.70.142 (`aiterm: vendor_launcher_failed ... stage=...`) went only to stderr, which nothing keeps, so the trigger stayed unknown. Now a failure while preparing the seat's metadata (`metadata_prepare`) records `AITERM.VENDOR_LAUNCHER_PREPARE_FAILED` ("Optional vendor launcher preparation failed"), a failure while building the launch command (`launch_argv`) records `AITERM.VENDOR_LAUNCHER_ARGV_FAILED` ("Optional vendor launch command could not be built"), and only a launch command that could not be typed into the pane (`pane_send`) keeps `AITERM.VENDOR_LAUNCHER_FAILED`, so its fingerprint and BugHub case stay the same. All `warn`, component `vendor-launcher`; record fields, the body sent to BugHub, the stderr line, launch behaviour and the returned error are unchanged.

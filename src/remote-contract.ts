@@ -40,10 +40,25 @@ export const ALLOWED_SSH_OPTION_KEYS: ReadonlySet<string> = new Set([
   "userknownhostsfile",
 ]);
 
+// OpenSSH builds a shell ProxyCommand from ProxyJump, and ssh_config `Match exec`/KnownHostsCommand can expand %h/%r.
+// Keep host and user values free of shell metacharacters here instead of relying on the local OpenSSH version to reject them.
+const sshUserPattern = /^(?!-)[A-Za-z0-9._@\\-]{1,128}$/;
+const jumpHopPattern = /^(?:ssh:\/\/)?(?:(?!-)[A-Za-z0-9._-]{1,128}@)?(?:\[[0-9A-Fa-f:.]{2,45}\]|(?!-)[A-Za-z0-9._-]{1,255})(?::[0-9]{1,5})?$/;
+const SSH_OPTION_VALUE_PATTERNS: ReadonlyMap<string, (value: string) => boolean> = new Map([
+  ["proxyjump", (value) => value.toLowerCase() === "none" || value.split(",").every((hop) => jumpHopPattern.test(hop))],
+  ["user", (value) => sshUserPattern.test(value)],
+  ["hostname", (value) => hostPattern.test(value)],
+  ["hostkeyalias", (value) => hostPattern.test(value)],
+]);
+
 export function isAllowedSshOption(option: string): boolean {
   if (!sshOptionPattern.test(option)) return false;
   const eq = option.indexOf("=");
-  return eq > 0 && ALLOWED_SSH_OPTION_KEYS.has(option.slice(0, eq).toLowerCase());
+  if (eq <= 0) return false;
+  const key = option.slice(0, eq).toLowerCase();
+  if (!ALLOWED_SSH_OPTION_KEYS.has(key)) return false;
+  const valueCheck = SSH_OPTION_VALUE_PATTERNS.get(key);
+  return valueCheck ? valueCheck(option.slice(eq + 1)) : true;
 }
 
 const pinnedPath = z.string().regex(/^(\/|[A-Za-z]:[\\/])[^\s"'`]*$/, "must be an absolute path without spaces or quotes");
@@ -67,7 +82,7 @@ export const remoteTargetSchema = z.object({
   identity_file: z.string().min(1).optional(),
   passphrase_env: z.string().regex(envNamePattern).optional(),
   ssh_options: z.array(z.string().refine(isAllowedSshOption, {
-    message: "ssh_options only allows safe non-executing OpenSSH options (ProxyCommand, LocalCommand, PermitLocalCommand, KnownHostsCommand, Include, etc. are forbidden)",
+    message: "ssh_options only allows safe non-executing OpenSSH options (ProxyCommand, LocalCommand, PermitLocalCommand, KnownHostsCommand, Include, etc. are forbidden), and ProxyJump, User, Hostname and HostKeyAlias values without shell metacharacters",
   })).max(32).optional(),
   ssh: pinnedSshSchema.optional().describe("Pinned ssh: {known_hosts_file, host_key_alias?, identity_agent | identity_file, strict_host_key?: true} (absolute paths). Strict host checking against that file with that one identity, no user ssh config. Not combinable with identity_file, ssh_options, passphrase or passphrase_env. Needs Aiterm 0.70.101 on the other computer."),
   // Set only by Aiterm from a terminal binding (remote-terminal.md); never accepted from tool input.

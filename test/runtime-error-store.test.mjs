@@ -130,14 +130,16 @@ test("収集 API は固定 code だけを受け、raw payload/privacy field を�
 });
 
 // 種類を足す時は、ADR 0102の3つ（通信の値・取消・時間切れではない事、起きた時の実害、自力で戻るか）を書いてからにする。
-test("記録する種類は、Aiterm自身が動く前提が欠けた5つだけで、通信の失敗・取消・時間切れの種類を持たない", () => {
+test("記録する種類は、Aiterm自身が動く前提が欠けた7つだけで、通信の失敗・取消・時間切れの種類を持たない", () => {
   assert.deepEqual(
     Object.entries(RUNTIME_ERROR_DEFINITIONS).map(([code, definition]) => [code, definition.severity]).sort(),
     [
       ["AITERM.PERSISTENCE_WRITE_FAILED", "high"],
       ["AITERM.PTY_DEPENDENCY_UNAVAILABLE", "high"],
       ["AITERM.VENDOR_CLI_UNAVAILABLE", "warn"],
+      ["AITERM.VENDOR_LAUNCHER_ARGV_FAILED", "warn"],
       ["AITERM.VENDOR_LAUNCHER_FAILED", "warn"],
+      ["AITERM.VENDOR_LAUNCHER_PREPARE_FAILED", "warn"],
       ["AITERM.VENDOR_LAUNCHER_UNRESOLVED", "warn"],
     ],
   );
@@ -524,4 +526,23 @@ test("formatVendorLauncherDiagnostic emits sanitized kind/stage/error/code with 
     formatVendorLauncherDiagnostic("codex", "launch_argv", { code: 2 }),
     "aiterm: vendor_launcher_failed kind=codex stage=launch_argv error=Error code=2\n",
   );
+});
+
+// BugHub 92d5a562: the stage reaches the stored record as its kind; pane_send keeps the old kind and fingerprint.
+test("vendor launch failure is recorded by stage, and pane_send keeps AITERM.VENDOR_LAUNCHER_FAILED with fingerprint 92d5a562", async () => {
+  const { vendorLauncherFailureCode } = await import("../dist/errors.js");
+  assert.equal(vendorLauncherFailureCode("metadata_prepare"), "AITERM.VENDOR_LAUNCHER_PREPARE_FAILED");
+  assert.equal(vendorLauncherFailureCode("launch_argv"), "AITERM.VENDOR_LAUNCHER_ARGV_FAILED");
+  assert.equal(vendorLauncherFailureCode("pane_send"), "AITERM.VENDOR_LAUNCHER_FAILED");
+  const { createHash } = await import("node:crypto");
+  const fp = (code) => createHash("sha256").update(["aiterm-mcp", RUNTIME_ERROR_DEFINITIONS[code].component, code, RUNTIME_ERROR_DEFINITIONS[code].message_template].join("\0")).digest("hex");
+  assert.equal(fp("AITERM.VENDOR_LAUNCHER_FAILED"), "92d5a562b522a52b834e4e611c9340b0c1cd05ac7d4030de286cc5b0e4db722d");
+  const f = fixture();
+  try {
+    assert.equal(f.store.record({ code: vendorLauncherFailureCode("launch_argv") }), true);
+    const [record] = f.store.snapshot().records;
+    assert.equal(record.error_code, "AITERM.VENDOR_LAUNCHER_ARGV_FAILED");
+    assert.equal(record.component, "vendor-launcher");
+    assert.equal(record.fingerprint, fp("AITERM.VENDOR_LAUNCHER_ARGV_FAILED"));
+  } finally { f.cleanup(); }
 });

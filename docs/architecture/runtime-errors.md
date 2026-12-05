@@ -6,7 +6,7 @@
 
 ## 入力と所有
 
-MCP/coreの記録口はallowlistのcodeだけを受ける。3定義（PTY dependency/persistence/vendor launcher）の固定template・component・severityからfingerprintを作り、本文/argv/path/生例外を記録payloadへ受け取らない。`AITERM.VENDOR_LAUNCHER_FAILED` だけは原因段階を後から追えるよう、記録とは別に固定形式の無害stderr診断1行（`aiterm: vendor_launcher_failed kind=<kind> stage=<metadata_prepare|launch_argv|pane_send> error=<name> code=<code_or_none>`、本文・argv・path・秘密は一切出さない）を出す。storeは発生累計・最後の発生版・時刻・open/resolved・sequence・ack cursorを所有する。reporterは送信・受領stateを別に所有し、製品側のエラー返却を通信結果へ依存させない。
+MCP/coreの記録口はallowlistのcodeだけを受ける。定義（PTY dependency/persistence/vendor launcherの各種類）の固定template・component・severityからfingerprintを作り、本文/argv/path/生例外を記録payloadへ受け取らない。`openAgent`の起動の失敗は段ごとに種類を分けて記録する（`metadata_prepare`→`AITERM.VENDOR_LAUNCHER_PREPARE_FAILED`、`launch_argv`→`AITERM.VENDOR_LAUNCHER_ARGV_FAILED`、`pane_send`→`AITERM.VENDOR_LAUNCHER_FAILED`、`vendorLauncherFailureCode`）。加えて、記録とは別に固定形式の無害stderr診断1行（`aiterm: vendor_launcher_failed kind=<kind> stage=<metadata_prepare|launch_argv|pane_send> error=<name> code=<code_or_none>`、本文・argv・path・秘密は一切出さない）を出す。storeは発生累計・最後の発生版・時刻・open/resolved・sequence・ack cursorを所有する。reporterは送信・受領stateを別に所有し、製品側のエラー返却を通信結果へ依存させない。
 
 collectionはcanonical factory設定か、製品のreporting有効switchから決まる。reportingは既定disabled。config欠測とmalformedを区別し、未知schema/fieldをenabledへ丸めない。store v1読取はv2へ正規化し、旧複数回集計から最後の発生版を復元できなければunknownとする。
 

@@ -15,14 +15,16 @@ Aitermの作りを読み直した（0.57.1）。直す所は無かった。た�
 
 ## 今の作り（変えない）
 
-記録する種類は5つ（`src/runtime-error-store.ts`の`RUNTIME_ERROR_DEFINITIONS`。0.70.106でAI起動の失敗を3つに分けた。下の「追記」）。どれも、Aitermがその端末で動くための前提が欠けて、
+記録する種類は7つ（`src/runtime-error-store.ts`の`RUNTIME_ERROR_DEFINITIONS`。0.70.106でAI起動の失敗を3つに分け、さらに起動の命令を入れる前の2段を分けた。下の「追記」）。どれも、Aitermがその端末で動くための前提が欠けて、
 呼び出しが失敗した時だけ書く。記録へ進む道は`telemetryOwnedFailure`（`src/errors.ts`）の1本だけ。
 
 | 種類 | 書く時 | 重さ | 重さの根拠 |
 | --- | --- | --- | --- |
 | `AITERM.PTY_DEPENDENCY_UNAVAILABLE` | tmux／psmuxが見つからない・起動できない・版が古い（`src/tmux-runtime.ts`） | `high` | その端末では、端末もAIの席も開けない。置き直すか設定を直すまで戻らない |
 | `AITERM.PERSISTENCE_WRITE_FAILED` | 席の出力の置き場を作れない・書けない・配管できない（`openSession`） | `high` | 出力を読めない席は捨てる。置き場が直るまで、新しい席を開けない |
-| `AITERM.VENDOR_LAUNCHER_FAILED` | 席は作れたが、AIの起動の命令を席へ入れられない（`openAgent`の送信。0.70.59の修理の対象） | `warn` | その起動は失敗し、席は残らない。呼んだ側が起こし直せる。端末とほかのAIは動く |
+| `AITERM.VENDOR_LAUNCHER_FAILED` | 席は作れたが、AIの起動の命令を席へ入れられない（`openAgent`の`pane_send`段。0.70.59の修理の対象） | `warn` | その起動は失敗し、席は残らない。呼んだ側が起こし直せる。端末とほかのAIは動く |
+| `AITERM.VENDOR_LAUNCHER_PREPARE_FAILED` | 席は作れたが、起動の前準備（AIの席の記録・設定の用意。`openAgent`の`metadata_prepare`段）が失敗した | `warn` | その起動は失敗し、席は残らない。呼んだ側が起こし直せる。端末とほかのAIは動く |
+| `AITERM.VENDOR_LAUNCHER_ARGV_FAILED` | 前準備の後、起動の命令を組み立てられない（`openAgent`の`launch_argv`段） | `warn` | その起動は失敗し、席は残らない。呼んだ側が起こし直せる。端末とほかのAIは動く |
 | `AITERM.VENDOR_LAUNCHER_UNRESOLVED` | 起動する実体を決められない: `CLAUDE_BIN`・`GROK_BIN`などの明示指定が、存在しない実体を指す（`resolveAgentBin`が投げる） | `warn` | その種類のAIだけ起こせない。環境の指定を直すまで戻らない。端末とほかのAIは動く |
 | `AITERM.VENDOR_CLI_UNAVAILABLE` | AIのCLIが、既定の場所にもPATHにも無い。Windowsのgrokが `grok.exe` でない（`openAgent`） | `warn` | その種類のAIだけ起こせない。導入するまで戻らない。端末とほかのAIは動く |
 
@@ -64,6 +66,21 @@ Aitermの作りを読み直した（0.57.1）。直す所は無かった。た�
 
 指紋は種類ごとなので、新しい2つは新しい案件になる。今までの `VENDOR_LAUNCHER_FAILED` の履歴（件数269まで）は、3つの出どころが混ざったまま残り、
 どの出どころだったかは遡れない。以後の増えは、種類で出どころが分かる。
+
+## 追記（BugHub 92d5a562）: 起動の命令を入れる前の2段も、別の種類にする
+
+きっかけ: `VENDOR_LAUNCHER_FAILED` がMacで増え続けた（件数280、最後は2026-11-29の0.70.124）。0.70.142で、どの段で失敗したか
+（`metadata_prepare`・`launch_argv`・`pane_send`）をstderrへ1行出すようにしたが、そのstderrを残す所が無く、記録とBugHubには段が届かなかった。
+
+決めた事（決めた事の4と5に従う。記録の項目と指紋の作りは変えず、種類を足すだけ）:
+
+| 種類 | (a) 通信・取消・時間切れではない | (b) 実害 | (c) 自力で戻るか | 重さ |
+| --- | --- | --- | --- | --- |
+| `VENDOR_LAUNCHER_PREPARE_FAILED` | 席の記録・設定の用意の失敗 | その起動だけ失敗。席は残さない | 呼んだ側が起こし直せる | `warn` |
+| `VENDOR_LAUNCHER_ARGV_FAILED` | 起動の命令の組み立ての失敗 | その起動だけ失敗。席は残さない | 呼んだ側が起こし直せる | `warn` |
+| `VENDOR_LAUNCHER_FAILED`（`pane_send`段だけに狭める） | 席へ命令を入れる所の失敗 | その起動だけ失敗。席は残さない | 呼んだ側が起こし直せる | `warn` |
+
+`pane_send`段は今までの種類のままなので、指紋（92d5a562...）と案件は変わらない。新しい2つは新しい案件になる。stderrの1行は残す。
 
 ## 及ばない所
 

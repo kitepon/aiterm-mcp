@@ -114,9 +114,16 @@ export function ownTelemetryFailure(telemetryCode: RuntimeErrorCode, error: unkn
 
 export type VendorLauncherStage = "metadata_prepare" | "launch_argv" | "pane_send";
 
+/** The recorded kind per launch stage; pane_send keeps AITERM.VENDOR_LAUNCHER_FAILED (and its fingerprint). */
+export function vendorLauncherFailureCode(stage: VendorLauncherStage): RuntimeErrorCode {
+  return stage === "metadata_prepare" ? "AITERM.VENDOR_LAUNCHER_PREPARE_FAILED"
+    : stage === "launch_argv" ? "AITERM.VENDOR_LAUNCHER_ARGV_FAILED"
+    : "AITERM.VENDOR_LAUNCHER_FAILED";
+}
+
 const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
 
-/** Sanitized single-line stderr diagnostic for AITERM.VENDOR_LAUNCHER_FAILED (no prompt, argv, path, or secrets). */
+/** Sanitized single-line stderr diagnostic for a vendor launch failure (no prompt, argv, path, or secrets). */
 export function formatVendorLauncherDiagnostic(kind: string, stage: VendorLauncherStage, error: unknown): string {
   const safeKind = SAFE_DIAG_TOKEN.test(kind) ? kind : "unknown";
   const rawName = error instanceof Error ? error.name : "";

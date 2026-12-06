@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
+
 ## [0.70.153] - 2026-12-06
 
 - Add `action: "logout"` to `agent_auth` (#133): invokes each official CLI's own sign-out (`codex logout`, `grok logout`, `cursor-agent logout`, `claude auth logout` with `configuration_root`, and an ephemeral PTY `/logout` with session-only `--settings trustedWorkspaces` for Antigravity), confirms unauthenticated status via the official CLI status command, and returns `aiterm.agent-auth-result.v1` with `status: "blocked"` and `session_id: null` when signed out (or `status: "failed"` if sign-out fails or remains authenticated). Rejects `session_id` (`AGENT_AUTH_LOGOUT_REJECTED`), non-Claude `configuration_root` (`AGENT_CONFIGURATION_ROOT_REJECTED`), and Claude `login: "oauth_token"`/`token_file` (`AGENT_AUTH_LOGIN_REJECTED`).

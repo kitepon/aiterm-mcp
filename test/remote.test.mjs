@@ -47,6 +47,45 @@ test("接続先はoptionとして解釈される形と改行入りのsshオプ�
   }
 });
 
+test("ProxyJump・User・HostName・HostKeyAliasの値はshellの特殊文字を受け付けない", () => {
+  for (const ok of [
+    "ProxyJump=main-server",
+    "ProxyJump=kite@main-server:2222",
+    "ProxyJump=a.example.com,kite@b.example.com:22",
+    "ProxyJump=ssh://kite@main-server:2222",
+    "ProxyJump=[2001:db8::1]:22",
+    "ProxyJump=none",
+    "User=kite",
+    "User=DOMAIN\\kite",
+    "HostName=rabbit.example.com",
+    "HostName=192.168.1.10",
+    "HostKeyAlias=rabbit",
+  ]) {
+    assert.equal(remoteInputSchema.safeParse({ host: "rabbit", ssh_options: [ok] }).success, true, `schema must accept ${ok}`);
+    assert.doesNotThrow(() => sshInvocation({ host: "rabbit", ssh_options: [ok] }, "true"), `sshInvocation must accept ${ok}`);
+  }
+  for (const dangerous of [
+    "ProxyJump=a;touch${IFS}/tmp/pwn",
+    "ProxyJump=a$(id)",
+    "ProxyJump=a`id`",
+    "ProxyJump=a|id",
+    "ProxyJump=a&id",
+    "ProxyJump=main-server,b;id",
+    "ProxyJump=-oProxyCommand=id",
+    "ProxyJump=x'y@main-server",
+    "ProxyJump=main server",
+    "User=kite;id",
+    "User=$(id)",
+    "User=-oProxyCommand=id",
+    "HostName=rabbit;id",
+    "HostName=-oProxyCommand=id",
+    "HostKeyAlias=a b",
+  ]) {
+    assert.equal(remoteInputSchema.safeParse({ host: "rabbit", ssh_options: [dangerous] }).success, false, `schema must reject ${dangerous}`);
+    assert.throws(() => sshInvocation({ host: "rabbit", ssh_options: [dangerous] }, "true"), /REMOTE_SSH_OPTION_FORBIDDEN/, `sshInvocation must reject ${dangerous}`);
+  }
+});
+
 test("sshInvocationはPermitLocalCommand=noとProxyCommand=noneを先勝ちで付与しつつProxyJumpを維持する", () => {
   const plain = sshInvocation({ host: "rabbit", ssh_options: ["ConnectTimeout=10"] }, "true").args;
   const permitIdx = plain.indexOf("PermitLocalCommand=no");

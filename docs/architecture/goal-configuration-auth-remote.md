@@ -69,6 +69,8 @@ Claudeは`configuration_root`（受入は起動と同じ`resolveClaudeConfigurat
 
 status(sessionなし)は公式control command。session付きstatusはpane死亡/status/signalと元世代を確認し、exit0でも公式statusがauthenticatedであることを確認する。Claude等のonboardingが必要なら同じ認証席のphase更新とrespawnを行う既存経路があるので、全statusをnative作用ゼロとは説明しない。
 
+logoutは公式CLIに保存済みのログインを削除させ、その後の公式statusで未認証を確認してから`status: "blocked"`（`session_id: null`）を返す。Aiterm自身は資格情報ファイルを直接削除しない。Codex（`codex logout`）・Grok（`grok logout`）・Cursor（`cursor-agent logout`）・Claude（`claude auth logout`、`configuration_root`を`CLAUDE_CONFIG_DIR`として適用）は公式control commandで実行する（Claudeの`login: "oauth_token"` / `token_file`と`session_id`指定は拒否）。Antigravityは既に未認証なら即座に`blocked`を返し、認証済みなら一時的な空作業ディレクトリをsession限りの`--settings`で信頼した専用PTYで`agy`を起動し、idle composerへ公式`/logout`を1回だけ送って終了またはログイン画面への遷移を待った後にPTYと一時ディレクトリを閉じ、公式statusで未認証を確認する。公式logout後も認証済みのまま、または状態を確認できない時は`status: "failed"`を返す。
+
 respondは送信lock→元metadata inode/時刻とnative/server/pane出生identity→fresh prompt digest/許可choice→ログ無効化→作用直前再検証。認証codeをtmux bufferで一度paste/Enterしfinallyでbuffer削除。choiceは毎画面を再検証し限定移動。作用後の失敗はunknown、作用前はnot_issued。返却待ちではstatusだけを再観測し再入力しない。Windowsはforeground本人性の受入未完として入力拒否。cancelは認証席だけをcloseし、既にない時はauth metadataを除去する。別の通常席を取消対象にしない。
 
 ## remote

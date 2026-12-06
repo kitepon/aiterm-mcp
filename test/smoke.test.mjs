@@ -133,8 +133,9 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
   assert.equal(ptySend.outputSchema.properties.schema.const, "aiterm.pty-send-result.v1", "pty_send result schema");
   assert.deepEqual(ptySend.outputSchema.properties.mode.enum, ["sent", "agent_dispatch", "agent_steer"], "pty_send mode schema");
   assert.deepEqual(ptySend.outputSchema.properties.harness.anyOf[0].enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"], "pty_send harness schema");
+  const schemaTypes = (prop) => prop?.anyOf ? prop.anyOf.map((v) => v.type) : Array.isArray(prop?.type) ? prop.type : prop?.type ? [prop.type] : [];
   assert.ok(
-    ptySend.outputSchema.properties.event_cursor.anyOf?.some((v) => v.type === "integer"),
+    schemaTypes(ptySend.outputSchema.properties.event_cursor).includes("integer"),
     "pty_send event_cursor schema",
   );
   // 非ブロック規範: dispatch 系の説明は「待たない」を明示し、foreground 実行へ誘導する
@@ -153,9 +154,9 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
   assert.equal(ptyRead.inputSchema.properties.agent_transcript.default, false, "pty_read agent_transcript default");
   assert.equal(ptyRead.outputSchema.properties.text.type, "string", "pty_read structured text schema");
   assert.deepEqual(ptyRead.outputSchema.properties.mode.enum, ["terminal", "agent_transcript"]);
-  assert.deepEqual(ptyRead.outputSchema.properties.answer_empty.anyOf.map((item) => item.type), ["boolean", "null"], "pty_read answer_empty schema");
+  assert.deepEqual(schemaTypes(ptyRead.outputSchema.properties.answer_empty), ["boolean", "null"], "pty_read answer_empty schema");
   assert.equal(ptyRead.outputSchema.required.includes("answer_empty"), false, "旧版の現地結果（answer_emptyなし）も通す");
-  assert.ok(ptyRead.inputSchema.properties.operation_id.anyOf?.some((v) => v.type === "string"));
+  assert.ok(schemaTypes(ptyRead.inputSchema.properties.operation_id).includes("string"));
   const ptyClose = toolsResp.result.tools.find((t) => t.name === "pty_close");
   assert.equal(ptyClose.outputSchema.properties.schema.const, "aiterm.pty-close-result.v1", "pty_close result schema");
   assert.equal(ptyClose.outputSchema.properties.session_id.pattern, "^[A-Za-z0-9_-]{1,64}$", "pty_close session ID schema");
@@ -182,10 +183,10 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
     );
   }
   assert.ok(
-    codexAgent.inputSchema.properties.model.anyOf?.some((v) => v.type === "string"),
+    schemaTypes(codexAgent.inputSchema.properties.model).includes("string"),
     "codex_agent model schema",
   );
-  assert.ok(claudeAgent.inputSchema.properties.model.anyOf?.some((v) => v.type === "string"), "claude_agent model schema");
+  assert.ok(schemaTypes(claudeAgent.inputSchema.properties.model).includes("string"), "claude_agent model schema");
   assert.equal(claudeAgent.inputSchema.properties.agent_done, undefined, "v0.16: launcher は常に managed");
   assert.equal(claudeAgent.inputSchema.properties.launch_operation_id.pattern, "^sha256:[0-9a-f]{64}$", "claude_agent launch replay schema");
   assert.equal(claudeAgent.inputSchema.properties.wait, undefined, "v0.16: 初回prompt waitは廃止");
@@ -204,7 +205,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
     ["operation_not_found", "result_unknown"],
     "claude_turn unknown reason schema",
   );
-  assert.ok(claudeTurn.outputSchema.properties.raw_output.anyOf.some((entry) => entry.type === "string"), "claude_turn completed raw_output schema");
+  assert.ok(schemaTypes(claudeTurn.outputSchema.properties.raw_output).includes("string"), "claude_turn completed raw_output schema");
   const claudeApproval = toolsResp.result.tools.find((t) => t.name === "claude_approval");
   assert.deepEqual(claudeApproval.inputSchema.properties.action.enum, ["inspect", "respond"], "claude_approval action schema");
   assert.deepEqual(claudeApproval.inputSchema.properties.approval_choice.enum, ["approve_once", "deny"]);
@@ -213,7 +214,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
   assert.deepEqual(claudeApproval.outputSchema.properties.status.enum, ["none", "approval_required", "submitted"]); // a471: "none" only for a machine seat with no tool permission pending
   assert.deepEqual(claudeApproval.outputSchema.properties.selected_choice.anyOf.flatMap((entry) => entry.enum ?? []), ["approve_once", "deny"]);
   const agentAuth = toolsResp.result.tools.find((t) => t.name === "agent_auth");
-  assert.deepEqual(agentAuth.inputSchema.properties.action.enum, ["start", "status", "cancel", "respond"]);
+  assert.deepEqual(agentAuth.inputSchema.properties.action.enum, ["start", "status", "cancel", "respond", "logout"]);
   assert.ok(agentAuth.inputSchema.properties.expected_binding);
   assert.ok(agentAuth.inputSchema.properties.expected_prompt_digest);
   assert.ok(agentAuth.inputSchema.properties.response);
@@ -224,8 +225,8 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
   assert.equal(agentAuth.inputSchema.properties.command, undefined, "認証commandはadapterが所有する");
   const agentConfigure = toolsResp.result.tools.find((t) => t.name === "agent_configure");
   assert.equal(agentConfigure.inputSchema.properties.session_id.pattern, "^[A-Za-z0-9_-]{1,64}$");
-  assert.ok(agentConfigure.inputSchema.properties.model.anyOf.some((entry) => entry.type === "string"));
-  assert.ok(agentConfigure.inputSchema.properties.reasoning_effort.anyOf.some((entry) => entry.type === "string"));
+  assert.ok(schemaTypes(agentConfigure.inputSchema.properties.model).includes("string"));
+  assert.ok(schemaTypes(agentConfigure.inputSchema.properties.reasoning_effort).includes("string"));
   assert.deepEqual(agentConfigure.outputSchema.properties.schema.enum, ["aiterm.agent-configure-result.v1", "aiterm.agent-configure-error.v1", "aiterm.agent-configure-request-result.v1", "aiterm.agent-configure-lock.v1"]);
   assert.equal(agentConfigure.inputSchema.properties.configuration_lock.enum.join(), "lock,unlock");
   assert.deepEqual(agentConfigure.outputSchema.properties.provider.enum, ["claude", "codex", "grok", "cursor", "antigravity"]);
@@ -269,7 +270,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
   for (const name of ["grok_agent"]) {
     const tool = toolsResp.result.tools.find((t) => t.name === name);
     assert.ok(
-      tool.inputSchema.properties.model.anyOf?.some((v) => v.type === "string"),
+      schemaTypes(tool.inputSchema.properties.model).includes("string"),
       `${name} model schema`,
     );
     assert.equal(tool.inputSchema.properties.reasoning_effort.enum, undefined, `${name} reasoning_effort enum は未公開`);

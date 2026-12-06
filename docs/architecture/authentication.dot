@@ -10,8 +10,10 @@ digraph auth {
  input [label="Disable logging; check again before each effect\ncode: buffer → paste once → Enter → delete buffer\nchoice: fresh bounded steps; no raw host keys"];
  observe [label="Post-input status readback on original generation\nno second input submission"];
  cancel [label="cancel: verify dedicated auth metadata\nclose auth seat; absent seat removes auth record\nno credentials rollback implied"];
+ logout [label="logout: official CLI sign-out (no session_id)\nCodex/Grok/Cursor/Claude: official logout CLI\nAGY: ephemeral PTY /logout with session-only trust\nconfirm official unauthenticated status -> blocked"];
  unknown [label="Before input: not_issued\nafter input or readback lost: unknown\nretain no-auto-resend distinction",fillcolor="#fff0d8"];
  start -> receipt [label="already authenticated"];start -> native;native -> state;state -> receipt;
  receipt -> respond [label="caller supplies bound response"];respond -> input;input -> observe;observe -> receipt;
  respond -> unknown [style=dashed,label="pre-effect refusal"];input -> unknown [style=dashed,label="effect attempted"];observe -> unknown [style=dashed];receipt -> cancel [style=dashed];
+ logout -> receipt [label="unauthenticated -> blocked / else failed"];
 }

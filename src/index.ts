@@ -1321,15 +1321,15 @@ registerRemoteAwareTool(
 registerRemoteAwareTool(
   "agent_auth",
   {
-    description: "各harnessの公式CLI認証を開始・確認・取消する。CLIごとのコマンドと認証URL/codeの抽出はAitermが所有し、資格情報は各CLIだけが保存する。" +
+    description: "各harnessの公式CLI認証を開始・確認・取消・ログアウトする。CLIごとのコマンドと認証URL/codeの抽出はAitermが所有し、資格情報は各CLIだけが保存する。" +
       "auth_uiの段階と公式URL・選択肢を表示する。入力はrespondで同じbindingへ送り、pty_send／pty_keyへ認証コードを渡さない。" +
       "authenticatedは認証の結果であり、agent_launchの起動準備完了とは別。remoteは他toolと同じ標準対応。" +
       "startは公式の状態が認証済みなら何も起こさずauthenticatedを返す。relogin:trueを付けると、認証済みに見えても公式ログインを開始する" +
-      "（別のアカウントへ入り直す時、ログインの期限切れを状態から見抜けない時）。Aitermは資格情報を消さず、置き換えは公式CLIが行う。" +
+      "（別のアカウントへ入り直す時、ログインの期限切れを状態から見抜けない時）。logoutは公式CLIに保存済みのログインを削除させ、公式statusで未認証を確認してからblockedを返す（Aiterm自身は資格情報ファイルを直接消さない）。" +
       "Codexの公式ログインは、始めた時点で元のログインを消す（途中でcancelしても戻らない）。Antigravityは認証画面での確認後に公式CLIが共有認証とcacheを消去する。",
     inputSchema: {
       harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
-      action: z.enum(["start", "status", "cancel", "respond"]),
+      action: z.enum(["start", "status", "cancel", "respond", "logout"]),
       expected_binding: authBindingSchema.optional(),
       expected_prompt_digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       response: authResponseSchema.optional(),

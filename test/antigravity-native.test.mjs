@@ -226,6 +226,64 @@ exit 0
   }
 });
 
+test('Public Antigravity logout signs out via ephemeral /logout PTY and confirms unauthenticated', {
+  skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
+}, async t => {
+  for (const [harness, afterLogout] of [['antigravity-cli', 'exit 0'], ['antigravity-machine', '']]) {
+    await t.test(harness, async () => {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-logout-'));
+      const bin = path.join(cwd, 'agy');
+      const account = path.join(cwd, 'fake-account');
+      const logoutLog = path.join(cwd, 'logout-log');
+      const settingsLog = path.join(cwd, 'settings-log');
+      fs.writeFileSync(account, 'old');
+      fs.writeFileSync(bin, `#!/bin/bash
+if [ "$1" = models ]; then
+  if [ -f ${JSON.stringify(account)} ]; then printf 'fixture\\tFixture model\\n'; exit 0; fi
+  printf 'Please sign in to view available models\\n' >&2
+  exit 1
+fi
+if [ "$1" = --settings ]; then printf '%s\\n' "$2" >> ${JSON.stringify(settingsLog)}; fi
+if [ -f ${JSON.stringify(account)} ]; then
+  printf '>\\n? for shortcuts\\n'
+  IFS= read -r command || exit 1
+  [ "$command" = /logout ] || exit 2
+  printf '%s\\n' "$command" >> ${JSON.stringify(logoutLog)}
+  rm -f ${JSON.stringify(account)}
+  ${afterLogout}
+fi
+printf '\\033[2J\\033[HSelect login method:\\n> 1. Google OAuth\\n  2. Use a Google Cloud project\\n'
+sleep 30
+`, { mode: 0o755 });
+      const client = new Client({ name: 'agy-logout-test', version: '1' });
+      const auth = args => client.callTool({ name: 'agent_auth', arguments: { harness, ...args } });
+      try {
+        await client.connect(new StdioClientTransport({
+          command: process.execPath, args: [path.resolve('dist/index.js')],
+          env: { ...process.env, ANTIGRAVITY_BIN: bin }, stderr: 'pipe',
+        }));
+        const before = (await auth({ action: 'status', cwd })).structuredContent;
+        assert.equal(before.status, 'authenticated');
+        const out = (await auth({ action: 'logout', cwd })).structuredContent;
+        assert.equal(out.status, 'blocked');
+        assert.equal(out.session_id, null);
+        assert.equal(out.auth_ui.stage, 'waiting');
+        assert.equal(fs.existsSync(account), false);
+        assert.equal(fs.readFileSync(logoutLog, 'utf8'), '/logout\n');
+        const passedSettings = JSON.parse(fs.readFileSync(settingsLog, 'utf8').trim());
+        assert.ok(Array.isArray(passedSettings.trustedWorkspaces) && passedSettings.trustedWorkspaces.length >= 1);
+        const again = (await auth({ action: 'logout', cwd })).structuredContent;
+        assert.equal(again.status, 'blocked');
+        assert.equal(again.session_id, null);
+        assert.equal(fs.readFileSync(logoutLog, 'utf8'), '/logout\n', 'already-signed-out logout does not spawn /logout again');
+      } finally {
+        await client.close();
+        fs.rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
 test('Antigravity hooks bind one conversation and publish only a fully idle final response', t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-turn-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));

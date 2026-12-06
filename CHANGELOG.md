@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.153] - 2026-12-06
+
 - Add `action: "logout"` to `agent_auth` (#133): invokes each official CLI's own sign-out (`codex logout`, `grok logout`, `cursor-agent logout`, `claude auth logout` with `configuration_root`, and an ephemeral PTY `/logout` with session-only `--settings trustedWorkspaces` for Antigravity), confirms unauthenticated status via the official CLI status command, and returns `aiterm.agent-auth-result.v1` with `status: "blocked"` and `session_id: null` when signed out (or `status: "failed"` if sign-out fails or remains authenticated). Rejects `session_id` (`AGENT_AUTH_LOGOUT_REJECTED`), non-Claude `configuration_root` (`AGENT_CONFIGURATION_ROOT_REJECTED`), and Claude `login: "oauth_token"`/`token_file` (`AGENT_AUTH_LOGIN_REJECTED`).
 
 ## [0.70.152] - 2026-12-05
@@ -3879,7 +3881,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...HEAD
+[0.70.153]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...v0.70.153
 [0.70.152]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.151...v0.70.152
 [0.70.151]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.150...v0.70.151
 [0.70.150]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.149...v0.70.150

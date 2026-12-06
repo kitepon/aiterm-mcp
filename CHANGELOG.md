@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
 
+## [0.70.153] - 2026-12-06
+
+- Add `action: "logout"` to `agent_auth` (#133): invokes each official CLI's own sign-out (`codex logout`, `grok logout`, `cursor-agent logout`, `claude auth logout` with `configuration_root`, and an ephemeral PTY `/logout` with session-only `--settings trustedWorkspaces` for Antigravity), confirms unauthenticated status via the official CLI status command, and returns `aiterm.agent-auth-result.v1` with `status: "blocked"` and `session_id: null` when signed out (or `status: "failed"` if sign-out fails or remains authenticated). Rejects `session_id` (`AGENT_AUTH_LOGOUT_REJECTED`), non-Claude `configuration_root` (`AGENT_CONFIGURATION_ROOT_REJECTED`), and Claude `login: "oauth_token"`/`token_file` (`AGENT_AUTH_LOGIN_REJECTED`).
+
 ## [0.70.152] - 2026-12-05
 
 - A failed vendor launch now names its stage in the recorded kind (BugHub factory::mac-kite::aiterm-mcp::92d5a562..., ADR 0102 addendum). `AITERM.VENDOR_LAUNCHER_FAILED` kept rising on the Mac (count 280, last 2026-11-29 at 0.70.124), and the stage line added in 0.70.142 (`aiterm: vendor_launcher_failed ... stage=...`) went only to stderr, which nothing keeps, so the trigger stayed unknown. Now a failure while preparing the seat's metadata (`metadata_prepare`) records `AITERM.VENDOR_LAUNCHER_PREPARE_FAILED` ("Optional vendor launcher preparation failed"), a failure while building the launch command (`launch_argv`) records `AITERM.VENDOR_LAUNCHER_ARGV_FAILED` ("Optional vendor launch command could not be built"), and only a launch command that could not be typed into the pane (`pane_send`) keeps `AITERM.VENDOR_LAUNCHER_FAILED`, so its fingerprint and BugHub case stay the same. All `warn`, component `vendor-launcher`; record fields, the body sent to BugHub, the stderr line, launch behaviour and the returned error are unchanged.
@@ -3879,7 +3883,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...HEAD
+[0.70.153]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...v0.70.153
 [0.70.152]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.151...v0.70.152
 [0.70.151]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.150...v0.70.151
 [0.70.150]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.149...v0.70.150

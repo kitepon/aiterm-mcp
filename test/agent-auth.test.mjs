@@ -36,6 +36,11 @@ printf '{"args":[' >> "$log"
 separator=''
 for argument in "$@"; do printf '%s"%s"' "$separator" "$argument" >> "$log"; separator=','; done
 printf '],"no_open":"%s","marker":"%s"}\\n' "$NO_OPEN_BROWSER" "$AITERM_AUTH_TEST_MARKER" >> "$log"
+if { [ "$kind" = claude ] && [ "$1" = auth ] && [ "$2" = logout ]; } || { [ "$kind" != claude ] && [ "$1" = logout ]; }; then
+ if [ -f "$state.logout_fail" ]; then exit 1; fi
+ if [ ! -f "$state.sticky" ]; then rm -f "$state" "$state.expired"; fi
+ exit 0
+fi
 if { [ "$kind" = claude ] && [ "$1" = auth ] && [ "$2" = status ]; } || { [ "$kind" = codex ] && [ "$2" = status ]; } || { [ "$kind" = cursor ] && [ "$1" = status ]; }; then
  if [ -f "$state" ]; then
   if [ "$kind" = claude ]; then printf '{"loggedIn":true}\\n'; elif [ "$kind" = cursor ] && [ -f "$state.expired" ]; then printf 'Login successful!\\nLogged in (unable to fetch user details)\\n'; else printf 'Logged in\\n'; fi
@@ -350,4 +355,33 @@ test("Claude: auth login終了後に同じ認証sessionで公式の初回案内�
   const argv = fs.readFileSync(path.join(fixture.home, "argv"), "utf8").trim().split("\n").map(JSON.parse);
   assert.ok(argv.some(row => JSON.stringify(row.args) === JSON.stringify(["auth", "login"])));
   assert.ok(argv.some(row => row.args.length === 0));
+});
+
+test("logout: 公式CLIでログアウトし、未認証を確認してからblockedを返す", posixPty, async () => {
+  for (const kind of ["codex", "grok", "cursor", "claude"]) {
+    const fixture = cli(kind);
+    fs.writeFileSync(fixture.state, "yes");
+    assert.equal((await core.authenticateAgent(kind, { action: "status", cwd: fixture.home })).status, "authenticated", kind);
+    const out = await core.authenticateAgent(kind, { action: "logout", cwd: fixture.home });
+    assert.equal(out.status, "blocked", kind);
+    assert.equal(out.session_id, null, kind);
+    assert.equal(out.auth_ui.stage, "waiting", kind);
+    assert.equal(fs.existsSync(fixture.state), false, `${kind}: 公式logoutが資格を消す`);
+    assert.equal((await core.authenticateAgent(kind, { action: "status", cwd: fixture.home })).status, "blocked", kind);
+    const argv = fs.readFileSync(path.join(fixture.home, "argv"), "utf8").trim().split("\n").map(JSON.parse);
+    assert.ok(argv.some(row => JSON.stringify(row.args) === JSON.stringify(kind === "claude" ? ["auth", "logout"] : ["logout"])), kind);
+    // 既に未認証の状態でlogoutが非0を返しても、未認証が確認できればblocked（冪等）。
+    fs.writeFileSync(`${fixture.state}.logout_fail`, "yes");
+    assert.equal((await core.authenticateAgent(kind, { action: "logout", cwd: fixture.home })).status, "blocked", `${kind}: idempotent`);
+    fs.unlinkSync(`${fixture.state}.logout_fail`);
+    // 公式logout後も認証済みのままならfailed。
+    fs.writeFileSync(fixture.state, "yes");
+    fs.writeFileSync(`${fixture.state}.sticky`, "yes");
+    const sticky = await core.authenticateAgent(kind, { action: "logout", cwd: fixture.home });
+    assert.equal(sticky.status, "failed", `${kind}: sticky`);
+    assert.equal(sticky.session_id, null, `${kind}: sticky`);
+  }
+  await assert.rejects(core.authenticateAgent("codex", { action: "logout", session_id: "s1" }), /AGENT_AUTH_LOGOUT_REJECTED/);
+  await assert.rejects(core.authenticateAgent("codex", { action: "logout", configuration_root: "default" }), /AGENT_CONFIGURATION_ROOT_REJECTED/);
+  await assert.rejects(core.authenticateAgent("claude", { action: "logout", login: "oauth_token", token_file: path.join(root, "slot/oauth-token") }), /AGENT_AUTH_LOGIN_REJECTED/);
 });

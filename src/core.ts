@@ -6344,12 +6344,12 @@ function launchAuthProcess(name: string, meta: AgentAuthMetadata): void {
 }
 
 /**
- * 公式CLIの認証processを起動・観測する。資格情報の読取り・copy・独自OAuthは行わない。
+ * 公式CLIの認証processを起動・観測・ログアウトする。資格情報の読取り・copy・直接削除・独自OAuthは行わない。
  * startは、公式の状態が認証済みなら何も起こさない。`relogin`は、認証済みに見えても公式ログインを始める
- * （別のアカウントへ入り直す時と、期限切れを状態から見抜けない時のため）。資格情報を消すことはせず、置き換えは公式CLIが行う。
+ * （別のアカウントへ入り直す時と、期限切れを状態から見抜けない時のため）。logoutは公式CLIにログインを削除させ、未認証を確認する。
  */
 export async function authenticateAgent(kind: AgentKind, options: {
-  action: "start" | "status" | "cancel" | "respond"; session_id?: string; cwd?: string; env_vars?: string[]; relogin?: boolean;
+  action: "start" | "status" | "cancel" | "respond" | "logout"; session_id?: string; cwd?: string; env_vars?: string[]; relogin?: boolean;
   expected_binding?: AuthBinding; expected_prompt_digest?: string; response?: AuthResponse; configuration_root?: string;
   login?: "oauth_token"; token_file?: string;
 }): Promise<AgentAuthResult> {
@@ -6357,17 +6357,17 @@ export async function authenticateAgent(kind: AgentKind, options: {
   if (options.configuration_root !== undefined && kind !== "claude")
     throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_rootはclaude-code harnessだけで使えます。", 2);
   const claudeRoot = options.configuration_root === undefined ? undefined : resolveClaudeConfigurationRoot(options.configuration_root);
-  if ((options.login !== undefined || options.token_file !== undefined) && (kind !== "claude" || options.login !== "oauth_token" || options.token_file === undefined))
-    throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: login:\"oauth_token\"はclaude-code harnessだけで、token_fileと組で使えます。開始していません。", 2);
+  if ((options.login !== undefined || options.token_file !== undefined) && (kind !== "claude" || options.login !== "oauth_token" || options.token_file === undefined || options.action === "logout"))
+    throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: login:\"oauth_token\"はclaude-code harnessだけで、token_fileと組でstart/status/respond/cancelに使えます。開始していません。", 2);
   const tokenFile = options.token_file === undefined ? undefined : claudeOauthTokenFile(options.token_file);
   // The mode of an existing session is its own; a request naming another mode or file is refused like another root.
   // A broken or foreign record fails later at its usual place, in the usual order.
   let savedAuth: AgentAuthMetadata | null = null;
-  try { if (options.session_id !== undefined && options.action !== "start") savedAuth = loadAuthMetadata(options.session_id, kind); } catch { /* below */ }
+  try { if (options.session_id !== undefined && options.action !== "start" && options.action !== "logout") savedAuth = loadAuthMetadata(options.session_id, kind); } catch { /* below */ }
   if (savedAuth && tokenFile !== undefined && savedAuth.token_file !== tokenFile)
     throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: 認証sessionは別のloginかtoken_fileで始まっています。", 2);
-  const login = options.action === "start" || !savedAuth ? options.login : savedAuth.login;
-  if (claudeRoot && options.session_id !== undefined && options.action !== "start") {
+  const login = options.action === "start" || options.action === "logout" || !savedAuth ? options.login : savedAuth.login;
+  if (claudeRoot && options.session_id !== undefined && options.action !== "start" && options.action !== "logout") {
     const saved = loadAuthMetadata(options.session_id, kind);
     if (saved && (saved.claude_root?.root !== claudeRoot.root || saved.claude_root.selector !== claudeRoot.selector))
       throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: 認証sessionは別のconfiguration_rootで始まっています。", 2);
@@ -6387,6 +6387,72 @@ export async function authenticateAgent(kind: AgentKind, options: {
     return receipt;
   };
   if (options.action === "respond") return respondAgentAuth(kind, options);
+  if (options.action === "logout") {
+    if (options.session_id !== undefined)
+      throw new AitermError("AGENT_AUTH_LOGOUT_REJECTED: logoutにはsession_idを指定できません。", 2);
+    const cwd = options.cwd ?? process.cwd();
+    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("cwdは存在するディレクトリの絶対パスで指定してください。", 2);
+    const bin = resolveAgentBin(kind);
+    if (!bin) return result("failed", null, `${agentLabel(kind)}の公式CLIが見つかりません。`);
+    const env = rootEnv(process.env);
+    if (kind !== "antigravity") {
+      const args = kind === "claude" ? ["auth", "logout"] : ["logout"];
+      const ran = spawnAgentControlCommand(bin, args, cwd, { cwd, env, encoding: "utf8", timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+      if (ran.error) return result("failed", null, `${agentLabel(kind)}の公式ログアウトを実行できません。`);
+      const checked = await authStatus(kind, bin, cwd, env);
+      if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? `${agentLabel(kind)}からログアウトしました。`);
+      if (ran.status !== 0) return result("failed", null, `${agentLabel(kind)}の公式ログアウトが失敗しました。`);
+      return result("failed", null, checked.status === "failed" ? checked.message : `${agentLabel(kind)}の公式ログアウト後も認証済みのままです。`);
+    }
+    const before = await authStatus("antigravity", bin, cwd, env);
+    if (before.status === "unauthenticated") return result("blocked", null, before.message ?? "Antigravity CLIは既にログアウトしています。");
+    if (before.status === "failed") return result("failed", null, before.message);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-agy-logout-"));
+    let logoutSession: string | null = null;
+    try {
+      const trusted = [...new Set([tmpDir, fs.realpathSync(tmpDir)])];
+      const settings = JSON.stringify({ trustedWorkspaces: trusted });
+      [logoutSession] = openSession(null, "bash", []);
+      if (tmux("set-option", "-t", logoutSession, "remain-on-exit", "on").code !== 0)
+        return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: ログアウトprocessの終了観測を設定できません。");
+      disableAuthLogging(logoutSession);
+      if (tmux("resize-window", "-t", logoutSession, "-x", "120", "-y", "60").code !== 0)
+        return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: Antigravityの画面サイズを設定できません。");
+      const cmd = `cd ${shq(paneCwdArgument(tmpDir))} && exec env ${shq(agentBinForPaneShell(bin))} --settings ${shq(settings)}`;
+      send(logoutSession, cmd, { enter: true, force: true, raw: true });
+      let issued = false;
+      const readyDeadline = performance.now() + 15000;
+      let afterDeadline = 0;
+      while (performance.now() < (issued ? afterDeadline : readyDeadline)) {
+        if (!authSessionExists(logoutSession)) break;
+        const observed = tmux("display-message", "-p", "-t", logoutSession, "#{pane_dead}\t#{pane_id}");
+        if (observed.code !== 0) break;
+        const [dead, paneId] = observed.stdout.trim().split("\t");
+        if (dead === "1") break;
+        const screen = stripControl(captureScreen(logoutSession, 0));
+        if (!issued) {
+          const readyPane = antigravityAuthPane(screen, tmpDir);
+          if (readyPane.ui?.title === "Antigravityの再認証" && /^%\d+$/.test(paneId ?? "")) {
+            issued = true;
+            afterDeadline = performance.now() + 15000;
+            if (tmux("send-keys", "-t", paneId, "-l", "/logout").code !== 0
+              || tmux("send-keys", "-t", paneId, "Enter").code !== 0) break;
+          }
+        } else {
+          const pane = antigravityAuthPane(screen, null);
+          if (pane.url || pane.native_input?.kind === "authorization_code"
+            || (pane.native_input?.kind === "choice" && /Select login method:/.test(screen))) break;
+        }
+        await sleep(100);
+      }
+    } finally {
+      if (logoutSession) { try { closeSession(logoutSession); } catch { /* best-effort */ } }
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
+    const checked = await authStatus("antigravity", bin, cwd, env);
+    if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? "Antigravity CLIからログアウトしました。");
+    return result("failed", null, checked.status === "failed" ? checked.message : "Antigravityのログアウトを確認できません。");
+  }
   if (options.action === "cancel") {
     if (!options.session_id) throw new AitermError("AGENT_AUTH_SESSION_REQUIRED: cancelにはsession_idが必要です。", 2);
     const meta = loadAuthMetadata(options.session_id, kind);

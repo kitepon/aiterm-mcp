@@ -1267,7 +1267,7 @@ registerRemoteAwareTool(
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe("待つ対象のagent session名"),
       cursor: z.number().int().min(0).optional().describe("完了境界のevent_cursor（0以上の整数）"),
       operation_id: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional().describe("Claudeのoperation_id相関（input_refと併用不可）"),
-      input_ref: z.string().regex(/^[0-9a-f]{16}$/).optional().describe("差し込みを追うinput_ref / steer_id（operation_idと併用不可）"),
+      input_ref: z.string().regex(/^[0-9a-f]{16}$/).optional().describe("差し込みを追うinput_ref（operation_idと併用不可）"),
       expected_launch_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("対象のlaunch_id固定（世代違いはEXECUTION_STALE_GENERATION）"),
       input_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("Claudeのdispatch境界input_id（cursor必須・input_ref不可）"),
       wait_ms: z.number().int().min(0).max(600_000).optional().describe("待機上限ms（0〜600000、既定30000。0は即時照会）"),

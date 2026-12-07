@@ -346,6 +346,14 @@ function remoteToolHandler(name: string): RemoteToolHandler {
       const waitTimeout = Math.max(60_000, (typeof args.wait_ms === "number" ? args.wait_ms : 30_000) + 60_000);
       return remoteResult(target, await callRemoteTool(target, name, args, waitTimeout, undefined, extra?._meta, AGENT_WAIT_MINIMUM_VERSION));
     };
+    case "agent_auth": return async (target, args, extra) => {
+      const minimumVersion = args.action === "logout"
+        ? AGENT_AUTH_LOGOUT_MINIMUM_VERSION
+        : (args.action === "respond" || (args.action === "start" && args.relogin === true && String(args.harness ?? "").startsWith("antigravity")))
+          ? AGENT_AUTH_WIN_RESPOND_MINIMUM_VERSION
+          : undefined;
+      return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion));
+    };
     case "pty_send": return sendRemote;
     case "image_read": return readRemoteImage;
     case "pty_close": return async (target, args, extra) => {
@@ -1734,6 +1742,10 @@ const GROK_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 /** First release with single-seat MCP agent_wait over the dedicated remote wait lane (F9). */
 const AGENT_WAIT_MINIMUM_VERSION = "0.70.154";
+/** First release with agent_auth action:"logout". */
+const AGENT_AUTH_LOGOUT_MINIMUM_VERSION = "0.70.153";
+/** First release with Windows psmux agent_auth respond & official agy acp --login. */
+const AGENT_AUTH_WIN_RESPOND_MINIMUM_VERSION = "0.70.155";
 const MACHINE_STREAM_LAUNCH_MINIMUM_VERSION = "0.70.125";
 /** First release whose claude_agent / agent_launch takes settings_env (a442f); an older one would drop it and start the seat without it. */
 const SETTINGS_ENV_MINIMUM_VERSION = "0.70.76";

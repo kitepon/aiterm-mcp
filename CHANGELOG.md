@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.155] - 2026-12-07
+
 - Enable Windows `psmux` `agent_auth` `respond` / `relogin`, migrate Antigravity fresh login to official `agy acp --login`, and add remote `agent_auth` minimum-version gates (#135): verifies Windows `psmux` pane-process ownership via `readRuntimeProcesses` + `processSubtree`, switches authorization-code paste to `loadPtyBufferChunk` + `pasteBufferBaseArgs`, uses `resolveWinPaneShell("bash")` for Antigravity post-logout respawn, lifts the 3 `isWin` refusal guards in `src/core.ts`, parses `agy acp --login`'s authorization-code prompt in `antigravityAuthPane`, and enforces remote version floors (`0.70.153` for `logout`, `0.70.155` for `respond` / Antigravity `relogin`, returning `REMOTE_AITERM_TOO_OLD` on older terminals).
 
 ## [0.70.154] - 2026-12-07
@@ -3887,7 +3889,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.155...HEAD
+[0.70.155]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...v0.70.155
 [0.70.154]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...v0.70.154
 [0.70.153]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...v0.70.153
 [0.70.152]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.151...v0.70.152

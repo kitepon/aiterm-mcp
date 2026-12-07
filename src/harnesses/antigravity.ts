@@ -113,7 +113,9 @@ export function antigravityAuthPane(screen: string, reloginCwd: string | null = 
   const base: AgentAuthPane = { url, user_code: null, input_required: false, message: null, onboarding_complete: complete };
   if (complete) return base;
   if (/authorization code/i.test(screen)) {
-    const empty = lines.some(line => /^\s*authorization code(?:\.{3}|…)?\s*$/.test(line));
+    const acpPromptIdx = lines.findIndex(line => /Then paste the authorization code[^\n]*press Enter:/i.test(line));
+    const empty = lines.some(line => /^\s*authorization code(?:\.{3}|…)?\s*$/.test(line))
+      || (acpPromptIdx >= 0 && lines.slice(acpPromptIdx + 1).every(line => !line.trim()));
     return { ...base, input_required: true, native_input: { kind: "authorization_code", empty },
       ...(empty ? { ui: { stage: "paste_code" as const, title: "Antigravityの認証コード", message: "公式ページで認証し、表示されたコードを入力してください。", input: "authorization_code" as const, choices: [] } } : {}) };
   }

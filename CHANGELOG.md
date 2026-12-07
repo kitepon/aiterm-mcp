@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
 
+## [0.70.154] - 2026-12-07
+
+- Add single-seat MCP tool `agent_wait` (#134, BellTeam audit F9): waits for a single seat's turn completion over the existing stdio MCP connection (for TUI and machine seats alike, local and remote) using the same `observeAgentDone` engine, binding/cursor inputs (`session_id`, `cursor`, `operation_id`, `input_ref`, `expected_launch_id`, `input_id`, bounded `wait_ms` `0..600000` default `30000`), and normalized `aiterm.agent-wait-result.v1` receipt (`outcome`: `done` / `running` / `timeout` / `closed` / `rate_limited` / `error` / `not_taken`) as `aiterm-wait-cli`. Routes remote `agent_wait` onto a dedicated `"wait"` warm SSH lane in `remote.warmLane` (gated on remote `0.70.154` -> `REMOTE_AITERM_TOO_OLD` on older terminals) so long waits never block `pty_send` (`main`) or `pty_list` (`list`).
+
 ## [0.70.153] - 2026-12-06
 
 - Add `action: "logout"` to `agent_auth` (#133): invokes each official CLI's own sign-out (`codex logout`, `grok logout`, `cursor-agent logout`, `claude auth logout` with `configuration_root`, and an ephemeral PTY `/logout` with session-only `--settings trustedWorkspaces` for Antigravity), confirms unauthenticated status via the official CLI status command, and returns `aiterm.agent-auth-result.v1` with `status: "blocked"` and `session_id: null` when signed out (or `status: "failed"` if sign-out fails or remains authenticated). Rejects `session_id` (`AGENT_AUTH_LOGOUT_REJECTED`), non-Claude `configuration_root` (`AGENT_CONFIGURATION_ROOT_REJECTED`), and Claude `login: "oauth_token"`/`token_file` (`AGENT_AUTH_LOGIN_REJECTED`).
@@ -3883,7 +3887,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...HEAD
+[0.70.154]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...v0.70.154
 [0.70.153]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...v0.70.153
 [0.70.152]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.151...v0.70.152
 [0.70.151]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.150...v0.70.151

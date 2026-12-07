@@ -39,7 +39,7 @@ test("smoke: Windows backend公開面はpsmux 3.3.8以上で一致する", () =>
   assert.doesNotMatch(readmeJa, /同じ tmux ソケット/);
 });
 
-test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27ツール公開", async () => {
+test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28ツール公開", async () => {
   const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-diagnostics-"));
   const child = spawn(process.execPath, [ENTRY], {
     stdio: ["pipe", "pipe", "pipe"],
@@ -98,6 +98,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
     "agent_launch",
     "agent_models",
     "agent_stop",
+    "agent_wait",
     "claude_agent",
     "claude_approval",
     "claude_turn",
@@ -215,6 +216,11 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む27
   assert.deepEqual(claudeApproval.outputSchema.properties.selected_choice.anyOf.flatMap((entry) => entry.enum ?? []), ["approve_once", "deny"]);
   const agentAuth = toolsResp.result.tools.find((t) => t.name === "agent_auth");
   assert.deepEqual(agentAuth.inputSchema.properties.action.enum, ["start", "status", "cancel", "respond", "logout"]);
+  const agentWait = toolsResp.result.tools.find((t) => t.name === "agent_wait");
+  assert.ok(agentWait.inputSchema.properties.remote, "agent_waitも標準remote中継を使う");
+  assert.equal(agentWait.inputSchema.properties.wait_ms.maximum, 600000);
+  assert.equal(agentWait.outputSchema.properties.schema.const, "aiterm.agent-wait-result.v1");
+  assert.deepEqual(agentWait.outputSchema.properties.outcome.enum, ["done", "running", "timeout", "closed", "rate_limited", "error", "not_taken"]);
   assert.ok(agentAuth.inputSchema.properties.expected_binding);
   assert.ok(agentAuth.inputSchema.properties.expected_prompt_digest);
   assert.ok(agentAuth.inputSchema.properties.response);

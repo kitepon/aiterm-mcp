@@ -6092,14 +6092,14 @@ function authMetadataPath(name: string): string {
   return path.join(agentsDir(), `${name}.auth.json`);
 }
 
-function authPlan(kind: AgentKind, phase: AgentAuthMetadata["phase"], login?: AgentAuthMetadata["login"]): AgentAuthPlan {
+function authPlan(kind: AgentKind, phase: AgentAuthMetadata["phase"], login?: AgentAuthMetadata["login"], antigravityRelogin = false): AgentAuthPlan {
   if (login === "oauth_token") return claudeSetupTokenPlan();
   switch (kind) {
     case "claude": return claudeAuthPlan(phase === "onboarding");
     case "codex": return codexAuthPlan();
     case "grok": return grokAuthPlan();
     case "cursor": return cursorAuthPlan();
-    case "antigravity": return { args: [], env: [] };
+    case "antigravity": return antigravityRelogin ? { args: [], env: [] } : { args: ["acp", "--login"], env: [] };
   }
 }
 
@@ -6218,14 +6218,26 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       if (!binding || JSON.stringify(metadataUpdated ? { ...binding, metadata_identity: expected.data.metadata_identity } : binding)
         !== JSON.stringify(expected.data))
         throw new AitermError("AGENT_AUTH_STALE_BINDING: 認証の世代が一致しません。", 2);
-      // The current native process, not a shell/background job, must own the foreground tty.
+      // The current native process, not a shell/background job, must own the foreground tty (POSIX)
+      // or be alive inside the psmux pane process subtree (Windows).
       if (!isWin) {
         const checkedProcess = spawnSync("/bin/ps", ["-p", String(binding.pane_pid), "-o", "stat="], { encoding: "utf8", timeout: 1000 });
         if (checkedProcess.status !== 0 || !checkedProcess.stdout.includes("+") || /^T/.test(checkedProcess.stdout.trim()))
           throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: 公式認証processが端末の前面にありません。", 2);
       } else {
-        // Native psmux transport exists, but foreground ownership has not yet been accepted on Windows.
-        throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: Windows認証入力の所有確認が未対応です。", 2);
+        const ownerMeta = loadAuthMetadata(name, kind);
+        let rows: RuntimeProcess[];
+        try { rows = readRuntimeProcesses(); } catch {
+          throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: Windowsの認証process所有を確認できません。", 2);
+        }
+        const subtree = processSubtree(rows, binding.pane_pid);
+        const binBase = ownerMeta ? path.basename(ownerMeta.bin).toLowerCase() : "";
+        const matches = subtree.filter(row => {
+          const exe = commandExecutable(row.command);
+          return AGENT_COMMAND_PATTERNS[kind].test(exe) || (binBase !== "" && row.command.toLowerCase().includes(binBase));
+        });
+        if (!subtree.some(row => row.pid === binding.pane_pid) || matches.length === 0)
+          throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: 公式認証processがWindows端末paneで稼働していません。", 2);
       }
       return binding;
     };
@@ -6258,14 +6270,14 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
     } else if (answer.kind === "authorization_code") {
       const buffer = `auth-${process.pid}-${randomBytes(8).toString("hex")}`;
       try {
-        if (tmuxCommandWithInput(true, answer.value, "load-buffer", "-b", buffer, "-").code !== 0)
+        if (loadPtyBufferChunk(true, buffer, answer.value).code !== 0)
           throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: 入力を準備できません。", 2);
         check();
         // Fresh phase and empty field immediately before the first native input effect.
         pane = authPane(meta, stripControl(captureScreen(name, 0)));
         if (pane.ui?.input !== "authorization_code" || authPromptDigest(pane) !== options.expected_prompt_digest) throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 入力段階が変わりました。", 2);
         issued = true;
-        if (tmux("paste-buffer", "-d", "-r", "-b", buffer, "-t", binding.pane_id).code !== 0)
+        if (tmux(...pasteBufferBaseArgs(), "-b", buffer, "-t", binding.pane_id).code !== 0)
           throw new Error("native input unconfirmed");
         check();
         if (tmux("send-keys", "-t", binding.pane_id, "Enter").code !== 0) throw new Error("native submit unconfirmed");
@@ -6331,7 +6343,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
 }
 
 function authProcessCommand(meta: AgentAuthMetadata): string {
-  const plan = authPlan(meta.kind, meta.phase, meta.login);
+  const plan = authPlan(meta.kind, meta.phase, meta.login, Boolean(meta.antigravity_relogin));
   const root = meta.claude_root;
   const env = [...(!root ? [] : root.selector === null ? ["-u", "CLAUDE_CONFIG_DIR"] : [shq(`CLAUDE_CONFIG_DIR=${root.selector}`)]),
     ...plan.env.map(([key, value]) => shq(`${key}=${value}`))];
@@ -6382,8 +6394,6 @@ export async function authenticateAgent(kind: AgentKind, options: {
       ...(kind === "claude" && status === "authenticated" && !login ? { account_label: label ?? null } : {}),
       ...(login ? { login } : {}) };
     receipt.auth_ui = authUi(receipt, pane, session ? readAuthBinding(session, kind) : null);
-    if (isWin && receipt.auth_ui.input !== null) receipt.auth_ui = { ...receipt.auth_ui, stage: "unavailable", input: null, choices: [],
-      message: "Windowsの認証入力は端末の前面所有の受入が未完了です。入力は送信できません。" };
     return receipt;
   };
   if (options.action === "respond") return respondAgentAuth(kind, options);
@@ -6472,8 +6482,6 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const bin = resolveAgentBin(kind);
     if (!bin) return result("failed", null, `${agentLabel(kind)}の公式CLIが見つかりません。`);
     const agyRelogin = kind === "antigravity" && options.relogin === true;
-    if (agyRelogin && isWin) return result("failed", null,
-      "AGENT_AUTH_INPUT_UNAVAILABLE: Windows認証入力の所有確認が未対応です。");
     // Antigravityは古いログインの存在を確かめてから、共有ログアウトの確認を出す。
     const envVars = options.env_vars ?? [];
     if (claudeRoot && envVars.includes("CLAUDE_CONFIG_DIR"))
@@ -6582,7 +6590,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
         current.phase = "login";
         withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), current));
         if (dead === "0") return pane.input_required ? result("blocked", session, null, pane) : result("waiting", session, null, pane);
-        if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
+        const respawnShell = isWin ? resolveWinPaneShell("bash") : "/bin/sh";
+        if (tmux("respawn-pane", "-t", paneId, respawnShell, "-c", authProcessCommand(current)).code !== 0)
           return result("failed", session, "再認証の公式CLIを起動できません。");
         return result("waiting", session, null);
       } finally { release(); }

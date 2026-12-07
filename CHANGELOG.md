@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
 
+## [0.70.155] - 2026-12-07
+
+- Enable Windows `psmux` `agent_auth` `respond` / `relogin`, migrate Antigravity fresh login to official `agy acp --login`, and add remote `agent_auth` minimum-version gates (#135): verifies Windows `psmux` pane-process ownership via `readRuntimeProcesses` + `processSubtree`, switches authorization-code paste to `loadPtyBufferChunk` + `pasteBufferBaseArgs`, uses `resolveWinPaneShell("bash")` for Antigravity post-logout respawn, lifts the 3 `isWin` refusal guards in `src/core.ts`, parses `agy acp --login`'s authorization-code prompt in `antigravityAuthPane`, and enforces remote version floors (`0.70.153` for `logout`, `0.70.155` for `respond` / Antigravity `relogin`, returning `REMOTE_AITERM_TOO_OLD` on older terminals).
+
 ## [0.70.154] - 2026-12-07
 
 - Add single-seat MCP tool `agent_wait` (#134, BellTeam audit F9): waits for a single seat's turn completion over the existing stdio MCP connection (for TUI and machine seats alike, local and remote) using the same `observeAgentDone` engine, binding/cursor inputs (`session_id`, `cursor`, `operation_id`, `input_ref`, `expected_launch_id`, `input_id`, bounded `wait_ms` `0..600000` default `30000`), and normalized `aiterm.agent-wait-result.v1` receipt (`outcome`: `done` / `running` / `timeout` / `closed` / `rate_limited` / `error` / `not_taken`) as `aiterm-wait-cli`. Routes remote `agent_wait` onto a dedicated `"wait"` warm SSH lane in `remote.warmLane` (gated on remote `0.70.154` -> `REMOTE_AITERM_TOO_OLD` on older terminals) so long waits never block `pty_send` (`main`) or `pty_list` (`list`).
@@ -3887,7 +3891,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.155...HEAD
+[0.70.155]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...v0.70.155
 [0.70.154]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...v0.70.154
 [0.70.153]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...v0.70.153
 [0.70.152]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.151...v0.70.152

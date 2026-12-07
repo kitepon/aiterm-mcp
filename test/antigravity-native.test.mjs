@@ -284,6 +284,74 @@ sleep 30
   }
 });
 
+test('Public Antigravity fresh login uses official agy acp --login and accepts pasted authorization code', {
+  skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
+}, async () => {
+  const acpPrompt = [
+    'Open this link in a browser to log in with Google:',
+    '',
+    '  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=test&code_challenge=abc&code_challenge_method=S256&response_type=code&state=s1',
+    '',
+    'Then paste the authorization code, or the full URL of the page you land on, and press Enter:',
+  ].join('\n');
+  const parsedEmpty = antigravityAuthPane(acpPrompt);
+  assert.equal(parsedEmpty.ui?.stage, 'paste_code');
+  assert.equal(parsedEmpty.native_input?.kind, 'authorization_code');
+  assert.equal(parsedEmpty.native_input?.empty, true);
+  assert.match(parsedEmpty.url ?? '', /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/);
+  const parsedFilled = antigravityAuthPane(`${acpPrompt}\npasted-code-123`);
+  assert.equal(parsedFilled.native_input?.empty, false);
+  assert.equal(parsedFilled.ui, undefined);
+
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-login-'));
+  const bin = path.join(cwd, 'agy');
+  const account = path.join(cwd, 'fake-account');
+  const argvLog = path.join(cwd, 'argv-log');
+  fs.writeFileSync(bin, `#!/bin/bash
+printf '%s\\n' "$*" >> ${JSON.stringify(argvLog)}
+if [ "$1" = models ]; then
+  if [ -f ${JSON.stringify(account)} ]; then printf 'fixture\\tFixture model\\n'; exit 0; fi
+  printf 'Please sign in to view available models\\n' >&2
+  exit 1
+fi
+[ "$1" = acp ] && [ "$2" = --login ] || exit 2
+printf 'Open this link in a browser to log in with Google:\\n\\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=test&response_type=code&state=s1\\n\\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\\n'
+IFS= read -r code || exit 1
+[ "$code" = "auth-code-xyz" ] || exit 3
+printf 'logged-in' > ${JSON.stringify(account)}
+exit 0
+`, { mode: 0o755 });
+  const client = new Client({ name: 'agy-acp-login-test', version: '1' });
+  const auth = args => client.callTool({ name: 'agent_auth', arguments: { harness: 'antigravity-cli', ...args } });
+  const sessions = new Set();
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [path.resolve('dist/index.js')],
+      env: { ...process.env, ANTIGRAVITY_BIN: bin }, stderr: 'pipe',
+    }));
+    const started = (await auth({ action: 'start', cwd })).structuredContent;
+    sessions.add(started.session_id);
+    assert.equal(started.status, 'blocked');
+    assert.equal(started.auth_ui.stage, 'paste_code');
+    assert.match(started.url ?? '', /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/);
+    const done = (await auth({
+      action: 'respond',
+      session_id: started.session_id,
+      expected_binding: started.auth_ui.binding,
+      expected_prompt_digest: started.auth_ui.prompt_digest,
+      response: { kind: 'authorization_code', value: 'auth-code-xyz' },
+    })).structuredContent;
+    assert.equal(done.status, 'authenticated');
+    assert.equal(fs.readFileSync(account, 'utf8'), 'logged-in');
+    const invocations = fs.readFileSync(argvLog, 'utf8').trim().split('\n');
+    assert.ok(invocations.includes('acp --login'), `expected acp --login in ${JSON.stringify(invocations)}`);
+  } finally {
+    await client.close();
+    for (const session of sessions) closeSession(session);
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test('Antigravity hooks bind one conversation and publish only a fully idle final response', t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-turn-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));

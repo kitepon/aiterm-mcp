@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.154] - 2026-12-07
+
 - Add single-seat MCP tool `agent_wait` (#134, BellTeam audit F9): waits for a single seat's turn completion over the existing stdio MCP connection (for TUI and machine seats alike, local and remote) using the same `observeAgentDone` engine, binding/cursor inputs (`session_id`, `cursor`, `operation_id`, `input_ref`, `expected_launch_id`, `input_id`, bounded `wait_ms` `0..600000` default `30000`), and normalized `aiterm.agent-wait-result.v1` receipt (`outcome`: `done` / `running` / `timeout` / `closed` / `rate_limited` / `error` / `not_taken`) as `aiterm-wait-cli`. Routes remote `agent_wait` onto a dedicated `"wait"` warm SSH lane in `remote.warmLane` (gated on remote `0.70.154` -> `REMOTE_AITERM_TOO_OLD` on older terminals) so long waits never block `pty_send` (`main`) or `pty_list` (`list`).
 
 ## [0.70.153] - 2026-12-06
@@ -3883,7 +3885,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...HEAD
+[0.70.154]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...v0.70.154
 [0.70.153]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...v0.70.153
 [0.70.152]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.151...v0.70.152
 [0.70.151]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.150...v0.70.151

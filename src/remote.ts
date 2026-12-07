@@ -282,11 +282,11 @@ function retireWarm(ref: string, session: WarmSession): void {
   if (session.idle) clearTimeout(session.idle);
   if (!session.inflight) void session.client.close().catch(() => {});
 }
-// One warm session per terminal and lane. pty_list (the seat-turns reads) has its own lane: the terminal answers each warm
-// session in one process, so a call that blocks there (a close waiting ~2 min on fox, 11/14 01:33 JST) would freeze every
-// read of that terminal behind it.
-function warmLane(name: string): "list" | "main" { return name === "pty_list" ? "list" : "main"; }
-function warmSession(target: RemoteTarget, sshArgs: string[], lane: "list" | "main"): WarmSession {
+// One warm session per terminal and lane. pty_list (seat-turns reads) and agent_wait (long turn waits) each have their own
+// lane: the terminal answers each warm session in one process, so a long wait or a slow close never freezes pty_send or pty_list.
+type WarmLane = "list" | "wait" | "main";
+function warmLane(name: string): WarmLane { return name === "pty_list" ? "list" : name === "agent_wait" ? "wait" : "main"; }
+function warmSession(target: RemoteTarget, sshArgs: string[], lane: WarmLane): WarmSession {
   const ref = `${target.trusted_ref!}\0${lane}`;
   const kept = warmSessions.get(ref);
   if (kept && !kept.dead && Date.now() - kept.born < WARM_MAX_AGE_MS) return kept;

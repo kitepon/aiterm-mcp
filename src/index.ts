@@ -342,6 +342,10 @@ function remoteToolHandler(name: string): RemoteToolHandler {
         ? MACHINE_STREAM_LAUNCH_MINIMUM_VERSION : MACHINE_INTERFACE_MINIMUM_VERSION;
       return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion));
     };
+    case "agent_wait": return async (target, args, extra) => {
+      const waitTimeout = Math.max(60_000, (typeof args.wait_ms === "number" ? args.wait_ms : 30_000) + 60_000);
+      return remoteResult(target, await callRemoteTool(target, name, args, waitTimeout, undefined, extra?._meta, AGENT_WAIT_MINIMUM_VERSION));
+    };
     case "pty_send": return sendRemote;
     case "image_read": return readRemoteImage;
     case "pty_close": return async (target, args, extra) => {
@@ -1252,6 +1256,79 @@ const streamStateSchema = z.object({
 });
 
 registerRemoteAwareTool(
+  "agent_wait",
+  {
+    description:
+      "単一席のturn終了を既存MCP接続上で待つ（TUI席・machine席・remote端末共通）。aiterm-wait CLIと同じ入力束縛（cursor・operation_id・input_ref・expected_launch_id・input_id）と" +
+      "同じ正規化receipt（aiterm.agent-wait-result.v1: outcome=done/running/timeout/closed/rate_limited/error/not_taken）を返す。" +
+      "wait_ms（0〜600000、既定30000）の0は待たずに一度だけ観測し未完了ならrunning、正の値は期限切れでtimeoutを返す。" +
+      "remote端末ではpty_send・pty_listと別の専用wait接続で中継する。",
+    inputSchema: {
+      session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe("待つ対象のagent session名"),
+      cursor: z.number().int().min(0).optional().describe("完了境界のevent_cursor（0以上の整数）"),
+      operation_id: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional().describe("Claudeのoperation_id相関（input_refと併用不可）"),
+      input_ref: z.string().regex(/^[0-9a-f]{16}$/).optional().describe("差し込みを追うinput_ref / steer_id（operation_idと併用不可）"),
+      expected_launch_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("対象のlaunch_id固定（世代違いはEXECUTION_STALE_GENERATION）"),
+      input_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("Claudeのdispatch境界input_id（cursor必須・input_ref不可）"),
+      wait_ms: z.number().int().min(0).max(600_000).optional().describe("待機上限ms（0〜600000、既定30000。0は即時照会）"),
+    },
+    outputSchema: {
+      schema: z.literal("aiterm.agent-wait-result.v1"),
+      session_id: z.string(),
+      launch_id: z.string(),
+      vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
+      outcome: z.enum(["done", "running", "timeout", "closed", "rate_limited", "error", "not_taken"]),
+      operation_id: z.string().nullable(),
+      input_id: z.string().optional(),
+      vendor_session_id: z.string().nullable(),
+      turn_id: z.string().nullable(),
+      malformed_events: z.number().int().min(0),
+      at: z.string().nullable(),
+      rate_limit: z.string().nullable(),
+      reset_at: z.string().nullable().optional(),
+      quota_exhaustion: z.record(z.string(), z.unknown()).optional(),
+      error: z.string().nullable(),
+      error_kind: z.string().nullable(),
+      failure: z.object({
+        category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other"]),
+        execution: z.enum(["not_started", "started", "unknown"]),
+        boundary: z.object({
+          event_cursor: z.number().int().min(0),
+          operation_id: z.string().nullable(),
+          turn_id: z.string().nullable(),
+          input_id: z.string().optional(),
+        }).nullable(),
+        terminal: z.boolean(),
+        future_effects: z.literal("unknown"),
+      }).optional(),
+      steer: z.object({
+        placement: z.enum(["same_turn", "next_turn", "unknown"]),
+        taken_at: z.string().nullable(),
+      }).optional(),
+    },
+  },
+  async ({ session_id, cursor, operation_id, input_ref, expected_launch_id, input_id, wait_ms }, extra) => {
+    try {
+      if (input_ref !== undefined && operation_id !== undefined)
+        throw new core.AitermError("AGENT_WAIT_INVALID: input_ref と operation_id は併用できません。", 2);
+      if (input_id !== undefined && (input_ref !== undefined || cursor === undefined))
+        throw new core.AitermError("AGENT_WAIT_INVALID: input_id には cursor が必要で、input_ref とは併用できません。", 2);
+      const result = await core.observeAgentDone(session_id, {
+        operation_id: operation_id ?? null,
+        timeout: (wait_ms ?? 30_000) / 1000,
+        cursor: cursor ?? null,
+        steer: input_ref ?? null,
+        expected_launch_id,
+        input_id,
+        signal: extra?.signal,
+      });
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: { ...result } };
+    } catch (e) { return fail(e); }
+  },
+);
+
+registerRemoteAwareTool(
   "stream_read",
   {
     description:
@@ -1655,6 +1732,8 @@ const CURSOR_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 const GROK_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 /** First release with stream_read / stream_send (a471, ruling 13). */
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
+/** First release with single-seat MCP agent_wait over the dedicated remote wait lane (F9). */
+const AGENT_WAIT_MINIMUM_VERSION = "0.70.154";
 const MACHINE_STREAM_LAUNCH_MINIMUM_VERSION = "0.70.125";
 /** First release whose claude_agent / agent_launch takes settings_env (a442f); an older one would drop it and start the seat without it. */
 const SETTINGS_ENV_MINIMUM_VERSION = "0.70.76";

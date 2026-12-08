@@ -3603,6 +3603,7 @@ async function assertAcpMachineCameUp(sid: string, label: string): Promise<void>
   } while (performance.now() < deadline);
   let authFailed = false;
   let openFailedStage: string | null = null;
+  let openFailedError: string | null = null;
   try {
     const driver = machineSeatDriver(meta);
     if (driver) {
@@ -3612,9 +3613,21 @@ async function assertAcpMachineCameUp(sid: string, label: string): Promise<void>
       for (const line of tailText.split("\n")) {
         if (!line.includes("\"session_open_failed\"")) continue;
         try {
-          const parsed = JSON.parse(line) as { aiterm?: string; stage?: string };
+          const parsed = JSON.parse(line) as { aiterm?: string; stage?: string; error?: unknown };
           if (parsed.aiterm === "session_open_failed") {
             openFailedStage = typeof parsed.stage === "string" ? parsed.stage : null;
+            const err = parsed.error;
+            if (typeof err === "string") {
+              openFailedError = err.replace(/\s+/g, " ").trim().slice(0, 200) || null;
+            } else if (err && typeof err === "object") {
+              const rec = err as { code?: unknown; message?: unknown };
+              const parts = [
+                typeof rec.code === "number" || typeof rec.code === "string" ? String(rec.code) : "",
+                typeof rec.message === "string" ? rec.message : "",
+              ].filter(Boolean);
+              const text = parts.length > 0 ? parts.join(" ") : JSON.stringify(err);
+              openFailedError = text.replace(/\s+/g, " ").trim().slice(0, 200) || null;
+            }
             if (openFailedStage === "authenticate") authFailed = true;
           }
         } catch { /* ignore */ }
@@ -3624,7 +3637,8 @@ async function assertAcpMachineCameUp(sid: string, label: string): Promise<void>
   const harness = agentHarness(meta);
   try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
   if (authFailed) throw launchAuthRequired(harness, `${label} の ACP 認証に失敗しました。ログイン状態を確認してください。`);
-  const detail = openFailedStage ? `${reason} (${openFailedStage})` : reason;
+  const stageDetail = openFailedStage ? `${openFailedStage}${openFailedError ? `: ${openFailedError}` : ""}` : openFailedError;
+  const detail = stageDetail ? `${reason} (${stageDetail})` : reason;
   throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: ${label}が機械の口（ACP）で起動しませんでした（${detail}）。席は残していません。`, 2);
 }
 
@@ -7799,7 +7813,7 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
       return { requestId: item.request_id!, offset };
     });
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
-    if (answer.ok !== true) throw new AitermError("ANTIGRAVITY_ACP_CONFIG_REFUSED: 公式ACPが設定を受け付けませんでした。", 2);
+    if (answer.ok !== true) throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_REFUSED: 公式ACPが設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
     const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
     if (!Array.isArray(reported) || !reported.some(option => option?.id === configId && option?.currentValue === value))
       throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: 公式ACPの現在値を確認できません。", 2);

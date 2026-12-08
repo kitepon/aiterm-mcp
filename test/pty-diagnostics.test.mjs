@@ -78,7 +78,7 @@ test("resolution and one listing share the same deadline; ordinary native remain
   try {
     await fakeNative('budget', (_bin, args) => {
       if (args[0] === '-V') { now = 1700; return version(); }
-      assert.deepEqual(args.slice(2), ['list-sessions', '-F', '#{session_name}']);
+      assert.deepEqual(args.slice(isWin ? 2 : 3), ['list-sessions', '-F', '#{session_name}']);
       return success('one\n');
     }, (runtime, calls) => {
       assert.equal(runtime.readOnlyTmuxList().stdout, 'one\n'); assert.equal(calls.length, 2);

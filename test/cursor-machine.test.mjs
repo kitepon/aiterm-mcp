@@ -527,7 +527,7 @@ test("cursor-machine startup settings rejection fails without prompt, and startu
         write_scope: "read-only",
         prompt: "MUST_NOT_BE_SENT",
       }),
-      /AGENT_MACHINE_UNAVAILABLE.*initial_mode/,
+      /AGENT_MACHINE_UNAVAILABLE.*initial_mode: -32602 mode rejected/,
     );
     const rejEvents = fs.readFileSync(logFile, "utf8").trim().split("\n").map(l => JSON.parse(l));
     assert.equal(rejEvents.some(e => e.method === "session/prompt"), false, "no first prompt on rejected settings");

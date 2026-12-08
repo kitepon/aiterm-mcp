@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
 
+## [0.70.156] - 2026-12-08
+
+- Pass `-u` on all POSIX `tmux` invocations and surface ACP open/config refusal details (#136, BugHub `829de1dc` & `b5159a79`): adds `-u` to `runTmux`, `tmuxReadAsync`, and `macGuiServerWanted` in `src/tmux-runtime.ts` (leaving Windows `psmux` untouched) so tmux 3.8 preserves `\t` delimiters in `display-message` / `list-panes` even under `LC_ALL=C` or a non-UTF-8 server; updates `assertAcpMachineCameUp` (`src/core.ts`) to include the ACP `session_open_failed` error code/message in `AGENT_MACHINE_UNAVAILABLE` details and `configureAntigravityMachineSeat` to include the ACP refusal detail in `ANTIGRAVITY_ACP_CONFIG_REFUSED`.
+
 ## [0.70.155] - 2026-12-07
 
 - Enable Windows `psmux` `agent_auth` `respond` / `relogin`, migrate Antigravity fresh login to official `agy acp --login`, and add remote `agent_auth` minimum-version gates (#135): verifies Windows `psmux` pane-process ownership via `readRuntimeProcesses` + `processSubtree`, switches authorization-code paste to `loadPtyBufferChunk` + `pasteBufferBaseArgs`, uses `resolveWinPaneShell("bash")` for Antigravity post-logout respawn, lifts the 3 `isWin` refusal guards in `src/core.ts`, parses `agy acp --login`'s authorization-code prompt in `antigravityAuthPane`, and enforces remote version floors (`0.70.153` for `logout`, `0.70.155` for `respond` / Antigravity `relogin`, returning `REMOTE_AITERM_TOO_OLD` on older terminals).
@@ -3891,7 +3895,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.155...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.156...HEAD
+[0.70.156]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.155...v0.70.156
 [0.70.155]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...v0.70.155
 [0.70.154]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...v0.70.154
 [0.70.153]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.152...v0.70.153

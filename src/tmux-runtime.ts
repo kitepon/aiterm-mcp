@@ -514,8 +514,9 @@ function runTmux(
     } else {
       // resolveTmux() は tmux を解決できなければ明確な AitermError を投げる（POSIX 版の事前確認）。
       const bin = resolveTmux(observe, deadline);
+      // -u forces UTF-8 mode even under LC_ALL=C (tmux 3.8 otherwise replaces tabs with "_" in format output).
       // -f は tmux 本体の引数で、server を起こす時にだけ読まれる（new-session の -f は別物で、config を指さない）。
-      const argv = session ? ["-f", TMUX_EMPTY_CONFIG, "-S", SOCK, ...args] : ["-S", SOCK, ...args];
+      const argv = session ? ["-u", "-f", TMUX_EMPTY_CONFIG, "-S", SOCK, ...args] : ["-u", "-S", SOCK, ...args];
       r = (session && macGuiServerWanted(bin) && startTmuxInMacGui(bin, argv, session))
         || spawnSync(bin, argv, spawnOpts());
     }
@@ -549,7 +550,7 @@ export async function tmuxReadAsync(...input: string[]): Promise<{ code: number;
   const args = nativeConditionalArgs(nativeSessionArgs(guardTmuxExecution(input)));
   let bin: string, argv: string[];
   if (isWin) { ensureWinPsmux(true); bin = psmuxBin(); argv = ["-L", WIN_NS, ...args]; }
-  else { bin = resolveTmux(true); argv = ["-S", SOCK, ...args]; }
+  else { bin = resolveTmux(true); argv = ["-u", "-S", SOCK, ...args]; }
   const r = await spawnCollect(bin, argv, { env: tmuxSpawnEnv(), timeout: 60_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   return finishTmux(r, args, true);
 }
@@ -609,7 +610,7 @@ function macOutsideAqua(): boolean {
 
 function macGuiServerWanted(bin: string): boolean {
   if (!macOutsideAqua()) return false;
-  const running = spawnSync(bin, ["-S", SOCK, "list-sessions", "-F", "#{session_name}"], { encoding: "utf8", timeout: 5000 });
+  const running = spawnSync(bin, ["-u", "-S", SOCK, "list-sessions", "-F", "#{session_name}"], { encoding: "utf8", timeout: 5000 });
   return running.status !== 0;
 }
 

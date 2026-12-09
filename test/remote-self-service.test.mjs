@@ -146,8 +146,80 @@ test("command: path only for path ops; an older terminal answers REMOTE_AITERM_T
   const before = { remoteVersion: "0.69.0", listDirs: proto.listDirs };
   await assert.rejects(proto.command.call(before, "list_dirs"), error => error.code === "REMOTE_AITERM_TOO_OLD");
   await assert.rejects(proto.command.call(before, "list_dirs", "x"), error => error.code === "PATH_INVALID");
-  assert.deepEqual([...rt.REMOTE_COMMAND_OPS], ["claude_version", "claude_install", "claude_update", "path_status", "make_dir", "list_dirs",
+  await assert.rejects(proto.command.call({ remoteVersion: "0.70.158" }, "check_workspace_root", "/Users/x"), error => error.code === "REMOTE_AITERM_TOO_OLD");
+  await assert.rejects(proto.command.call({ remoteVersion: "0.70.158" }, "provision_bot_dir", "/Users/x", undefined, "bot-123"), error => error.code === "REMOTE_AITERM_TOO_OLD");
+  await assert.rejects(proto.command.call({ remoteVersion: "0.70.159" }, "provision_bot_dir", "/Users/x", undefined, "../evil"), error => error.code === "BOT_ID_INVALID");
+  await assert.rejects(proto.command.call({ remoteVersion: "0.70.159" }, "check_workspace_root", "/Users/x", undefined, "bot-123"), error => error.code === "COMMAND_INVALID");
+  assert.deepEqual([...rt.REMOTE_COMMAND_OPS], ["claude_version", "claude_install", "claude_update", "path_status", "make_dir", "list_dirs", "check_workspace_root", "provision_bot_dir",
     "cli_version", "cli_install", "cli_update", "cli_auth_status"]);
+});
+
+test("workspace ops: check-workspace-root (.git dir/file ancestor guard) & provision-bot-dir (idempotent subdirs + git init -q + traversal guard)", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-ws-ops-"));
+  // 1. Clean non-git root (not yet existing and existing)
+  const cleanRoot = path.join(base, "BellTeam");
+  assert.deepEqual(rpath.checkWorkspaceRoot(cleanRoot), { schema: "aiterm.remote-workspace-root.v1", exists: false, directory: false, writable: false });
+
+  // 2. Provision first bot: creates subdirs + shared/ + standalone remote-less git init -q
+  const first = rpath.provisionBotDir(cleanRoot, "bot-abc123");
+  assert.equal(first.schema, "aiterm.remote-bot-dir.v1");
+  assert.equal(first.created, true);
+  assert.equal(first.gitInitialized, true);
+  for (const sub of ["docs", "work", "environment", path.join("assets", "character-sheet"), ".git"])
+    assert.equal(fs.existsSync(path.join(first.botDir, sub)), true, `expected ${sub} in botDir`);
+  assert.equal(fs.existsSync(first.sharedDir), true);
+  assert.equal(fs.existsSync(path.join(cleanRoot, ".git")), false, "workspaceRoot itself must remain non-git");
+
+  // 3. Idempotent second call on same bot + second bot under same workspaceRoot
+  const second = rpath.provisionBotDir(cleanRoot, "bot-abc123");
+  assert.deepEqual([second.created, second.gitInitialized], [false, false]);
+  const other = rpath.provisionBotDir(cleanRoot, "bot-def456");
+  assert.deepEqual([other.created, other.gitInitialized], [true, true]);
+
+  // 4. Existing non-git root passes checkWorkspaceRoot as writable directory
+  assert.deepEqual(rpath.checkWorkspaceRoot(cleanRoot), { schema: "aiterm.remote-workspace-root.v1", exists: true, directory: true, writable: true });
+
+  // 5. Git directory at root or ancestor -> FOLDER_INSIDE_GIT_REPO
+  const gitRepo = path.join(base, "repo");
+  fs.mkdirSync(path.join(gitRepo, ".git"), { recursive: true });
+  const nested = path.join(gitRepo, "sub", "BellTeam");
+  assert.throws(() => rpath.checkWorkspaceRoot(gitRepo), error => error.code === "FOLDER_INSIDE_GIT_REPO");
+  assert.throws(() => rpath.checkWorkspaceRoot(nested), error => error.code === "FOLDER_INSIDE_GIT_REPO");
+  assert.throws(() => rpath.provisionBotDir(nested, "bot-abc123"), error => error.code === "FOLDER_INSIDE_GIT_REPO");
+  assert.equal(fs.existsSync(nested), false, "refused provision must not create directories");
+
+  // 6. Linked worktree (.git file) ancestor -> FOLDER_INSIDE_GIT_REPO
+  const wt = path.join(base, "wt");
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, ".git"), "gitdir: ../repo/.git/worktrees/wt\n");
+  assert.throws(() => rpath.checkWorkspaceRoot(path.join(wt, "child")), error => error.code === "FOLDER_INSIDE_GIT_REPO");
+
+  // 7. botId path traversal refused
+  for (const bad of ["", ".", "..", "../escape", "a/b", "a\\b", "-leading"])
+    assert.throws(() => rpath.provisionBotDir(cleanRoot, bad), error => error.code === "BOT_ID_INVALID");
+
+  // 8. CLI roundtrip
+  const checkCli = await runCli(["check-workspace-root", "--path-base64", Buffer.from(cleanRoot, "utf8").toString("base64")]);
+  assert.deepEqual([checkCli.code, checkCli.json.directory, checkCli.json.writable], [0, true, true]);
+  const failCli = await runCli(["check-workspace-root", "--path-base64", Buffer.from(nested, "utf8").toString("base64")]);
+  assert.deepEqual([failCli.code, failCli.json.code], [2, "FOLDER_INSIDE_GIT_REPO"]);
+  const provCli = await runCli(["provision-bot-dir", "--path-base64", Buffer.from(cleanRoot, "utf8").toString("base64"), "--bot-id", "bot-cli999"]);
+  assert.deepEqual([provCli.code, provCli.json.created, provCli.json.gitInitialized], [0, true, true]);
+
+  // 9. runRemoteCommand wiring (POSIX & Windows)
+  for (const [platform, targetPath] of [["linux", "/home/kite/BellTeam"], ["windows", "C:\\Users\\kite_\\BellTeam"]]) {
+    const checkOut = await rt.runRemoteCommand({
+      remoteVersion: "0.70.159", platform, shell: platform === "windows" ? "powershell" : "posix",
+      exec: async () => ({ code: 0, stdout: `${JSON.stringify({ schema: "aiterm.remote-workspace-root.v1", exists: true, directory: true, writable: true })}\n`, stderr: "" }),
+    }, "check_workspace_root", targetPath);
+    assert.deepEqual(checkOut, { op: "check_workspace_root", exists: true, directory: true, writable: true });
+
+    const provOut = await rt.runRemoteCommand({
+      remoteVersion: "0.70.159", platform, shell: platform === "windows" ? "powershell" : "posix",
+      exec: async () => ({ code: 0, stdout: `${JSON.stringify({ schema: "aiterm.remote-bot-dir.v1", workspaceRoot: targetPath, botDir: `${targetPath}/bots/bot-1`, sharedDir: `${targetPath}/shared`, created: true, gitInitialized: true })}\n`, stderr: "" }),
+    }, "provision_bot_dir", targetPath, undefined, "bot-1");
+    assert.deepEqual([provOut.op, provOut.created, provOut.gitInitialized], ["provision_bot_dir", true, true]);
+  }
 });
 
 // A stand-in ssh: records argv and env, asks the askpass helper like OpenSSH, then runs the script on stdin in its own HOME.

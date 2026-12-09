@@ -1,4 +1,5 @@
 // Terminal-side fixed path operations (remote-terminal.md R15). Runs on the terminal as the SSH user.
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -120,4 +121,100 @@ export function makeDirectory(target: string): PathStatus {
   try { fs.mkdirSync(target, { recursive: true }); }
   catch (error) { if (denied(errno(error))) throw notPermitted(); /* a file in the way shows in the inspection */ }
   return inspectPath(target);
+}
+
+export interface WorkspaceRootStatus {
+  schema: "aiterm.remote-workspace-root.v1";
+  exists: boolean;
+  directory: boolean;
+  writable: boolean;
+}
+
+export interface BotDirProvisionResult {
+  schema: "aiterm.remote-bot-dir.v1";
+  workspaceRoot: string;
+  botDir: string;
+  sharedDir: string;
+  created: boolean;
+  gitInitialized: boolean;
+}
+
+const BOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** Safe single-segment bot identifier (prevents path traversal across POSIX and Windows). */
+export function checkBotId(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !BOT_ID_RE.test(value) || value === "." || value === "..")
+    throw new RemoteTerminalError("BOT_ID_INVALID", "botId must be a single safe segment ([A-Za-z0-9][A-Za-z0-9._-]{0,63})");
+}
+
+/** Walk `target` and every ancestor for a `.git` entry (dir, file, or symlink); refuse with FOLDER_INSIDE_GIT_REPO. */
+function assertNotInsideGitRepo(target: string): void {
+  for (let cur = path.resolve(target); ; cur = path.dirname(cur)) {
+    const dotGit = path.join(cur, ".git");
+    let found = false;
+    try { fs.lstatSync(dotGit); found = true; }
+    catch (error) {
+      const code = errno(error);
+      if (denied(code)) throw notPermitted();
+      if (code !== "ENOENT" && code !== "ENOTDIR")
+        throw new RemoteTerminalError("PATH_UNAVAILABLE", `cannot inspect .git (${code ?? "unknown"})`);
+    }
+    if (found)
+      throw new RemoteTerminalError("FOLDER_INSIDE_GIT_REPO", `workspace root lies inside an existing Git repository (${cur})`);
+    const parent = path.dirname(cur);
+    if (parent === cur) return;
+  }
+}
+
+/** Verify workspaceRoot is outside any Git working tree and report its path status. */
+export function checkWorkspaceRoot(target: string): WorkspaceRootStatus {
+  checkRemotePath(target);
+  assertNotInsideGitRepo(target);
+  const status = inspectPath(target);
+  return { schema: "aiterm.remote-workspace-root.v1", exists: status.exists, directory: status.directory, writable: status.writable };
+}
+
+const BOT_SUBDIRS = ["docs", "work", "environment", path.join("assets", "character-sheet")] as const;
+
+/** Guard workspaceRoot against .git ancestors, idempotently create <workspaceRoot>/bots/<botId>/{...} + shared/, and run standalone `git init -q` in bots/<botId>. */
+export function provisionBotDir(workspaceRoot: string, botId: string): BotDirProvisionResult {
+  checkRemotePath(workspaceRoot);
+  checkBotId(botId);
+  assertNotInsideGitRepo(workspaceRoot);
+  const resolvedRoot = path.resolve(workspaceRoot);
+  const botDir = path.join(resolvedRoot, "bots", botId);
+  const sharedDir = path.join(resolvedRoot, "shared");
+  let existed = false;
+  try { existed = fs.statSync(botDir).isDirectory(); }
+  catch (error) {
+    const code = errno(error);
+    if (denied(code)) throw notPermitted();
+    if (code !== "ENOENT" && code !== "ENOTDIR")
+      throw new RemoteTerminalError("PATH_UNAVAILABLE", `cannot inspect bot directory (${code ?? "unknown"})`);
+  }
+  try {
+    for (const sub of BOT_SUBDIRS) fs.mkdirSync(path.join(botDir, sub), { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+  } catch (error) {
+    if (denied(errno(error))) throw notPermitted();
+    throw new RemoteTerminalError("PATH_UNAVAILABLE", `cannot create bot workspace (${errno(error) ?? "unknown"})`);
+  }
+  let gitInitialized = false;
+  const botGit = path.join(botDir, ".git");
+  let hasGit = false;
+  try { fs.lstatSync(botGit); hasGit = true; }
+  catch (error) {
+    const code = errno(error);
+    if (denied(code)) throw notPermitted();
+    if (code !== "ENOENT") throw new RemoteTerminalError("PATH_UNAVAILABLE", `cannot inspect bot .git (${code ?? "unknown"})`);
+  }
+  if (!hasGit) {
+    const init = spawnSync("git", ["init", "-q"], { cwd: botDir, stdio: "pipe", encoding: "utf8" });
+    if (init.error || init.status !== 0) {
+      const detail = init.error?.message || (init.stderr || init.stdout || "").trim() || `exit ${init.status}`;
+      throw new RemoteTerminalError("GIT_INIT_FAILED", `git init -q failed in ${botDir}: ${detail}`);
+    }
+    gitInitialized = true;
+  }
+  return { schema: "aiterm.remote-bot-dir.v1", workspaceRoot: resolvedRoot, botDir, sharedDir, created: !existed, gitInitialized };
 }

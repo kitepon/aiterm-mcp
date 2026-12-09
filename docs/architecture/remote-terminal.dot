@@ -25,7 +25,7 @@ digraph remote_terminal {
  provision [label="provision --ref R (R16, before MCP)\ntrusted key SSH, /bin/sh -s bootstrap (macOS, Linux x64/arm64)\nWindows x64: PowerShell bootstrap on stdin, psmux bundled\nstage, sha256, runtime-smoke, current/previous (Windows: current junction)"];
  runtime [label="terminal ~/.aiterm/runtime/current\nnode + aiterm-mcp + its own multiplexer\ntmux (static on linux), psmux.exe on Windows\nbin first on PATH (terminalCommand)",fillcolor="#fff7e6"];
  assets [label="GitHub Release assets (R17)\naiterm-runtime-V-darwin|linux-arm64|x64.tar.gz + win32-x64.zip + one SHA256SUMS\nruntime.yml: macOS, ubuntu and windows build jobs, one publish job",fillcolor="#f0f0f0"];
- pathops [label="terminal: path-status / make-dir / list-dirs (R15)\n{exists, directory, writable}\nnative path form (POSIX or X:\\...)\nlist-dirs: {home, path, exists, directory, entries, truncated}, read only\nFOLDER_NOT_PERMITTED"];
+ pathops [label="terminal: path-status / make-dir / list-dirs / git-exclude (R15)\n{exists, directory, writable}\nnative path form (POSIX or X:\\...)\nlist-dirs: {home, path, exists, directory, entries, truncated}, read only\ngit-exclude (>= 0.70.159): {git, excluded, added} (.git/info/exclude only)\nFOLDER_NOT_PERMITTED"];
  imgs [label="terminal: image_put / image_read (R23, R24)\nuploaded image -> <temp>/aiterm-images/<uuid>.<ext> 0600\nread one image by absolute path inside the seat's cwd or temp folders\npng/jpeg/gif/webp by first bytes, <= 25 MiB",fillcolor="#fff7e6"];
  terminals -> server [label="stdio via seat runner"];
  server -> trust [label="R1 ref"];

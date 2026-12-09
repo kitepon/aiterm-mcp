@@ -146,8 +146,72 @@ test("command: path only for path ops; an older terminal answers REMOTE_AITERM_T
   const before = { remoteVersion: "0.69.0", listDirs: proto.listDirs };
   await assert.rejects(proto.command.call(before, "list_dirs"), error => error.code === "REMOTE_AITERM_TOO_OLD");
   await assert.rejects(proto.command.call(before, "list_dirs", "x"), error => error.code === "PATH_INVALID");
-  assert.deepEqual([...rt.REMOTE_COMMAND_OPS], ["claude_version", "claude_install", "claude_update", "path_status", "make_dir", "list_dirs",
+  await assert.rejects(proto.command.call({ remoteVersion: "0.70.158" }, "git_exclude", "/Users/x", undefined, ".bellteam/"), error => error.code === "REMOTE_AITERM_TOO_OLD");
+  await assert.rejects(proto.command.call({ remoteVersion: "0.70.159" }, "git_exclude", "/Users/x", undefined, "bad\nline"), error => error.code === "PATTERN_INVALID");
+  await assert.rejects(proto.command.call({ remoteVersion: "0.70.159" }, "path_status", "/Users/x", undefined, ".bellteam/"), error => error.code === "COMMAND_INVALID");
+  assert.deepEqual([...rt.REMOTE_COMMAND_OPS], ["claude_version", "claude_install", "claude_update", "path_status", "make_dir", "list_dirs", "git_exclude",
     "cli_version", "cli_install", "cli_update", "cli_auth_status"]);
+});
+
+test("git_exclude: normal repo, subdirectory, linked worktree, non-git, idempotency, never touches .gitignore, CLI & runRemoteCommand", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-git-exclude-"));
+  // 1. Normal git repo (no trailing newline in existing exclude file)
+  const repo = path.join(base, "repo");
+  const excludeFile = path.join(repo, ".git", "info", "exclude");
+  fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
+  fs.writeFileSync(excludeFile, "# existing");
+  const first = rpath.ensureGitExclude(repo, ".bellteam/");
+  assert.deepEqual(first, { schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: true });
+  assert.equal(fs.readFileSync(excludeFile, "utf8"), "# existing\n.bellteam/\n");
+  assert.equal(fs.existsSync(path.join(repo, ".gitignore")), false);
+  // Idempotent second call
+  const second = rpath.ensureGitExclude(repo, ".bellteam/");
+  assert.deepEqual(second, { schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: false });
+  assert.equal(fs.readFileSync(excludeFile, "utf8"), "# existing\n.bellteam/\n");
+  // Subdirectory inside repo finds enclosing .git/info/exclude
+  const sub = path.join(repo, "nested", "dir");
+  fs.mkdirSync(sub, { recursive: true });
+  assert.deepEqual(rpath.ensureGitExclude(sub, ".bellteam/"), { schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: false });
+
+  // 2. Linked worktree (.git file + commondir)
+  const commonGit = path.join(base, "main.git");
+  const wtGit = path.join(commonGit, "worktrees", "wt1");
+  const wt = path.join(base, "wt1");
+  fs.mkdirSync(wtGit, { recursive: true });
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wtGit, "commondir"), "../..\n");
+  fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${wtGit}\n`);
+  assert.deepEqual(rpath.ensureGitExclude(wt, ".local-scratch/"), { schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: true });
+  assert.equal(fs.readFileSync(path.join(commonGit, "info", "exclude"), "utf8"), ".local-scratch/\n");
+
+  // 3. Non-git directory succeeds cleanly with git:false, excluded:false
+  const plain = path.join(base, "plain");
+  fs.mkdirSync(plain, { recursive: true });
+  assert.deepEqual(rpath.ensureGitExclude(plain, ".bellteam/"), { schema: "aiterm.remote-git-exclude.v1", git: false, excluded: false, added: false });
+
+  // 4. Validation errors
+  assert.throws(() => rpath.ensureGitExclude(path.join(base, "missing"), ".bellteam/"), error => error.code === "PATH_UNAVAILABLE");
+  assert.throws(() => rpath.ensureGitExclude(repo, ""), error => error.code === "PATTERN_INVALID");
+  assert.throws(() => rpath.ensureGitExclude(repo, "a\nb"), error => error.code === "PATTERN_INVALID");
+
+  // 5. CLI git-exclude roundtrip with base64 args
+  const cli = await runCli([
+    "git-exclude",
+    "--path-base64", Buffer.from(repo, "utf8").toString("base64"),
+    "--pattern-base64", Buffer.from(".extra/", "utf8").toString("base64"),
+  ]);
+  assert.deepEqual([cli.code, cli.json], [0, { schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: true }]);
+
+  // 6. runRemoteCommand wiring (POSIX & Windows)
+  for (const [platform, targetPath] of [["linux", "/srv/proj"], ["windows", "C:\\Users\\kite\\proj"]]) {
+    const seen = [];
+    const out = await rt.runRemoteCommand({
+      remoteVersion: "0.70.159", platform, shell: platform === "windows" ? "powershell" : "posix",
+      exec: async script => { seen.push(script); return { code: 0, stdout: `${JSON.stringify({ schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: true })}\n`, stderr: "" }; },
+    }, "git_exclude", targetPath, undefined, ".bellteam/");
+    assert.deepEqual(out, { op: "git_exclude", git: true, excluded: true, added: true });
+    assert.equal(seen.length, 1);
+  }
 });
 
 // A stand-in ssh: records argv and env, asks the askpass helper like OpenSSH, then runs the script on stdin in its own HOME.

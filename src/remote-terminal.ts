@@ -15,7 +15,7 @@ import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { ensureStateRoot, writeJson0600 } from "./agent-shared.js";
 import { callRemoteTool, powershellForShell, remotePlatform, remoteShell, sshInvocation, terminalCommand, terminalProgram, type RemotePlatform, type RemoteShell, type TerminalScript } from "./remote.js";
 import { PRIVATE_ENV_SCHEMA } from "./private-env.js";
-import { checkRemotePath } from "./remote-path.js";
+import { checkGitExcludePattern, checkRemotePath } from "./remote-path.js";
 import { FORWARD_ID, type PinnedSsh, type RemoteTarget as SshTarget } from "./remote-contract.js";
 import { liveNodeExecutable } from "./live-node.js";
 
@@ -265,9 +265,9 @@ export class SshStdioTransport implements Transport {
 
 export const REMOTE_SEAT_TOOLS = new Set(["agent_launch", "pty_send", "pty_observe", "pty_read", "pty_key", "claude_turn", "agent_stop", "pty_close"]);
 export type RemoteTerminalEvent = { type: "ready"; at: string; remoteVersion: string } | { type: "lost"; at: string; code: "CONNECTION_LOST" } | { type: "closed"; at: string };
-export type RemoteCommandOp = "claude_version" | "claude_install" | "claude_update" | "path_status" | "make_dir" | "list_dirs"
+export type RemoteCommandOp = "claude_version" | "claude_install" | "claude_update" | "path_status" | "make_dir" | "list_dirs" | "git_exclude"
   | "cli_version" | "cli_install" | "cli_update" | "cli_auth_status";
-export const REMOTE_COMMAND_OPS = ["claude_version", "claude_install", "claude_update", "path_status", "make_dir", "list_dirs",
+export const REMOTE_COMMAND_OPS = ["claude_version", "claude_install", "claude_update", "path_status", "make_dir", "list_dirs", "git_exclude",
   "cli_version", "cli_install", "cli_update", "cli_auth_status"] as const;
 export const CLI_HARNESSES = ["claude-code", "codex-cli", "grok-cli", "cursor-cli", "antigravity-cli"] as const;
 export type CliHarness = typeof CLI_HARNESSES[number];
@@ -360,6 +360,8 @@ export const REMOTE_WINDOWS_PATH_VERSION = "0.70.8";
 export const REMOTE_CLI_OPS_VERSION = "0.70.9";
 // First remote release whose Antigravity adapter does not use print mode.
 export const ANTIGRAVITY_REMOTE_MINIMUM_VERSION = "0.70.130";
+// First release with the terminal-side git-exclude op (.git/info/exclude).
+export const REMOTE_GIT_EXCLUDE_VERSION = "0.70.159";
 
 function execSsh(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -510,8 +512,8 @@ export class RemoteTerminalConnection extends EventEmitter {
     }
   }
 
-  command(op: RemoteCommandOp, targetPath?: string, harness?: string): Promise<unknown> {
-    return runRemoteCommand({ exec: (script, timeoutMs) => this.exec(script, timeoutMs), remoteVersion: this.remoteVersion, platform: this.platform, shell: this.shell }, op, targetPath, harness);
+  command(op: RemoteCommandOp, targetPath?: string, harness?: string, pattern?: string): Promise<unknown> {
+    return runRemoteCommand({ exec: (script, timeoutMs) => this.exec(script, timeoutMs), remoteVersion: this.remoteVersion, platform: this.platform, shell: this.shell }, op, targetPath, harness, pattern);
   }
 
   async close(): Promise<{ closed: true }> {
@@ -527,10 +529,12 @@ export interface CommandHost {
   remoteVersion: string; platform: RemotePlatform; shell: RemoteShell;
 }
 
-export async function runRemoteCommand(host: CommandHost, op: RemoteCommandOp, targetPath?: string, harness?: string): Promise<unknown> {
+export async function runRemoteCommand(host: CommandHost, op: RemoteCommandOp, targetPath?: string, harness?: string, pattern?: string): Promise<unknown> {
   if (harness !== undefined && !op.startsWith("cli_")) throw new RemoteTerminalError("COMMAND_INVALID", `${op} takes no harness`);
+  if (pattern !== undefined && op !== "git_exclude") throw new RemoteTerminalError("COMMAND_INVALID", `${op} takes no pattern`);
   if (op === "path_status" || op === "make_dir") return pathCommand(host, op, targetPath);
   if (op === "list_dirs") return listDirs(host, targetPath);
+  if (op === "git_exclude") return gitExcludeCommand(host, targetPath, pattern);
   if (targetPath !== undefined) throw new RemoteTerminalError("COMMAND_INVALID", `${op} takes no path`);
   const alias = CLAUDE_ALIASES[op];
   const cliOp = alias ?? op;
@@ -603,6 +607,26 @@ async function listDirs(host: CommandHost, targetPath: string | undefined): Prom
   }
   if (parsed?.code) throw new RemoteTerminalError(parsed.code, parsed.message ?? "folder listing failed");
   throw new RemoteTerminalError("COMMAND_FAILED", "the folder listing failed on the terminal");
+}
+
+/** Terminal-side git-exclude: idempotently appends pattern to <gitCommonDir>/info/exclude (never .gitignore). */
+async function gitExcludeCommand(host: CommandHost, targetPath: string | undefined, pattern: string | undefined): Promise<{ op: "git_exclude"; git: boolean; excluded: boolean; added: boolean }> {
+  checkRemotePath(targetPath, host.platform === "windows" ? "windows" : "posix");
+  checkGitExcludePattern(pattern);
+  if (!versionAtLeast(host.remoteVersion, REMOTE_GIT_EXCLUDE_VERSION))
+    throw new RemoteTerminalError("REMOTE_AITERM_TOO_OLD", `the terminal runs Aiterm ${host.remoteVersion}; ${REMOTE_GIT_EXCLUDE_VERSION} or later is required (update or provision the terminal)`);
+  const result = await host.exec(terminalProgram([
+    "aiterm-remote-terminal", "git-exclude",
+    "--path-base64", Buffer.from(targetPath, "utf8").toString("base64"),
+    "--pattern-base64", Buffer.from(pattern, "utf8").toString("base64"),
+  ]), 60_000);
+  { const f = failedRun(result); if (f) throw f; }
+  let parsed: any = null;
+  try { parsed = JSON.parse(result.stdout.trim().split("\n").pop() ?? ""); } catch { /* classified below */ }
+  if (result.code === 0 && parsed?.schema === "aiterm.remote-git-exclude.v1")
+    return { op: "git_exclude", git: parsed.git === true, excluded: parsed.excluded === true, added: parsed.added === true };
+  if (parsed?.code) throw new RemoteTerminalError(parsed.code, parsed.message ?? "git exclude failed");
+  throw new RemoteTerminalError("COMMAND_FAILED", "the git exclude operation failed on the terminal");
 }
 
 // ---- terminal seats: the launch tools' `terminal` argument (remote-terminal.md "One launch path") ----

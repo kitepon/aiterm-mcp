@@ -7,7 +7,7 @@
 //   (aiterm-remote, the same entry) export --ref R | install-key --host H --user U [--port N] --known-hosts F [--host-key-alias A] --public-key-file F [--os windows] (password on stdin)
 //   install-aiterm --host H --user U [--port N] --known-hosts F [--host-key-alias A] (--identity-agent S | --identity-file F)      forward-keeper --id I
 //   authorize-key --ref R [--os macos|linux|windows]   (login password on stdin until EOF; R14)      provision --ref R   (macOS/Linux runtime; R16)
-//   path-status|make-dir --path P | --path-base64 B, list-dirs [--path P | --path-base64 B]   (on the terminal; R15)      runtime-smoke --expect-version V   (on the terminal)
+//   path-status|make-dir --path P | --path-base64 B, list-dirs [--path P | --path-base64 B], git-exclude --path P --pattern E   (on the terminal; R15)      runtime-smoke --expect-version V   (on the terminal)
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -17,7 +17,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { REMOTE_COMMAND_OPS, RemoteTerminalConnection, RemoteTerminalError, bindingStatus, confirmHostKey, exportBinding, loadCredential, pinnedCommandHost, registerBinding, runForwardKeeper, runRemoteCommand, type RemoteCommandOp } from "./remote-terminal.js";
 import { readCompletedTranscript } from "./transcript-read.js";
 import { credentialHandleSchema, forwardRemoteSchema, keyInstallPeerSchema, terminalOsSchema } from "./remote-contract.js";
-import { inspectPath, listDirectories, makeDirectory } from "./remote-path.js";
+import { ensureGitExclude, inspectPath, listDirectories, makeDirectory } from "./remote-path.js";
 import { ASKPASS_SOCKET_ENV, askpass, authorizeKey, prepareAuthorization, prepareKeyInstall } from "./remote-authorize.js";
 import { provision, provisionPinned, runtimeSmoke } from "./remote-provision.js";
 import { activationMs, retireStaleHere } from "./runtime-retire.js";
@@ -73,6 +73,11 @@ function pathArgument(rest: string[]): string {
   return encoded !== undefined ? Buffer.from(encoded, "base64").toString("utf8") : option(rest, "--path") ?? "";
 }
 
+function patternArgument(rest: string[]): string {
+  const encoded = option(rest, "--pattern-base64");
+  return encoded !== undefined ? Buffer.from(encoded, "base64").toString("utf8") : option(rest, "--pattern") ?? "";
+}
+
 function serve(): void {
   const server = new McpServer({ name: "aiterm-remote-terminal", version: pkg.version });
   let connection: RemoteTerminalConnection | null = null;
@@ -115,9 +120,9 @@ function serve(): void {
     try { return ok(await bound().wait(waitProcess, extra.signal)); } catch (error) { return fail(error); }
   });
   server.registerTool("remote_terminal_command", {
-    description: "Fixed operation on the terminal: a CLI's version / install / update / login state (cli_*, harness required), Claude Code setup (claude_*), or a path check / mkdir / read-only folder listing",
-    inputSchema: { op: z.enum(REMOTE_COMMAND_OPS), path: z.string().optional(), harness: z.string().optional() },
-  }, guarded(({ op, path, harness }) => bound().command(op as RemoteCommandOp, path, harness)));
+    description: "Fixed operation on the terminal: a CLI's version / install / update / login state (cli_*, harness required), Claude Code setup (claude_*), or a path check / mkdir / read-only folder listing / git local exclude",
+    inputSchema: { op: z.enum(REMOTE_COMMAND_OPS), path: z.string().optional(), harness: z.string().optional(), pattern: z.string().optional() },
+  }, guarded(({ op, path, harness, pattern }) => bound().command(op as RemoteCommandOp, path, harness, pattern)));
   server.registerTool("remote_terminal_close", { description: "Close the bound connection and exit", inputSchema: {} },
     guarded(async () => { const result = connection ? await connection.close() : { closed: true }; setTimeout(() => process.exit(0), 100); return result; }));
   server.connect(new StdioServerTransport()).catch(error => { console.error("aiterm-remote-terminal fatal:", error); process.exit(1); });
@@ -139,7 +144,8 @@ export function main(args: string[]): void {
     const op = option(rest, "--op") ?? "";
     if (!(REMOTE_COMMAND_OPS as readonly string[]).includes(op)) throw new RemoteTerminalError("COMMAND_UNSUPPORTED", "unknown op");
     const given = option(rest, "--path-base64") !== undefined || option(rest, "--path") !== undefined;
-    return runRemoteCommand(await pinnedCommandHost(parseFlags(forwardRemoteSchema, { ...peerFlags(rest), ssh: sshFlags(rest) })), op as RemoteCommandOp, given ? pathArgument(rest) : undefined, option(rest, "--harness"));
+    const hasPattern = option(rest, "--pattern-base64") !== undefined || option(rest, "--pattern") !== undefined;
+    return runRemoteCommand(await pinnedCommandHost(parseFlags(forwardRemoteSchema, { ...peerFlags(rest), ssh: sshFlags(rest) })), op as RemoteCommandOp, given ? pathArgument(rest) : undefined, option(rest, "--harness"), hasPattern ? patternArgument(rest) : undefined);
   }, "aiterm.remote-binding-error.v1");
   if (command === "install-aiterm") return oneShot(() => provisionPinned(parseFlags(forwardRemoteSchema, { ...peerFlags(rest), ssh: sshFlags(rest) })), "aiterm.remote-binding-error.v1");
   if (command === "install-key") return oneShot(() => {
@@ -186,13 +192,14 @@ export function main(args: string[]): void {
   if (command === "path-status") return oneShot(() => inspectPath(pathArgument(rest)), "aiterm.remote-binding-error.v1");
   if (command === "make-dir") return oneShot(() => makeDirectory(pathArgument(rest)), "aiterm.remote-binding-error.v1");
   if (command === "list-dirs") return oneShot(() => listDirectories(rest.length ? pathArgument(rest) : undefined), "aiterm.remote-binding-error.v1");
+  if (command === "git-exclude") return oneShot(() => ensureGitExclude(pathArgument(rest), patternArgument(rest)), "aiterm.remote-binding-error.v1");
   if (command === "runtime-smoke") return oneShot(() => runtimeSmoke(option(rest, "--expect-version") ?? ""), "aiterm.remote-binding-error.v1");
   if (command === "trust-confirm") return oneShot(() => confirmHostKey(option(rest, "--ref") ?? "", option(rest, "--fingerprint") ?? ""), "aiterm.remote-binding-error.v1");
   if (command === "transcript-read") return oneShot(() => {
     const id = option(rest, "--cursor-session"), offset = option(rest, "--offset"), max = option(rest, "--max-bytes");
     return readCompletedTranscript(option(rest, "--session") ?? "", id ? { claudeSessionId: id, offset: Number(offset) } : null, max ? Number(max) : undefined);
   }, "aiterm.transcript-read-error.v1");
-  process.stderr.write("usage: aiterm-remote-terminal serve|status|register|trust-confirm|credential-load|authorize-key|provision|transcript-read|path-status|make-dir|list-dirs|runtime-smoke|retire-stale|prune-runtimes|export|install-key|install-aiterm|probe|command\n");
+  process.stderr.write("usage: aiterm-remote-terminal serve|status|register|trust-confirm|credential-load|authorize-key|provision|transcript-read|path-status|make-dir|list-dirs|git-exclude|runtime-smoke|retire-stale|prune-runtimes|export|install-key|install-aiterm|probe|command\n");
   process.exit(64);
 }
 

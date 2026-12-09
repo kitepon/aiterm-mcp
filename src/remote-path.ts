@@ -121,3 +121,75 @@ export function makeDirectory(target: string): PathStatus {
   catch (error) { if (denied(errno(error))) throw notPermitted(); /* a file in the way shows in the inspection */ }
   return inspectPath(target);
 }
+
+export interface GitExcludeResult {
+  schema: "aiterm.remote-git-exclude.v1";
+  git: boolean;
+  excluded: boolean;
+  added: boolean;
+}
+
+/** A single-line gitignore pattern for .git/info/exclude (no control characters, <= 256 UTF-8 bytes). */
+export function checkGitExcludePattern(value: unknown): asserts value is string {
+  // eslint-disable-next-line no-control-regex
+  if (typeof value !== "string" || !value.trim() || /[\x00-\x1f\x7f]/.test(value) || Buffer.byteLength(value, "utf8") > 256)
+    throw new RemoteTerminalError("PATTERN_INVALID", "pattern must be a non-empty single-line gitignore pattern (at most 256 bytes)");
+}
+
+/** Resolve the enclosing git common dir (handles normal .git dirs, subdirectories, and linked worktrees with .git file + commondir), or null if non-git. */
+function findGitCommonDir(startDir: string): string | null {
+  for (let cur = path.resolve(startDir); ; cur = path.dirname(cur)) {
+    const dotGit = path.join(cur, ".git");
+    let stat: fs.Stats | null = null;
+    try { stat = fs.statSync(dotGit); }
+    catch (error) {
+      const code = errno(error);
+      if (denied(code)) throw notPermitted();
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw new RemoteTerminalError("PATH_UNAVAILABLE", `cannot inspect .git (${code ?? "unknown"})`);
+    }
+    if (stat?.isDirectory()) return dotGit;
+    if (stat?.isFile()) {
+      let content: string;
+      try { content = fs.readFileSync(dotGit, "utf8"); }
+      catch (error) { if (denied(errno(error))) throw notPermitted(); throw new RemoteTerminalError("PATH_UNAVAILABLE", `cannot read .git (${errno(error) ?? "unknown"})`); }
+      const match = /^gitdir:\s*(.+)$/m.exec(content);
+      if (!match) return null;
+      const gitDir = path.resolve(cur, match[1].trim());
+      const commonFile = path.join(gitDir, "commondir");
+      try {
+        if (fs.statSync(commonFile).isFile()) {
+          const common = fs.readFileSync(commonFile, "utf8").trim();
+          if (common) return path.resolve(gitDir, common);
+        }
+      } catch (error) { if (denied(errno(error))) throw notPermitted(); }
+      return gitDir;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+  }
+}
+
+/** Idempotently append `pattern` to <gitCommonDir>/info/exclude (never .gitignore). Non-git directories succeed with git:false, excluded:false. */
+export function ensureGitExclude(target: string, pattern: string): GitExcludeResult {
+  checkRemotePath(target);
+  checkGitExcludePattern(pattern);
+  const state = folderState(target);
+  if (state !== "directory") throw new RemoteTerminalError("PATH_UNAVAILABLE", "path is not an existing directory");
+  const gitCommonDir = findGitCommonDir(target);
+  if (!gitCommonDir) return { schema: "aiterm.remote-git-exclude.v1", git: false, excluded: false, added: false };
+  const excludePath = path.join(gitCommonDir, "info", "exclude");
+  try {
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    let existing = "";
+    try { existing = fs.readFileSync(excludePath, "utf8"); }
+    catch (error) { if (errno(error) !== "ENOENT") throw error; }
+    if (existing.split(/\r?\n/).includes(pattern))
+      return { schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: false };
+    const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+    fs.appendFileSync(excludePath, `${prefix}${pattern}\n`, "utf8");
+    return { schema: "aiterm.remote-git-exclude.v1", git: true, excluded: true, added: true };
+  } catch (error) {
+    if (denied(errno(error))) throw notPermitted();
+    throw new RemoteTerminalError("PATH_UNAVAILABLE", `cannot update git exclude (${errno(error) ?? "unknown"})`);
+  }
+}

@@ -1149,6 +1149,66 @@ test("observeAcpDone: Antigravity official agy acp third-party quota banner prod
   assert.equal(wrongRpc.quota_exhaustion, undefined);
 });
 
+test("observeAcpDone: cursor-machine usage-limit JSON-RPC error emits rate_limited + cursor_acp quota_exhaustion and excludes generic/unbound errors", async t => {
+  const { observeAcpDone } = await import("../dist/harnesses/acp-seat.js");
+  const sid = `acp-cursor-quota-${process.pid}`;
+  const launchId = "c0c1c2c3d4d5e6f708192a3b4c5d6e7f";
+  const meta = {
+    aiterm_session: sid,
+    launch_id: launchId,
+    kind: "cursor",
+    cursor_harness: "cursor-machine",
+    vendor_session_id: "cursor-sess-1",
+  };
+  const streamFile = agentAcpMachineFilePath(sid, launchId, "stream");
+  const metaFile = agentMetadataPath(sid, launchId);
+  fs.mkdirSync(path.dirname(streamFile), { recursive: true });
+  fs.writeFileSync(metaFile, JSON.stringify(meta));
+  t.after(() => {
+    fs.rmSync(streamFile, { force: true });
+    fs.rmSync(metaFile, { force: true });
+  });
+
+  const runLines = async (lines, cursorOverride = 0) => {
+    fs.writeFileSync(streamFile, lines.map(l => JSON.stringify(l)).join("\n") + "\n");
+    return observeAcpDone(meta, 1, cursorOverride);
+  };
+
+  // 1. Account usage limit -> rate_limited + { source: "cursor_acp" }
+  const accountLimit = await runLines([
+    { jsonrpc: "2.0", id: 5, error: { code: -32000, message: "You've hit your usage limit. Visit https://cursor.com/billing to upgrade." } },
+    { aiterm: "prompt_completed", rpc_id: 5, at: "2026-12-09T05:10:00.000Z", prompt_id: "p-cur-1", session_id: "cursor-sess-1", stop_reason: null, error: "You've hit your usage limit", is_error: true, transport_error: false, stream_cursor: 100 },
+  ]);
+  assert.equal(accountLimit.outcome, "rate_limited");
+  assert.deepEqual(accountLimit.quota_exhaustion, { source: "cursor_acp" });
+  assert.equal(accountLimit.failure?.category, "rate_limited");
+  assert.match(accountLimit.rate_limit ?? "", /^You've hit your usage limit\. Visit …/);
+
+  // 2. Other Models usage limit in error.data.message -> group: "Other Models"
+  const otherLimit = await runLines([
+    { jsonrpc: "2.0", id: 6, error: { code: -32003, message: "Request failed", data: { message: "Other Models usage limit reached Switched to Auto" } } },
+    { aiterm: "prompt_completed", rpc_id: 6, at: "2026-12-09T05:11:00.000Z", prompt_id: "p-cur-2", session_id: "cursor-sess-1", stop_reason: null, error: "Request failed", is_error: true, transport_error: false, stream_cursor: 200 },
+  ]);
+  assert.equal(otherLimit.outcome, "rate_limited");
+  assert.deepEqual(otherLimit.quota_exhaustion, { source: "cursor_acp", group: "Other Models" });
+
+  // 3. Generic ACP error ([resource_exhausted] Error) must NOT emit quota_exhaustion
+  const genericErr = await runLines([
+    { jsonrpc: "2.0", id: 7, error: { code: -32000, message: "[resource_exhausted] Error" } },
+    { aiterm: "prompt_completed", rpc_id: 7, at: "2026-12-09T05:12:00.000Z", prompt_id: "p-cur-3", session_id: "cursor-sess-1", stop_reason: null, error: "[resource_exhausted] Error", is_error: true, transport_error: false, stream_cursor: 300 },
+  ]);
+  assert.equal(genericErr.outcome, "error");
+  assert.equal(genericErr.quota_exhaustion, undefined);
+
+  // 4. Mismatched rpc_id must NOT emit quota_exhaustion
+  const wrongRpc = await runLines([
+    { jsonrpc: "2.0", id: 99, error: { code: -32000, message: "You've hit your usage limit" } },
+    { aiterm: "prompt_completed", rpc_id: 8, at: "2026-12-09T05:13:00.000Z", prompt_id: "p-cur-4", session_id: "cursor-sess-1", stop_reason: null, error: "You've hit your usage limit", is_error: true, transport_error: false, stream_cursor: 400 },
+  ]);
+  assert.equal(wrongRpc.outcome, "error");
+  assert.equal(wrongRpc.quota_exhaustion, undefined);
+});
+
 test("acpMachineTranscriptText: extracts bound prompt from >32 MiB ACP stream with large session/load replay and still bounds single oversized prompt", async t => {
   const { acpMachineTranscriptText } = await import("../dist/harnesses/acp-seat.js");
   const launchId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";

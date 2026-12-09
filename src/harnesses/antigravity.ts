@@ -246,15 +246,48 @@ export function checkAntigravityCallerInput(prompt: string | null | undefined, m
   return checkCallerInput("ANTIGRAVITY", prompt, mcp);
 }
 
+// Antigravity truncates an individual rule file at 24,000 bytes (antigravity.google/docs/rules.md); split >24 KB caller prompts
+// across aiterm.md, aiterm-2.md, ... (each <= 24,000 bytes including always_on frontmatter) so remote Bot instructions and tail
+// remote-seat rules are never silently dropped.
+const ANTIGRAVITY_RULE_FILE_MAX = 24_000;
+const ANTIGRAVITY_RULE_HEADER = "---\ntrigger: always_on\n---\n\n";
+
+export function splitAntigravityCallerRules(prompt: string): string[] {
+  const limit = ANTIGRAVITY_RULE_FILE_MAX - Buffer.byteLength(ANTIGRAVITY_RULE_HEADER, "utf8");
+  const parts: string[] = [];
+  let rest = Buffer.from(prompt, "utf8");
+  for (;;) {
+    if (rest.length <= limit) {
+      parts.push(ANTIGRAVITY_RULE_HEADER + rest.toString("utf8"));
+      return parts;
+    }
+    const window = rest.subarray(0, limit);
+    let cut = window.lastIndexOf("\nSECTION ") + 1;
+    if (cut <= limit / 2) cut = window.lastIndexOf("\n# ") + 1;
+    if (cut <= limit / 2) cut = window.lastIndexOf(0x0a) + 1;
+    if (cut <= 0) for (cut = limit; cut > 0 && (rest[cut]! & 0xc0) === 0x80; cut--);
+    parts.push(ANTIGRAVITY_RULE_HEADER + rest.subarray(0, cut).toString("utf8"));
+    rest = rest.subarray(cut);
+  }
+}
+
 export function writeAntigravityCallerFiles(meta: AgentMetadata, prompt: string | null, mcp: Record<string, unknown> | null, valueOf: (name: string) => string | undefined): void {
   const servers = checkAntigravityCallerInput(prompt, mcp);
   assertCallerEnv("ANTIGRAVITY", servers, valueOf);
   if (prompt === null && mcp === null) return;
   const dir = agentAntigravityCallerDir(meta.aiterm_session);
   if (prompt !== null) {
-    const rule = path.join(dir, ".agents", "rules", "aiterm.md");
-    fs.mkdirSync(path.dirname(rule), { recursive: true, mode: 0o700 });
-    writeText0600(rule, `---\ntrigger: always_on\n---\n\n${prompt}`);
+    const rulesDir = path.join(dir, ".agents", "rules");
+    fs.mkdirSync(rulesDir, { recursive: true, mode: 0o700 });
+    const parts = splitAntigravityCallerRules(prompt);
+    for (let i = 0; i < parts.length; i++) {
+      const name = i === 0 ? "aiterm.md" : `aiterm-${i + 1}.md`;
+      writeText0600(path.join(rulesDir, name), parts[i]!);
+    }
+    for (const existing of fs.readdirSync(rulesDir)) {
+      const n = /^aiterm-([1-9][0-9]*)\.md$/u.exec(existing)?.[1];
+      if (n && Number(n) > parts.length) fs.rmSync(path.join(rulesDir, existing), { force: true });
+    }
   }
   if (mcp !== null) writeCallerJson(path.join(dir, ".agents", "mcp_config.json"), antigravityCallerMcpJson(servers, valueOf));
   meta.antigravity_caller_mcp_dir = dir;

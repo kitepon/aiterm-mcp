@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
 
+## [0.70.159] - 2026-12-09
+
+- Fix Windows `codex-machine` `CreateProcessW` 32,767-char argv overflow (#143): pass `developer_instructions` via 0600 `--developer-instructions-file` and `codex app-server` JSON-RPC `developerInstructions`, clean up `.codex-machine-state.json.developer-instructions` on teardown, fast-fail Windows pre-host exit, and preserve startup failure detail in `AGENT_MACHINE_UNAVAILABLE`.
+
+## [0.70.158] - 2026-12-09
+
+- Add `cursor-machine` ACP `quota_exhaustion` detection and `grok-machine` `~/.grok/config.toml` MCP forwarding (#140): `observeAcpDone` (`src/harnesses/acp-seat.ts`) now detects bound Cursor ACP usage-limit JSON-RPC errors (`You've hit your usage limit` / `Other Models usage limit reached`) and emits `outcome: "rate_limited"` with `quota_exhaustion: { source: "cursor_acp", ... }` (symmetric with `cursor_transcript`); `grok-machine` (`src/harnesses/grok-machine.ts`, `src/acp-machine-host.ts`) now forwards enabled `[mcp_servers.*]` stdio (`aiterm`) and HTTP/SSE entries from `~/.grok/config.toml` into `session/new` and `session/load` with caller override precedence and `${VAR}` header expansion from the seat's environment.
+
+## [0.70.157] - 2026-12-09
+
+- Split Antigravity caller rule files exceeding 24,000 UTF-8 bytes across `aiterm.md`, `aiterm-2.md`, ... (#139): adds `splitAntigravityCallerRules` in `src/harnesses/antigravity.ts` so remote/caller prompts (each with `trigger: always_on` frontmatter <= 24,000 bytes, split at section/heading/line/UTF-8 codepoint boundaries) are never silently truncated by Antigravity, and cleans up stale `aiterm-N.md` files on rewrite.
+
 ## [0.70.156] - 2026-12-08
 
 - Pass `-u` on all POSIX `tmux` invocations and surface ACP open/config refusal details (#136, BugHub `829de1dc` & `b5159a79`): adds `-u` to `runTmux`, `tmuxReadAsync`, and `macGuiServerWanted` in `src/tmux-runtime.ts` (leaving Windows `psmux` untouched) so tmux 3.8 preserves `\t` delimiters in `display-message` / `list-panes` even under `LC_ALL=C` or a non-UTF-8 server; updates `assertAcpMachineCameUp` (`src/core.ts`) to include the ACP `session_open_failed` error code/message in `AGENT_MACHINE_UNAVAILABLE` details and `configureAntigravityMachineSeat` to include the ACP refusal detail in `ANTIGRAVITY_ACP_CONFIG_REFUSED`.
@@ -3895,7 +3907,10 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.156...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.159...HEAD
+[0.70.159]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.158...v0.70.159
+[0.70.158]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.157...v0.70.158
+[0.70.157]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.156...v0.70.157
 [0.70.156]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.155...v0.70.156
 [0.70.155]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...v0.70.155
 [0.70.154]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...v0.70.154

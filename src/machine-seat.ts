@@ -146,6 +146,7 @@ const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
     ".codex-input.jsonl",
     ".codex-machine-state.json",
     ".codex-machine-state.json.first-prompt",
+    ".codex-machine-state.json.developer-instructions",
   ],
   matches: isCodexMachine,
   filePath: agentCodexMachineFilePath,

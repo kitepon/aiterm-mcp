@@ -43,14 +43,31 @@ export function codexMachineAgentArgv(bin: string, model: string | null, effort:
   const tui = codexAgentArgv(bin, null, effort, null, meta, { inlineInstructions: true });
   const overrides: string[] = [];
   let sandbox: string | null = null;
+  let devInstructions: string | null = null;
   for (let i = 1; i < tui.length; i++) {
     if (tui[i] === "--sandbox") { sandbox = tui[++i] ?? null; continue; }
-    if (tui[i] === "-c") { overrides.push("-c", tui[++i]); continue; }
+    if (tui[i] === "-c") {
+      const value = tui[++i];
+      if (typeof value === "string" && value.startsWith("developer_instructions=")) {
+        devInstructions = value.slice("developer_instructions=".length);
+        continue;
+      }
+      overrides.push("-c", value);
+      continue;
+    }
     // "fork <id>" (a fork's TUI argv) is the host's --mode fork
+  }
+  const statePath = agentCodexMachineFilePath(meta.aiterm_session, meta.launch_id, "state");
+  let devInstructionsFile: string[] = [];
+  if (devInstructions !== null) {
+    // Pass developer_instructions via a 0600 file + app-server JSON-RPC developerInstructions (never in argv, avoiding Windows CreateProcessW 32,767-char limit).
+    const file = `${statePath}.developer-instructions`;
+    fs.writeFileSync(file, devInstructions, { mode: 0o600 });
+    devInstructionsFile = ["--developer-instructions-file", file];
   }
   let promptFile: string[] = [];
   if (prompt) {
-    const file = `${agentCodexMachineFilePath(meta.aiterm_session, meta.launch_id, "state")}.first-prompt`;
+    const file = `${statePath}.first-prompt`;
     fs.writeFileSync(file, prompt, { mode: 0o600 });
     promptFile = ["--first-prompt-file", file];
   }
@@ -62,8 +79,9 @@ export function codexMachineAgentArgv(bin: string, model: string | null, effort:
   const files = (["stream", "input"] as const).map(kind => agentCodexMachineFilePath(meta.aiterm_session, meta.launch_id, kind));
   for (const file of files) fs.closeSync(fs.openSync(file, "a", 0o600)); // exist before the host and the first send
   return [hookNodeExecutable(), host, "--stream-file", files[0], "--input-file", files[1],
-    "--state-file", agentCodexMachineFilePath(meta.aiterm_session, meta.launch_id, "state"), "--mode", mode, "--cwd", meta.cwd ?? process.cwd(),
-    ...(thread ? ["--thread", thread] : []), ...(model ? ["--model", model] : []), ...(sandbox ? ["--sandbox", sandbox] : []), ...promptFile, "--", ...server];
+    "--state-file", statePath, "--mode", mode, "--cwd", meta.cwd ?? process.cwd(),
+    ...(thread ? ["--thread", thread] : []), ...(model ? ["--model", model] : []), ...(sandbox ? ["--sandbox", sandbox] : []),
+    ...devInstructionsFile, ...promptFile, "--", ...server];
 }
 
 /** The same for a resume of the saved conversation (thread/resume, no first prompt). A fork seat that wakes later resumes its own thread. */

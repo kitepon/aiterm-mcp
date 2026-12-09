@@ -182,6 +182,23 @@ test("antigravity: mcp_config.json holds resolved values (0600) in a seat folder
   assert.ok(!fs.existsSync(path.join(only.antigravity_caller_mcp_dir, ".agents", "mcp_config.json")));
   assert.equal(agy.antigravityAgentArgv("agy", null, null, null, only).includes("--add-dir"), true);
   assert.throws(() => agy.writeAntigravityCallerFiles(meta("antigravity", { aiterm_session: "caller_agy2" }), null, mcp, name => name === "X-none" ? "" : undefined), /ANTIGRAVITY_MCP_ENV_UNAVAILABLE/);
+  // >24,000-byte caller instructions split across aiterm.md, aiterm-2.md, ... (each <= 24,000 bytes with always_on frontmatter),
+  // preserving tail sections (# Remote seat) without UTF-8 corruption and removing stale overflow chunks on rewrite.
+  const bigMeta = meta("antigravity", { aiterm_session: "caller_agy_big" });
+  const bigPrompt = "SECTION global\n" + "あいうえお\n".repeat(1600) + "\n# 自分のBot情報\n" + "かきくけこ\n".repeat(700) + "\n# Remote seat\nTAIL_MARKER\n";
+  agy.writeAntigravityCallerFiles(bigMeta, bigPrompt, null, valueOf);
+  keep(bigMeta.antigravity_caller_mcp_dir);
+  const rulesDir = path.join(bigMeta.antigravity_caller_mcp_dir, ".agents", "rules");
+  const ruleNames = fs.readdirSync(rulesDir).sort();
+  assert.deepEqual(ruleNames, ["aiterm-2.md", "aiterm.md"]);
+  const ordered = ["aiterm.md", "aiterm-2.md"].map(name => fs.readFileSync(path.join(rulesDir, name), "utf8"));
+  for (const part of ordered) {
+    assert.ok(part.startsWith("---\ntrigger: always_on\n---\n\n"));
+    assert.ok(Buffer.byteLength(part, "utf8") <= 24_000);
+  }
+  assert.equal(ordered.map(part => part.slice("---\ntrigger: always_on\n---\n\n".length)).join(""), bigPrompt);
+  agy.writeAntigravityCallerFiles(bigMeta, "SHORT_AGAIN", null, valueOf);
+  assert.deepEqual(fs.readdirSync(rulesDir), ["aiterm.md"]);
 });
 
 test("metadata keeps the caller files across a reload, and closing the seat removes every one of them", async t => {

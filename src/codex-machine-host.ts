@@ -32,6 +32,7 @@ export interface CodexMachineHostOptions {
   model: string | null;
   cwd: string;
   sandbox: string | null;
+  developerInstructions?: string | null;
   denyQuestions?: boolean;
 }
 
@@ -129,7 +130,12 @@ export class CodexMachineHost {
 
   private openThread(): void {
     const o = this.options;
-    const base: Json = { cwd: o.cwd, ...(o.sandbox ? { sandbox: o.sandbox } : {}), ...(o.model ? { model: o.model } : {}) };
+    const base: Json = {
+      cwd: o.cwd,
+      ...(o.sandbox ? { sandbox: o.sandbox } : {}),
+      ...(o.model ? { model: o.model } : {}),
+      ...(o.developerInstructions ? { developerInstructions: o.developerInstructions } : {}),
+    };
     const [method, params] = o.mode === "resume" ? ["thread/resume", { threadId: o.thread, ...base }]
       : o.mode === "fork" ? ["thread/fork", { threadId: o.thread, ...base }] : ["thread/start", base];
     this.call(method, params, reply => {
@@ -390,11 +396,14 @@ async function main(): Promise<void> {
   const [bin, ...rest] = args.codex;
   const child: ChildProcess = spawn(bin, rest.filter(a => a !== ""), { stdio: ["pipe", "pipe", "inherit"], env: process.env });
   const streamFd = fs.openSync(streamFile!, "a", 0o600);
+  const devInstrFile = args.flag("--developer-instructions-file");
+  let developerInstructions: string | null = null;
+  if (devInstrFile) { developerInstructions = fs.readFileSync(devInstrFile, "utf8"); try { fs.unlinkSync(devInstrFile); } catch { /* best effort */ } }
   const host = new CodexMachineHost({
     toCodex: line => { child.stdin!.write(`${line}\n`); },
     appendStream: line => { fs.writeSync(streamFd, `${line}\n`); },
     writeState: state => { fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state), { mode: 0o600 }); fs.renameSync(`${stateFile}.tmp`, stateFile!); },
-  }, { mode, thread: args.flag("--thread"), model: args.flag("--model"), cwd: args.flag("--cwd") ?? process.cwd(), sandbox: args.flag("--sandbox") });
+  }, { mode, thread: args.flag("--thread"), model: args.flag("--model"), cwd: args.flag("--cwd") ?? process.cwd(), sandbox: args.flag("--sandbox"), developerInstructions });
   const firstPrompt = args.flag("--first-prompt-file");
   if (firstPrompt) { host.firstPrompt = fs.readFileSync(firstPrompt, "utf8"); try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ } }
   createInterface({ input: child.stdout! }).on("line", line => host.onChildLine(line));

@@ -857,7 +857,10 @@ export function resolveAcpMcpServers(entries: unknown, env: NodeJS.ProcessEnv = 
           if (!h || typeof h !== "object" || typeof (h as Json).name !== "string" || typeof (h as Json).value !== "string") {
             throw new Error(`MCP server "${name}" contains an invalid header pair`);
           }
-          headers.push({ name: (h as Json).name, value: (h as Json).value });
+          const expandedValue = ((h as Json).value as string).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (orig, varName: string) =>
+            typeof env[varName] === "string" ? env[varName]! : orig,
+          );
+          headers.push({ name: (h as Json).name, value: expandedValue });
         }
       }
       if (entry.bearer_token_env_var !== undefined) {

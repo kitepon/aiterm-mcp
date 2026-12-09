@@ -7,7 +7,7 @@
 | 部品 | 責務 | 読む／書くもの |
 | --- | --- | --- |
 | `codex app-server`（無改造） | stdioのJSON-RPC（1行1 JSON）。notification（`turn/started`、`item/*`、`turn/completed`、`thread/status/changed`、`account/rateLimits/updated`…）、reply、server request（承認・質問） | 同上 |
-| host（`codex-machine-host`） | 解釈も描画もしない。stdoutの1行をそのままstream fileへ。input fileの行を下の表でJSON-RPCへ。事象から状態を決める | 3 file |
+| host（`codex-machine-host`） | 解釈も描画もしない。stdoutの1行をそのままstream fileへ。input fileの行を下の表でJSON-RPCへ。事象から状態を決める。起動時の `developer_instructions`（Aiterm 印＋呼び手の `append_system_prompt`）は 0600 一時ファイル（`--developer-instructions-file`、1度読んで削除）から受け取り、`thread/start` / `thread/resume` / `thread/fork` の JSON-RPC `developerInstructions` として渡す（`codex app-server` の argv には載せず、Windows `CreateProcessW` の 32,767 文字上限を回避する）。起動失敗時は teardown 前に stream の失敗行または pane 末尾を `AGENT_MACHINE_UNAVAILABLE` に残す | 3 file |
 | Aiterm MCP | stream file・state fileを読み、input fileへ追記。検証は型の許可表だけ | 公開tool |
 | BellTeam execution / conversation | stream_readで行を取り、stream_sendで答える。Codexのitem（`agentMessage` の `phase`: commentary / final_answer、`commandExecution`、`mcpToolCall`…）の見せ方はconversation側 | 公開tool |
 

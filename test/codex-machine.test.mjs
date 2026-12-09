@@ -230,7 +230,19 @@ test("machine argv: host files and flags first, then codex's own -c overrides an
   const has = text => server.some(token => token.includes(text));
   assert.ok(!server.includes("-m"));
   assert.ok(has("service_tier=default") && has("model_reasoning_effort=low"));
-  for (let i = 1; i < tui.length; i++) if (tui[i - 1] === "-c") assert.ok(has(tui[i]), tui[i]);
+  // developer_instructions travels in a 0600 file -> JSON-RPC developerInstructions (never in argv, avoiding Windows CreateProcessW 32,767-char limit).
+  assert.ok(!has("developer_instructions="), "developer_instructions must not be inlined in codex-machine argv");
+  const devFileIdx = machine.indexOf("--developer-instructions-file");
+  assert.ok(devFileIdx > 0 && devFileIdx < dash, "--developer-instructions-file must precede --");
+  const expectedDev = tui.find(a => a.startsWith("developer_instructions=")).slice("developer_instructions=".length);
+  assert.equal(fs.readFileSync(machine[devFileIdx + 1], "utf8"), expectedDev);
+  for (let i = 1; i < tui.length; i++) if (tui[i - 1] === "-c" && !tui[i].startsWith("developer_instructions=")) assert.ok(has(tui[i]), tui[i]);
+  // Large 45 KiB caller prompt stays well under Windows CreateProcessW 32,767-char command-line limit.
+  const bigPromptFile = path.join(os.tmpdir(), `aiterm-big-caller-${process.pid}.txt`);
+  fs.writeFileSync(bigPromptFile, "A".repeat(45 * 1024), { mode: 0o600 });
+  const bigCmd = buildCodexMachineAgentCmd("/bin/codex", "gpt-6-luna", "low", null, meta({ codex_harness: "codex-machine", codex_caller_prompt_file: bigPromptFile }));
+  assert.ok(bigCmd.length < 4096, `expected short command line under 32,767 chars, got ${bigCmd.length}`);
+  fs.rmSync(bigPromptFile, { force: true });
   const resumed = codexMachineResumeArgv("/bin/codex", "gpt-6-luna", "low", m);
   assert.equal(resumed[resumed.indexOf("--mode") + 1], "resume");
   assert.equal(resumed[resumed.indexOf("--thread") + 1], m.vendor_session_id);
@@ -715,12 +727,12 @@ test("public agent_launch with explicit empty prompt and image submits localImag
     `const logPath = ${JSON.stringify(logPath)};`,
     `let seq = 0;`,
     `const send = o => process.stdout.write(JSON.stringify(o) + "\\n");`,
-    `const devInst = args.find(a => a.startsWith("developer_instructions=")) || "";`,
+    `let devInst = args.find(a => a.startsWith("developer_instructions=")) || "";`,
     `const ensureRollout = () => { if (!fs.existsSync(rpath)) fs.writeFileSync(rpath, JSON.stringify({ type: "session_meta", payload: { id: tid, cwd: ${JSON.stringify(workDir)}, originator: "aiterm_codex_machine", cli_version: "0.172.0", source: "vscode" } }) + "\\n" + JSON.stringify({ type: "response_item", payload: { type: "message", role: "developer", content: [{ type: "input_text", text: devInst }] } }) + "\\n"); };`,
     `readline.createInterface({ input: process.stdin }).on("line", line => {`,
     `  let m; try { m = JSON.parse(line); } catch { return; }`,
     `  if (m.method === "initialize") return send({ id: m.id, result: { userAgent: "aiterm_codex_machine/0.172.0" } });`,
-    `  if (m.method === "thread/start" || m.method === "thread/resume") { ensureRollout(); return send({ id: m.id, result: { thread: { id: tid, path: rpath, cwd: ${JSON.stringify(workDir)} }, model: "gpt-6.1-sol", reasoningEffort: "low" } }); }`,
+    `  if (m.method === "thread/start" || m.method === "thread/resume") { if (typeof m.params?.developerInstructions === "string") devInst = m.params.developerInstructions; ensureRollout(); return send({ id: m.id, result: { thread: { id: tid, path: rpath, cwd: ${JSON.stringify(workDir)} }, model: "gpt-6.1-sol", reasoningEffort: "low" } }); }`,
     `  if (m.method === "hooks/list") return send({ id: m.id, result: { data: [] } });`,
     `  if (m.method === "turn/start") {`,
     `    const turnId = "turn-" + (++seq);`,

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Split Antigravity caller rule files exceeding 24,000 UTF-8 bytes across `aiterm.md`, `aiterm-2.md`, ... (#139): adds `splitAntigravityCallerRules` in `src/harnesses/antigravity.ts` so remote/caller prompts (each with `trigger: always_on` frontmatter <= 24,000 bytes, split at section/heading/line/UTF-8 codepoint boundaries) are never silently truncated by Antigravity, and cleans up stale `aiterm-N.md` files on rewrite.
+
 ## [0.70.156] - 2026-12-08
 
 - Pass `-u` on all POSIX `tmux` invocations and surface ACP open/config refusal details (#136, BugHub `829de1dc` & `b5159a79`): adds `-u` to `runTmux`, `tmuxReadAsync`, and `macGuiServerWanted` in `src/tmux-runtime.ts` (leaving Windows `psmux` untouched) so tmux 3.8 preserves `\t` delimiters in `display-message` / `list-panes` even under `LC_ALL=C` or a non-UTF-8 server; updates `assertAcpMachineCameUp` (`src/core.ts`) to include the ACP `session_open_failed` error code/message in `AGENT_MACHINE_UNAVAILABLE` details and `configureAntigravityMachineSeat` to include the ACP refusal detail in `ANTIGRAVITY_ACP_CONFIG_REFUSED`.

@@ -510,7 +510,7 @@ export interface AgentWaitObservation {
   reset_at?: string | null;
   /** Vendor-confirmed usage exhaustion for this dispatch. Scope labels are only present if named by the vendor. */
   quota_exhaustion?:
-    | { source: "claude_transcript" | "codex_rollout" | "cursor_transcript"; group?: "Other Models" }
+    | { source: "claude_transcript" | "codex_rollout" | "cursor_transcript" | "cursor_acp"; group?: "Other Models" }
     | { source: "grok_acp"; reason: "subscription:free-usage-exhausted" }
     | { source: "antigravity_acp"; group: "third_party"; reason: "third_party_quota_reached" }
     | { source: "antigravity_acp"; group: "individual"; reason: "individual_quota_reached" };

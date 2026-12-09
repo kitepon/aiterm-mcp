@@ -121,6 +121,29 @@ function isGrokFreeQuotaReply(line: string, rpcId: number): boolean {
   }
 }
 
+function matchCursorAcpQuota(line: string, rpcId: number): { message: string; otherModels: boolean } | null {
+  try {
+    const reply = JSON.parse(line);
+    if (reply?.jsonrpc !== "2.0" || reply.id !== rpcId || reply.method !== undefined || !reply.error) return null;
+    const err = reply.error;
+    const data = err?.data;
+    const candidates = [
+      typeof err?.message === "string" ? err.message : "",
+      typeof data === "string" ? data : "",
+      typeof data?.message === "string" ? data.message : "",
+      typeof data?.details === "string" ? data.details : "",
+    ].map(s => s.replace(/\s+/g, " ").trim()).filter(Boolean);
+    const flat = candidates.find(s => /^Other Models usage limit reached\b|^You['’]ve hit your usage limit(?:[ .·]|$)/i.test(s));
+    if (!flat) return null;
+    const otherModels = /^Other Models usage limit reached\b/i.test(flat);
+    const sanitized = flat.replace(/https?:\/\/[^\s)\]>"']+/gi, "…");
+    const message = sanitized.length > 600 ? `${sanitized.slice(0, 599)}…` : sanitized;
+    return { message, otherModels };
+  } catch {
+    return null;
+  }
+}
+
 // agy prints one of two account-quota banners: third-party models, or the account's own (Individual) quota.
 const AGY_QUOTA_RE =
   /^\u26a0\s*((Third-party quota reached\.\s+Please switch to Gemini models or upgrade|Individual quota reached\.\s+Please upgrade) your subscription to increase your limits\.(?:\s+Resets in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.)?)$/;
@@ -199,7 +222,8 @@ export async function observeAcpDone(
   let carry: Buffer = Buffer.alloc(0);
   const isGrok = meta.kind === "grok" && meta.grok_harness === "grok-machine";
   const isAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
-  let quotaCursor = (isGrok || isAntigravity) ? cursor ?? null : null;
+  const isCursor = meta.kind === "cursor" && meta.cursor_harness === "cursor-machine";
+  let quotaCursor = (isGrok || isAntigravity || isCursor) ? cursor ?? null : null;
   let previousQuotaLine: string | null = null;
   let previousReplyLine: string | null = null;
   let agyText = "";
@@ -254,6 +278,7 @@ export async function observeAcpDone(
         if (!completed) {
           if (quotaCursor !== null) {
             if (isGrok) previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
+            if (isCursor) previousReplyLine = line;
             if (isAntigravity) {
               previousReplyLine = line;
               if (!agyDisqualified && line.includes("session/update")) {
@@ -294,6 +319,27 @@ export async function observeAcpDone(
           }
         }
         if (completed.is_error) {
+          if (isCursor && quotaCursor !== null && previousReplyLine !== null && completed.rpc_id !== null
+              && !completed.transport_error && completed.prompt_id && completed.session_id
+              && completed.session_id === meta.vendor_session_id) {
+            const matched = matchCursorAcpQuota(previousReplyLine, completed.rpc_id);
+            if (matched) {
+              const observation = makeObservation("rate_limited", completed, null, null);
+              observation.rate_limit = matched.message;
+              observation.quota_exhaustion = {
+                source: "cursor_acp",
+                ...(matched.otherModels ? { group: "Other Models" } : {}),
+              };
+              observation.failure = {
+                category: "rate_limited",
+                execution: "unknown",
+                terminal: true,
+                future_effects: "unknown",
+                boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
+              };
+              return observation;
+            }
+          }
           const observation = makeObservation("error", completed);
           if (isGrok && quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
               && !completed.transport_error && completed.prompt_id && completed.session_id

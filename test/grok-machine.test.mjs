@@ -21,7 +21,7 @@ import {
   streamSend,
 } from "../dist/core.js";
 import { StreamLaunchMismatchError } from "../dist/errors.js";
-import { grokAcpCallerMcpServers, grokMachineLaunchArgv, grokMachineResumeArgv } from "../dist/harnesses/grok-machine.js";
+import { grokAcpCallerMcpServers, grokHomeConfigMcpServers, grokMachineLaunchArgv, grokMachineResumeArgv } from "../dist/harnesses/grok-machine.js";
 import { machineSeatDriver } from "../dist/machine-seat.js";
 
 const TINY_PNG = Buffer.from(
@@ -431,5 +431,89 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
     if (prevSecret === undefined) delete process.env.GROK_TEST_MCP_TOKEN;
     else process.env.GROK_TEST_MCP_TOKEN = prevSecret;
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
+  }
+});
+
+test("grok-machine: forwards enabled ~/.grok/config.toml stdio (aiterm) and HTTP MCP servers with ${VAR} header expansion on launch and resume", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grok-home-mcp-"));
+  try {
+    fs.writeFileSync(path.join(dir, "config.toml"), `
+[ui]
+permission_mode = "always-approve"
+
+[mcp_servers.bellteam]
+url = "http://127.0.0.1:4181/mcp"
+headers = { "X-Bellteam-Seat" = "\${AITERM_SESSION_ID}", "X-Bellteam-Launch-Id" = "\${AITERM_AGENT_LAUNCH_ID}" }
+enabled = true
+
+[mcp_servers.aiterm]
+command = "/usr/local/bin/mcp-lazy"
+args = ["/usr/local/bin/node", "/usr/local/lib/node_modules/aiterm-mcp/dist/native-entry.js"]
+env = { AITERM_STATE_BASE = "/srv/bellteam-aiterm", MCP_LAZY_IDLE_STOP = "0" }
+enabled = true
+
+[mcp_servers.disabled_one]
+command = "node"
+args = ["nope.js"]
+enabled = false
+`, "utf8");
+
+    const parsed = grokHomeConfigMcpServers(dir);
+    assert.equal(parsed.length, 2);
+    assert.deepEqual(parsed[0], {
+      type: "http",
+      name: "bellteam",
+      url: "http://127.0.0.1:4181/mcp",
+      headers: [
+        { name: "X-Bellteam-Seat", value: "${AITERM_SESSION_ID}" },
+        { name: "X-Bellteam-Launch-Id", value: "${AITERM_AGENT_LAUNCH_ID}" },
+      ],
+    });
+    assert.deepEqual(parsed[1], {
+      name: "aiterm",
+      command: "/usr/local/bin/mcp-lazy",
+      args: ["/usr/local/bin/node", "/usr/local/lib/node_modules/aiterm-mcp/dist/native-entry.js"],
+      env: [
+        { name: "AITERM_STATE_BASE", value: "/srv/bellteam-aiterm" },
+        { name: "MCP_LAZY_IDLE_STOP", value: "0" },
+      ],
+    });
+
+    const resolved = resolveAcpMcpServers(parsed, { AITERM_SESSION_ID: "seat-123", AITERM_AGENT_LAUNCH_ID: "launch-456" });
+    assert.deepEqual(resolved[0].headers, [
+      { name: "X-Bellteam-Seat", value: "seat-123" },
+      { name: "X-Bellteam-Launch-Id", value: "launch-456" },
+    ]);
+    assert.equal(resolved[1].command, "/usr/local/bin/mcp-lazy");
+
+    // Verify caller MCP overrides same-name bellteam while preserving canonical local aiterm stdio on both launch and resume.
+    const callerFile = path.join(dir, "caller-agent.md");
+    fs.writeFileSync(callerFile, `---\nname: caller\nmcpServers: [{"type":"http","name":"bellteam","url":"http://127.0.0.1:9999/mcp","headers":[]}]\n---\n`, "utf8");
+    const meta = {
+      aiterm_session: "grok-home-merge",
+      launch_id: "0123456789abcdef0123456789abcdef",
+      kind: "grok",
+      grok_harness: "grok-machine",
+      grok_home: dir,
+      grok_caller_mcp_file: callerFile,
+      vendor_session_id: "v-sess-1",
+      cwd: dir,
+    };
+    for (const build of [
+      () => grokMachineLaunchArgv("grok", "grok-4.7", null, "hi", meta),
+      () => grokMachineResumeArgv("grok", "grok-4.7", null, meta),
+    ]) {
+      const argv = build();
+      const idx = argv.indexOf("--mcp-servers-file");
+      assert.ok(idx > 0, "expected --mcp-servers-file");
+      const file = argv[idx + 1];
+      const merged = JSON.parse(fs.readFileSync(file, "utf8"));
+      fs.rmSync(file, { force: true });
+      assert.deepEqual(merged.map(s => s.name), ["aiterm", "bellteam"]);
+      assert.equal(merged[0].command, "/usr/local/bin/mcp-lazy");
+      assert.equal(merged[1].url, "http://127.0.0.1:9999/mcp");
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

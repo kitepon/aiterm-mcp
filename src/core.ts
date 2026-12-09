@@ -3656,6 +3656,7 @@ async function assertCodexMachineCameUp(sid: string): Promise<void> {
       return;
     }
     if (state?.state === "exited") { reason = "codex exited before it was ready"; break; }
+    if (isWin && absentHarnessAlive(meta) === false) { reason = "codex host exited before it was ready"; break; }
     await sleep(200);
   } while (performance.now() < deadline);
   let detailExtra: string | null = null;

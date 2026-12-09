@@ -234,6 +234,7 @@ test("machine argv: host files and flags first, then codex's own -c overrides an
   assert.ok(!has("developer_instructions="), "developer_instructions must not be inlined in codex-machine argv");
   const devFileIdx = machine.indexOf("--developer-instructions-file");
   assert.ok(devFileIdx > 0 && devFileIdx < dash, "--developer-instructions-file must precede --");
+  assert.ok(machine[devFileIdx + 1].endsWith(".codex-machine-state.json.developer-instructions"));
   const expectedDev = tui.find(a => a.startsWith("developer_instructions=")).slice("developer_instructions=".length);
   assert.equal(fs.readFileSync(machine[devFileIdx + 1], "utf8"), expectedDev);
   for (let i = 1; i < tui.length; i++) if (tui[i - 1] === "-c" && !tui[i].startsWith("developer_instructions=")) assert.ok(has(tui[i]), tui[i]);

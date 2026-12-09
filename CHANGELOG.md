@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add `cursor-machine` ACP `quota_exhaustion` detection and `grok-machine` `~/.grok/config.toml` MCP forwarding (#140): `observeAcpDone` (`src/harnesses/acp-seat.ts`) now detects bound Cursor ACP usage-limit JSON-RPC errors (`You've hit your usage limit` / `Other Models usage limit reached`) and emits `outcome: "rate_limited"` with `quota_exhaustion: { source: "cursor_acp", ... }` (symmetric with `cursor_transcript`); `grok-machine` (`src/harnesses/grok-machine.ts`, `src/acp-machine-host.ts`) now forwards enabled `[mcp_servers.*]` stdio (`aiterm`) and HTTP/SSE entries from `~/.grok/config.toml` into `session/new` and `session/load` with caller override precedence and `${VAR}` header expansion from the seat's environment.
+
 ## [0.70.157] - 2026-12-09
 
 - Split Antigravity caller rule files exceeding 24,000 UTF-8 bytes across `aiterm.md`, `aiterm-2.md`, ... (#139): adds `splitAntigravityCallerRules` in `src/harnesses/antigravity.ts` so remote/caller prompts (each with `trigger: always_on` frontmatter <= 24,000 bytes, split at section/heading/line/UTF-8 codepoint boundaries) are never silently truncated by Antigravity, and cleans up stale `aiterm-N.md` files on rewrite.

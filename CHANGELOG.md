@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.157] - 2026-12-09
+
 - Split Antigravity caller rule files exceeding 24,000 UTF-8 bytes across `aiterm.md`, `aiterm-2.md`, ... (#139): adds `splitAntigravityCallerRules` in `src/harnesses/antigravity.ts` so remote/caller prompts (each with `trigger: always_on` frontmatter <= 24,000 bytes, split at section/heading/line/UTF-8 codepoint boundaries) are never silently truncated by Antigravity, and cleans up stale `aiterm-N.md` files on rewrite.
 
 ## [0.70.156] - 2026-12-08
@@ -3895,7 +3897,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.156...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.157...HEAD
+[0.70.157]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.156...v0.70.157
 [0.70.156]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.155...v0.70.156
 [0.70.155]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...v0.70.155
 [0.70.154]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.153...v0.70.154

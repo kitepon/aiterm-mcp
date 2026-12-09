@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.158] - 2026-12-09
+
 - Add `cursor-machine` ACP `quota_exhaustion` detection and `grok-machine` `~/.grok/config.toml` MCP forwarding (#140): `observeAcpDone` (`src/harnesses/acp-seat.ts`) now detects bound Cursor ACP usage-limit JSON-RPC errors (`You've hit your usage limit` / `Other Models usage limit reached`) and emits `outcome: "rate_limited"` with `quota_exhaustion: { source: "cursor_acp", ... }` (symmetric with `cursor_transcript`); `grok-machine` (`src/harnesses/grok-machine.ts`, `src/acp-machine-host.ts`) now forwards enabled `[mcp_servers.*]` stdio (`aiterm`) and HTTP/SSE entries from `~/.grok/config.toml` into `session/new` and `session/load` with caller override precedence and `${VAR}` header expansion from the seat's environment.
 
 ## [0.70.157] - 2026-12-09
@@ -3899,7 +3901,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.157...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.158...HEAD
+[0.70.158]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.157...v0.70.158
 [0.70.157]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.156...v0.70.157
 [0.70.156]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.155...v0.70.156
 [0.70.155]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.154...v0.70.155

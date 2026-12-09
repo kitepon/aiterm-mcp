@@ -19,7 +19,7 @@ import { parseClaudeOperationMarker, type ClaudeOperationMarker } from "./claude
 import { claudeMachineMarker } from "./claude-machine.js";
 import { settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings } from "./harnesses/claude-machine.js";
-import { isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
+import { agentCodexMachineFilePath, isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { isCursorMachine } from "./harnesses/cursor-machine.js";
 import { isGrokMachine } from "./harnesses/grok-machine.js";
 import { GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED } from "./harnesses/grok-machine.js";
@@ -3656,10 +3656,44 @@ async function assertCodexMachineCameUp(sid: string): Promise<void> {
       return;
     }
     if (state?.state === "exited") { reason = "codex exited before it was ready"; break; }
+    if (isWin && absentHarnessAlive(meta) === false) { reason = "codex host exited before it was ready"; break; }
     await sleep(200);
   } while (performance.now() < deadline);
+  let detailExtra: string | null = null;
+  try {
+    const streamPath = agentCodexMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+    if (fs.existsSync(streamPath)) {
+      const lines = fs.readFileSync(streamPath, "utf8").split("\n").filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          const row = JSON.parse(lines[i]) as Record<string, unknown>;
+          if (row.aiterm === "thread_open_failed") {
+            const method = typeof row.method === "string" ? row.method : "thread_open";
+            const err = row.error;
+            const errText = typeof err === "string" ? err
+              : err && typeof err === "object"
+                ? [typeof (err as Record<string, unknown>).code === "number" || typeof (err as Record<string, unknown>).code === "string" ? String((err as Record<string, unknown>).code) : "",
+                  typeof (err as Record<string, unknown>).message === "string" ? (err as Record<string, unknown>).message as string : ""].filter(Boolean).join(" ") || JSON.stringify(err)
+                : "";
+            detailExtra = `${method}${errText ? `: ${errText}` : ""}`.replace(/\s+/g, " ").trim().slice(0, 200) || null;
+            break;
+          }
+        } catch { /* ignore */ }
+      }
+    }
+  } catch { /* best effort */ }
+  if (!detailExtra) {
+    try {
+      const captured = tmux("capture-pane", "-p", "-J", "-t", sid, "-S", "-40");
+      if (captured.code === 0 && captured.stdout) {
+        const tail = captured.stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(-3).join(" | ").replace(/\s+/g, " ").slice(0, 200);
+        if (tail) detailExtra = `pane: ${tail}`;
+      }
+    } catch { /* best effort */ }
+  }
   try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
-  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Codexが機械の口（codex app-server）で起動しませんでした（${reason}）。席は残していません。`, 2);
+  const detail = detailExtra ? `${reason} (${detailExtra})` : reason;
+  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Codexが機械の口（codex app-server）で起動しませんでした（${detail}）。席は残していません。`, 2);
 }
 
 /** a471: model / effort / fast of a machine seat are control requests; the answer is read from the stream. */

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.160] - 2026-12-10
+
 - Retry a `claude-machine` resume that exits at startup on Claude Code's transient organization settings/policy read refusal (#144): `claude-machine-host` starts the same `--resume` argv again (at most 2 more times, 1 s / 2 s backoff) while the seat stays `starting`, only when the child returned `error_during_execution` with `num_turns: 0` before any input was forwarded; every other startup exit is still reported `exited` at once.
 
 ## [0.70.159] - 2026-12-09
@@ -3907,7 +3909,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.159...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.160...HEAD
+[0.70.160]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.159...v0.70.160
 [0.70.159]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.158...v0.70.159
 [0.70.158]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.157...v0.70.158
 [0.70.157]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.156...v0.70.157

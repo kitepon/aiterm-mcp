@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.164] - 2026-12-10
+
 - `claude-machine` resume no longer gives up after 2 restarts on Claude's transient "couldn't read your organization's settings or policy" refusal: the host restarts claude with a doubling wait (1 s … 30 s cap) until it starts or Aiterm's resume readiness wait closes the seat; SIGTERM during the wait ends the host with no further spawn.
 
 ## [0.70.163] - 2026-12-10
@@ -3924,7 +3926,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.163...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.164...HEAD
+[0.70.164]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.163...v0.70.164
 [0.70.163]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.162...v0.70.163
 [0.70.162]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.161...v0.70.162
 [0.70.161]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.160...v0.70.161

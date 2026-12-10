@@ -259,6 +259,48 @@ test("host: a first prompt is sent once after initialize; the claude exit is rep
   assert.equal(last().exited, true);
 });
 
+const POLICY_REFUSAL = { type: "result", subtype: "error_during_execution", is_error: true, num_turns: 0,
+  errors: ["Failed to resume session: This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed."] };
+
+test("host: a resume that exits on the transient policy-read refusal is started again, not reported exited; any other exit is final", () => {
+  const a = makeHost();
+  a.host.start(); a.child(POLICY_REFUSAL);
+  assert.equal(a.host.onChildExit(true), true);
+  assert.equal(a.last().state, "starting"); assert.equal(a.last().exited, false);
+  a.host.start(); // the second start succeeds
+  a.child({ type: "control_response", response: { subtype: "success", request_id: a.toClaude.at(-1).request_id } });
+  assert.equal(a.last().state, "idle");
+  assert.equal(a.host.onChildExit(true), false); // a later exit is plain
+  assert.equal(a.last().state, "exited");
+  // another startup error, a refusal without retry allowed, and an exit after input was forwarded are not retried
+  const b = makeHost(); b.host.start(); b.child({ ...POLICY_REFUSAL, errors: ["Failed to resume session: No conversation found"] });
+  assert.equal(b.host.onChildExit(true), false); assert.equal(b.last().state, "exited");
+  const c = makeHost(); c.host.start(); c.child(POLICY_REFUSAL);
+  assert.equal(c.host.onChildExit(false), false); assert.equal(c.last().state, "exited");
+  const d = makeHost(); d.host.start(); input(d.host, { type: "user", message: { role: "user", content: "hi" } }); d.child(POLICY_REFUSAL);
+  assert.equal(d.host.onChildExit(true), false); assert.equal(d.last().state, "exited");
+});
+
+test("host process: --resume claude that exits on the policy-read refusal is started a second time with the same argv", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-retry-"));
+  const bin = path.join(dir, "fake-claude.mjs"), count = path.join(dir, "count");
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(count)}, process.argv.slice(2).join(" ") + "\\n");
+const n = fs.readFileSync(${JSON.stringify(count)}, "utf8").trim().split("\\n").length;
+if (n === 1) { console.log(JSON.stringify(${JSON.stringify(POLICY_REFUSAL)})); process.exit(1); }
+process.stdin.on("data", d => { for (const l of String(d).split("\\n").filter(Boolean)) { const m = JSON.parse(l); if (m.type === "control_request") console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: m.request_id } })); } });
+`, { mode: 0o755 });
+  const stream = path.join(dir, "s.jsonl"), state = path.join(dir, "st.json");
+  const host = spawn(process.execPath, [fileURLToPath(new URL("../dist/claude-machine-host.js", import.meta.url)), "--stream-file", stream, "--input-file", path.join(dir, "in.jsonl"), "--state-file", state, "--", bin, "--resume", "abc"], { stdio: "ignore" });
+  try {
+    for (let i = 0; i < 100; i++) { try { if (JSON.parse(fs.readFileSync(state, "utf8")).state === "idle") break; } catch { /* not yet */ } await new Promise(r => setTimeout(r, 100)); }
+    assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).state, "idle");
+    const runs = fs.readFileSync(count, "utf8").trim().split("\n");
+    assert.equal(runs.length, 2); assert.equal(runs[0], runs[1]);
+  } finally { host.kill("SIGKILL"); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("host arguments split the host's own flags from the claude command", () => {
   const args = parseHostArgs(["--stream-file", "/s", "--input-file", "/i", "--state-file", "/t", "--deny-questions", "--", "claude", "--model", "m"]);
   assert.deepEqual(args.claude, ["claude", "--model", "m"]);

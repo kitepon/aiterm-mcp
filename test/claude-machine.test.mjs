@@ -292,9 +292,9 @@ if (n === 1) { console.log(JSON.stringify(${JSON.stringify(POLICY_REFUSAL)})); p
 process.stdin.on("data", d => { for (const l of String(d).split("\\n").filter(Boolean)) { const m = JSON.parse(l); if (m.type === "control_request") console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: m.request_id } })); } });
 `, { mode: 0o755 });
   const stream = path.join(dir, "s.jsonl"), state = path.join(dir, "st.json");
-  const host = spawn(process.execPath, [fileURLToPath(new URL("../dist/claude-machine-host.js", import.meta.url)), "--stream-file", stream, "--input-file", path.join(dir, "in.jsonl"), "--state-file", state, "--", bin, "--resume", "abc"], { stdio: "ignore" });
+  const host = spawn(process.execPath, [fileURLToPath(new URL("../dist/claude-machine-host.js", import.meta.url)), "--stream-file", stream, "--input-file", path.join(dir, "in.jsonl"), "--state-file", state, "--", process.execPath, bin, "--resume", "abc"], { stdio: "ignore" });
   try {
-    for (let i = 0; i < 100; i++) { try { if (JSON.parse(fs.readFileSync(state, "utf8")).state === "idle") break; } catch { /* not yet */ } await new Promise(r => setTimeout(r, 100)); }
+    for (let i = 0; i < 300; i++) { try { if (JSON.parse(fs.readFileSync(state, "utf8")).state === "idle") break; } catch { /* not yet */ } await new Promise(r => setTimeout(r, 100)); }
     assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).state, "idle");
     const runs = fs.readFileSync(count, "utf8").trim().split("\n");
     assert.equal(runs.length, 2); assert.equal(runs[0], runs[1]);

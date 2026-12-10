@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Retry a `claude-machine` resume that exits at startup on Claude Code's transient organization settings/policy read refusal (#144): `claude-machine-host` starts the same `--resume` argv again (at most 2 more times, 1 s / 2 s backoff) while the seat stays `starting`, only when the child returned `error_during_execution` with `num_turns: 0` before any input was forwarded; every other startup exit is still reported `exited` at once.
+
 ## [0.70.159] - 2026-12-09
 
 - Fix Windows `codex-machine` `CreateProcessW` 32,767-char argv overflow (#143): pass `developer_instructions` via 0600 `--developer-instructions-file` and `codex app-server` JSON-RPC `developerInstructions`, clean up `.codex-machine-state.json.developer-instructions` on teardown, fast-fail Windows pre-host exit, and preserve startup failure detail in `AGENT_MACHINE_UNAVAILABLE`.

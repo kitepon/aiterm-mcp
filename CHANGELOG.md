@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.161] - 2026-12-10
+
 - `AGENT_RESUME_FAILED` / `AGENT_RESUME_UNCONFIRMED` now carry the cause in the typed `aiterm/resume_error` answer (#145): `phase`, `readiness` and a nullable `vendor_reason`. For a `claude-machine` seat it is read at failure time, before `pty_close` deletes the launch's files: the stream's last `result` (`subtype`, `num_turns`, `terminal_reason`, `errors[]` up to 2000 chars), the host state and `exited`, and `startup_error_results` (how many startup refusals the host's retry used). The same value goes into `.resume-failure.json`; other harnesses record `null`.
 
 ## [0.70.160] - 2026-12-10
@@ -3911,7 +3913,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.160...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.161...HEAD
+[0.70.161]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.160...v0.70.161
 [0.70.160]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.159...v0.70.160
 [0.70.159]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.158...v0.70.159
 [0.70.158]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.157...v0.70.158

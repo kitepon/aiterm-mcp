@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.163] - 2026-12-10
+
 - When `aiterm-wait` cannot answer (an exception, not an outcome), its `AITERM_WAIT_FAILED` envelope now says why in closed words (#148): `failure: {kind, probe, code, signal}`, all four keys always present (null when unused). `kind` is `process_probe` / `tmux` / `metadata` / `stale_generation` / `input_invalid` / `other`; `code` is the process probe's system code (`ETIMEDOUT` … `EPERM`, else `UNKNOWN`) or the tmux reason (`timeout` / `output_limit`). No message text, path or argv. Exit code, existing fields, the Grok `AGENT_RATE_LIMITED` envelope and `agent_wait` outcomes are unchanged.
 
 ## [0.70.162] - 2026-12-10
@@ -3920,7 +3922,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.162...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.163...HEAD
+[0.70.163]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.162...v0.70.163
 [0.70.162]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.161...v0.70.162
 [0.70.161]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.160...v0.70.161
 [0.70.160]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.159...v0.70.160

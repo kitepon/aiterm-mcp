@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The POSIX process-table read (`/bin/ps`, `readRuntimeProcesses` / `readRuntimeProcessesShared`) has no time limit any more (#146): on a CPU-starved host (macbook at load ~466 on 10 cores) the 10 s limit killed a slow but healthy `ps` and refused close, resume and send with `OSのprocess一覧を取得できません {probe:table, code:ETIMEDOUT}`. A slow table now makes the call slower instead of refusing it; real `ps` failures still refuse. Windows is unchanged.
+- A failed `agent_launch` from the vendor launcher now answers its cause in closed words (#147): `_meta["aiterm/launch_error"]` with `phase: "vendor_launcher"`, `launch_stage` (`metadata_prepare` / `launch_argv` / `pane_send`), `error_name`, `cause_code`, and `probe` / `probe_code` or `leading_code` when known. No prompt, argv, path or secret.
+
 ## [0.70.161] - 2026-12-10
 
 - `AGENT_RESUME_FAILED` / `AGENT_RESUME_UNCONFIRMED` now carry the cause in the typed `aiterm/resume_error` answer (#145): `phase`, `readiness` and a nullable `vendor_reason`. For a `claude-machine` seat it is read at failure time, before `pty_close` deletes the launch's files: the stream's last `result` (`subtype`, `num_turns`, `terminal_reason`, `errors[]` up to 2000 chars), the host state and `exited`, and `startup_error_results` (how many startup refusals the host's retry used). The same value goes into `.resume-failure.json`; other harnesses record `null`.

@@ -9,7 +9,7 @@
 | 実装 | 所有するもの | callerへ返すもの / 副作用 |
 | --- | --- | --- |
 | [tmux-runtime](../../src/tmux-runtime.ts) | POSIX socket、Windows namespace、binary/locale、native ID/pane routing、環境継承、shell方言 | command code/stdout/stderr、native作成receipt。process作成、buffer入力、設定・一時file・Mac GUI job等の作用 |
-| [process-runtime](../../src/process-runtime.ts) | process一覧・PID出生・CPU・親系統・probe識別・signalのOS差 | 内部のcommandと公開用digestを分離。欠測/拒否/存在と開始時刻nullを分ける |
+| [process-runtime](../../src/process-runtime.ts) | process一覧・PID出生・CPU・親系統・probe識別・signalのOS差 | 内部のcommandと公開用digestを分離。欠測/拒否/存在と開始時刻nullを分ける。POSIXのprocess表（`ps`、`readRuntimeProcesses`・`readRuntimeProcessesShared`）の読取に時間の上限は無い: 重い機（CPU枯渇のMac）で`ps`が遅くなっても、呼び手が遅くなるだけで断らない（`ps`は読むだけで、待っても失うものも取り違えるものも無い）。出力の上限（maxBuffer）と、`ps`自身の失敗（起動不能・非0・読めない出力）の拒否は残す。Windowsのpwsh読取（15秒）は変えない |
 | [psmux worker](../../src/psmux-send-worker.ts) | loopback認証peerへpayloadを分割送信する一回処理 | 認証応答とcommand応答を別に確認。途中失敗を再送へ変えない |
 | [PowerShell解決](../../src/windows-powershell.ts) | where.exe→既定絶対path、実pwshのCore/major>=7照合 | 検証した実体を返す。PowerShell5.1/cmd fallbackなし。別の旧psmux access workaroundは専用5.1呼出を持つため、この方針を全runtimeに広げない |
 | [RTK](../../src/rtk.ts) | 既観測出力の分類と縮約 | 読取表示だけ。コマンド実行/成功/agent完了を決めない |

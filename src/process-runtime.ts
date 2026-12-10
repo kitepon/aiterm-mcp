@@ -126,9 +126,9 @@ function processReadError(probe: string, result: SpawnSyncReturns<string>): Aite
     Object.freeze({ code: detail.code, status: detail.status, signal: detail.signal }));
 }
 
-function posixTableRun(includeSession: boolean) {
+export function posixTableRun(includeSession: boolean) {
   return [POSIX_PS, includeSession ? POSIX_SESSION_TABLE_ARGS : POSIX_TABLE_ARGS,
-    { encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" }, timeout: 10000, maxBuffer: 16 * 1024 * 1024 }] as const;
+    { encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024 }] as const; // no timeout: a slow ps on a starved host is slow, not refused
 }
 function windowsTableRun() {
   const script = [

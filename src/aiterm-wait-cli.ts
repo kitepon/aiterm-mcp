@@ -10,6 +10,10 @@
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import { AitermError, detectAgentRateLimit, observeAgentDone, type AgentWaitObservation } from "./core.js";
+import { AgentMetadataError, AgentWaitInputError, SAFE_DIAG_TOKEN } from "./errors.js";
+import { ExecutionError } from "./execution-wire.js";
+import { ProcessProbeError } from "./process-runtime.js";
+import { PtyDiagnosticError } from "./tmux-runtime.js";
 
 interface WaitCommand {
   session: string;
@@ -79,6 +83,27 @@ export function parseArgs(argv: string[]): WaitCommand {
   if (steer !== null && operationId !== null) throw new Error(`--steer は --operation と併用できません。${USAGE}`);
   if (inputId && (steer !== null || cursor === null)) throw new Error(`--input requires --cursor without --steer. ${USAGE}`);
   return { session, operationId, timeout: timeout ?? 600, cursor, steer, ...(expectedLaunchId ? { expectedLaunchId } : {}), ...(inputId ? { inputId } : {}) };
+}
+
+export type WaitFailureKind = "process_probe" | "tmux" | "metadata" | "stale_generation" | "input_invalid" | "other";
+/** Why the wait could not answer. Closed words only (no message text, path, argv or prompt); all four keys are always present (BellTeam contract, t00c1). */
+export interface WaitFailure { kind: WaitFailureKind; probe: string | null; code: string | null; signal: string | null }
+
+const PROBE_CODES = new Set(["ETIMEDOUT", "ENOBUFS", "EAGAIN", "ENOENT", "EACCES", "ENOMEM", "EMFILE", "ENFILE", "E2BIG", "EPERM", "UNKNOWN"]);
+const TMUX_CODES = new Set(["timeout", "output_limit"]);
+const token = (v: unknown): string | null => typeof v === "string" && SAFE_DIAG_TOKEN.test(v) ? v : null;
+const failure = (kind: WaitFailureKind, f: Partial<Omit<WaitFailure, "kind">> = {}): WaitFailure => ({ kind, probe: f.probe ?? null, code: f.code ?? null, signal: f.signal ?? null });
+
+export function waitFailure(e: unknown): WaitFailure {
+  if (e instanceof ProcessProbeError) {
+    const { code, probe, signal } = e.processFailure;
+    return failure("process_probe", { probe: token(probe), code: code && PROBE_CODES.has(code) ? code : "UNKNOWN", signal: token(signal) });
+  }
+  if (e instanceof PtyDiagnosticError) return failure("tmux", { code: TMUX_CODES.has(e.reasonCode) ? e.reasonCode : null });
+  if (e instanceof ExecutionError && e.code === "EXECUTION_STALE_GENERATION") return failure("stale_generation");
+  if (e instanceof AgentMetadataError) return failure("metadata");
+  if (e instanceof AgentWaitInputError || (e instanceof Error && e.message.includes(USAGE))) return failure("input_invalid");
+  return failure("other");
 }
 
 function emit(value: unknown): void {
@@ -159,6 +184,7 @@ if (isDirectExecution()) {
       ok: false,
       code: "AITERM_WAIT_FAILED",
       message: known ? (e as Error).message : "aiterm-wait: operation failed",
+      failure: waitFailure(e),
     });
     process.stderr.write("aiterm-wait: operation failed\n");
     process.exitCode = 1;

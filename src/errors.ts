@@ -60,6 +60,11 @@ export function launchAuthRequired(harness: string, reason: string): AitermError
   return error;
 }
 
+/** loadAgentMetadata could not give a usable launch record (missing, unreadable, invalid, generation mismatch). aiterm-wait names it `metadata`. */
+export class AgentMetadataError extends AitermError {}
+/** A wait argument the observation refuses (input_id, operation_id, cursor, steer, an unknown input ref). aiterm-wait names it `input_invalid`. */
+export class AgentWaitInputError extends AitermError {}
+
 /** Admission refusal before the requested resume starts. */
 export class AgentResumeUnavailableError extends AitermError {
   readonly resumeUnavailable;

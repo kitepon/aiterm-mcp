@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { parsePosixProcessTable, parseCpuTime, processSubtree, processIdentity, readRuntimeProcesses, readProcessIdentities, backgroundProcesses, parsePosixElapsed, processElapsedSeconds, readRuntimeProcessesShared } from "../dist/process-runtime.js";
+import { posixTableRun, parsePosixProcessTable, parseCpuTime, processSubtree, processIdentity, readRuntimeProcesses, readProcessIdentities, backgroundProcesses, parsePosixElapsed, processElapsedSeconds, readRuntimeProcessesShared } from "../dist/process-runtime.js";
 import { spawnCollect } from "../dist/spawn-collect.js";
 
 test("POSIX process表の開始識別とargv digestを保持する", () => {
@@ -110,4 +110,18 @@ test("spawnCollect reports status, timeout and output limit in the spawnSync for
   assert.equal(big.error?.code, "ENOBUFS");
   const missing = await spawnCollect("/nonexistent/aiterm-probe", [], { timeout: 1000, maxBuffer: 16 });
   assert.equal(missing.error?.code, "ENOENT");
+});
+
+test("the POSIX process table read has no time limit: a ps slower than the old 10 s is read, not refused", { skip: process.platform === "win32" }, async () => {
+  for (const session of [false, true]) {
+    const [, , options] = posixTableRun(session);
+    assert.equal("timeout" in options, false);
+    assert.equal(options.maxBuffer, 16 * 1024 * 1024); // the output limit stays
+  }
+  // Same collector the shared read uses, with the options posixTableRun gives and a command that outlives a 100 ms limit.
+  const [, , { maxBuffer }] = posixTableRun(false);
+  const slow = await spawnCollect(process.execPath, ["-e", "setTimeout(() => console.log('late row'), 400)"], { maxBuffer });
+  assert.equal(slow.status, 0); assert.equal(slow.error, undefined); assert.equal(slow.stdout.trim(), "late row");
+  const limited = await spawnCollect(process.execPath, ["-e", "setTimeout(() => console.log('late row'), 400)"], { timeout: 100, maxBuffer });
+  assert.equal(limited.error?.code, "ETIMEDOUT"); // a caller that asks for a limit still gets one
 });

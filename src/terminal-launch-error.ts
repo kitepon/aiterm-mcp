@@ -1,3 +1,4 @@
+import { AitermError, SAFE_DIAG_TOKEN, vendorLauncherCause, type VendorLauncherDetail, type VendorLauncherStage } from "./errors.js";
 // remote-terminal.md R18: a terminal launch refused before any seat exists, as a code plus a fixed plain Japanese
 // sentence the Owner reads. Only codes raised before the seat exists are listed; anything else may have started.
 const ACTIONS: Record<string, string> = {
@@ -57,6 +58,25 @@ export function launchNotStartedMeta(harness: string, phase: "native_create" | "
 }
 // phase "input": refused from the arguments alone; nothing was started, so launching again unchanged fails the same way.
 const INPUT_ACTION = "起動の指定（追加の指示かMCPの設定）をこのAIでは使えません。席は作られていません。指定を見直してください。";
+
+/** The vendor launcher catch (core.ts): the answer carries the cause in closed words, no prompt, argv, path or secret.
+ * code is AGENT_LAUNCH_NOT_STARTED only when absence was proven (freshLaunchFailure), else AGENT_LAUNCH_UNCONFIRMED. */
+export function vendorLauncherMeta(detail: VendorLauncherDetail, notStarted: boolean): Record<string, unknown> {
+  return { [LAUNCH_ERROR_META]: { schema: "aiterm.agent-launch-error.v1", code: notStarted ? "AGENT_LAUNCH_NOT_STARTED" : "AGENT_LAUNCH_UNCONFIRMED",
+    harness: detail.harness, phase: "vendor_launcher", launch_stage: detail.launch_stage, error_name: detail.error_name, cause_code: detail.cause_code,
+    ...(detail.probe ? { probe: detail.probe } : {}), ...(detail.probe_code ? { probe_code: detail.probe_code } : {}),
+    ...(detail.leading_code ? { leading_code: detail.leading_code } : {}) } };
+}
+
+/** The detail of a caught launcher failure: probe/code of a ProcessProbeError, the leading code of an AitermError. */
+export function vendorLauncherDetail(harness: string, stage: VendorLauncherStage, error: unknown): VendorLauncherDetail {
+  const token = (value: unknown): string | undefined => typeof value === "string" && SAFE_DIAG_TOKEN.test(value) ? value : undefined;
+  const probe = (error as { processFailure?: { probe?: unknown; code?: unknown } } | null)?.processFailure;
+  const leading = error instanceof AitermError ? token(errorCode(error.message)) : undefined;
+  return { harness: token(harness) ?? "unknown", launch_stage: stage, ...vendorLauncherCause(error),
+    ...(token(probe?.probe) ? { probe: token(probe?.probe) } : {}), ...(token(probe?.code) ? { probe_code: token(probe?.code) } : {}),
+    ...(leading ? { leading_code: leading } : {}) };
+}
 
 /** R19: the leading symbolic code of a refused call, so the caller does not parse text. It claims no effect. */
 export function withErrorCode(result: any): any {

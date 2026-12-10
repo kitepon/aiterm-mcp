@@ -24,6 +24,8 @@ export class AitermError extends Error {
   /** A refusal whose code the caller reads from `_meta["aiterm/error_code"]` (a local seat's fail() adds it; the text keeps "CODE: ..."). */
   refusalCode?: string;
   /** remote-terminal.md R18: a fresh launch that left no seat. */
+  /** Closed-word cause of a vendor launcher failure, answered as _meta["aiterm/launch_error"] (terminal-launch-error.ts vendorLauncherMeta). */
+  vendorLauncher?: VendorLauncherDetail;
   launchNotStarted?: { harness: string; phase?: "input"; code?: "AGENT_AUTH_REQUIRED" | "AGENT_STARTUP_BLOCKED"; action?: string; startup_screen_excerpt?: string };
   constructor(message: string, code = 1) {
     super(message);
@@ -117,6 +119,12 @@ export function ownTelemetryFailure(telemetryCode: RuntimeErrorCode, error: unkn
 
 export type VendorLauncherStage = "metadata_prepare" | "launch_argv" | "pane_send";
 
+export interface VendorLauncherDetail { harness: string; launch_stage: VendorLauncherStage; error_name: string; cause_code: string;
+  /** ProcessProbeError only: the probe (table, session_table, identity...) and its system code (ETIMEDOUT...). */
+  probe?: string; probe_code?: string;
+  /** AitermError only: the leading symbolic code of its message. */
+  leading_code?: string }
+
 /** The recorded kind per launch stage; pane_send keeps AITERM.VENDOR_LAUNCHER_FAILED (and its fingerprint). */
 export function vendorLauncherFailureCode(stage: VendorLauncherStage): RuntimeErrorCode {
   return stage === "metadata_prepare" ? "AITERM.VENDOR_LAUNCHER_PREPARE_FAILED"
@@ -124,20 +132,22 @@ export function vendorLauncherFailureCode(stage: VendorLauncherStage): RuntimeEr
     : "AITERM.VENDOR_LAUNCHER_FAILED";
 }
 
-const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+export const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** The sanitized error name and code tokens the stderr line prints and the launch answer repeats. */
+export function vendorLauncherCause(error: unknown): { error_name: string; cause_code: string } {
+  const rawName = error instanceof Error ? error.name : "";
+  const rawCode = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  return { error_name: SAFE_DIAG_TOKEN.test(rawName) ? rawName : "Error",
+    cause_code: typeof rawCode === "string" && SAFE_DIAG_TOKEN.test(rawCode) ? rawCode
+      : typeof rawCode === "number" && Number.isInteger(rawCode) ? String(rawCode) : "none" };
+}
 
 /** Sanitized single-line stderr diagnostic for a vendor launch failure (no prompt, argv, path, or secrets). */
 export function formatVendorLauncherDiagnostic(kind: string, stage: VendorLauncherStage, error: unknown): string {
   const safeKind = SAFE_DIAG_TOKEN.test(kind) ? kind : "unknown";
-  const rawName = error instanceof Error ? error.name : "";
-  const safeName = SAFE_DIAG_TOKEN.test(rawName) ? rawName : "Error";
-  const rawCode = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
-  const safeCode = typeof rawCode === "string" && SAFE_DIAG_TOKEN.test(rawCode)
-    ? rawCode
-    : typeof rawCode === "number" && Number.isInteger(rawCode)
-      ? String(rawCode)
-      : "none";
-  return `aiterm: vendor_launcher_failed kind=${safeKind} stage=${stage} error=${safeName} code=${safeCode}\n`;
+  const { error_name, cause_code } = vendorLauncherCause(error);
+  return `aiterm: vendor_launcher_failed kind=${safeKind} stage=${stage} error=${error_name} code=${cause_code}\n`;
 }
 
 export function ptyDependencyError(message: string, observe = true): never {

@@ -110,7 +110,7 @@ const WINDOWS_PROBE_HEADER = ["$ErrorActionPreference='Stop'", "[Console]::Outpu
 const WINDOWS_PROBE_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"];
 
 export class ProcessProbeError extends AitermError {
-  constructor(message: string, readonly processFailure: Readonly<{ code: string | null; status: number | null; signal: NodeJS.Signals | null }>) {
+  constructor(message: string, readonly processFailure: Readonly<{ code: string | null; status: number | null; signal: NodeJS.Signals | null; probe?: string }>) {
     super(message, 2);
   }
 }
@@ -123,12 +123,12 @@ function processReadError(probe: string, result: SpawnSyncReturns<string>): Aite
     status: result.status ?? null, signal: result.signal ?? null,
     stdout_bytes: Buffer.byteLength(result.stdout ?? ""), stderr_bytes: Buffer.byteLength(result.stderr ?? "") };
   return new ProcessProbeError(`${isWin ? "Windowsのnative process" : "OSのprocess"}一覧を取得できません ${JSON.stringify(detail)}`,
-    Object.freeze({ code: detail.code, status: detail.status, signal: detail.signal }));
+    Object.freeze({ code: detail.code, status: detail.status, signal: detail.signal, probe }));
 }
 
-function posixTableRun(includeSession: boolean) {
+export function posixTableRun(includeSession: boolean) {
   return [POSIX_PS, includeSession ? POSIX_SESSION_TABLE_ARGS : POSIX_TABLE_ARGS,
-    { encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" }, timeout: 10000, maxBuffer: 16 * 1024 * 1024 }] as const;
+    { encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024 }] as const; // no timeout: a slow ps on a starved host is slow, not refused
 }
 function windowsTableRun() {
   const script = [

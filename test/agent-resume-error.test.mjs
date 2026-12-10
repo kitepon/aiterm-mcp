@@ -29,7 +29,7 @@ test('MCP exposes a typed unsent resume refusal without retrying the native laun
   assert.equal(result.structuredContent,undefined,'outside pty_send outputSchema: a validating client would turn it into -32602');
   assert.equal(result._meta['aiterm/error_code'].code,'AGENT_RESUME_UNCONFIRMED');
   assert.deepEqual(result._meta['aiterm/resume_error'],{schema:'aiterm.agent-resume-error.v1',code:'AGENT_RESUME_UNCONFIRMED',
-   session_id:meta.aiterm_session,launch_id:meta.launch_id,input:'not_sent',recovery:'inspect_session'});
+   session_id:meta.aiterm_session,launch_id:meta.launch_id,input:'not_sent',recovery:'inspect_session',phase:null,readiness:null,vendor_reason:null});
   assert.match(result.content[0].text,/AGENT_RESUME_UNCONFIRMED/);
   assert.ok(!JSON.stringify(result).includes('MUST_NOT_SEND'));
   assert.deepEqual(readAgentResumeAttempt(meta),attempt);

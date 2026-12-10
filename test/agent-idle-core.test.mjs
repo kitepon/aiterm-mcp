@@ -491,7 +491,8 @@ while(Date.now()<deadline){
   await assert.rejects(request,error=>{
    assert.match(error.message,/AGENT_RESUME_FAILED/);
    assert.deepEqual(error.resumeFailure,{schema:'aiterm.agent-resume-error.v1',code:'AGENT_RESUME_FAILED',
-    session_id:f.name,launch_id:core.observeSessionGeneration(f.name).launch_id,input:'not_sent',recovery:'inspect_session'});
+    session_id:f.name,launch_id:core.observeSessionGeneration(f.name).launch_id,input:'not_sent',recovery:'inspect_session',
+    phase:'readiness',readiness:{status:'blocked',reason:'turn_running'},vendor_reason:null});
    return true;
   });
  }else{

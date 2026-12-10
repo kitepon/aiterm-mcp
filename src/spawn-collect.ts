@@ -1,19 +1,19 @@
 import { spawn, type SpawnSyncReturns } from "node:child_process";
 import path from "node:path";
 
-/** spawnSync と同じ形の結果を、event loop を止めずに返す。timeout は ETIMEDOUT、出力の上限超えは ENOBUFS の error にする。 */
+/** spawnSync と同じ形の結果を、event loop を止めずに返す。timeout（省略なら無し）は ETIMEDOUT、出力の上限超えは ENOBUFS の error にする。 */
 export function spawnCollect(bin: string, args: readonly string[],
-  options: { env?: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; windowsHide?: boolean }): Promise<SpawnSyncReturns<string>> {
+  options: { env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer: number; windowsHide?: boolean }): Promise<SpawnSyncReturns<string>> {
   return new Promise(done => {
     let stdout = "", stderr = "", error: Error | undefined, settled = false;
     let child: ReturnType<typeof spawn>;
     const finish = (status: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
-      settled = true; clearTimeout(timer);
+      settled = true; if (timer) clearTimeout(timer);
       done({ pid: child?.pid ?? 0, output: [null, stdout, stderr], stdout, stderr, status: error ? null : status, signal, ...(error ? { error } : {}) });
     };
     const stop = (code: string) => { error ??= Object.assign(new Error(`${path.basename(bin)} ${code}`), { code }); child.kill("SIGKILL"); };
-    const timer = setTimeout(() => stop("ETIMEDOUT"), options.timeout);
+    const timer = options.timeout === undefined ? undefined : setTimeout(() => stop("ETIMEDOUT"), options.timeout);
     try { child = spawn(bin, args, { env: options.env, windowsHide: options.windowsHide, stdio: ["ignore", "pipe", "pipe"] }); }
     catch (reason) { error = reason as Error; finish(null, null); return; }
     child.on("error", reason => { error ??= reason; finish(null, null); });

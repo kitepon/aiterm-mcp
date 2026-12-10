@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.162] - 2026-12-10
+
 - The POSIX process-table read (`/bin/ps`, `readRuntimeProcesses` / `readRuntimeProcessesShared`) has no time limit any more (#146): on a CPU-starved host (macbook at load ~466 on 10 cores) the 10 s limit killed a slow but healthy `ps` and refused close, resume and send with `OSのprocess一覧を取得できません {probe:table, code:ETIMEDOUT}`. A slow table now makes the call slower instead of refusing it; real `ps` failures still refuse. Windows is unchanged.
 - A failed `agent_launch` from the vendor launcher now answers its cause in closed words (#147): `_meta["aiterm/launch_error"]` with `phase: "vendor_launcher"`, `launch_stage` (`metadata_prepare` / `launch_argv` / `pane_send`), `error_name`, `cause_code`, and `probe` / `probe_code` or `leading_code` when known. No prompt, argv, path or secret.
 
@@ -3916,7 +3918,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.161...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.162...HEAD
+[0.70.162]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.161...v0.70.162
 [0.70.161]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.160...v0.70.161
 [0.70.160]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.159...v0.70.160
 [0.70.159]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.158...v0.70.159

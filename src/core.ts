@@ -89,7 +89,7 @@ import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLog
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
-import { AitermError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
+import { AitermError, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
 import {
   isWin,
   SOCKDIR,
@@ -5111,18 +5111,18 @@ async function observeAgentDoneInternal(
 ): Promise<AgentWaitObservation> {
   const meta = loadAgentMetadata(name);
   if (o.input_id !== undefined && (!/^[a-f0-9]{32}$/.test(o.input_id) || meta.kind !== "claude" || o.steer != null))
-    throw new AitermError("AGENT_WAIT_INPUT_INVALID: input_id requires a Claude dispatch boundary", 2);
+    throw new AgentWaitInputError("AGENT_WAIT_INPUT_INVALID: input_id requires a Claude dispatch boundary", 2);
   if (o.expected_launch_id && meta.launch_id !== o.expected_launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const operationId = o.operation_id == null ? null : validateOperationId(o.operation_id);
   if (operationId && meta.kind !== "claude") {
-    throw new AitermError("operation_id はClaude agent sessionだけで使用できます", 2);
+    throw new AgentWaitInputError("operation_id はClaude agent sessionだけで使用できます", 2);
   }
   if (o.cursor != null && (!Number.isInteger(o.cursor) || o.cursor < 0)) {
-    throw new AitermError("cursor は0以上の整数完了境界で指定してください", 2);
+    throw new AgentWaitInputError("cursor は0以上の整数完了境界で指定してください", 2);
   }
   const timeout = o.timeout ?? DEFAULT_AGENT_DONE_TIMEOUT;
   if (o.steer != null) {
-    if (operationId) throw new AitermError("steer は operation_id と併用できません", 2);
+    if (operationId) throw new AgentWaitInputError("steer は operation_id と併用できません", 2);
     const plain = async (cursor: number, timeoutSeconds: number): Promise<AgentWaitObservation> => {
       const { quota_exhaustion: _quota, ...result } = await observeAgentDone(name, {
         timeout: timeoutSeconds, cursor, signal: o.signal, expected_launch_id: meta.launch_id,
@@ -5131,9 +5131,9 @@ async function observeAgentDoneInternal(
     };
     const entry = readSteerEntry(meta, o.steer);
     if (!entry) {
-      if (meta.kind === "grok") throw new AitermError("STEER_NOT_FOUND: Grokの差し込み控えがありません。旧turnの完了は使いません。", 2);
+      if (meta.kind === "grok") throw new AgentWaitInputError("STEER_NOT_FOUND: Grokの差し込み控えがありません。旧turnの完了は使いません。", 2);
       // 控えが無い（古くて消えた）。位置が渡されていれば、今までの待ち（その位置より後の最初の完了）で返す。
-      if (o.cursor == null) throw new AitermError("STEER_NOT_FOUND: この席に、その差し込みの控えがありません。", 2);
+      if (o.cursor == null) throw new AgentWaitInputError("STEER_NOT_FOUND: この席に、その差し込みの控えがありません。", 2);
       return { ...await plain(o.cursor, timeout), steer: { placement: "unknown", taken_at: null } };
     }
     return observeSteerDone(meta, entry, timeout, {

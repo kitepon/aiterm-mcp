@@ -25,6 +25,21 @@ Stop hookはv3 markerのinput_idをagent_doneへ保持し、bound waiterは成�
 | 画面や通常PTY出力は何か | `pty_read` → readOutput / waitCompletion | screen snapshotまたはlogの増分。offsetは読取側state。rangeはoffsetを進めず、UTF-8の端を調整、巨大fullは上限。terminalのsentinel/until/静止はagent turn完了とは別 |
 | BellTeamの途中表示 | `aiterm/caller` metadata → interimWordsMeta | 差込追跡・合間の言葉を専用_metaに載せる（席の番は0.70.119で `seat_turns` の_metaを外し、`pty_list` の `include` だけ）。対応しないcallerへ付けない。欠測/不正fromはerror射影で、最後の別turnの言葉を代用しない |
 
+## aiterm-wait failure envelope
+
+Data flow: `aiterm-wait argv` → parseArgs → observeAgentDone → outcome JSON + exit code (OUTCOME_EXIT_CODES). When the wait cannot answer at all (an exception, not an outcome), `main().catch` emits one line `{ok:false, code:"AITERM_WAIT_FAILED", message, failure}` and exits 1. The Grok rate-limit envelope (`AGENT_RATE_LIMITED`, exit 6) is unchanged. `agent_wait` outcomes are unchanged.
+
+`failure` = `{kind, probe, code, signal}` (BellTeam contract, fixed with エレグ; do not rename). All four keys are always present, null when not used. Values are closed tokens only; never message text, path, argv, prompt or transcript.
+
+| kind | thrown by | probe / code / signal |
+| --- | --- | --- |
+| `process_probe` | ProcessProbeError (process table read) | probe from `processFailure.probe` (e.g. table, identity); code in ETIMEDOUT/ENOBUFS/EAGAIN/ENOENT/EACCES/ENOMEM/EMFILE/ENFILE/E2BIG/EPERM, else UNKNOWN; signal name or null |
+| `tmux` | PtyDiagnosticError (tmux runtime) | code `timeout` or `output_limit`, other reasons null |
+| `metadata` | AgentMetadataError (loadAgentMetadata) | all null |
+| `stale_generation` | ExecutionError EXECUTION_STALE_GENERATION | all null |
+| `input_invalid` | AgentWaitInputError or bad CLI arguments | all null |
+| `other` | anything else | all null |
+
 ## metadataと本人性
 
 agent-sharedがstate root・per-launch path・generation pointer・共通型を所有し、agent-metadata-reader.loadAgentMetadataがharness別の記録検証を持つ。session名/launch形式、event path、resumed_fromとpointer、hook route、per-launch home、lineage、Claudeのresult/settingsとoperation digest、Grokの認証正本を確認する。Codex/Cursor/Grok homeは保存された絶対pathを使い、現在のMCP環境のhomeへの一致を要求しない。

@@ -1,7 +1,7 @@
 // 起動記録の選択・検証・旧形式の読取。書込と進行状態は呼出元が所有する。
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { AitermError } from "./errors.js";
+import { AitermError, AgentMetadataError } from "./errors.js";
 import { executionNativeBindingSchema } from "./execution-close.js";
 import { OPERATION_ID_RE, agentManagedClaudeSettingsPath, agentClaudeResultPath, agentClaudeCallerPromptPath, agentClaudeCallerMcpPath } from "./harnesses/claude.js";
 import { agentCodexCallerPromptPath, agentCodexCallerMcpPath } from "./harnesses/codex.js";
@@ -82,8 +82,8 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   const dir = agentsDir();
   const files = agentFilesOf(dir, name).filter((f) => f.endsWith(".agent.json"));
   if (files.length === 0) {
-    if (readAgentGeneration(name)) throw new AitermError("AGENT_RESUME_UNCONFIRMED: 現在の起動記録がありません。", 2);
-    throw new AitermError(
+    if (readAgentGeneration(name)) throw new AgentMetadataError("AGENT_RESUME_UNCONFIRMED: 現在の起動記録がありません。", 2);
+    throw new AgentMetadataError(
       `session '${name}' は agent_done 管理セッションではありません。claude_agent／codex_agent 等の launcher で起動してください。`,
       2,
     );
@@ -93,7 +93,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   try {
     raw = JSON.parse(fs.readFileSync(path.join(dir, selectedFile), "utf8"));
   } catch (e) {
-    throw new AitermError(`agent metadata を読めません: ${(e as Error).message}`, 2);
+    throw new AgentMetadataError(`agent metadata を読めません: ${(e as Error).message}`, 2);
   }
   const m = raw as Partial<AgentMetadata>;
   if (
@@ -102,30 +102,30 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     typeof m.launch_id !== "string" ||
     !LAUNCH_ID_RE.test(m.launch_id)
   ) {
-    throw new AitermError(`agent metadata が不正です: ${files[0]}`, 2);
+    throw new AgentMetadataError(`agent metadata が不正です: ${files[0]}`, 2);
   }
   const generation = readAgentGeneration(name);
   if (m.resumed_from !== undefined && (typeof m.resumed_from !== "string" || !LAUNCH_ID_RE.test(m.resumed_from)
     || generation?.launch_id !== m.launch_id || generation.previous_launch_id !== m.resumed_from))
-    throw new AitermError("AGENT_RESUME_UNCONFIRMED: 復帰した起動世代が一致しません。", 2);
+    throw new AgentMetadataError("AGENT_RESUME_UNCONFIRMED: 復帰した起動世代が一致しません。", 2);
   const resumeFields = m.resumed_from === undefined ? {} : { resumed_from: m.resumed_from };
   const expectedEvent = agentEventPath(name, m.launch_id);
   if (m.event_file !== expectedEvent) {
-    throw new AitermError("agent metadata の path が現在の secure state root と一致しません", 2);
+    throw new AgentMetadataError("agent metadata の path が現在の secure state root と一致しません", 2);
   }
   if (m.initial_prompt_delivery !== undefined && (
     !["not_requested", "not_sent", "submitted_unconfirmed", "started"].includes(m.initial_prompt_delivery.status)
     || typeof m.initial_prompt_delivery.reason !== "string"
     || ![true, false, null].includes(m.initial_prompt_delivery.turn_started)
     || (m.initial_prompt_cursor !== null && !Number.isSafeInteger(m.initial_prompt_cursor))))
-    throw new AitermError("初手delivery metadataが不正です", 2);
+    throw new AgentMetadataError("初手delivery metadataが不正です", 2);
   const deliveryFields = m.initial_prompt_delivery === undefined ? {} : {
     initial_prompt_delivery: m.initial_prompt_delivery, initial_prompt_cursor: m.initial_prompt_cursor,
   };
   const parsedNative = m.execution_native === undefined ? null : executionNativeBindingSchema.safeParse(m.execution_native);
-  if (parsedNative && !parsedNative.success) throw new AitermError("agent native bindingが不正です", 2);
+  if (parsedNative && !parsedNative.success) throw new AgentMetadataError("agent native bindingが不正です", 2);
   if (m.windows_launch_exit_tracked !== undefined && m.windows_launch_exit_tracked !== true)
-    throw new AitermError("Windows launch exit metadataが不正です", 2);
+    throw new AgentMetadataError("Windows launch exit metadataが不正です", 2);
   const executableFields = {
     ...(m.windows_launch_exit_tracked === true ? { windows_launch_exit_tracked: true as const } : {}),
     ...(m.agent_executable === undefined ? {} : { agent_executable: m.agent_executable }),
@@ -147,7 +147,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     ? { startup_processes: m.startup_processes as string[], ...startupShapes } : {};
   if (m.kind === "antigravity") {
     if (m.hook_route !== "shared_antigravity_home" || typeof m.antigravity_home !== "string" || !path.isAbsolute(m.antigravity_home)
-      || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))) throw new AitermError("Antigravity metadataが不正です", 2);
+      || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))) throw new AgentMetadataError("Antigravity metadataが不正です", 2);
     return { kind: "antigravity", aiterm_session: name, launch_id: m.launch_id, event_file: expectedEvent,
       cwd: typeof m.cwd === "string" ? m.cwd : null, created_at: typeof m.created_at === "string" ? m.created_at : "",
       vendor_session_id: m.vendor_session_id ?? null, initial_prompt: normalizeInitialPromptState(m.initial_prompt),
@@ -174,7 +174,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       (launchOperationId !== null && !OPERATION_ID_RE.test(launchOperationId)) ||
       (launchRequestDigest !== null && !OPERATION_ID_RE.test(launchRequestDigest))
     ) {
-      throw new AitermError("agent metadata の path が現在の secure state root と一致しません", 2);
+      throw new AgentMetadataError("agent metadata の path が現在の secure state root と一致しません", 2);
     }
     return {
       kind: "claude",
@@ -213,7 +213,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     const recordedHome = m.codex_home;
     if (m.hook_route !== "shared_codex_home" || m.completion_route !== "codex_transcript"
       || typeof recordedHome !== "string" || !path.isAbsolute(recordedHome)) {
-      throw new AitermError("agent metadata の codex_home が不正です（絶対パスの記録が必要）", 2);
+      throw new AgentMetadataError("agent metadata の codex_home が不正です（絶対パスの記録が必要）", 2);
     }
     return {
       kind: "codex",
@@ -249,7 +249,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       typeof recordedHome !== "string" ||
       !path.isAbsolute(recordedHome)
     ) {
-      throw new AitermError("agent metadata の cursor_home が不正です（絶対パスの記録が必要）", 2);
+      throw new AgentMetadataError("agent metadata の cursor_home が不正です（絶対パスの記録が必要）", 2);
     }
     return {
       kind: "cursor",
@@ -290,11 +290,11 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ? (m.vendor_session_id !== null && typeof m.vendor_session_id !== "string")
       : (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))
   ) {
-    throw new AitermError("agent metadata の grok_home が不正です（絶対パスの記録が必要）", 2);
+    throw new AgentMetadataError("agent metadata の grok_home が不正です（絶対パスの記録が必要）", 2);
   }
   const expectedAuthPath = resolveAndValidateGrokAuth(recordedGrokHome);
   if ((typeof m.grok_auth_path === "string" ? m.grok_auth_path : null) !== expectedAuthPath) {
-    throw new AitermError("agent metadata の認証正本が現在の設定と一致しません", 2);
+    throw new AgentMetadataError("agent metadata の認証正本が現在の設定と一致しません", 2);
   }
   return {
     kind: m.kind,

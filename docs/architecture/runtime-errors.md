@@ -37,3 +37,5 @@ CLIのsnapshot/ack/resolve/reopen/report/reportingは別作用を持つ。operat
 ## failed復帰の安全記録候補 D1
 
 `agent-resume-diagnostic.ts`は新しい復帰処理の失敗だけを世代別`.resume-failure.json`へbest-effort保存する。最初に保存できた1件を残し、既failed/resuming継続拒否で上書きしない。phase/許可reason/型付き元codeだけを持ち、本文・path・生例外を保存しない。本文not_sentとnative_outcome unknownを区別する。元例外・attemptの作用順・6field公開返却は維持。正常成功の記録は作らない。既close cleanupが対象fileも片付ける。既runtime集計/collection/reportingには接続しない。公開読取D2はこのcommitでは未提供、同会話修復は証明不足で未提供。
+
+resume失敗の答え（`AgentResumeError.resumeFailure`、agent-resume-error.v1）と`.resume-failure.json`は、phaseとreadiness（許可reasonだけ）に加え、nullableな`vendor_reason`を持つ。claude machineの席だけ、失敗の時点（pty_closeがstream・state・resume-failure.jsonを消す前）に起動のstream末尾から読む: 最後の`result`の`subtype`・`num_turns`・`terminal_reason`・`errors[]`（連結して2000字まで）、stateの`state`と`exited`、起動直後の`error_during_execution`（num_turns 0）の件数`startup_error_results`（hostの再起動を使い切った回数）。他のharnessは null（推測しない）。本文・secretは入れない。復帰前の拒否（phase不明）はphase・readiness・vendor_reasonとも null。呼び手（body）は答えからこの原因を記録する。

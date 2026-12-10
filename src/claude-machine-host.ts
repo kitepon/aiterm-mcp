@@ -72,6 +72,11 @@ export interface ClaudeMachineHostOptions {
   denyQuestions?: boolean;
 }
 
+/** claude's refusal to resume a Code Mode session when it could not read the organization settings ("starting Claude Code again may help"). */
+const TRANSIENT_POLICY_READ = /couldn't read your organization's settings or policy/;
+export const STARTUP_RETRY_MAX = 2;
+export const STARTUP_RETRY_BACKOFF_MS = 1000;
+
 export class ClaudeMachineHost {
   private state: ClaudeMachineState = "starting";
   private reason: ClaudeMachineReason | null = null;
@@ -80,6 +85,7 @@ export class ClaudeMachineHost {
   private inputBytes = 0;
   private streamBytes = 0;
   private exited = false;
+  private startupPolicyRefusal = false; // the last result is claude's "could not read the organization policy" refusal of a resume
   private turnOpen = false; // a result is still owed for something claude accepted or started
   private awaiting = 0; // user messages sent that no result has covered yet
   private stopHooks = new Set<string>();
@@ -309,8 +315,11 @@ export class ClaudeMachineHost {
       }
       case "result": {
         this.lastResult = { at: this.now(), subtype: event.subtype ?? null, terminal_reason: event.terminal_reason ?? null, is_error: event.is_error === true };
+        this.startupPolicyRefusal = event.subtype === "error_during_execution" && event.num_turns === 0
+          && Array.isArray(event.errors) && event.errors.some((e: unknown) => TRANSIENT_POLICY_READ.test(String(e)));
         this.awaiting = Math.max(0, this.awaiting - Math.max(1, Array.isArray(event.user_message_uuids) ? event.user_message_uuids.length : 1));
         this.turnOpen = this.awaiting > 0;
+        if (this.startupPolicyRefusal && this.state === "starting" && this.inputBytes === 0) { this.publish(); return; } // claude exits next; the seat never looks idle
         // Independent MCP elicitations can outlive an unrelated user turn; keep them pending until answered, cancelled, or exit.
         this.pending = this.pending.filter(p => p.subtype === "elicitation");
         if (this.pending.length > 0) this.set("blocked", "unknown_dialog");
@@ -337,11 +346,20 @@ export class ClaudeMachineHost {
     this.set("idle");
   }
 
-  onChildExit(): void {
-    if (this.exited) return;
+  /** True when the child died at startup on the transient policy-read refusal with nothing of the caller's sent: the caller starts the same
+   * claude again (host.start()) and the seat is not reported exited. Any other exit is final. */
+  onChildExit(canRetry = false): boolean {
+    if (this.exited) return false;
+    if (canRetry && this.startupPolicyRefusal && this.inputBytes === 0 && this.awaiting === 0) {
+      this.startupPolicyRefusal = false;
+      this.state = "starting"; this.reason = null; this.pending = []; this.lastResult = null; this.turnOpen = false; this.stopHooks.clear();
+      this.publish();
+      return true;
+    }
     this.exited = true;
     this.state = "exited"; this.reason = null; this.pending = [];
     this.publish();
+    return false;
   }
 }
 
@@ -360,7 +378,10 @@ async function main(): Promise<void> {
   if (!args.claude.length || !streamFile || !inputFile || !stateFile) { process.stderr.write("claude-machine-host: --stream-file, --input-file, --state-file and a claude command after -- are required\n"); process.exit(2); }
   const [bin, ...rest] = args.claude;
   const extra = ["--replay-user-messages", "--include-partial-messages"].filter(flag => args.has(flag));
-  const child: ChildProcess = spawn(bin, [...rest.filter(a => a !== ""), ...CLAUDE_MACHINE_FLAGS, ...extra], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
+  const spawnClaude = (): ChildProcess => spawn(bin, [...rest.filter(a => a !== ""), ...CLAUDE_MACHINE_FLAGS, ...extra], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
+  let child = spawnClaude();
+  let retries = 0, restarting = false;
+  const isResume = rest.includes("--resume");
   const streamFd = fs.openSync(streamFile, "a", 0o600);
   const host = new ClaudeMachineHost({
     toClaude: line => { child.stdin!.write(`${line}\n`); },
@@ -370,12 +391,23 @@ async function main(): Promise<void> {
   }, { denyQuestions: args.has("--deny-questions") });
   const firstPrompt = args.flag("--first-prompt-file");
   if (firstPrompt) { host.firstPrompt = fs.readFileSync(firstPrompt, "utf8"); try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ } }
-  createInterface({ input: child.stdout! }).on("line", line => host.onChildLine(line));
-  child.on("exit", code => { host.onChildExit(); process.exit(code ?? 1); });
-  child.on("error", error => { process.stderr.write(`claude did not start: ${error.message}\n`); host.onChildExit(); process.exit(127); });
+  const attach = (c: ChildProcess): void => {
+    createInterface({ input: c.stdout! }).on("line", line => host.onChildLine(line));
+    c.on("exit", code => {
+      if (isResume && retries < STARTUP_RETRY_MAX && host.onChildExit(true)) {
+        restarting = true; retries++;
+        setTimeout(() => { child = spawnClaude(); attach(child); restarting = false; host.start(); }, STARTUP_RETRY_BACKOFF_MS * retries);
+        return;
+      }
+      host.onChildExit(); process.exit(code ?? 1);
+    });
+    c.on("error", error => { process.stderr.write(`claude did not start: ${error.message}\n`); host.onChildExit(); process.exit(127); });
+  };
+  attach(child);
   // The input file: Aiterm appends whole lines; each is read once, in order, and forwarded unchanged.
   let offset = 0, carry = Buffer.alloc(0);
   const readInput = (): void => {
+    if (restarting) return; // no claude to write to until the new child is up; the lines stay in the file
     let size: number;
     try { size = fs.statSync(inputFile).size; } catch { return; }
     if (size <= offset) return;

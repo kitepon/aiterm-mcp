@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.165] - 2026-12-10
+
 - Resuming a `claude-machine` seat now waits up to 180 s from the start for readiness while the host is restarting Claude on its transient "couldn't read your organization's settings or policy" refusal (it clears about 1m45s after a Body start). A caller `ready_timeout` still wins; other harnesses and other startup failures keep 30 s; past 180 s the resume fails as before and the seat is closed.
 
 ## [0.70.164] - 2026-12-10
@@ -3928,7 +3930,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.164...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.165...HEAD
+[0.70.165]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.164...v0.70.165
 [0.70.164]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.163...v0.70.164
 [0.70.163]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.162...v0.70.163
 [0.70.162]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.161...v0.70.162

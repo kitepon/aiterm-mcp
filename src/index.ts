@@ -27,7 +27,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { readPrivateEnvLine, setPrivateEnv, privateEnvValue } from "./private-env.js";
 import { consumedPrivateNames, postLaunchSchema, runPostLaunch, type PostLaunchResult } from "./post-launch.js";
 import { IMAGE_CHUNK_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
-import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
+import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
 import { readSeatTurnsOffLoop } from "./seat-turns-worker.js";
 import { codexMcpOverrides } from "./harnesses/codex.js";
 import { withoutReplaceKeys } from "./harnesses/caller-mcp.js";
@@ -220,6 +220,8 @@ function fail(e: unknown): ToolResult {
   };
   if (e instanceof AitermError && e.refusalCode) return { content: [{ type: "text", text: "aiterm: " + msg }], isError: true,
     _meta: { [ERROR_CODE_META]: { schema: "aiterm.error-code.v1", code: e.refusalCode } } };
+  if (e instanceof AitermError && e.vendorLauncher) return { content: [{ type: "text", text: "aiterm: " + msg }], isError: true,
+    _meta: vendorLauncherMeta(e.vendorLauncher, e.launchNotStarted !== undefined) };
   if (e instanceof AitermError && e.launchNotStarted) return { content: [{ type: "text", text: "aiterm: " + msg }], isError: true,
     _meta: launchNotStartedMeta(e.launchNotStarted.harness, e.launchNotStarted.phase, e.launchNotStarted.code, e.launchNotStarted.action, e.launchNotStarted.startup_screen_excerpt) };
   return { content: [{ type: "text", text: "aiterm: " + msg }], isError: true };

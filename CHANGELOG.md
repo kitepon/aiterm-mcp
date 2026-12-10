@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `claude-machine` resume no longer gives up after 2 restarts on Claude's transient "couldn't read your organization's settings or policy" refusal: the host restarts claude with a doubling wait (1 s … 30 s cap) until it starts or Aiterm's resume readiness wait closes the seat; SIGTERM during the wait ends the host with no further spawn.
+
 ## [0.70.163] - 2026-12-10
 
 - When `aiterm-wait` cannot answer (an exception, not an outcome), its `AITERM_WAIT_FAILED` envelope now says why in closed words (#148): `failure: {kind, probe, code, signal}`, all four keys always present (null when unused). `kind` is `process_probe` / `tmux` / `metadata` / `stale_generation` / `input_invalid` / `other`; `code` is the process probe's system code (`ETIMEDOUT` … `EPERM`, else `UNKNOWN`) or the tmux reason (`timeout` / `output_limit`). No message text, path or argv. Exit code, existing fields, the Grok `AGENT_RATE_LIMITED` envelope and `agent_wait` outcomes are unchanged.

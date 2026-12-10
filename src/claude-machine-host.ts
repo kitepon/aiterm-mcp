@@ -74,8 +74,10 @@ export interface ClaudeMachineHostOptions {
 
 /** claude's refusal to resume a Code Mode session when it could not read the organization settings ("starting Claude Code again may help"). */
 const TRANSIENT_POLICY_READ = /couldn't read your organization's settings or policy/;
-export const STARTUP_RETRY_MAX = 2;
 export const STARTUP_RETRY_BACKOFF_MS = 1000;
+export const STARTUP_RETRY_BACKOFF_MAX_MS = 30_000;
+/** Wait before the nth (1-based) restart: doubles from 1 s, capped. No attempt cap: Aiterm's resume readiness wait ends it by closing the seat (SIGTERM). */
+export const startupRetryDelayMs = (attempt: number): number => Math.min(STARTUP_RETRY_BACKOFF_MS * 2 ** (attempt - 1), STARTUP_RETRY_BACKOFF_MAX_MS);
 
 export class ClaudeMachineHost {
   private state: ClaudeMachineState = "starting";
@@ -380,7 +382,8 @@ async function main(): Promise<void> {
   const extra = ["--replay-user-messages", "--include-partial-messages"].filter(flag => args.has(flag));
   const spawnClaude = (): ChildProcess => spawn(bin, [...rest.filter(a => a !== ""), ...CLAUDE_MACHINE_FLAGS, ...extra], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
   let child = spawnClaude();
-  let retries = 0, restarting = false;
+  let retries = 0, restarting = false, stopping = false;
+  let restartTimer: NodeJS.Timeout | null = null;
   const isResume = rest.includes("--resume");
   const streamFd = fs.openSync(streamFile, "a", 0o600);
   const host = new ClaudeMachineHost({
@@ -394,9 +397,9 @@ async function main(): Promise<void> {
   const attach = (c: ChildProcess): void => {
     createInterface({ input: c.stdout! }).on("line", line => host.onChildLine(line));
     c.on("exit", code => {
-      if (isResume && retries < STARTUP_RETRY_MAX && host.onChildExit(true)) {
+      if (isResume && !stopping && host.onChildExit(true)) {
         restarting = true; retries++;
-        setTimeout(() => { child = spawnClaude(); attach(child); restarting = false; host.start(); }, STARTUP_RETRY_BACKOFF_MS * retries);
+        restartTimer = setTimeout(() => { restartTimer = null; if (stopping) return; child = spawnClaude(); attach(child); restarting = false; host.start(); }, startupRetryDelayMs(retries));
         return;
       }
       host.onChildExit(); process.exit(code ?? 1);
@@ -427,7 +430,11 @@ async function main(): Promise<void> {
     }
   };
   setInterval(readInput, 100);
-  process.on("SIGTERM", () => { child.kill("SIGTERM"); });
+  process.on("SIGTERM", () => {
+    stopping = true;
+    if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; host.onChildExit(); process.exit(143); } // between two claudes: nothing to kill, nothing to start
+    child.kill("SIGTERM");
+  });
   process.on("SIGHUP", () => { child.stdin?.end(); });
   process.stdout.write("claude machine seat: the stream is data (stream_read / stream_send), not this screen.\n");
   host.start();

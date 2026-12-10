@@ -72,10 +72,13 @@ export class AgentResumeUnavailableError extends AitermError {
 /** Resume failures occur before the caller's body reaches the input path. */
 export class AgentResumeError extends AitermError {
   readonly resumeFailure;
-  constructor(code: "AGENT_RESUME_UNCONFIRMED" | "AGENT_RESUME_FAILED", message: string, sessionId: string, launchId: string) {
+  constructor(code: "AGENT_RESUME_UNCONFIRMED" | "AGENT_RESUME_FAILED", message: string, sessionId: string, launchId: string,
+    detail: { phase: string; readiness: { status: string; reason: string } | null; vendor_reason: unknown } | null = null) {
     super(`${code}: ${message}`, 2);
+    // The caller (the body) records the cause from this answer: pty_close deletes the launch's files.
     this.resumeFailure = { schema: "aiterm.agent-resume-error.v1" as const, code,
-      session_id: sessionId, launch_id: launchId, input: "not_sent" as const, recovery: "inspect_session" as const };
+      session_id: sessionId, launch_id: launchId, input: "not_sent" as const, recovery: "inspect_session" as const,
+      phase: detail?.phase ?? null, readiness: detail?.readiness ?? null, vendor_reason: detail?.vendor_reason ?? null };
   }
 }
 

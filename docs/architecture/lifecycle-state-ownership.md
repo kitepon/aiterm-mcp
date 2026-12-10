@@ -79,6 +79,8 @@ dispatchでは入力回復・既知のmodal/上限処理・readyを確認し、�
 
 `agent-resume-diagnostic.ts`は新しい復帰処理の失敗だけを世代別`.resume-failure.json`へbest-effort保存する。最初に保存できた1件を残し、既failed/resuming継続拒否で上書きしない。phase/許可reason/型付き元codeだけを持ち、本文・path・生例外を保存しない。本文not_sentとnative_outcome unknownを区別する。元例外・attemptの作用順・6field公開返却は維持。正常成功の記録は作らない。既close cleanupが対象fileも片付ける。既runtime集計/collection/reportingには接続しない。D1単独時点で公開読取D2と同会話修復は未提供だった。現在候補のR1は後続節、D2は別枝。
 
+resume失敗の答え（`AgentResumeError.resumeFailure`、agent-resume-error.v1）と`.resume-failure.json`は、phaseとreadiness（許可reasonだけ）に加え、nullableな`vendor_reason`を持つ。claude machineの席だけ、失敗の時点（pty_closeがstream・state・resume-failure.jsonを消す前）に起動のstream末尾から読む: 最後の`result`の`subtype`・`num_turns`・`terminal_reason`・`errors[]`（連結して2000字まで）、stateの`state`と`exited`、起動直後の`error_during_execution`（num_turns 0）の件数`startup_error_results`（hostの再起動を使い切った回数）。他のharnessは null（推測しない）。本文・secretは入れない。復帰前の拒否（phase不明）はphase・readiness・vendor_reasonとも null。呼び手（body）は答えからこの原因を記録する。
+
 ## 公開済みfailed Codexの同native復帰候補（R1-L）
 
 `core.failedCodexResumeRecipe`がLinux/Codex/standard speed・current/previous/old failed/recipe/proofを固定し、`completeFailedCodexResume`が既send lock/native出生pin内で入力待ちと現在会話・設定を再確認する。元task完了の新規発生を条件にしない。死んだCLI・busy・別会話・不明なcomposerは本文前拒否。設定不一致は現在threadとstandardを確定後、既model設定adapter/利用者既定保持で復元し、新previewで再検証する。別thread/fastは設定前拒否。入力へ命令を貼る前とEnter前を確認し、既存draftと合成された文字列をsubmitしない。

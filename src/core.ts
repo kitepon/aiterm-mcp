@@ -1,4 +1,4 @@
-import { recordAgentResumeFailure, safeResumeReadiness, type AgentResumeFailure, type ResumeFailurePhase } from "./agent-resume-diagnostic.js";
+import { readClaudeMachineVendorReason, recordAgentResumeFailure, safeResumeReadiness, type VendorReason, type AgentResumeFailure, type ResumeFailurePhase } from "./agent-resume-diagnostic.js";
 import { configureClaudeForSessionOnly } from "./harnesses/claude-configure.js";
 import { configureCodexModel } from "./harnesses/codex-configure.js";
 import { lineCounts, type AgentModelUi } from "./agent-model-ui.js";
@@ -8919,12 +8919,13 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   let next: AgentMetadata | null = null, attempt: AgentResumeAttempt | null = null;
   let readiness: AgentResumeFailure["readiness"] = null, attemptedAt: string | null = null;
   let attemptRecord: AgentResumeFailure["attempt_record"] = "not_created", recorded = false;
+  let vendorReason: VendorReason | null = null; // read at failure time: pty_close deletes the launch's stream and state
   const recordFailure = (error: unknown) => {
     if (recorded) return;
     recorded = true;
     recordAgentResumeFailure({ session_id: name, launch_id: next?.launch_id ?? previous.launch_id,
       previous_launch_id: previous.launch_id, next_launch_id: next?.launch_id ?? null, phase, readiness,
-      attempted_at: attemptedAt, attempt_record: attemptRecord }, error);
+      attempted_at: attemptedAt, attempt_record: attemptRecord, vendor_reason: vendorReason }, error);
   };
   try {
   assertExecutionResumeSupported();
@@ -9099,10 +9100,11 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   } catch (error) {
     const issued = attempt as AgentResumeAttempt | null;
     if (issued) try { writeAgentResumeAttempt(previous, { ...issued, state: "failed", at: new Date().toISOString() }); attemptRecord = "failed"; } catch { /* resuming also blocks replay */ }
+    vendorReason = readClaudeMachineVendorReason(next);
     recordFailure(error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
       `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
-      name, next?.launch_id ?? previous.launch_id);
+      name, next?.launch_id ?? previous.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }
   });
   return await (recipe.reasoning_effort_source === "vendor_default"

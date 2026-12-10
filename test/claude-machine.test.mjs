@@ -16,7 +16,7 @@ import {
   validateAttachedImages,
 } from "../dist/core.js";
 import { claudeMachineMarker, claudeMachineMarkerLine } from "../dist/claude-machine.js";
-import { ClaudeMachineHost, ReminderTail, SILENT_TURN_REMINDER_LINE, claudeTranscriptFile, parseHostArgs } from "../dist/claude-machine-host.js";
+import { ClaudeMachineHost, ReminderTail, SILENT_TURN_REMINDER_LINE, claudeTranscriptFile, parseHostArgs, startupRetryDelayMs } from "../dist/claude-machine-host.js";
 import { appendClaudeInput, readClaudeStream, claudeMachineView, claudeMachineObserverScreen, readClaudeStreamLine, waitClaudeInputConsumed } from "../dist/claude-machine-stream.js";
 import { claudePaneObservation, claudeTuiBusy, claudeTuiReady, claudeAgentArgv, claudeResumeArgv } from "../dist/harnesses/claude.js";
 import { agentClaudeMachineFilePath, claudeMachineAgentArgv, claudeMachineResumeArgv, buildClaudeMachineAgentCmd, claudeMachinePaneObservation, isClaudeMachine, claudeMachineStartedSettings } from "../dist/harnesses/claude-machine.js";
@@ -281,6 +281,13 @@ test("host: a resume that exits on the transient policy-read refusal is started 
   assert.equal(d.host.onChildExit(true), false); assert.equal(d.last().state, "exited");
 });
 
+test("host: the policy-read restart has no attempt cap, and the wait doubles from 1 s up to 30 s", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 20].map(startupRetryDelayMs), [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  const a = makeHost(); a.host.start();
+  for (let i = 0; i < 6; i++) { a.child(POLICY_REFUSAL); assert.equal(a.host.onChildExit(true), true); a.host.start(); }
+  assert.equal(a.last().exited, false);
+});
+
 test("host process: --resume claude that exits on the policy-read refusal is started a second time with the same argv", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-retry-"));
   const bin = path.join(dir, "fake-claude.mjs"), count = path.join(dir, "count");
@@ -299,6 +306,46 @@ process.stdin.on("data", d => { for (const l of String(d).split("\\n").filter(Bo
     const runs = fs.readFileSync(count, "utf8").trim().split("\n");
     assert.equal(runs.length, 2); assert.equal(runs[0], runs[1]);
   } finally { host.kill("SIGKILL"); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A fake claude that refuses (policy read) its first `refusals` runs, then answers initialize; returns paths and a starter.
+function retryRig(refusals) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-retry-"));
+  const bin = path.join(dir, "fake-claude.mjs"), count = path.join(dir, "count");
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(count)}, "x\\n");
+const n = fs.readFileSync(${JSON.stringify(count)}, "utf8").trim().split("\\n").length;
+if (n <= ${refusals}) { console.log(JSON.stringify(${JSON.stringify(POLICY_REFUSAL)})); process.exit(1); }
+process.stdin.on("data", d => { for (const l of String(d).split("\\n").filter(Boolean)) { const m = JSON.parse(l); if (m.type === "control_request") console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: m.request_id } })); } });
+`, { mode: 0o755 });
+  const state = path.join(dir, "st.json");
+  const host = spawn(process.execPath, [fileURLToPath(new URL("../dist/claude-machine-host.js", import.meta.url)), "--stream-file", path.join(dir, "s.jsonl"), "--input-file", path.join(dir, "in.jsonl"), "--state-file", state, "--", process.execPath, bin, "--resume", "abc"], { stdio: "ignore" });
+  const runs = () => { try { return fs.readFileSync(count, "utf8").trim().split("\n").length; } catch { return 0; } };
+  return { dir, host, state, runs };
+}
+
+test("host process: the policy-read refusal is retried past 2 restarts until claude starts", async () => {
+  const r = retryRig(3);
+  try {
+    for (let i = 0; i < 300; i++) { try { if (JSON.parse(fs.readFileSync(r.state, "utf8")).state === "idle") break; } catch { /* not yet */ } await new Promise(res => setTimeout(res, 100)); }
+    assert.equal(JSON.parse(fs.readFileSync(r.state, "utf8")).state, "idle");
+    assert.equal(r.runs(), 4);
+  } finally { r.host.kill("SIGKILL"); fs.rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test("host process: SIGTERM while a restart is pending ends the host and starts no claude after it", async () => {
+  const r = retryRig(99);
+  try {
+    while (r.runs() < 2) await new Promise(res => setTimeout(res, 50)); // the second refusal arms a 2 s timer
+    await new Promise(res => setTimeout(res, 300));
+    const exited = new Promise(res => r.host.on("exit", (code, signal) => res({ code, signal })));
+    r.host.kill("SIGTERM");
+    const out = await Promise.race([exited, new Promise(res => setTimeout(() => res("hung"), 1500))]);
+    assert.notEqual(out, "hung");
+    await new Promise(res => setTimeout(res, 2500));
+    assert.equal(r.runs(), 2);
+  } finally { r.host.kill("SIGKILL"); fs.rmSync(r.dir, { recursive: true, force: true }); }
 });
 
 test("host arguments split the host's own flags from the claude command", () => {

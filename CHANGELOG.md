@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `AGENT_RESUME_FAILED` / `AGENT_RESUME_UNCONFIRMED` now carry the cause in the typed `aiterm/resume_error` answer (#145): `phase`, `readiness` and a nullable `vendor_reason`. For a `claude-machine` seat it is read at failure time, before `pty_close` deletes the launch's files: the stream's last `result` (`subtype`, `num_turns`, `terminal_reason`, `errors[]` up to 2000 chars), the host state and `exited`, and `startup_error_results` (how many startup refusals the host's retry used). The same value goes into `.resume-failure.json`; other harnesses record `null`.
+
 ## [0.70.160] - 2026-12-10
 
 - Retry a `claude-machine` resume that exits at startup on Claude Code's transient organization settings/policy read refusal (#144): `claude-machine-host` starts the same `--resume` argv again (at most 2 more times, 1 s / 2 s backoff) while the seat stays `starting`, only when the child returned `error_during_execution` with `num_turns: 0` before any input was forwarded; every other startup exit is still reported `exited` at once.

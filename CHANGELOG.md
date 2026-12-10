@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Resuming a `claude-machine` seat now waits up to 180 s from the start for readiness while the host is restarting Claude on its transient "couldn't read your organization's settings or policy" refusal (it clears about 1m45s after a Body start). A caller `ready_timeout` still wins; other harnesses and other startup failures keep 30 s; past 180 s the resume fails as before and the seat is closed.
+
 ## [0.70.164] - 2026-12-10
 
 - `claude-machine` resume no longer gives up after 2 restarts on Claude's transient "couldn't read your organization's settings or policy" refusal: the host restarts claude with a doubling wait (1 s … 30 s cap) until it starts or Aiterm's resume readiness wait closes the seat; SIGTERM during the wait ends the host with no further spawn.

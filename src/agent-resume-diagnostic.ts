@@ -5,6 +5,7 @@ import { AitermError } from "./errors.js";
 import { ExecutionError, executionErrorCodeSchema } from "./execution-wire.js";
 import { ProcessProbeError } from "./process-runtime.js";
 import { agentClaudeMachineFilePath, isClaudeMachine, readClaudeMachineState } from "./harnesses/claude-machine.js";
+import { TRANSIENT_POLICY_READ } from "./claude-machine-host.js";
 import type { AgentMetadata } from "./agent-shared.js";
 
 const VENDOR_ERRORS_MAX = 2000;
@@ -69,6 +70,13 @@ export function safeResumeReadiness(value: { status: string; reason: string } | 
 const text = (value: unknown): string | null => typeof value === "string" ? value : null;
 
 /** Read at failure time, before pty_close removes the launch's files. Never throws; null = not a claude machine launch or nothing readable. */
+/** True while the machine host is restarting claude on the transient policy-read refusal: starting, not exited, and the last result is that refusal (the host's own test, claude-machine-host.ts). */
+export function claudeMachineRestartingOnPolicyRefusal(meta: AgentMetadata): boolean {
+  const reason = readClaudeMachineVendorReason(meta);
+  return reason !== null && reason.machine_state === "starting" && reason.machine_exited === false
+    && reason.result?.subtype === "error_during_execution" && reason.result.num_turns === 0 && TRANSIENT_POLICY_READ.test(reason.result.errors ?? "");
+}
+
 export function readClaudeMachineVendorReason(meta: AgentMetadata | null): VendorReason | null {
   try {
     if (!meta || !isClaudeMachine(meta)) return null;

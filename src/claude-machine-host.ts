@@ -73,7 +73,7 @@ export interface ClaudeMachineHostOptions {
 }
 
 /** claude's refusal to resume a Code Mode session when it could not read the organization settings ("starting Claude Code again may help"). */
-const TRANSIENT_POLICY_READ = /couldn't read your organization's settings or policy/;
+export const TRANSIENT_POLICY_READ = /couldn't read your organization's settings or policy/;
 export const STARTUP_RETRY_BACKOFF_MS = 1000;
 export const STARTUP_RETRY_BACKOFF_MAX_MS = 30_000;
 /** Wait before the nth (1-based) restart: doubles from 1 s, capped. No attempt cap: Aiterm's resume readiness wait ends it by closing the seat (SIGTERM). */

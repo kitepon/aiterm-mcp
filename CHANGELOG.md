@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.166] - 2026-12-11
+
 - Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.
 
 ## [0.70.165] - 2026-12-10
@@ -3932,7 +3934,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.165...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.166...HEAD
+[0.70.166]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.165...v0.70.166
 [0.70.165]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.164...v0.70.165
 [0.70.164]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.163...v0.70.164
 [0.70.163]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.162...v0.70.163

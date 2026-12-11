@@ -8890,7 +8890,7 @@ function antigravityCallerSecretNames(config: Record<string, unknown> | null | u
 }
 
 /** The wait for a resumed claude-machine seat while the host restarts claude on the transient policy-read refusal (docs/architecture/claude-machine-stream.md). */
-export const RESUME_POLICY_RETRY_WINDOW_MS = 180_000;
+export const RESUME_POLICY_RETRY_WINDOW_MS = 600_000;
 
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
   secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AntigravityResumeOverrides, seatRole?: AgentSeatRole): Promise<AgentMetadata> {
@@ -9079,7 +9079,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     const resumed: AgentMetadata = next!;
     phase = "readiness";
     let ready = await prepareAgentInput(name, resumed, { ready_timeout: readyTimeout }, true);
-    // Right after a Body start Claude cannot read the org policy for ~1m45s and the host keeps restarting it: keep waiting, up to 180 s from the start.
+    // Right after a Body start Claude cannot read the org policy for ~1m45s and the host keeps restarting it: keep waiting, up to 600 s from the start.
     while (ready.status !== "ready" && !callerTimeout && isClaudeMachine(resumed) && claudeMachineRestartingOnPolicyRefusal(resumed)
       && Date.now() - began < RESUME_POLICY_RETRY_WINDOW_MS)
       ready = await prepareAgentInput(name, resumed, { ready_timeout: Math.min(readyTimeout, RESUME_POLICY_RETRY_WINDOW_MS - (Date.now() - began)) }, true);

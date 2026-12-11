@@ -57,7 +57,7 @@ test("a claude-machine resume that ends on the policy-read refusal answers AGENT
   } finally { core.closeSession(name); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a claude-machine resume with no ready_timeout keeps waiting past 30 s while the host restarts on the policy-read refusal (180 s window)",
+test("a claude-machine resume with no ready_timeout keeps waiting past 30 s while the host restarts on the policy-read refusal (600 s window)",
   { skip: skipAgentDone ?? (process.platform === "win32" ? "POSIX fake CLI" : false), timeout: 120000 }, async (t) => {
   const { spawnSync } = await import("node:child_process");
   const { SOCK, resolveTmux } = await import("../dist/tmux-runtime.js");

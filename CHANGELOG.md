@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.167] - 2026-12-11
+
 - Resuming a `claude-machine` seat now waits up to 600 s (was 180 s) for readiness while the host is still restarting Claude on the transient organization-policy refusal: a resume on 2026-12-11 failed at 180 s with the host still retrying, and the conversation was lost. Semantics are unchanged (a caller `ready_timeout` still wins; past the window the resume fails and the seat is closed). BellTeam's resume call timeout moves to 660 s in the same pair.
 
 ## [0.70.166] - 2026-12-11
@@ -3936,7 +3938,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.166...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.167...HEAD
+[0.70.167]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.166...v0.70.167
 [0.70.166]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.165...v0.70.166
 [0.70.165]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.164...v0.70.165
 [0.70.164]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.163...v0.70.164

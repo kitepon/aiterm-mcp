@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Resuming a `claude-machine` seat now waits up to 600 s (was 180 s) for readiness while the host is still restarting Claude on the transient organization-policy refusal: a resume on 2026-12-11 failed at 180 s with the host still retrying, and the conversation was lost. Semantics are unchanged (a caller `ready_timeout` still wins; past the window the resume fails and the seat is closed). BellTeam's resume call timeout moves to 660 s in the same pair.
+
 ## [0.70.166] - 2026-12-11
 
 - Unpinned `remote.ssh_options` now also checks the values of `ProxyJump`, `User`, `HostName` and `HostKeyAlias` (`isAllowedSshOption` in `src/remote-contract.ts`): each must be a plain host, `[user@]host[:port]` hop (comma-separated, optional `ssh://`) or user name with no shell metacharacters or leading `-`. OpenSSH turns `ProxyJump` into a shell `ProxyCommand`, and ssh_config `Match exec` can expand `%h`/`%r`, so this no longer relies on the local OpenSSH version to reject such values. Rejected values fail with the same schema error and `REMOTE_SSH_OPTION_FORBIDDEN`.

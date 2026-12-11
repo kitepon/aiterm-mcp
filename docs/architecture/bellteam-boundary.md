@@ -27,6 +27,8 @@
 
 `AGENT_SEND_BUSY`の未送信判定、launchのstartup/initial_prompt、resume拒否のsession/launch/input/recovery、configureのnot_applied/not_startedとoutcome_unknown/effect:possible、認証relogin/status/cancel、親配送本文の先頭は既consumer契約として保持する。受付・処理完了・画面反映は別。公開0.63.2のlaunch receiptにlaunch_idはなく、`pty_observe`の現在観測と区別する。保存model値だけで現在実動を証明しない。
 
+Resume wait pair (0.70.165, #150): on `agent_launch` resume (BellTeam passes `require_existing_resume: true` and no `ready_timeout`), Aiterm waits for readiness up to 180 s from the start of the resume on a claude-machine seat whose host is restarting Claude on the transient policy-read refusal (`RESUME_POLICY_RETRY_WINDOW_MS` in `src/core.ts`; mechanism in [claude-machine-stream.md](claude-machine-stream.md)), then returns `AGENT_RESUME_FAILED` and closes the seat. BellTeam execution (Kiro) holds this MCP call open for 240 s (`RESUME_LAUNCH_TIMEOUT_MS` in BellTeam `src/aiterm-client.mjs`). Contract: the caller's timeout stays longer than `RESUME_POLICY_RETRY_WINDOW_MS` plus launch and lock overhead (60 s today). Neither side changes its number alone: Aiterm tells Kiro before lengthening the window, BellTeam tells Elegg before shortening the timeout, and both boundary docs change in the same pair of PRs. If the caller gives up first, Aiterm may finish the resume but the receipt never arrives, and BellTeam reads it as a failed resume.
+
 Steer SDK/CLIとBridgeの保存形式読取依存は[接点表](external-contracts.md)が正本。Bridgeの台帳/予約/receiptはリター、channel/hookの状態と出力はエレグ。emittedをvendor開始へ拡張しない。運用で使うget_self/update_self/sendmessage/予定はBellTeam MCPであり、製品内部のAPIと混同しない。
 
 ## Claude machine harness（0.70.85、a471、ruling 13・14）

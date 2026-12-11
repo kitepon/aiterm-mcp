@@ -15,6 +15,7 @@ digraph lifecycle {
  created [label="Create native → birth proof → resume CLI line\nsame vendor conversation, new native/launch"];
  published [label="publishAgentGeneration(old,next)\nnext pointer visible before ready"];
  ready [label="prepareAgentInput / restore fast if needed\n(skipped when a running turn was accepted: fast_error)\nthen old attempt = ready"];
+ pending [label="claude-machine: host still restarting on the policy-read refusal\nattempt = resuming (kept), seat open, input refused AGENT_RESUME_PENDING\nagent_launch returns startup=pending (non-error)\nsettlePendingResume every 5 s under the send lock",fillcolor="#fff0d8"];
  failed [label="Catch: attempt = failed if writable\nresuming also blocks replay\nreturn typed input:not_sent",fillcolor="#ffe9e9"];
  allocated [label="New managed native: atomic creation witness\nReceipt/token retained before birth callback"];
  setup_failed [label="Synchronous setup throw\nConditional tuple + marker close, preserve original error\nReplacement untouched / unavailable close is unconfirmed",fillcolor="#ffe9e9"];
@@ -27,7 +28,7 @@ digraph lifecycle {
  effect -> asleep [label="exit confirmed"];effect -> rollback [label="pre-effect failure"];rollback -> active [label="cancel persisted"];rollback -> unknown [label="cancel failed"];effect -> unknown [label="effect issued + incomplete"];
  asleep -> resume [label="new normal input request\nor launch with configuration_root (Claude root switch)"];resume -> staged;resume -> unknown [label="precondition not proven"];
  staged -> created;created -> published;published -> ready;ready -> active [label="current generation accepted"];
- staged -> failed [label="failure",style=dashed];created -> failed [label="failure",style=dashed];published -> failed [label="failure",style=dashed];ready -> failed [label="final record failure",style=dashed];
+ published -> pending [label="ready wait ends on the refusal"];pending -> pending [label="still refusing (no fixed window)"];pending -> ready [label="Claude up: ready_save"];pending -> failed [label="any other end",style=dashed];staged -> failed [label="failure",style=dashed];created -> failed [label="failure",style=dashed];published -> failed [label="failure",style=dashed];ready -> failed [label="final record failure",style=dashed];
   recovery [label="Published failed Codex / Linux / standard speed\nSame native birth + inherited root + empty composer\nFresh thread-id / model / effort / speed preview",fillcolor="#eaf7ed"];
   resolution [label="Persist and read back bound resume-resolution\nOld failed attempt unchanged\nNo spawn / no old body / retain startup baseline",fillcolor="#eaf7ed"];
   failed -> recovery [label="later normal send / same-name launch"];

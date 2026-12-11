@@ -89,7 +89,7 @@ import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLog
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
-import { AitermError, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
+import { AitermError, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
 import {
   isWin,
   SOCKDIR,
@@ -8889,13 +8889,76 @@ function antigravityCallerSecretNames(config: Record<string, unknown> | null | u
     headers.filter(header => header.kind !== "literal" && isSecretEnvName(header.value)).map(header => header.value)));
 }
 
-/** The wait for a resumed claude-machine seat while the host restarts claude on the transient policy-read refusal (docs/architecture/claude-machine-stream.md). */
-export const RESUME_POLICY_RETRY_WINDOW_MS = 600_000;
+/** A claude-machine resume is pending while the host restarts claude on the policy-read refusal (docs/architecture/claude-machine-stream.md): no fixed window, the host retries until claude reads the policy. */
+const pendingResumeWatchers = new Set<string>();
+const PENDING_RESUME_POLL_MS = 5000;
+function watchPendingResume(name: string): void {
+  if (pendingResumeWatchers.has(name)) return;
+  pendingResumeWatchers.add(name);
+  void (async () => {
+    try {
+      for (;;) {
+        await new Promise<void>(resolve => setTimeout(resolve, PENDING_RESUME_POLL_MS).unref());
+        const settled = await withAgentSendLock(name, async () => {
+          try { await resumeAgentInLock(name, 5000); return true; } catch (error) { return !(error instanceof AgentResumePendingError); }
+        }, AGENT_SEND_UNSENT, false);
+        if (settled) return;
+      }
+    } catch { /* the next launch/send/dispatch settles it */ } finally { pendingResumeWatchers.delete(name); }
+  })();
+}
+
+/** The ready_save step of a resume: template, recipe, then attempt = ready. */
+function saveResumeReady(old: Pick<AgentMetadata, "aiterm_session" | "launch_id">, resumed: AgentMetadata, saved: AgentResumeRecipe, attempt: AgentResumeAttempt): void {
+  writeAgentResumeTemplate(resumed, { schema: "aiterm.agent-resume-template.v1", launch_id: resumed.launch_id, state: "confirmed",
+    kind: saved.kind, executable: saved.executable, cwd: saved.cwd, configuration_root: saved.configuration_root,
+    model: saved.model, reasoning_effort: saved.reasoning_effort, environment: saved.environment,
+    ...(saved.secret_environment ? { secret_environment: saved.secret_environment } : {}),
+    ...(saved.settings_env ? { settings_env: saved.settings_env } : {}),
+    ...(saved.caller_mcp_template ? { caller_mcp_template: saved.caller_mcp_template } : {}),
+    ...(saved.harness ? { harness: saved.harness } : {}),
+    ...(saved.reasoning_effort_source ? { reasoning_effort_source: saved.reasoning_effort_source } : {}) });
+  writeAgentResumeRecipe(resumed, { ...saved, launch_id: resumed.launch_id });
+  writeAgentResumeAttempt(old, { ...attempt, state: "ready", at: new Date().toISOString() });
+}
+
+/** A published claude-machine resume whose attempt is still `resuming`: finish it when claude is up, keep it pending while the host retries the policy refusal, else fail it. */
+async function settlePendingResume(name: string, current: AgentMetadata, attempt: AgentResumeAttempt, readyTimeout: number): Promise<AgentMetadata> {
+  const old = { aiterm_session: name, launch_id: attempt.launch_id };
+  const saved = readAgentResumeRecipe(current);
+  if (!saved) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, current.launch_id);
+  let phase: ResumeFailurePhase = "readiness", readiness: AgentResumeFailure["readiness"] = null;
+  try {
+    const ready = await prepareAgentInput(name, current, { ready_timeout: readyTimeout }, true);
+    readiness = safeResumeReadiness(ready);
+    if (ready.status !== "ready") {
+      if (claudeMachineRestartingOnPolicyRefusal(current)) throw new AgentResumePendingError(name, current.launch_id);
+      throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, current.launch_id);
+    }
+    if (saved.fast && ready.reason !== "turn_running") {
+      phase = "configuration_restore";
+      const failed = await applyLaunchFast(name, current);
+      if (failed || current.fast !== true) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "fastを戻せません。", name, current.launch_id);
+    }
+    phase = "ready_save";
+    saveResumeReady(old, current, saved, attempt);
+    return current;
+  } catch (error) {
+    if (error instanceof AgentResumePendingError) throw error;
+    let attemptRecord: AgentResumeFailure["attempt_record"] = "unknown";
+    try { writeAgentResumeAttempt(old, { ...attempt, state: "failed", at: new Date().toISOString() }); attemptRecord = "failed"; } catch { /* resuming also blocks replay */ }
+    const vendorReason = readClaudeMachineVendorReason(current);
+    recordAgentResumeFailure({ session_id: name, launch_id: current.launch_id, previous_launch_id: attempt.launch_id, next_launch_id: current.launch_id,
+      phase, readiness, attempted_at: attempt.at, attempt_record: attemptRecord, vendor_reason: vendorReason }, error);
+    throw new AgentResumeError("AGENT_RESUME_FAILED",
+      `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
+      name, current.launch_id, { phase, readiness, vendor_reason: vendorReason });
+  }
+}
 
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
   secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AntigravityResumeOverrides, seatRole?: AgentSeatRole): Promise<AgentMetadata> {
   const previous = loadAgentMetadata(name);
-  const began = Date.now(), callerTimeout = readyTimeout !== undefined;
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
   const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED",
@@ -8905,6 +8968,10 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     if (previous.resumed_from) {
       const attempt = readAgentResumeAttempt({ aiterm_session: name, launch_id: previous.resumed_from });
       if (attempt?.next_launch_id !== previous.launch_id) throw uncertain();
+      if (attempt.state === "resuming" && !ownAttempt && isClaudeMachine(previous) && sessionExists(name)) {
+        try { return await settlePendingResume(name, previous, attempt, readyTimeout); }
+        catch (error) { if (error instanceof AgentResumePendingError) watchPendingResume(name); throw error; }
+      }
       if (attempt.state !== "ready" && !hasCompletedResumeRecovery(previous)) {
         if (ownAttempt || attempt.state !== "failed") throw uncertain();
         try {
@@ -9078,12 +9145,10 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     });
     const resumed: AgentMetadata = next!;
     phase = "readiness";
-    let ready = await prepareAgentInput(name, resumed, { ready_timeout: readyTimeout }, true);
-    // Right after a Body start Claude cannot read the org policy for ~1m45s and the host keeps restarting it: keep waiting, up to 600 s from the start.
-    while (ready.status !== "ready" && !callerTimeout && isClaudeMachine(resumed) && claudeMachineRestartingOnPolicyRefusal(resumed)
-      && Date.now() - began < RESUME_POLICY_RETRY_WINDOW_MS)
-      ready = await prepareAgentInput(name, resumed, { ready_timeout: Math.min(readyTimeout, RESUME_POLICY_RETRY_WINDOW_MS - (Date.now() - began)) }, true);
+    const ready = await prepareAgentInput(name, resumed, { ready_timeout: readyTimeout }, true);
     readiness = safeResumeReadiness(ready);
+    // The host is still restarting claude on the policy-read refusal: not a failure. No fixed window; the attempt stays resuming and settlePendingResume finishes it.
+    if (ready.status !== "ready" && isClaudeMachine(resumed) && claudeMachineRestartingOnPolicyRefusal(resumed)) throw new AgentResumePendingError(name, resumed.launch_id);
     if (ready.status !== "ready") throw uncertain();
     // Launch argv pins standard speed; restore fast only after the native composer is ready. A turn that was running when
     // the resume was accepted has no composer to type /fast into (it would steer the turn): fast stays off and the launch
@@ -9095,18 +9160,10 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     }
     if (loadAgentMetadata(name).launch_id !== resumed.launch_id) throw uncertain();
     phase = "ready_save";
-    writeAgentResumeTemplate(resumed, { schema: "aiterm.agent-resume-template.v1", launch_id: resumed.launch_id, state: "confirmed",
-      kind: recipe.kind, executable: recipe.executable, cwd: recipe.cwd, configuration_root: recipe.configuration_root,
-      model: recipe.model, reasoning_effort: recipe.reasoning_effort, environment: saved.environment,
-      ...(saved.secret_environment ? { secret_environment: saved.secret_environment } : {}),
-      ...(recipe.settings_env ? { settings_env: recipe.settings_env } : {}),
-      ...(recipe.caller_mcp_template ? { caller_mcp_template: recipe.caller_mcp_template } : {}),
-      ...(recipe.harness ? { harness: recipe.harness } : {}),
-      ...(recipe.reasoning_effort_source ? { reasoning_effort_source: recipe.reasoning_effort_source } : {}) });
-    writeAgentResumeRecipe(resumed, { ...saved, launch_id: resumed.launch_id });
-    writeAgentResumeAttempt(previous, { ...attempt!, state: "ready", at: new Date().toISOString() });
+    saveResumeReady(previous, resumed, { ...saved, launch_id: resumed.launch_id }, attempt!);
     return resumed;
   } catch (error) {
+    if (error instanceof AgentResumePendingError) throw error;
     const issued = attempt as AgentResumeAttempt | null;
     if (issued) try { writeAgentResumeAttempt(previous, { ...issued, state: "failed", at: new Date().toISOString() }); attemptRecord = "failed"; } catch { /* resuming also blocks replay */ }
     vendorReason = readClaudeMachineVendorReason(next);
@@ -9119,7 +9176,10 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   return await (recipe.reasoning_effort_source === "vendor_default"
     ? keepingCodexDefaults(recipe.executable, recipe.configuration_root, ["model", "model_reasoning_effort"], resume)
     : resume());
-  } catch (error) { recordFailure(error); throw error; }
+  } catch (error) {
+    if (error instanceof AgentResumePendingError) { watchPendingResume(name); throw error; }
+    recordFailure(error); throw error;
+  }
 }
 
 export async function dispatchAgentTurn(
@@ -10588,8 +10648,17 @@ export async function openAgentWithInitialPrompt(
           (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, kept);
         }
         if (preparedLifecycle) commitWorkingAgentResume(previous, preparedLifecycle);
-        const resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined,
-          agyResume ? { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders } : undefined, opts.seat_role);
+        let resumed: AgentMetadata;
+        try {
+          resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined,
+            agyResume ? { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders } : undefined, opts.seat_role);
+        } catch (error) {
+          // Not a failure: the seat stays open and finishes the resume itself; the prompt is not sent (docs/architecture/claude-machine-stream.md).
+          if (error instanceof AgentResumePendingError) return [name, `${agentLabel(kind)} の復帰は、Claudeが組織設定を読めるまで保留中です（席は開いたまま、自動で続きます）。本文は送っていません。入力待ちになってから送ってください。\n${attachHint(name)}`,
+            null, null, { status: "not_sent", reason: "resume_pending", turn_started: false },
+            { status: "pending", reason: "policy_refusal_retrying" }, { fast: false, fast_error: null }];
+          throw error;
+        }
         return withAgentResumeTarget(resumed, async () => {
           const hint = `${agentLabel(kind)} を保存した同じ会話へ再開した。\n${attachHint(name)}`;
           const fastState: AgentFastLaunchResult = { fast: resumed.fast === true, fast_error: recipe.fast && resumed.fast !== true

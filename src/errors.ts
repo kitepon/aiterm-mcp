@@ -89,6 +89,16 @@ export class AgentResumeError extends AitermError {
   }
 }
 
+/** A claude-machine resume still waiting for Claude to read the org policy: not a failure, the seat stays open and finishes the resume itself. Input is not accepted meanwhile. */
+export class AgentResumePendingError extends AitermError {
+  readonly resumePending;
+  constructor(sessionId: string, launchId: string) {
+    super("AGENT_RESUME_PENDING: 同じ会話への復帰はClaudeが組織設定を読めるまで保留中です。本文は送信していません。席を閉じず、新規起動もせず、入力待ちになってから送ってください。", 2);
+    this.resumePending = { schema: "aiterm.agent-resume-pending.v1" as const, code: "AGENT_RESUME_PENDING" as const, session_id: sessionId, launch_id: launchId,
+      input: "not_sent" as const, state: "pending" as const, reason: "policy_refusal_retrying" as const };
+  }
+}
+
 /** E8: a resume needs secret values only the caller's agent_launch carries; nothing was started or sent, the seat stays hibernated. */
 export class AgentResumeSecretsError extends AitermError {
   readonly resumeSecrets;

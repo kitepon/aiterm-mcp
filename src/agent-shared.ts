@@ -34,7 +34,7 @@ export interface StartupAction {
 }
 
 export interface AgentStartupResult {
-  status: "ready" | "not_checked" | "blocked";
+  status: "ready" | "not_checked" | "blocked" | "pending";
   reason: string;
 }
 

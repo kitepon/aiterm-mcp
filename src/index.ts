@@ -11,7 +11,7 @@ import { checkSettingsEnv } from "./settings-env.js";
 import { AuthResponseError, authUiSchema, authBindingSchema, authResponseSchema } from "./agent-auth-ui.js";
 import { configurationRequestSchema, configurationToolOutputSchema, applyConfigurationRequest, reconcileConfigurationRequest } from "./configure-request.js";
 import { assertConfigurationKey, applyConfigurationLock, assertNoModelInput } from "./configuration-lock.js";
-import { AitermError, AgentResumeUnavailableError, AgentResumeError, AgentResumeSecretsError, StreamLaunchMismatchError, launchInputRefusal } from "./errors.js";
+import { AitermError, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, StreamLaunchMismatchError, launchInputRefusal } from "./errors.js";
 /**
  * aiterm-mcp — AI が握るローカル永続端末を stdio MCP サーバとして公開する（Node/TS 版）。
  *
@@ -205,6 +205,7 @@ function fail(e: unknown): ToolResult {
   const typed = (key: string, payload: { code: string; [field: string]: unknown }): ToolResult => ({ content: [{ type: "text", text: "aiterm: " + msg }], isError: true,
     _meta: { [key]: payload, [ERROR_CODE_META]: { schema: "aiterm.error-code.v1", code: payload.code } } });
   if (e instanceof AgentResumeSecretsError) return typed("aiterm/resume_secrets", { ...e.resumeSecrets });
+  if (e instanceof AgentResumePendingError) return typed("aiterm/resume_pending", { ...e.resumePending });
   if (e instanceof AgentResumeError) return typed("aiterm/resume_error", { ...e.resumeFailure });
   if (e instanceof StreamLaunchMismatchError) return typed("aiterm/stream_error", {
     schema: "aiterm.stream-error.v1", code: "STREAM_LAUNCH_MISMATCH", effect: "not_started",
@@ -1651,7 +1652,7 @@ const initialPromptDeliverySchema = z.object({
   status: z.enum(["not_requested", "not_sent", "submitted_unconfirmed", "started"]),
   reason: z.string(), turn_started: z.boolean().nullable(),
 });
-const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "blocked"]), reason: z.string() });
+const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "blocked", "pending"]), reason: z.string() });
 
 async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown }, privateEnv?: Record<string, string>): Promise<any> {
   if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: 別端末への画像添付には未対応です", 2);
@@ -1874,6 +1875,8 @@ async function launchAgent(
       ...(supportsWriteScope ? { write_scope } : {}),
       ...(fork_from ? { fork_from } : {}),
     });
+    // A pending resume sent no prompt: its delivery request is not left waiting.
+    if (startup.status === "pending") delivery?.failed(new core.AitermError("AGENT_RESUME_PENDING: 復帰が保留中のため、初回promptは送っていません。", 2));
     const postResult = await postLaunchFor(sid, post_launch, { env_vars, mcp_config });
     const forkOf = fork_from ? loadAgentMetadata(sid).fork_of : undefined;
     const launched = loadAgentMetadata(sid);

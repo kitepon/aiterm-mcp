@@ -79,14 +79,25 @@ The optional `expected_launch_id` binds an answer to the launch that produced it
 | blocked | `can_use_tool` を受けた（`pending` に載る） | 答えの `control_response` → busy。`control_cancel_request`・`result` → idle |
 | exited | claudeのprocess終了 | wakeは新しい起動（今と同じ） |
 
-resumeの起動失敗の再試行（0.70.160）: `--resume` で起こしたclaudeが、入力を1行も受けないうちに `result`（`subtype: "error_during_execution"`、`num_turns: 0`、`errors[]` に「organization's settings or policy を読めない」という一時的な拒否: Code Modeのsessionを再開できない旨）を返して終了した時だけ、hostは同じargvでclaudeをもう一度起こす。回数の上限は無く、待ちは1秒から倍々で30秒まで（1・2・4・8・16・30・30…秒）。止まるのは、claudeが起きた時、別の終了になった時、または席が閉じられた時（SIGTERM。待ちの最中ならtimerを消してそのまま終わり、その後にclaudeは起こさない）。席を閉じるのはAiterm: 復帰のreadiness待ちが終わると `AGENT_RESUME_FAILED` にして席を閉じるので、host単独の打ち切りは持たない。readiness待ちの長さ（`resumeAgentInLock`）: 既定は `AGENT_TUI_READY_TIMEOUT_MS` = 30秒で、呼び手が `ready_timeout` を渡せばその値（常に優先）。ただし呼び手が渡さず、claude-machine席で、30秒の待ちが終わった時にhostが今のrefusal（上の一時的な拒否）で再起動中（`machine_state: starting`、`machine_exited: false`、直近のresultがその拒否）なら、復帰の開始から **600秒（`RESUME_POLICY_RETRY_WINDOW_MS`、policy-retry readiness window）** まで待ちを続ける（30秒ずつ再確認し、拒否以外の状態になったらそこで普通に判定）。BodyのStart直後の約1分45秒はClaudeが組織設定を読めない（0.70.164の実測）ための窓。他のharness、他の起動失敗は30秒のまま。600秒を過ぎたら今まで通り `AGENT_RESUME_FAILED`（`resume_failure` 付き）にして席を閉じ、hostは止まる。その間stateは `starting` に戻り、`exited` にしない。stream fileは追記のままで、各試行の行が残る。他の終了（別のerror、入力を受けた後）は今まで通り即 `exited`。入力はまだ送っていないので、再試行で二重に送ることは無い。
+resumeの起動失敗の再試行（0.70.160）: `--resume` で起こしたclaudeが、入力を1行も受けないうちに `result`（`subtype: "error_during_execution"`、`num_turns: 0`、`errors[]` に「organization's settings or policy を読めない」という一時的な拒否: Code Modeのsessionを再開できない旨）を返して終了した時だけ、hostは同じargvでclaudeをもう一度起こす。回数の上限は無く、待ちは1秒から倍々で30秒まで（1・2・4・8・16・30・30…秒）。止まるのは、claudeが起きた時、別の終了になった時、または席が閉じられた時（SIGTERM。待ちの最中ならtimerを消してそのまま終わり、その後にclaudeは起こさない）。席を閉じるのはAitermだが、この拒否で再起動中の間は閉じず、固定の待ち時間も持たない（0.70.168。以前の180秒・600秒の窓 `RESUME_POLICY_RETRY_WINDOW_MS` は無効な守り: 組織設定の判定が済む時間は一定でなく〔3秒・1分45秒・180秒超・600秒超を実測〕、窓で切ると会話が失われた）。readiness待ち（`resumeAgentInLock`）の長さは、既定 `AGENT_TUI_READY_TIMEOUT_MS` = 30秒、呼び手が `ready_timeout` を渡せばその値。その待ちが終わった時にclaude-machine席のhostが今のrefusal（上の一時的な拒否: `machine_state: starting`、`machine_exited: false`、直近のresultがその拒否）で再起動中なら、復帰は失敗にせず **pending（保留）** で返す。他のharness、他の起動失敗、他の終了は今まで通り `AGENT_RESUME_FAILED`（`resume_failure` 付き）で席を閉じる。
+
+pending復帰（0.70.168）: attemptは `resuming` のまま、席（新しいlaunch、公開済みgeneration）は開いたまま、hostは再試行を続け（自力で出る道: 1〜30秒の待ちでclaudeが組織設定を読めるまで、または別の終了になるまで）、入力は受けない。返しは次のとおり（正本はここ。BellTeam/Kiroはこの形に依る）:
+- `agent_launch`（同名の休止席の復帰、`require_existing_resume` 有無とも）: isErrorではなく、`startup: { status: "pending", reason: "policy_refusal_retrying" }`、`initial_prompt: { status: "not_sent", reason: "resume_pending", turn_started: false }`、`event_cursor`・`submit_residue` は null、`fast: false`・`fast_error: null`（fastはready後に戻す）。promptは送っていない。呼び手は席をpty_closeも新規launchもせず、`pty_list`/observeが入力待ちになったのを見てから同じ本文を送る。
+- `pty_write`/dispatch（pending中に入力が来た時）: `AGENT_RESUME_PENDING`（`resumePending: { schema: "aiterm.agent-resume-pending.v1", code, session_id, launch_id, input: "not_sent", state: "pending", reason: "policy_refusal_retrying" }`）。本文は送らない。
+完了: Aitermのprocessが、pending席ごとにsend lockの下で5秒おきに確かめ（`settlePendingResume`）、readyになれば `ready_save`（resume template・recipe・fast復元・attempt=ready）まで自分で終える。拒否以外の終了になれば `failed`（`resume-failure.json`）にして席を閉じる。processが落ちた時は、次のlaunch/send/dispatchが同じ確認を先に行う（pendingのまま二重に復帰を起こさない）。
+
+測定（BodyのStart直後に組織設定の判定が済むまでの時間、stampのidentityの変化）: 未計測。Claude Code 2.1.337 のsourceでは、Code Modeのopt-in確認が5000msだけ managed settings と署名付きpolicy verdict（`~/.claude/policy-limits.json` と `.signature`/`.stamp`、stampは認証identityに結び付く）を待ち、済んでいなければ `admin_unread` で拒否する。
 
 ```
 state: starting ─ claude result refusal(num_turns 0, input 0) + exit ─> starting (timer: delay(n)=min(1s·2^n, 30s))
        timer ─ spawn claude, host.start() ─> starting ─ initialize reply ─> idle
        starting ─ any other exit / exit after input ─> exited (process exits with claude's code)
        timer pending ─ SIGTERM ─> process exits (143), no spawn   ; claude running ─ SIGTERM ─> claude killed, exits
-Aiterm resume wait: ready(30s) ─ not ready & host starting on the refusal & caller gave no ready_timeout & now < launch+600s ─> ready(30s) again ... ; else AGENT_RESUME_FAILED + seat closed (SIGTERM above)
+Aiterm resume wait: ready(ready_timeout or 30s) ─ ready ─> ready_save, attempt=ready
+  ─ not ready & host starting on the refusal ─> PENDING (attempt=resuming, seat open, input refused AGENT_RESUME_PENDING, agent_launch returns startup.status=pending)
+  PENDING ─ settlePendingResume every 5s under the send lock (or next launch/send/dispatch) ─ ready ─> ready_save, attempt=ready
+  PENDING ─ still refused ─> PENDING ; PENDING ─ any other end ─> AGENT_RESUME_FAILED + attempt=failed + seat closed (SIGTERM above)
+  not ready & anything else ─> AGENT_RESUME_FAILED + seat closed
 ```
 
 Stop hookが失敗した番（a535、0.70.121）: `agent_done` を書くのはStop hookだけなので、hookが落ちた（入れ替えで消えた置き場を指した、など）番は、待つ側にとって終わらない。hostの状態が `idle`（`pending` 空、`last_result` が今の入力の印より新しく、状態の更新から3秒以上）で、番の印（`claude-operation.json`）が残り、その番の `agent_done` が無い時、待つ側と `agent_transcript` の読み手（`claude-machine-settle.settleMachineTurnWithoutStop`）は、streamの最後の `result` の本文を `last_assistant_message` にして、現行codeのStop hookを一度走らせる。書かれるeventと結果fileと印の消費はhookの通常の出力と同じ。hostがidleと出すのは、その番のStop hookが全部答えた後（上の表）なので、生きたhookとは競合しない。

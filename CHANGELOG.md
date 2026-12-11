@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A `claude-machine` resume that Claude still refuses with its "couldn't read your organization's settings or policy" error (Code Mode needs a policy verdict Claude reads within 5 s of start) no longer fails at a fixed window: `agent_launch` returns a non-error result with `startup: {status: "pending", reason: "policy_refusal_retrying"}` and `initial_prompt: {status: "not_sent", reason: "resume_pending"}`; the seat stays open, input is refused with `AGENT_RESUME_PENDING` (`_meta["aiterm/resume_pending"]`), and Aiterm finishes the resume itself when Claude comes up (checked every 5 s and on the next launch/send/dispatch). Any other exit still fails as before. `RESUME_POLICY_RETRY_WINDOW_MS` is removed; callers keep the seat instead of closing it or launching fresh.
+
 ## [0.70.167] - 2026-12-11
 
 - Resuming a `claude-machine` seat now waits up to 600 s (was 180 s) for readiness while the host is still restarting Claude on the transient organization-policy refusal: a resume on 2026-12-11 failed at 180 s with the host still retrying, and the conversation was lost. Semantics are unchanged (a caller `ready_timeout` still wins; past the window the resume fails and the seat is closed). BellTeam's resume call timeout moves to 660 s in the same pair.

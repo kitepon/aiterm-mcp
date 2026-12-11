@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.168] - 2026-12-11
+
 - A `claude-machine` resume that Claude still refuses with its "couldn't read your organization's settings or policy" error (Code Mode needs a policy verdict Claude reads within 5 s of start) no longer fails at a fixed window: `agent_launch` returns a non-error result with `startup: {status: "pending", reason: "policy_refusal_retrying"}` and `initial_prompt: {status: "not_sent", reason: "resume_pending"}`; the seat stays open, input is refused with `AGENT_RESUME_PENDING` (`_meta["aiterm/resume_pending"]`), and Aiterm finishes the resume itself when Claude comes up (checked every 5 s and on the next launch/send/dispatch). Any other exit still fails as before. `RESUME_POLICY_RETRY_WINDOW_MS` is removed; callers keep the seat instead of closing it or launching fresh.
 
 ## [0.70.167] - 2026-12-11
@@ -3940,7 +3942,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.167...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.168...HEAD
+[0.70.168]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.167...v0.70.168
 [0.70.167]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.166...v0.70.167
 [0.70.166]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.165...v0.70.166
 [0.70.165]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.164...v0.70.165

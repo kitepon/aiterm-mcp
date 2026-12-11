@@ -52,7 +52,7 @@ Steerの未公開release sourceは` scripts/fixtures/steer-release-source.json `
    scriptはその完了を待たない。レビュー済みの準備枝で既に同versionへ同期済みなら、metadata検査を行って
    同期・release commitの重複を省く。main/clean/origin一致とtag未作成の条件は同じ。
 
-4. 後で確認する: `npm view aiterm-mcp@<version> version`、Official Registryの`io.github.kitepon/aiterm-mcp`。
+4. 後で確認する: `npm view aiterm-mcp dist-tags.latest` が `<version>` と一致すること（publish CIの完了から数分遅れる）、Official Registryの`io.github.kitepon/aiterm-mcp`。下流（3台の更新、BellTeamのimage）へ版を渡すのは、`dist-tags.latest` の一致を読んでから。
 
 同じversionのtagやnpm packageを移動・上書きしない。失敗版はそのまま残し、修正版を次のversionで出す。
 

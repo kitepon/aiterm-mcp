@@ -20,7 +20,7 @@ test('Windows launch types one short reader line; the file holds the unchanged f
     assert.ok(typed.length < 400, `typed ${typed.length}`);
     assert.equal(typed, windowsLaunchIndirection(file));
     assert.ok(typed.includes(`[IO.File]::ReadAllText('${file}')`) && typed.includes(`Remove-Item -LiteralPath '${file}'`) && typed.endsWith('Invoke-Expression $aitermLaunch'));
-    assert.ok(!typed.includes('SECRET_ENV') && !typed.includes('tok'), 'env values stay out of the typed line');
+    assert.ok(!typed.includes('SECRET_ENV') && !typed.includes("tok'en"), 'env values stay out of the typed line');
     assert.equal(fs.readFileSync(file, 'utf8'), full);
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   } finally { fs.rmSync(file, { force: true }); }

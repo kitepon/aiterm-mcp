@@ -593,7 +593,7 @@ test('failure to persist the actual native receipt leaves a blocked attempt and 
  assert.equal(diagnostic.cause.kind,'system');assert.equal(diagnostic.cause.code,'UNKNOWN');
 });
 
-for(const failure of ['ready_save','failed_save','diagnostic_save'])test(`resume diagnostics preserve primary failure when ${failure} fails`,{skip,timeout:20000},async t=>{
+for(const failure of ['ready_save','failed_save','diagnostic_save'])test(`resume diagnostics preserve primary failure when ${failure} fails`,{skip,timeout:40000},async t=>{
  const f=await fixture(t,{resumeBlocked:failure==='diagnostic_save'});
  assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  const original=fs.renameSync;let refused=0;
@@ -605,8 +605,8 @@ for(const failure of ['ready_save','failed_save','diagnostic_save'])test(`resume
   if(failure==='diagnostic_save'&&to.endsWith('.resume-failure.json')){refused++;throw new Error('SECRET diagnostic refused');}
   return original(from,to);
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
- // The save fault needs a real ready frame; macOS resume redraw takes seconds, so 500ms only ever reached readiness failure there.
- await assert.rejects(core.dispatchAgentTurn(f.name,'NEVER_BODY',{raw:true,ready_timeout:5000}),error=>{
+ // The save fault needs a real ready frame; macOS resume redraw takes seconds (5 s still lost to a loaded hosted runner, 0.70.166 CI), so 15 s.
+ await assert.rejects(core.dispatchAgentTurn(f.name,'NEVER_BODY',{raw:true,ready_timeout:15000}),error=>{
   assert.equal(error.resumeFailure?.code,'AGENT_RESUME_FAILED');assert(!error.message.includes('SECRET'));return true;
  });
  assert.ok(refused>0);assert.equal(fs.existsSync(f.keys),false);

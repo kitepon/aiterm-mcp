@@ -27,8 +27,16 @@ jobs:
           version=$(node -p "require('./package.json').version")
           test "$RELEASE_TAG" = "v$version"
       - name: Install mcp-publisher
+        env:
+          # Pinned by explicit tag: releases/latest followed upstream v1.8.25, published with no assets (404, 0.70.168). Bump after checking the new tag has its assets.
+          MCP_PUBLISHER_VERSION: v1.8.24
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          asset="mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz"
+          # -f: a missing asset fails here with its URL, not later in tar.
+          curl -fsSL -o "$RUNNER_TEMP/$asset" "https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION/$asset" \
+            || { echo "::error::mcp-publisher $MCP_PUBLISHER_VERSION has no asset $asset"; exit 1; }
+          tar xzf "$RUNNER_TEMP/$asset" mcp-publisher
+          ./mcp-publisher --version
       # C10: Release 発行は tag も生むため、tag 起点の ci.yml(npm publish) と本 workflow(release 起点)が
       # 並走し得る。mcp-publisher は server.json が参照する npm version の存在を要求するため、npm publish
       # 完了前に走ると「duplicate でない」失敗で赤くなる。npm に該当 version が現れるまで待ってから登録する。

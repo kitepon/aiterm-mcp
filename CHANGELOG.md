@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.169] - 2026-12-12
+
 - Native-identity refusals on input paths (`pty_send`, `agent_send`, resume dispatch, keys) are now a typed `AgentResumeError` (`_meta["aiterm/resume_error"]`, code `AGENT_RESUME_UNCONFIRMED`) instead of untyped text, with `input: "not_sent"` when the refusal comes before the first input effect of the send (safe to redeliver) or `"unknown"` after it (never replay), and the new optional `reason`: `identity_unknown` (tmux listing, `display-message` or process identity unreadable, or the identity record unreadable) or `native_replaced` (proven: gone from a complete listing, tmux reports the session/server gone, or server/pane identity differs). An unreadable listing on a busy tmux server is no longer reported as a replaced terminal (BugHub 7681ba25 / b740c850). The Japanese message text is kept.
 
 ## [0.70.168] - 2026-12-11
@@ -3944,7 +3946,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.168...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.169...HEAD
+[0.70.169]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.168...v0.70.169
 [0.70.168]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.167...v0.70.168
 [0.70.167]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.166...v0.70.167
 [0.70.166]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.165...v0.70.166

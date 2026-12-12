@@ -64,6 +64,8 @@ BellTeamの端末（macOS arm64/x86_64、Linux x64/arm64）には、利用者の
 
 **POSIXの置き場の整理**: Linux/macOSでは、使用中のファイルのunlinkも成功するので、削除の成否からidleを推定できない（Windowsは使用中の削除が失敗する）。POSIXのprovisionも入れ替えの後で`prune-runtimes`を呼ぶ。残す物: `active`の実体、ctimeで新しい3つ、保存済みの席の設定が名前を挙げる物、実行中processのコマンド行が名指す物（`ps`）。`active`・process表・席の設定のどれかを完全に読めない時は何も消さない。古いAitermの実ディレクトリ`current`・`previous`は`aiterm-runtime-*`ではないので対象外で、消えない。
 
+**activation結果の判定（状態遷移）**: POSIXの入れ替えは`active` linkだけが確定の記録。rename helperが戻った後（終了codeは問わない）、`readlink active`で判定する: 新フォルダ名なら確定済み（ACTIVATED→PROVISIONED→exit 0へ進み、そのフォルダは決して消さない）。別名、または`active`が無いなら未確定（link・新フォルダを消してRUNTIME_ACTIVATE_FAILED）。読めないなら不明（フォルダを残してRUNTIME_ACTIVATE_FAILED）。PROVISIONED後の`retire`・`prune-runtimes`は、非0終了でもbootstrapの終了codeを変えない（`ALREADY_CURRENT`と同じく0）。`runProvision`は終了code 0だけを成功とするため。
+
 ## 入れ替え後の旧process整理（`aiterm-remote-terminal retire-stale`、0.70.91、a482r）
 
 原因: runtimeの入れ替え（provision）も`aiterm-update`も、動いている席のaiterm-mcpとclaude-machine-hostを止めない。席は旧版のcodeで数日動き続け、旧hostが新しい状態の形を読めず席が`unknown`と見え、Latticeが毎分促した（2026-11-21、Macで再起動まで直らなかった）。

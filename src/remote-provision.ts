@@ -58,7 +58,9 @@ retire() {
   case "$o" in '{"schema":"aiterm.retire-stale.v1"'*) echo "AITERM_PROVISION_RETIRE $o" ;; *) echo "AITERM_PROVISION_RETIRE_ERROR" ;; esac
 }
 # Older runtime folders go when nothing uses them (the new runtime decides; an unreadable process or settings state removes nothing). Never undoes the result.
-prune() { "$ROOT/active/bin/aiterm-remote-terminal" prune-runtimes </dev/null >/dev/null 2>&1; }
+prune() { "$ROOT/active/bin/aiterm-remote-terminal" prune-runtimes </dev/null >/dev/null 2>&1; return 0; }
+# What the active link points to is the only commit record: a helper may exit nonzero after its rename(2) took effect, or die before it.
+target() { readlink "$ROOT/active" 2>/dev/null; }
 # The swap time is the ctime of the active link: rename(2) is the swap, so a run killed before ACTIVATED was written is repaired from it.
 swapped() { "$1/node/bin/node" -e 'console.log(Math.floor(require("fs").lstatSync(process.argv[1]).ctimeMs/1000))' "$ROOT/active" 2>/dev/null; }
 if [ "$(cat "$ROOT/active/RUNTIME" 2>/dev/null)" = "$NAME" ] && smoke "$ROOT/active"; then
@@ -84,13 +86,20 @@ DN="$NAME"; n=0
 while [ -e "$ROOT/$DN" ] || [ -L "$ROOT/$DN" ]; do n=$((n+1)); DN="$NAME.$n"; done
 mv "$N" "$ROOT/$DN" || fail RUNTIME_ACTIVATE_FAILED
 LINK="$ROOT/.active.$$"
-if ! ln -s "$DN" "$LINK" || ! "$ROOT/$DN/node/bin/node" -e 'require("fs").renameSync(process.argv[1],process.argv[2])' "$LINK" "$ROOT/active"; then
-  rm -f "$LINK"; rm -rf "$ROOT/$DN"; fail RUNTIME_ACTIVATE_FAILED
+if ln -s "$DN" "$LINK"; then "$ROOT/$DN/node/bin/node" -e 'require("fs").renameSync(process.argv[1],process.argv[2])' "$LINK" "$ROOT/active"; fi
+rm -f "$LINK"
+# Committed (active names the new folder): success whatever the helper's exit status was. Certainly not committed (active absent, or names something else): the new folder goes.
+# Unreadable or uncertain: keep the folder (it may be the active runtime) and fail.
+T=$(target)
+if [ "$T" != "$DN" ]; then
+  if [ -n "$T" ] || { [ ! -e "$ROOT/active" ] && [ ! -L "$ROOT/active" ]; }; then rm -rf "$ROOT/$DN"; fi
+  fail RUNTIME_ACTIVATE_FAILED
 fi
 AT=$(swapped "$ROOT/$DN") || AT=$(date +%s)
 echo "$AT $NAME" > "$ROOT/ACTIVATED"
 echo "AITERM_PROVISION PROVISIONED $V $A"
-retire; prune
+# A finished activation stays a success: retire/prune results are reported or dropped, never the exit status.
+retire; prune; exit 0
 `;
 
 /** The Windows bootstrap (PowerShell 5.1 and 7, ASCII only), run from stdin with V and BASE written in (both are validated before). Same result lines as PROVISION_SCRIPT.

@@ -369,10 +369,59 @@ test("provision: a failing rename leaves the active runtime, no link and no new 
   assert.deepEqual(fs.readdirSync(h.root).sort(), ["ACTIVATED", "active", h.name("1.0.0")]);
 });
 
+// Rewrites files of a built stand-in runtime (the bootstrap runs the real PROVISION_SCRIPT on it).
+function patchedAssets(version, patch) {
+  const assets = runtimeAssets(version), dir = fs.mkdtempSync(path.join(tmp, "patch-")), name = "aiterm-runtime-" + version + "-darwin-arm64";
+  assert.equal(spawnSync("tar", ["-xzf", assets.tarball, "-C", dir]).status, 0);
+  patch(path.join(dir, name));
+  assert.equal(spawnSync("tar", ["-czf", assets.tarball, "-C", dir, name]).status, 0);
+  fs.writeFileSync(path.join(path.dirname(assets.tarball), "aiterm-runtime-" + version + "-SHA256SUMS"), createHash("sha256").update(fs.readFileSync(assets.tarball)).digest("hex") + "  " + name + ".tar.gz\n");
+  return assets;
+}
+const curlOk = { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined };
+// The rename(2) happens, then the helper exits nonzero (a run killed or failing after the commit point).
+const renameThenFail = root => { fs.rmSync(path.join(root, "node", "bin", "node")); fs.writeFileSync(path.join(root, "node", "bin", "node"), `#!/bin/sh\n"${process.execPath}" "$@"; rc=$?\ncase "$*" in *renameSync*) exit 1;; esac\nexit $rc\n`, { mode: 0o755 }); };
+
+test("provision: a helper that renamed the active link and then exited nonzero is a committed activation (never deleted), ACTIVATED repaired", curlOk, () => {
+  const h = provisionHarness();
+  assert.equal(h.run("1.0.0", runtimeAssets("1.0.0").base).out.result, "PROVISIONED");
+  const second = patchedAssets("2.0.0", renameThenFail);
+  const r = h.run("2.0.0", second.base);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(r.out, { result: "PROVISIONED", version: "2.0.0" });
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("2.0.0"));
+  assert.ok(fs.existsSync(path.join(h.root, h.name("2.0.0"), "RUNTIME")), "the committed target stays");
+  assert.equal(fs.readFileSync(path.join(h.root, "ACTIVATED"), "utf8"), h.swapSeconds() + " " + h.name("2.0.0") + "\n");
+  assert.equal(r.retire.since, String(h.swapSeconds()));
+  assert.equal(fs.existsSync(path.join(h.root, ".active." + "x")), false);
+});
+
+test("provision: when the commit state cannot be read the new folder is kept and the activation is reported failed", curlOk, () => {
+  const h = provisionHarness();
+  assert.equal(h.run("1.0.0", runtimeAssets("1.0.0").base).out.result, "PROVISIONED");
+  const blind = stubBin("blind", { uname: '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || echo arm64\n', sysctl: "#!/bin/sh\necho 1\n", readlink: "#!/bin/sh\nexit 1\n" });
+  const r = h.run("2.0.0", patchedAssets("2.0.0", renameThenFail).base, { path: blind });
+  assert.deepEqual(r.out, { code: "RUNTIME_ACTIVATE_FAILED" });
+  assert.ok(fs.existsSync(path.join(h.root, h.name("2.0.0"), "RUNTIME")), "an uncertain active target is never deleted");
+});
+
+test("provision: a failing prune-runtimes (exit 9) leaves a finished activation successful, on PROVISIONED and ALREADY_CURRENT", curlOk, () => {
+  const h = provisionHarness();
+  const failPrune = root => fs.writeFileSync(path.join(root, "bin", "aiterm-remote-terminal"), fs.readFileSync(path.join(root, "bin", "aiterm-remote-terminal"), "utf8").replace(/\[ "\$1" = prune-runtimes \].*\n/, '[ "$1" = prune-runtimes ] && exit 9\n'), { mode: 0o755 });
+  const assets = patchedAssets("1.0.0", failPrune);
+  const first = h.run("1.0.0", assets.base);
+  assert.equal(first.code, 0, first.stdout);
+  assert.deepEqual(first.out, { result: "PROVISIONED", version: "1.0.0" });
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("1.0.0"));
+  const again = h.run("1.0.0", "file:///unused");
+  assert.equal(again.code, 0, again.stdout);
+  assert.equal(again.out.result, "ALREADY_CURRENT");
+});
+
 // Linux: only the tools the bootstrap runs are on PATH, so the terminal has no tmux (the runtime must not need one).
 function linuxTools(machine) {
   const bin = fs.mkdtempSync(path.join(tmp, "linux-tools-"));
-  for (const tool of ["sed", "tail", "curl", "tar", "awk", "sha256sum", "cat", "cut", "mkdir", "chmod", "rm", "mv", "ln", "kill", "env", "gzip", "date"]) {
+  for (const tool of ["sed", "tail", "curl", "tar", "awk", "sha256sum", "cat", "cut", "mkdir", "chmod", "rm", "mv", "ln", "kill", "env", "gzip", "date", "readlink"]) {
     const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
     if (found) fs.symlinkSync(found, path.join(bin, tool));
   }

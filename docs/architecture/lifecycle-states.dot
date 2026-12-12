@@ -55,4 +55,8 @@ digraph lifecycle {
   secrets [label="E8: recipe secret_environment (names only, values never on disk)\nagent_launch(session_name): values from this launch (private line, then env)\nmissing -> AGENT_RESUME_SECRET_MISSING, not_started, stays hibernated\npty_send / dispatch / vanished adopt -> AGENT_RESUME_SECRETS_REQUIRED, nothing sent\nidle clock skips (resume_needs_launch_values); hibernate:true allowed",fillcolor="#fff0d8"];
   resume -> secrets [label="recipe names a secret",style=dashed];
   secrets -> staged [label="every value supplied by agent_launch"];
+  retire [label="Saved-session retention (maintainSavedAgentSessions, pty_list entry, once per 5 min, at most 50 names)\nnot in tmux list-sessions (list unreadable = no retire) + lifecycle hibernated or vanished (none)\nidle 3 days or more AND superseded: a newer non-fork saved seat with the same cwd / harness / parent\n  OR idle 30 days or more (FORK_SOURCE_DAYS, Claude's own transcript retention)\nunder the seat send lock, recheck, then cleanupAgentState",fillcolor="#eaf7ed"];
+  asleep -> retire [label="idle past grace / retention"];vanished -> retire [label="same"];
+  retire -> closed [label="cleanupAgentState: records removed, fork-source kept 30 days (ADR 0140)"];
+  retire -> asleep [label="stopping / resuming / failed / unknown, native present, list unreadable, lock busy: untouched",style=dashed];
 }

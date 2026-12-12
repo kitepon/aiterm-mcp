@@ -1039,6 +1039,7 @@ registerRemoteAwareTool(
   async ({ env_keys, include }, extra) => {
     try {
       await core.maintainAgentIdleClocks();
+      await core.maintainSavedAgentSessions();
       const result = core.listSessionsResult(env_keys, undefined, { vanished: true });
       // One read of each seat per call, shared by `include` and the caller-marked seat_turns meta (two readers of one seat leave one without the span lock).
       const agents = result.sessions.filter(session => session.harness !== null).map(session => session.session_id);

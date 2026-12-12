@@ -2697,6 +2697,65 @@ export function deliveryChildGone(boundary: { session_id: string; launch_id: str
   } catch { return null; }
 }
 
+// ---------------------------------------------------------------- saved-session retention (p12, diagrams/lifecycle-states.dot)
+
+const SAVED_SESSION_GRACE_DAYS = 3;
+const SAVED_SESSION_SWEEP_MIN_INTERVAL_MS = 300_000;
+const SAVED_SESSION_SWEEP_BATCH = 50;
+let lastSavedSessionSweepAt = 0;
+
+/** Dormant saved names (no tmux session; hibernated or vanished) that no one will address again: a newer non-fork seat of the same
+ * cwd/harness/parent replaced them, or they are past Claude's own transcript retention. Oldest first. A name that is not clearly
+ * dormant and readable is never listed. */
+export function savedSessionRetirees(live: ReadonlySet<string>, now = Date.now()): { name: string; launch_id: string }[] {
+  const seats: { name: string; launch_id: string; created: number; idle: number; key: string | null; dormant: boolean; fork: boolean }[] = [];
+  for (const name of savedAgentSessionNames()) {
+    try {
+      const meta = tryLoadAgentMetadata(name);
+      const created = meta ? Date.parse(meta.created_at) : NaN;
+      if (!meta || !Number.isFinite(created)) continue;
+      const state = live.has(name) ? "live" : agentDormantState(meta);
+      const dormant = state === "hibernated" || state === null;
+      const idle = !dormant ? 0 : Math.max(created, Date.parse(readAgentLifecycle(meta)?.at ?? "") || 0,
+        Date.parse((() => { try { return readAgentActivity(meta).last_input_at; } catch { return null; } })() ?? "") || 0);
+      seats.push({ name, launch_id: meta.launch_id, created, idle, dormant: dormant && !live.has(name), fork: Boolean(meta.fork_of),
+        key: meta.cwd ? JSON.stringify([meta.cwd, agentHarness(meta), meta.parent_session_id ?? null]) : null });
+    } catch { /* unreadable: keep it */ }
+  }
+  const newest = new Map<string, number>();
+  for (const s of seats) if (s.key && !s.fork) newest.set(s.key, Math.max(newest.get(s.key) ?? 0, s.created));
+  const day = 86_400_000;
+  return seats.filter(s => s.dormant && now - s.idle >= SAVED_SESSION_GRACE_DAYS * day
+    && (now - s.idle >= FORK_SOURCE_DAYS * day || (s.key !== null && (newest.get(s.key) ?? 0) > s.created)))
+    .sort((a, b) => a.idle - b.idle).map(s => ({ name: s.name, launch_id: s.launch_id }));
+}
+
+/** Closes the retirees' records the way pty_close does (fork-source kept 30 days, ADR 0140), each under its seat's send lock after a recheck. */
+export async function retireSavedAgentSessions(live: ReadonlySet<string>, o: { now?: number; limit?: number } = {}): Promise<string[]> {
+  const retired: string[] = [];
+  for (const { name, launch_id } of savedSessionRetirees(live, o.now).slice(0, o.limit ?? SAVED_SESSION_SWEEP_BATCH)) {
+    try {
+      await withAgentSendLock(name, async () => {
+        const meta = tryLoadAgentMetadata(name); // same generation, still dormant: a resume or close that raced us changes one of these
+        const state = meta && agentDormantState(meta);
+        if (meta?.launch_id === launch_id && !live.has(name) && (state === "hibernated" || state === null)) { cleanupAgentState(name); retired.push(name); }
+      }, undefined, false); // no pin: a vanished seat must not be adopted and resumed just to be retired
+    } catch { /* lock busy or a close raced: the next sweep decides again */ }
+  }
+  return retired;
+}
+
+/** pty_list entry: a bounded, rate-limited retirement. An unreadable tmux list retires nothing (the live set is unknown). */
+export async function maintainSavedAgentSessions(): Promise<void> {
+  if (!AGENT_IDLE_ENABLED || Date.now() - lastSavedSessionSweepAt < SAVED_SESSION_SWEEP_MIN_INTERVAL_MS) return;
+  lastSavedSessionSweepAt = Date.now();
+  try {
+    const listed = tmux("list-sessions", "-F", "#{session_name}");
+    if (listed.code !== 0) return;
+    await retireSavedAgentSessions(new Set(listed.stdout.split(/\r?\n/).filter(Boolean)));
+  } catch { process.stderr.write("aiterm: saved_session_retention_unconfirmed\n"); }
+}
+
 function nativeSessionExists(name: string): boolean {
   return listNativeSessionRows().some(([listed]) => listed === name);
 }

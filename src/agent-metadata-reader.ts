@@ -1,7 +1,7 @@
 // 起動記録の選択・検証・旧形式の読取。書込と進行状態は呼出元が所有する。
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { AitermError, AgentMetadataError } from "./errors.js";
+import { AitermError, AgentMetadataError, NativeIdentityError } from "./errors.js";
 import { executionNativeBindingSchema } from "./execution-close.js";
 import { OPERATION_ID_RE, agentManagedClaudeSettingsPath, agentClaudeResultPath, agentClaudeCallerPromptPath, agentClaudeCallerMcpPath } from "./harnesses/claude.js";
 import { agentCodexCallerPromptPath, agentCodexCallerMcpPath } from "./harnesses/codex.js";
@@ -82,7 +82,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   const dir = agentsDir();
   const files = agentFilesOf(dir, name).filter((f) => f.endsWith(".agent.json"));
   if (files.length === 0) {
-    if (readAgentGeneration(name)) throw new AgentMetadataError("AGENT_RESUME_UNCONFIRMED: 現在の起動記録がありません。", 2);
+    if (readAgentGeneration(name)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 現在の起動記録がありません。", "identity_unknown");
     throw new AgentMetadataError(
       `session '${name}' は agent_done 管理セッションではありません。claude_agent／codex_agent 等の launcher で起動してください。`,
       2,
@@ -107,7 +107,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   const generation = readAgentGeneration(name);
   if (m.resumed_from !== undefined && (typeof m.resumed_from !== "string" || !LAUNCH_ID_RE.test(m.resumed_from)
     || generation?.launch_id !== m.launch_id || generation.previous_launch_id !== m.resumed_from))
-    throw new AgentMetadataError("AGENT_RESUME_UNCONFIRMED: 復帰した起動世代が一致しません。", 2);
+    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰した起動世代が一致しません。", "native_replaced");
   const resumeFields = m.resumed_from === undefined ? {} : { resumed_from: m.resumed_from };
   const expectedEvent = agentEventPath(name, m.launch_id);
   if (m.event_file !== expectedEvent) {

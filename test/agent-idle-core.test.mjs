@@ -149,6 +149,55 @@ for(const phase of ['created','metadata'])test(`a fresh launch never types into 
  assert.equal(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length,1);
 });
 
+test('native-identity refusals on an input path are typed AgentResumeError: identity_unknown for an unreadable listing or identity, native_replaced when proven, input not_sent before any effect',{skip,timeout:30000},async t=>{
+ const f=await fixture(t),file=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json');
+ const saved=fs.readFileSync(file,'utf8'),native=JSON.parse(saved);
+ const read=fs.readFileSync,spawn=childProcess.spawnSync;let unreadable=null,listing=false;
+ t.mock.method(fs,'readFileSync',function(file,...args){
+  if(unreadable!==null&&String(file)===`/proc/${unreadable}/stat`)throw Object.assign(new Error('fixture identity read failed'),{code:'EACCES'});
+  return read(file,...args);
+ });
+ t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+  if(listing&&Array.isArray(args)&&args.includes('list-sessions'))return {status:1,stdout:'',stderr:'fixture: server busy'};
+  if(unreadable!==null&&binary==='ps'&&args.join(' ')===`-o lstart= -p ${unreadable}`)return {status:1,stdout:'',stderr:''};
+  return spawn(binary,args,options);
+ });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+ const typed=(reason)=>error=>{
+  assert.equal(error.constructor.name,'AgentResumeError');
+  assert.equal(error.resumeFailure.code,'AGENT_RESUME_UNCONFIRMED');assert.equal(error.resumeFailure.input,'not_sent');assert.equal(error.resumeFailure.reason,reason);
+  assert.match(error.message,/^AGENT_RESUME_UNCONFIRMED: /,'the Japanese message stays for old callers');return true;
+ };
+ listing=true;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown'));listing=false;
+ unreadable=native.server_pid;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown'));unreadable=null;
+ fs.writeFileSync(file,JSON.stringify({...native,server_started_identity:'known-other-birth'}));
+ assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('native_replaced'));
+ fs.writeFileSync(file,JSON.stringify({...native,native_id:'$99999'}));
+ assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('native_replaced'));
+ fs.writeFileSync(file,saved);
+ assert.equal(fs.existsSync(f.keys),false,'no input reached the seat');
+ assert.doesNotThrow(()=>core.sendKeyResult(f.name,'Enter'));
+});
+
+test('a native-identity refusal after the first input effect of the same send is stamped inputIssued (typed input unknown); before it, not',{skip,timeout:30000},async t=>{
+ const f=await fixture(t),file=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json');
+ const native=JSON.parse(fs.readFileSync(file,'utf8'));
+ const receipt={session_id:native.session_id,native_id:native.native_id,server_pid:native.server_pid,pane_id:native.pane_id,pane_pid:native.pane_pid};
+ const {withNativeSessionTarget,tmuxCommand}=await import('../dist/tmux-runtime.js');
+ const {NativeIdentityError}=await import('../dist/errors.js');
+ const run=failOnCall=>{
+  let calls=0;
+  try{
+   withExecutionEffectScope(f.name,()=>{},()=>withNativeSessionTarget(receipt,()=>{if(++calls>=failOnCall)throw new NativeIdentityError('AGENT_RESUME_UNCONFIRMED: fixture','identity_unknown');},()=>{
+    tmuxCommand(false,'send-keys','-t',f.name,'-l','a');tmuxCommand(false,'send-keys','-t',f.name,'-l','b');
+   }));
+  }catch(error){return error;}
+  assert.fail('the verification should have refused');
+ };
+ const first=run(2),second=run(3);
+ assert.equal(first.inputIssued,false,'refused at the first input effect: nothing was sent '+first.constructor.name+' '+first.message);
+ assert.equal(second.inputIssued,true,'refused at the second input effect: the first was sent '+second.constructor.name+' '+second.message);
+});
+
 test('created-native read failures are distinct from known replacements and clear on the next readable operation',{skip,timeout:15000},async t=>{
  const f=await fixture(t),file=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json');
  const saved=fs.readFileSync(file,'utf8'),native=JSON.parse(saved);

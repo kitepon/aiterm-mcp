@@ -9,11 +9,13 @@ digraph native_runtime {
  processes [label="Process table / selected PID birth / CPU / lineage\nMissing birth ≠ absent; actor absence needs ESRCH\nInternal command → public digest\nSafe OS code/status/signal/bytes on probe refusal"];
  shell [label="Current shell dialect / atomic multiline / sentinel\nNative key or input receipt ≠ vendor completion\nWindows log sink settle is only output observation"];
  display [label="Read display reducer (RTK) after control/frame strip\nKnown format + never-worse check\nRaw output / agent answer remain separate"];
+ typed [label="Native-identity refusal on an input path\nverify fails: unreadable -> identity_unknown / proven -> native_replaced\nAgentResumeError: input not_sent before the first input effect, unknown after it",fillcolor="#fff0d8"];
  result [label="Caller gets typed state / command result / display\nNo process liveness → turn success shortcut",fillcolor="#eeeeee"];
  diagnostic [label="Read-only diagnostics only\nResolution + one scoped list share 5000ms budget\n1MiB limit / fixed safe failure codes\nNo PTY creation; legacy native unchanged"];
  diagnostic -> backend [label="read-only"];diagnostic -> result [label="no raw path / stderr"];
  setup [label="Managed native setup rollback\nAtomic window witness -> receipt -> session token\nSynchronous setup errors: tuple + token conditional close\nNo birth-read dependency; no replacement cleanup"];
  core -> setup;setup -> env;
+ gate -> typed [label="refusal"];typed -> result;
  core -> gate;gate -> env;env -> backend;gate -> backend;backend -> worker;backend -> processes;backend -> shell;
  processes -> result;worker -> result;shell -> display;display -> result;
 }

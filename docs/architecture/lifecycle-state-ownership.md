@@ -129,3 +129,17 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 放棄は`.resume-abandoned.json`へattemptと証拠（上の5つの観測）を書き、読み戻してから`.resume-attempt.json`を消す。以後は新しいnext launchで普通に再開する。死んだnextのfile群は残る（launch idごとで、世代の指しだけが現在を決めるので選ばれない。席をcloseすれば片付く）。
 `failed`のattemptとCodexの回復（R1-L・R1-C）は変えない。
 
+## 保存席の整理（p12-saved-session-retention）
+
+`agents/`の`<name>.<launch>.agent.json`群は、席の名前ごとに残る。名前は呼び手が新しい席ごとに作る（再起動後のfallback名・fork・時刻名）ので、古い名前を誰も閉じないと増え続け、`pty_list`は保存名ごとにmetadata・lifecycle・resume recipe・Claude transcript末尾を読む（2182名・77kファイルで1回約2秒、本番 Body 2026-12-12、席ターンが-32001で切れた）。出口は`core.retireSavedAgentSessions`（入口`maintainSavedAgentSessions`、`pty_list`の前、5分に1回、1回で最大50名、idle clockと同じくtest fixtureでは動かさない）。
+
+| 項目 | 内容 |
+| --- | --- |
+| 対象 | tmuxの`list-sessions`に居ない名前で、lifecycleが`hibernated`、またはlifecycle無しのvanished。`stopping`/`resuming`/`failed`/`unknown`、tmuxに居る名前、一覧が読めない時は触らない |
+| 放置時間 | max(created_at, lifecycle.at, last_input_at)から3日（`SAVED_SESSION_GRACE_DAYS`）未満は触らない |
+| 整理する条件 | 放置3日以上で、(a) 後継がある＝同じcwd・harness・`parent_session_id`でcreated_atが新しい、forkでない保存席が別にある、または (b) 放置30日以上（`FORK_SOURCE_DAYS`＝Claude自身のtranscript保持の既定） |
+| 作用 | 席のsend lockの下で再読込・再確認し、`cleanupAgentState(name)`。fork-sourceはcloseと同じく先に保存され30日残る（ADR 0140）。lockが取れない・確認が崩れた名前は次回 |
+| 後継の無い休止/vanished席 | 放置30日までは残す（同名への次の送信で再開できる） |
+| 整理後 | その名前への`pty_send`は`AGENT_SESSION_REQUIRED`（未送信）で、呼び手は同名で新規起動する（既存の「再開できない席」の出口） |
+
+`pty_list`の1回の費用は、tmux上の席数と、この整理後に残る休止・vanished席数で決まる（履歴の長さでは決まらない）。

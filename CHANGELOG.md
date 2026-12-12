@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.171] - 2026-12-12
+
 - `pty_list` now retires dormant saved seats (no tmux session; hibernated or vanished) that nobody will address again, the way `pty_close` does. A seat qualifies when it has been idle for at least 3 days and either a newer non-fork seat with the same cwd, harness and parent exists, or it has been idle for at least 30 days. The fork source is still kept for 30 days (ADR 0140). The check runs at most once every 5 minutes and retires at most 50 seats per run. Superseded launch names used to pile up without limit (2182 names and 77k files in one Body), so each `pty_list` took about 2 s, and callers' seat-turn reads timed out. A retired seat's next send returns `AGENT_SESSION_REQUIRED` (`not_sent`), and the caller launches a new seat.
 
 ## [0.70.170] - 2026-12-12
@@ -3953,7 +3955,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.170...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.171...HEAD
+[0.70.171]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.170...v0.70.171
 [0.70.170]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.169...v0.70.170
 [0.70.169]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.168...v0.70.169
 [0.70.168]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.167...v0.70.168

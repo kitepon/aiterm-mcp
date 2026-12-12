@@ -32,10 +32,15 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 verify (before body, and at every tmux effect/targeted read inside the body)
   ├ listing/display/identity unreadable ─> NativeIdentityError(identity_unknown)
   └ proven different / gone ────────────> NativeIdentityError(native_replaced)
-frame.inputIssued: false ─ input command passes verify and runs unrefused ─> true
-withNativeSessionTarget end of frame: error.inputIssued = frame.inputIssued
+issuance (one record per send, shared by every nested frame of the same target; never cleared):
+  false ─ input command passes verify and runs unrefused / Windows direct send begins / machine append begins (set BEFORE appendInput) ─> true
+NativeIdentityError captures issuance at construction (errors.ts probe → current frame) and every frame stamp may only raise it to true:
+  a refusal raised after input is possible is "unknown" however it propagates (nested frames, standalone key, no receipt, withAgentNativeOperation's own verify, a non-Promise thenable)
 withAgentResumeTarget / withAgentNativeOperation: ─> AgentResumeError{input: inputIssued ? "unknown" : "not_sent", reason}
+assertAgentSendHarness: PaneReadFailure (pane liveness read rc!=0 or unrecognised reply) ─> NativeIdentityError(identity_unknown), same Japanese text; reads outside input admission stay plain AitermError
 ```
+
+Regression matrix (`test/pane-input-outcome.test.mjs`, `pane-input-outcome-machine.test.mjs`): malformed / rc!=0 / vanished at A before ready wait, B ready wait, C before paste = not_sent; at D after paste before Enter, E Enter, and machine append consumed = unknown; reasons identity_unknown (malformed, rc!=0) and native_replaced (vanish). Each case asserts the effect (composer draft / host-consumed prompt) and that the body was typed at most once (no replay).
 
 ## 環境・GUI・起動とcleanup
 

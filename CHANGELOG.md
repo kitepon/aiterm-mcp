@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Native-identity refusals now report `input: "unknown"` whenever input was possible, on every path: after the paste before Enter, at the Enter key, after a machine seat's host consumed the prompt, in nested frames and standalone keys. Before this, those cases could report `not_sent` (duplicate-input risk). A pane liveness read that fails or returns an unrecognised reply at input admission is typed `identity_unknown` (`not_sent` before input, `unknown` after) instead of a plain error.
+
 ## [0.70.169] - 2026-12-12
 
 - Native-identity refusals on input paths (`pty_send`, `agent_send`, resume dispatch, keys) are now a typed `AgentResumeError` (`_meta["aiterm/resume_error"]`, code `AGENT_RESUME_UNCONFIRMED`) instead of untyped text, with `input: "not_sent"` when the refusal comes before the first input effect of the send (safe to redeliver) or `"unknown"` after it (never replay), and the new optional `reason`: `identity_unknown` (tmux listing, `display-message` or process identity unreadable, or the identity record unreadable) or `native_replaced` (proven: gone from a complete listing, tmux reports the session/server gone, or server/pane identity differs). An unreadable listing on a busy tmux server is no longer reported as a replaced terminal (BugHub 7681ba25 / b740c850). The Japanese message text is kept.

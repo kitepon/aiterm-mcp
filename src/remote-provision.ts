@@ -1,4 +1,4 @@
-// provision (remote-terminal.md R16): install this Aiterm version as a product-owned runtime on a macOS, Linux or Windows terminal,
+// provision (remote-terminal.md R16): install this Aiterm version as a product-owned runtime on a macOS, Linux or Windows terminal (POSIX: immutable folders behind the `active` symlink),
 // before any terminal MCP exists. Runs over the binding's trusted key SSH; the terminal fetches the release assets.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -54,11 +54,16 @@ trap 'rm -rf "$STAGE" "$LOCK"' EXIT
 retire() {
   S=$(cut -d' ' -f1 "$ROOT/ACTIVATED" 2>/dev/null)
   [ -n "$S" ] && set -- --since "$S" || set --
-  o=$("$ROOT/current/bin/aiterm-remote-terminal" retire-stale "$@" </dev/null 2>/dev/null | tail -n 1)
+  o=$("$ROOT/active/bin/aiterm-remote-terminal" retire-stale "$@" </dev/null 2>/dev/null | tail -n 1)
   case "$o" in '{"schema":"aiterm.retire-stale.v1"'*) echo "AITERM_PROVISION_RETIRE $o" ;; *) echo "AITERM_PROVISION_RETIRE_ERROR" ;; esac
 }
-if [ "$(cat "$ROOT/current/RUNTIME" 2>/dev/null)" = "$NAME" ] && smoke "$ROOT/current"; then
-  echo "AITERM_PROVISION ALREADY_CURRENT $V $A"; retire; exit 0
+# Older runtime folders go when nothing uses them (the new runtime decides; an unreadable process or settings state removes nothing). Never undoes the result.
+prune() { "$ROOT/active/bin/aiterm-remote-terminal" prune-runtimes </dev/null >/dev/null 2>&1; }
+# The swap time is the ctime of the active link: rename(2) is the swap, so a run killed before ACTIVATED was written is repaired from it.
+swapped() { "$1/node/bin/node" -e 'console.log(Math.floor(require("fs").lstatSync(process.argv[1]).ctimeMs/1000))' "$ROOT/active" 2>/dev/null; }
+if [ "$(cat "$ROOT/active/RUNTIME" 2>/dev/null)" = "$NAME" ] && smoke "$ROOT/active"; then
+  AT=$(swapped "$ROOT/active") && [ "$(cat "$ROOT/ACTIVATED" 2>/dev/null)" != "$AT $NAME" ] && echo "$AT $NAME" > "$ROOT/ACTIVATED"
+  echo "AITERM_PROVISION ALREADY_CURRENT $V $A"; retire; prune; exit 0
 fi
 rm -rf "$ROOT"/.stage-*
 mkdir -p "$STAGE/x" || fail RUNTIME_DIR_UNAVAILABLE
@@ -72,17 +77,20 @@ tar -xzf "$STAGE/$NAME.tar.gz" -C "$STAGE/x" 2>/dev/null || fail RUNTIME_EXTRACT
 N="$STAGE/x/$NAME"
 [ "$(cat "$N/RUNTIME" 2>/dev/null)" = "$NAME" ] || fail RUNTIME_VERIFY_FAILED
 smoke "$N" || fail RUNTIME_SMOKE_FAILED
-# Running seats and tmux servers are not touched here; the previous runtime stays until the next provision.
-T=$(date +%s)
-rm -rf "$ROOT/previous"
-if [ -d "$ROOT/current" ]; then mv "$ROOT/current" "$ROOT/previous" || fail RUNTIME_ACTIVATE_FAILED; fi
-if ! mv "$N" "$ROOT/current"; then
-  [ -d "$ROOT/previous" ] && mv "$ROOT/previous" "$ROOT/current"
-  fail RUNTIME_ACTIVATE_FAILED
+# Running seats and tmux servers are not touched here. The new folder is only ADDED (a name that exists, or an older Aiterm's real current/previous, is never renamed or removed)
+# and the active link moves in one rename(2): a seat or a launch sees the old or the new runtime whole, never none.
+rm -f "$ROOT"/.active.*
+DN="$NAME"; n=0
+while [ -e "$ROOT/$DN" ] || [ -L "$ROOT/$DN" ]; do n=$((n+1)); DN="$NAME.$n"; done
+mv "$N" "$ROOT/$DN" || fail RUNTIME_ACTIVATE_FAILED
+LINK="$ROOT/.active.$$"
+if ! ln -s "$DN" "$LINK" || ! "$ROOT/$DN/node/bin/node" -e 'require("fs").renameSync(process.argv[1],process.argv[2])' "$LINK" "$ROOT/active"; then
+  rm -f "$LINK"; rm -rf "$ROOT/$DN"; fail RUNTIME_ACTIVATE_FAILED
 fi
-echo "$T $NAME" > "$ROOT/ACTIVATED"
+AT=$(swapped "$ROOT/$DN") || AT=$(date +%s)
+echo "$AT $NAME" > "$ROOT/ACTIVATED"
 echo "AITERM_PROVISION PROVISIONED $V $A"
-retire
+retire; prune
 `;
 
 /** The Windows bootstrap (PowerShell 5.1 and 7, ASCII only), run from stdin with V and BASE written in (both are validated before). Same result lines as PROVISION_SCRIPT.

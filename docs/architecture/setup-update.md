@@ -54,26 +54,28 @@ remoteは既SSH shell判定を使い、現地の通常aiterm-updateまたは同p
 
 ## 端末の同梱runtime（provision）
 
-BellTeamの端末（macOS arm64/x86_64、Linux x64/arm64）には、利用者のHomebrew・npm・Nodeを使わない製品所有のruntime（macOSもLinuxもtmuxを同梱し、端末のtmuxは要らない）を`aiterm-remote-terminal provision --ref R`で入れる（[remote terminal](remote-terminal.md) R16/R17）。`aiterm-setup`と`aiterm-update`の経路は変えない。runtimeは公開release assetを端末自身がcurlで取り、sha256を照合し、`~/.aiterm/runtime/.stage-<pid>`で展開・smokeしてから`current`へ入れ替える。直前の`current`は`previous`として次のprovisionまで残す。tmux serverと稼働中の席は止めない。POSIXの遠隔コマンドは`current/bin`をPATHの先頭に置く。assetはrelease公開後に`runtime.yml`がGitHub-hostedのmacOSとLinuxのrunnerで作り、公開用jobが4つのtarballと1つのSHA256SUMSを付ける。
+BellTeamの端末（macOS arm64/x86_64、Linux x64/arm64）には、利用者のHomebrew・npm・Nodeを使わない製品所有のruntime（macOSもLinuxもtmuxを同梱し、端末のtmuxは要らない）を`aiterm-remote-terminal provision --ref R`で入れる（[remote terminal](remote-terminal.md) R16/R17）。`aiterm-setup`と`aiterm-update`の経路は変えない。runtimeは公開release assetを端末自身がcurlで取り、sha256を照合し、`~/.aiterm/runtime/.stage-<pid>`で展開・smokeしてから`current`へ入れ替える。POSIXは版つきの置き場`runtime/<name>`を一度置いたら変えず（同じ名前が既にあれば`<name>.<n>`。既存の物は改名も削除もしない）、`runtime/active` symlinkを`rename(2)`一回で付け替える（同梱nodeの`fs.renameSync`）。旧方式の`mv current previous; mv staged current`は`current`が約1ms無く、その間の起動・遅延importが`ERR_MODULE_NOT_FOUND`で落ちた（rabbit 2026-12-12）。Windowsは従来どおり`current` junctionを付け替える。古いAitermが入れた端末の実ディレクトリ`current`・`previous`はそのまま残し、古い呼び出し側が使い続ける。tmux serverと稼働中の席は止めない。POSIXの遠隔コマンドは`active/bin`（無ければ古い`current/bin`）をPATHの先頭に置く。wrapperは`pwd -P`で実体のフォルダを解決するので、`active`経由で起動したprocessのコマンド行は版つきの置き場を名指す。assetはrelease公開後に`runtime.yml`がGitHub-hostedのmacOSとLinuxのrunnerで作り、公開用jobが4つのtarballと1つのSHA256SUMSを付ける。
 
-## 席のhookは `runtime/current` を指し、古い版の置き場は席の設定が名指す間は残す（a535、0.70.121）
+## 席のhookは `runtime/current`（POSIXは `runtime/active`）を指し、古い版の置き場は席の設定が名指す間は残す（a535、0.70.121）
 
 原因（2026-11-28、フォックスのアニス氏の席）: Windowsでは `runtime\current` が junction で、node は実体 `runtime\aiterm-runtime-<版>-win32-x64` へ解決する。席の `claude-settings.json` の Stop・PermissionRequest・PreToolUse の hook はその実体の版つき path を名指しており、入れ替えは古い置き場を中身ごと消した（使用中の `bin`・`node` だけが残った）。席が走っている間にターンが終わると hook が `Cannot find module` で落ち、`agent_done` が書かれなかった。
 
-直し: (1) 新しい席の3つの hook と node は `runtime/current` 経由の path で書く（`runtime-path.stableRuntimePath`。`current` に同じファイルがある時だけ。Homebrewなど runtime 外の path は変えない）。(2) 休止した席の再開（`claudeResumeArgv`）は、保存済みの `claude-settings.json` の hook を同じ形へ書き直す。(3) 古い置き場の削除は、WindowsのprovisionがPowerShellで直接消す形をやめ、新しいruntimeの `aiterm-remote-terminal prune-runtimes` に任せる。`current`・`previous` と、保存済みの席の設定が名前を挙げる置き場は残し、使用中で消せない物は残す。新しいruntimeが動かなければ何も消さない。POSIXは版つきの置き場を作らず `current` を入れ替えるので、hookは元から `current` を通る。まだ版つきの path を持つ生きた席は、(3)で置き場が残る間は動き、休止して再開した時に(2)で直る。
+直し: (1) 新しい席の3つの hook と node は `runtime/current` 経由の path で書く（`runtime-path.stableRuntimePath`。`current` に同じファイルがある時だけ。Homebrewなど runtime 外の path は変えない）。(2) 休止した席の再開（`claudeResumeArgv`）は、保存済みの `claude-settings.json` の hook を同じ形へ書き直す。(3) 古い置き場の削除は、WindowsのprovisionがPowerShellで直接消す形をやめ、新しいruntimeの `aiterm-remote-terminal prune-runtimes` に任せる。`current`・`previous` と、保存済みの席の設定が名前を挙げる置き場は残し、使用中で消せない物は残す。新しいruntimeが動かなければ何も消さない。POSIXは版つきの置き場が不変で、hookは`active`を通る（`active`に同じファイルがある時だけ。無ければ古い`current`）。`current`を名指す保存済みの設定も、`active`に同じファイルがあれば再開時に`active`へ書き直す。まだ版つきの path を持つ生きた席は、(3)で置き場が残る間は動き、休止して再開した時に(2)で直る。
+
+**POSIXの置き場の整理**: Linux/macOSでは、使用中のファイルのunlinkも成功するので、削除の成否からidleを推定できない（Windowsは使用中の削除が失敗する）。POSIXのprovisionも入れ替えの後で`prune-runtimes`を呼ぶ。残す物: `active`の実体、ctimeで新しい3つ、保存済みの席の設定が名前を挙げる物、実行中processのコマンド行が名指す物（`ps`）。`active`・process表・席の設定のどれかを完全に読めない時は何も消さない。古いAitermの実ディレクトリ`current`・`previous`は`aiterm-runtime-*`ではないので対象外で、消えない。
 
 ## 入れ替え後の旧process整理（`aiterm-remote-terminal retire-stale`、0.70.91、a482r）
 
 原因: runtimeの入れ替え（provision）も`aiterm-update`も、動いている席のaiterm-mcpとclaude-machine-hostを止めない。席は旧版のcodeで数日動き続け、旧hostが新しい状態の形を読めず席が`unknown`と見え、Latticeが毎分促した（2026-11-21、Macで再起動まで直らなかった）。
 
 `retire-stale [--since <epoch秒>] [--force] [--json]`（端末側、新版のcodeで走る）:
-- 入力: `since`（そのcodeが有効になった時刻）。省略時はruntimeの`ACTIVATED`（provisionが入れ替えの瞬間に書く）、無ければ`current`のctime。
+- 入力: `since`（そのcodeが有効になった時刻）。省略時はruntimeの`ACTIVATED`（provisionが入れ替えの瞬間に書く。POSIXは`active` linkのctime。書く前に落ちた run は次のprovision（`ALREADY_CURRENT`でも）が同じ値へ直す）、無ければ`active`、それも無ければ`current`のctime。
 - 対象の席: native sessionのpane以下に、`aiterm-mcp`（`dist/index.js`・binのリンク）か`claude-machine-host.js`のprocessで、`since`より前に始まった物がある席。呼び出し元自身を含む席は触らない。
 - 席ごとの結果: `hibernated`（`hibernateAgentSession`。idleで復帰記録があり、次の配送が新版のcodeで起こす）／`busy`（作業中。触らない。idle時計かもう一度の呼び出しで休止する）／`unavailable`（理由つき: 復帰記録が無い、状態が`unknown`など。触らない。BellTeamが`restart_session`で起こし直す）／`ended`（`--force`の時だけ。旧processを終わらせ、席は`exited`になって次の配送のwakeを待つ。作業中のturnは失われる）。
 - 席に属さない旧aiterm-mcp（15分以上前から動き、`since`より前に始まった物）はSIGTERM。warm sessionは10分で入れ替わるので、実作業を切らない。
 - 席の状態・会話・復帰記録は書き換えない。休止は既存の休止の手順そのもの。
 
-データの流れ: provision（入れ替え）→ `ACTIVATED`書込 → 新`current`の`aiterm-remote-terminal retire-stale --since T` → 標準出力の1行JSON → provisionの結果行`AITERM_PROVISION_RETIRE <json>`（失敗は`AITERM_PROVISION_RETIRE_ERROR`で、PROVISIONEDは取り消さない）→ `aiterm.remote-provision.v1.retire`。`ALREADY_CURRENT`でも走る（busyだった席を、provisionをもう一度流して整理できる）。`aiterm-update`（`updated`の時）は導入前の時刻を`since`にして同じ入口を呼ぶ。
+データの流れ: provision（入れ替え）→ `ACTIVATED`書込 → 新runtime（POSIXは`active`、Windowsは`current`）の`aiterm-remote-terminal retire-stale --since T` → 標準出力の1行JSON → provisionの結果行`AITERM_PROVISION_RETIRE <json>`（失敗は`AITERM_PROVISION_RETIRE_ERROR`で、PROVISIONEDは取り消さない）→ `aiterm.remote-provision.v1.retire`。`ALREADY_CURRENT`でも走る（busyだった席を、provisionをもう一度流して整理できる）。`aiterm-update`（`updated`の時）は導入前の時刻を`since`にして同じ入口を呼ぶ。
 
 失敗の出口: retireの失敗は入れ替え・更新の成否を変えない。残った席は結果に名前と理由が載り、席が休止するか`--force`で整理される。
 

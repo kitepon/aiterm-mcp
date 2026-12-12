@@ -121,7 +121,7 @@ function checkBinary(file, arch) {
 
 const WRAPPER = (script) => `#!/bin/sh
 # Aiterm provisioned runtime: the bundled Node only; runtime bin (aiterm-*, tmux) first on PATH.
-R=$(cd "$(dirname "$0")/.." && pwd)
+R=$(cd "$(dirname "$0")/.." && pwd -P)
 PATH="$R/bin:$PATH"; export PATH
 exec "$R/node/bin/node" "$R/lib/node_modules/aiterm-mcp/${script}" "$@"
 `;

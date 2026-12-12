@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Native-identity refusals on input paths (`pty_send`, `agent_send`, resume dispatch, keys) are now a typed `AgentResumeError` (`_meta["aiterm/resume_error"]`, code `AGENT_RESUME_UNCONFIRMED`) instead of untyped text, with `input: "not_sent"` when the refusal comes before the first input effect of the send (safe to redeliver) or `"unknown"` after it (never replay), and the new optional `reason`: `identity_unknown` (tmux listing, `display-message` or process identity unreadable, or the identity record unreadable) or `native_replaced` (proven: gone from a complete listing, tmux reports the session/server gone, or server/pane identity differs). An unreadable listing on a busy tmux server is no longer reported as a replaced terminal (BugHub 7681ba25 / b740c850). The Japanese message text is kept.
+
 ## [0.70.168] - 2026-12-11
 
 - A `claude-machine` resume that Claude still refuses with its "couldn't read your organization's settings or policy" error (Code Mode needs a policy verdict Claude reads within 5 s of start) no longer fails at a fixed window: `agent_launch` returns a non-error result with `startup: {status: "pending", reason: "policy_refusal_retrying"}` and `initial_prompt: {status: "not_sent", reason: "resume_pending"}`; the seat stays open, input is refused with `AGENT_RESUME_PENDING` (`_meta["aiterm/resume_pending"]`), and Aiterm finishes the resume itself when Claude comes up (checked every 5 s and on the next launch/send/dispatch). Any other exit still fails as before. `RESUME_POLICY_RETRY_WINDOW_MS` is removed; callers keep the seat instead of closing it or launching fresh.

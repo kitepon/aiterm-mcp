@@ -156,6 +156,28 @@ for(const [mode,site] of cases){
   assert.ok(sent<=1,'no replay: the body was typed at most once');
  });
 }
+
+// No receipt (no .resume-native.json, not resumed): the send runs without a native frame. The send-level record still decides input.
+for(const mode of ['malformed','rcfail'])for(const site of ['A_before_ready_wait','B_ready_wait','C_before_paste','D_after_paste_before_enter']){
+ test('no receipt: '+mode+' @ '+site,{skip,timeout:90000},async t=>{
+  const f=await fixture(t);
+  fs.rmSync(agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json'),{force:true});
+  const state={fired:false};armSite(t,mode,site,f,state);
+  let out;
+  try{await core.sendAgentMessage(f.name,BODY,{raw:true});out={threw:false};}
+  catch(error){out={threw:true,cls:error.constructor.name,input:error.resumeFailure?.input??null,reason:error.resumeFailure?.reason??null};}
+  const draft=drafted(f),submitted=fs.existsSync(f.keys)&&fs.readFileSync(f.keys,'utf8').includes(BODY);
+  assert.equal(state.fired,true,'the marker was reached');
+  assert.equal(out.threw,true);
+  assert.equal(out.cls,'AgentResumeError','typed');
+  assert.equal(out.input,EXPECT[site],'input');
+  assert.equal(out.reason,'identity_unknown','reason');
+  assert.equal(draft,site==='D_after_paste_before_enter','effect precondition');
+  assert.equal(submitted,false,'nothing was submitted');
+  const sent=fs.existsSync(f.keys+'-draft')?fs.readFileSync(f.keys+'-draft','utf8').split(BODY).length-1:0;
+  assert.ok(sent<=1,'no replay: the body was typed at most once');
+ });
+}
 test('pinned: a refusal after a standalone key or a frames own send is unknown once the text reached the pane',{skip,timeout:60000},async t=>{
  const f=await fixture(t),file=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json');
  const native=JSON.parse(fs.readFileSync(file,'utf8'));

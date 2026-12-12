@@ -103,7 +103,7 @@ import {
   loadPtyBufferChunk,
   pasteBufferBaseArgs,
   tmuxNewSession,
-  withNativeSessionCreation, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued,
+  withNativeSessionCreation, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued, withSendIssuance, nativeInputIssued,
   withNativeSessionSetupRollback, hasNativeSessionSetupRollback,
   registeredSessionEnvironment, registerSessionEnvironment,
   attachCommand,
@@ -8519,17 +8519,20 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
     throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", "identity_unknown");
 }
 /** A native-identity refusal on an input path is typed: input not_sent before the first input effect of the send, unknown after it (caller must never replay). The Japanese message is kept. */
-function typedNativeIdentity(error: unknown, name: string, launchId: string): unknown {
+function typedNativeIdentity(error: unknown, name: string, launchId: string, issued = nativeInputIssued()): unknown {
   if (!(error instanceof NativeIdentityError)) return error;
   return new AgentResumeError("AGENT_RESUME_UNCONFIRMED", error.message.replace(/^AGENT_RESUME_UNCONFIRMED: /, ""), name, launchId, null,
-    { input: error.inputIssued ? "unknown" : "not_sent", reason: error.nativeReason });
+    { input: error.inputIssued || issued ? "unknown" : "not_sent", reason: error.nativeReason });
 }
 function withAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, allowExitedPane = false): T {
-  const typed = (error: unknown): never => { throw typedNativeIdentity(error, meta.aiterm_session, meta.launch_id); };
-  try {
-    const result = withVerifiedAgentResumeTarget(meta, body, allowExitedPane);
-    return result instanceof Promise ? result.catch(typed) as T : result;
-  } catch (error) { return typed(error); }
+  // The send-level record exists with or without a native frame: a frame-less send (no receipt) types its failures from it too.
+  return withSendIssuance(record => {
+    const typed = (error: unknown): never => { throw typedNativeIdentity(error, meta.aiterm_session, meta.launch_id, record.issued); };
+    try {
+      const result = withVerifiedAgentResumeTarget(meta, body, allowExitedPane);
+      return result instanceof Promise ? result.catch(typed) as T : result;
+    } catch (error) { return typed(error); }
+  });
 }
 function withVerifiedAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, allowExitedPane: boolean): T {
   if (hasVerifiedNativeSessionTarget(meta.aiterm_session)) return body();

@@ -6,6 +6,8 @@ import * as path from "node:path";
 import test from "node:test";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
+import { agentMetadataPath } from "../dist/agent-shared.js";
 import { closeSession, openAgentWithInitialPrompt, sendAgentMessage } from "../dist/core.js";
 const FMT="#{pane_pid}\t#{pane_dead}";
 const BODY="MACHINE-BODY";
@@ -133,7 +135,7 @@ rl.on("line", (raw) => {
 }
 
 
-for (const mode of ["malformed","rcfail","vanish"]) for (const site of ["pre_input","post_consumed"]) test("machine "+mode+" @ "+site,{skip:process.platform==="win32"?"POSIX tmux fixture":false,timeout:90000},async t=>{
+for (const receipt of [true,false]) for (const mode of ["malformed","rcfail","vanish"]) for (const site of ["pre_input","post_consumed"]) if (receipt || mode!=="vanish") test("machine "+(receipt?"":"no receipt ")+mode+" @ "+site,{skip:process.platform==="win32"?"POSIX tmux fixture":false,timeout:90000},async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"p12-gm-"));
   const stateFile=path.join(dir,"db.json"),logFile=path.join(dir,"ev.jsonl");
   const fakeBin=makeFakeGrokCli(dir,stateFile,logFile);
@@ -143,6 +145,7 @@ for (const mode of ["malformed","rcfail","vanish"]) for (const site of ["pre_inp
   const sid="grk-p12-"+process.pid+"-"+Math.random().toString(36).slice(2,6);
   try{
     await openAgentWithInitialPrompt("grok",{session_name:sid,cwd:dir,grok_harness:"grok-machine",model:"grok-4.7",reasoning_effort:"xhigh",prompt:"T1"});
+    if(!receipt){const m=loadAgentMetadata(sid);fs.rmSync(agentMetadataPath(sid,m.launch_id).replace(/\.agent\.json$/,".resume-native.json"),{force:true});}
     const consumed=()=>fs.existsSync(logFile)&&fs.readFileSync(logFile,"utf8").includes(BODY);
     const st={fired:false,count:0};const spawn=childProcess.spawnSync;
     t.mock.method(childProcess,"spawnSync",function(bin,args,o){

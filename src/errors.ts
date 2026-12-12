@@ -78,10 +78,16 @@ export class AgentResumeUnavailableError extends AitermError {
 
 /** A native-identity refusal (docs/architecture/native-runtime.md). native_replaced = proven (gone from a complete listing, server/pane identity differs); identity_unknown = a listing or identity could not be read. */
 export class NativeIdentityError extends AitermError {
-  /** Whether an input effect of the enclosing send had been issued when this was thrown; set where the native frame ends. */
+  /** Whether an input effect of the enclosing send could already have been issued at the moment of failure (captured at construction from the native frame's shared record; undefined: no native frame). */
   inputIssued?: boolean;
-  constructor(message: string, readonly nativeReason: "native_replaced" | "identity_unknown") { super(message, 2); }
+  constructor(message: string, readonly nativeReason: "native_replaced" | "identity_unknown") { super(message, 2); this.inputIssued = nativeIssuanceProbe(); }
 }
+let nativeIssuanceProbe: () => boolean | undefined = () => undefined;
+/** tmux-runtime installs the reader of the current native frame's shared input record. */
+export function setNativeIssuanceProbe(probe: () => boolean | undefined): void { nativeIssuanceProbe = probe; }
+
+/** A pane liveness read that failed (tmux rc!=0 or an unrecognised reply). Same message/code as a plain AitermError; input admission types it as identity_unknown. */
+export class PaneReadFailure extends AitermError {}
 
 /** Resume failures occur before the caller's body reaches the input path (`input: "unknown"` only for a native-identity refusal after the first input effect). */
 export class AgentResumeError extends AitermError {

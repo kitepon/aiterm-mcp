@@ -89,7 +89,7 @@ import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLog
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
-import { AitermError, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
+import { AitermError, PaneReadFailure, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
 import {
   isWin,
   SOCKDIR,
@@ -103,7 +103,7 @@ import {
   loadPtyBufferChunk,
   pasteBufferBaseArgs,
   tmuxNewSession,
-  withNativeSessionCreation, withNativeSessionTarget, hasVerifiedNativeSessionTarget,
+  withNativeSessionCreation, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued, withSendIssuance, nativeInputIssued,
   withNativeSessionSetupRollback, hasNativeSessionSetupRollback,
   registeredSessionEnvironment, registerSessionEnvironment,
   attachCommand,
@@ -2232,11 +2232,11 @@ function observeSessionNative(name: string, tableUnknown = false) {
   };
   if (!listed) return { result, native: null };
   const pane = tmux("display-message", "-p", "-t", name, "#{pane_pid}\t#{pane_dead}");
-  if (pane.code !== 0) throw new AitermError("paneの生存情報を取得できません", 2);
+  if (pane.code !== 0) throw new PaneReadFailure("paneの生存情報を取得できません", 2);
   const [pidText, dead] = pane.stdout.trim().split("\t");
   const panePid = Number(pidText);
   if (!Number.isSafeInteger(panePid) || panePid < 1 || !["0", "1"].includes(dead))
-    throw new AitermError("paneの生存情報の形式を認識できません", 2);
+    throw new PaneReadFailure("paneの生存情報の形式を認識できません", 2);
   const meta = tryLoadAgentMetadata(name);
   result.harness = meta ? agentHarness(meta) : null;
   result.launch_id = meta?.launch_id ?? null;
@@ -5700,6 +5700,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       o.checkInput?.(false);
       o.beforePaste?.();
       if (o.inputMeta) recordAgentInput(o.inputMeta);
+      markNativeInputIssued();
       return driver.appendInput(machine, [{ type: "user", ...(o.promptUuid ? { uuid: o.promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor;
     });
     if (!(await driver.waitInputConsumed(machine, end)))
@@ -7420,6 +7421,7 @@ export async function streamSend(name: string, lines: unknown[], expectedLaunchI
       throw new StreamLaunchMismatchError(name, expectedLaunchId, current?.launch_id ?? null);
     }
     const { meta, driver } = currentMachineStreamSeat(current);
+    markNativeInputIssued();
     return { meta, driver, items: driver.appendInput(meta, lines) };
   };
   const { meta, driver, items } = expectedLaunchId === undefined ? append() : await withExecutionNativeAdmission(name, append);
@@ -8517,17 +8519,20 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
     throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", "identity_unknown");
 }
 /** A native-identity refusal on an input path is typed: input not_sent before the first input effect of the send, unknown after it (caller must never replay). The Japanese message is kept. */
-function typedNativeIdentity(error: unknown, name: string, launchId: string): unknown {
+function typedNativeIdentity(error: unknown, name: string, launchId: string, issued = nativeInputIssued()): unknown {
   if (!(error instanceof NativeIdentityError)) return error;
   return new AgentResumeError("AGENT_RESUME_UNCONFIRMED", error.message.replace(/^AGENT_RESUME_UNCONFIRMED: /, ""), name, launchId, null,
-    { input: error.inputIssued ? "unknown" : "not_sent", reason: error.nativeReason });
+    { input: error.inputIssued || issued ? "unknown" : "not_sent", reason: error.nativeReason });
 }
 function withAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, allowExitedPane = false): T {
-  const typed = (error: unknown): never => { throw typedNativeIdentity(error, meta.aiterm_session, meta.launch_id); };
-  try {
-    const result = withVerifiedAgentResumeTarget(meta, body, allowExitedPane);
-    return result instanceof Promise ? result.catch(typed) as T : result;
-  } catch (error) { return typed(error); }
+  // The send-level record exists with or without a native frame: a frame-less send (no receipt) types its failures from it too.
+  return withSendIssuance(record => {
+    const typed = (error: unknown): never => { throw typedNativeIdentity(error, meta.aiterm_session, meta.launch_id, record.issued); };
+    try {
+      const result = withVerifiedAgentResumeTarget(meta, body, allowExitedPane);
+      return result instanceof Promise ? result.catch(typed) as T : result;
+    } catch (error) { return typed(error); }
+  });
 }
 function withVerifiedAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, allowExitedPane: boolean): T {
   if (hasVerifiedNativeSessionTarget(meta.aiterm_session)) return body();
@@ -9538,7 +9543,10 @@ async function sendAgentMessageInLock(
 // Unknown native process observations remain unknown; only proven exit is a
 // death refusal. This check runs before waiting and inside each input admission.
 function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted = false, waiting = false): boolean {
-  const current = observeSessionNative(name, true).result;
+  let current;
+  // An unreadable pane is unknown identity, never proof of absence: typed so the caller sees input not_sent/unknown instead of a plain error.
+  try { current = observeSessionNative(name, true).result; }
+  catch (error) { throw error instanceof PaneReadFailure ? new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: ${error.message}`, "identity_unknown") : error; }
   if (current.exists && current.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const starting = current.reason === "harness_start_unconfirmed";
   if (!current.exists || current.harness_alive === false || (starting && !waiting)) {

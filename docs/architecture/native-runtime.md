@@ -22,7 +22,7 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 
 通常runtimeはpsmux3.3.8のsession0起動時にserverへの限定query権限を付ける既workaroundを持つ。失敗はstderr固定prefixの診断とfailed返却で、全session成功を保証しない。この製品実装の読取と、担当外のホスト権限運用は別であり、今回その作用は実行していない。
 
-### 入力経路のnative本人性拒否の型（0.70.169、BugHub 7681ba25）
+### Native identity refusals on input paths (BugHub 7681ba25 and b740c850)
 
 入力経路（pty_send / agent_send / 復帰dispatch / key）のnative本人性の拒否は、すべて型付きの `AgentResumeError`（`code: AGENT_RESUME_UNCONFIRMED`、`_meta["aiterm/resume_error"]`）で返る。日本語の文言は古い呼び手のためにそのまま残す。追加の項目は `input` と `reason`:
 - `reason`: `native_replaced` は証明できた時だけ（完全な一覧からsession/native idが消えた、tmuxが「sessionが無い／server無し」と答えた、serverまたはpaneの起動時刻・pane idが違う、起動世代の記録が違う）。一覧・`display-message`・process本人性の読み取りの失敗（busyなserver、書式の時間切れ、ps/procの失敗）、本人性の記録が読めない・無いは `identity_unknown`。読めない事を「置き換わった」と誤報しない。
@@ -32,10 +32,17 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 verify (before body, and at every tmux effect/targeted read inside the body)
   ├ listing/display/identity unreadable ─> NativeIdentityError(identity_unknown)
   └ proven different / gone ────────────> NativeIdentityError(native_replaced)
-frame.inputIssued: false ─ input command passes verify and runs unrefused ─> true
-withNativeSessionTarget end of frame: error.inputIssued = frame.inputIssued
+issuance (one send-level record per send, held by withAgentResumeTarget whether or not a native frame exists, shared by every nested frame and by a frame-less send (no receipt, not resumed); never cleared):
+  false ─ input command passes verify and runs unrefused / Windows direct send begins / machine append begins (set BEFORE appendInput) ─> true
+a frame-less runTmux input command also marks it before it runs; typedNativeIdentity ORs the construction-time value with the send record, so an error built outside any frame still types from the record. NativeIdentityError captures issuance at construction (errors.ts probe → send record) and every frame stamp may only raise it to true:
+  a refusal raised after input is possible is "unknown" however it propagates (nested frames, standalone key, no receipt, withAgentNativeOperation's own verify, a non-Promise thenable)
 withAgentResumeTarget / withAgentNativeOperation: ─> AgentResumeError{input: inputIssued ? "unknown" : "not_sent", reason}
+assertAgentSendHarness: PaneReadFailure (pane liveness read rc!=0 or unrecognised reply) ─> NativeIdentityError(identity_unknown), same Japanese text; reads outside input admission stay plain AitermError
 ```
+
+No receipt: with no `.resume-native.json` and no `resumed_from`, `withVerifiedAgentResumeTarget` runs the body with no native frame (first verification does not exist, so a refusal before any input stays `not_sent`); the record alone separates `not_sent` (A–C) from `unknown` (D, E, machine append).
+
+Regression matrix (`test/pane-input-outcome.test.mjs`, `pane-input-outcome-machine.test.mjs`, plus no-receipt variants of both and `pane-input-outcome-mcp.test.mjs`: a real validating MCP client calls pty_send and sees `aiterm/resume_error` input unknown, no message contents, one typed body): malformed / rc!=0 / vanished at A before ready wait, B ready wait, C before paste = not_sent; at D after paste before Enter, E Enter, and machine append consumed = unknown; reasons identity_unknown (malformed, rc!=0) and native_replaced (vanish). Each case asserts the effect (composer draft / host-consumed prompt) and that the body was typed at most once (no replay).
 
 ## 環境・GUI・起動とcleanup
 

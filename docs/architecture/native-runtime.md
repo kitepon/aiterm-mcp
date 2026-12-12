@@ -22,7 +22,7 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 
 通常runtimeはpsmux3.3.8のsession0起動時にserverへの限定query権限を付ける既workaroundを持つ。失敗はstderr固定prefixの診断とfailed返却で、全session成功を保証しない。この製品実装の読取と、担当外のホスト権限運用は別であり、今回その作用は実行していない。
 
-### 入力経路のnative本人性拒否の型（0.70.169、BugHub 7681ba25）
+### Native identity refusals on input paths (BugHub 7681ba25 and b740c850)
 
 入力経路（pty_send / agent_send / 復帰dispatch / key）のnative本人性の拒否は、すべて型付きの `AgentResumeError`（`code: AGENT_RESUME_UNCONFIRMED`、`_meta["aiterm/resume_error"]`）で返る。日本語の文言は古い呼び手のためにそのまま残す。追加の項目は `input` と `reason`:
 - `reason`: `native_replaced` は証明できた時だけ（完全な一覧からsession/native idが消えた、tmuxが「sessionが無い／server無し」と答えた、serverまたはpaneの起動時刻・pane idが違う、起動世代の記録が違う）。一覧・`display-message`・process本人性の読み取りの失敗（busyなserver、書式の時間切れ、ps/procの失敗）、本人性の記録が読めない・無いは `identity_unknown`。読めない事を「置き換わった」と誤報しない。

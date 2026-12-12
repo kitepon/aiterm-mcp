@@ -73,6 +73,11 @@ test("activationMs: ACTIVATED first, else the ctime of current", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "retire-"));
   fs.mkdirSync(path.join(root, "current"));
   assert.ok(Math.abs(activationMs(root) - fs.lstatSync(path.join(root, "current")).ctimeMs) < 1);
+  if (process.platform !== "win32") {
+    fs.mkdirSync(path.join(root, "aiterm-runtime-1"));
+    fs.symlinkSync("aiterm-runtime-1", path.join(root, "active"));
+    assert.ok(Math.abs(activationMs(root) - fs.lstatSync(path.join(root, "active")).ctimeMs) < 1, "the ctime of the active link wins over a legacy current");
+  }
   fs.writeFileSync(path.join(root, "ACTIVATED"), "1763700000 aiterm-runtime-1.0.0-linux-x64\n");
   assert.equal(activationMs(root), 1763700000_000);
 });

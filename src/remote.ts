@@ -208,9 +208,10 @@ export function remotePlatform(target: RemoteTarget): Promise<RemotePlatform | n
 // 利用者のログインshellからPATHだけを受け取り、処理は/bin/shで行う。profileの出力やfish等の文法差を
 // MCPのstdoutと処理へ持ち込まない。scriptは呼び出し側で検証済みの値だけで組み、単引用符を含めない。
 // provisionで入れた製品のruntime（remote-terminal.md R16）があれば、利用者のPATH上の別のaiterm-mcp・tmuxより先に使う。
+// 新しい端末は runtime/active、古いAitermが入れた端末は runtime/current（実ディレクトリ）を指す。
 export function posixCommand(script: string): string {
   const importPath = 'p=$("${SHELL:-/bin/sh}" -lc env </dev/null 2>/dev/null | sed -n "s/^PATH=//p" | tail -n 1); [ -n "$p" ] && PATH=$p; ' +
-    'r="$HOME/.aiterm/runtime/current/bin"; [ -x "$r/aiterm-mcp" ] && PATH="$r:$PATH"; export PATH';
+    'for d in active current; do r="$HOME/.aiterm/runtime/$d/bin"; [ -x "$r/aiterm-mcp" ] && { PATH="$r:$PATH"; break; }; done; export PATH';
   return `/bin/sh -c '${importPath}; ${script}'`;
 }
 

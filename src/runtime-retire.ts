@@ -66,12 +66,13 @@ export async function retireStale(sinceMs: number, force: boolean, deps: RetireD
   return result;
 }
 
-/** When the running code became the active one: provision's ACTIVATED (epoch seconds first), else the ctime of `current`. */
+/** When the running code became the active one: provision's ACTIVATED (epoch seconds first), else the ctime of the `active` link (POSIX), else of `current`. */
 export function activationMs(root = path.join(os.homedir(), ".aiterm", "runtime")): number {
   try {
     const seconds = Number(readFileSync(path.join(root, "ACTIVATED"), "utf8").split(/\s+/u)[0]);
     if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
   } catch { /* an older provision wrote none */ }
+  try { return lstatSync(path.join(root, "active")).ctimeMs; } catch { /* a terminal provisioned by an older Aiterm, or Windows */ }
   return lstatSync(path.join(root, "current")).ctimeMs;
 }
 

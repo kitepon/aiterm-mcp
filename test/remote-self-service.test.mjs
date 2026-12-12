@@ -220,7 +220,10 @@ function runtimeAssets(version, smokeExit = 0, platform = "darwin-arm64") {
   const root = path.join(dir, "build", name);
   fs.mkdirSync(path.join(root, "bin"), { recursive: true });
   fs.writeFileSync(path.join(root, "RUNTIME"), `${name}\n`);
-  fs.writeFileSync(path.join(root, "bin", "aiterm-remote-terminal"), `#!/bin/sh\n[ "$1" = runtime-smoke ] && [ "$3" = ${version} ] && exit ${smokeExit}\n[ "$1" = retire-stale ] && { echo '{"schema":"aiterm.retire-stale.v1","since":"'"$3"'","seats":[],"ended_servers":0}'; exit 0; }\nexit 9\n`, { mode: 0o755 });
+  // The bundled node does the rename(2) of the active link; prune-runtimes is the real CLI (it decides what goes).
+  fs.mkdirSync(path.join(root, "node", "bin"), { recursive: true });
+  fs.symlinkSync(process.execPath, path.join(root, "node", "bin", "node"));
+  fs.writeFileSync(path.join(root, "bin", "aiterm-remote-terminal"), `#!/bin/sh\n[ "$1" = runtime-smoke ] && [ "$3" = ${version} ] && exit ${smokeExit}\n[ "$1" = retire-stale ] && { echo '{"schema":"aiterm.retire-stale.v1","since":"'"$3"'","seats":[],"ended_servers":0}'; exit 0; }\n[ "$1" = prune-runtimes ] && exec "${process.execPath}" "${CLI}" prune-runtimes\nexit 9\n`, { mode: 0o755 });
   fs.mkdirSync(path.join(dir, `v${version}`));
   const tarball = path.join(dir, `v${version}`, `${name}.tar.gz`);
   assert.equal(spawnSync("tar", ["-czf", tarball, "-C", path.join(dir, "build"), name]).status, 0);
@@ -229,7 +232,7 @@ function runtimeAssets(version, smokeExit = 0, platform = "darwin-arm64") {
   return { base: `file://${dir}`, tarball };
 }
 
-test("provision bootstrap: stage, checksum, smoke, then current/previous; failures keep the current runtime", { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined }, () => {
+test("provision bootstrap: stage, checksum, smoke, then the active link; failures keep the active runtime", { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined }, () => {
   const home = fs.mkdtempSync(path.join(tmp, "home-"));
   const darwin = stubBin("darwin", { uname: '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || echo arm64\n', sysctl: "#!/bin/sh\necho 1\n" });
   const run = (version, base, platform = darwin) => {
@@ -237,7 +240,7 @@ test("provision bootstrap: stage, checksum, smoke, then current/previous; failur
       env: { PATH: `${platform}:${process.env.PATH}`, HOME: home } });
     return { code: result.status, out: prov.parseProvisionOutput(result.stdout) };
   };
-  const current = path.join(home, ".aiterm", "runtime", "current");
+  const current = path.join(home, ".aiterm", "runtime", "active");
   const a = runtimeAssets("1.0.0");
   assert.deepEqual(run("1.0.0", a.base), { code: 0, out: { result: "PROVISIONED", version: "1.0.0" } });
   assert.equal(fs.readFileSync(path.join(current, "RUNTIME"), "utf8").trim(), "aiterm-runtime-1.0.0-darwin-arm64");
@@ -255,12 +258,13 @@ test("provision bootstrap: stage, checksum, smoke, then current/previous; failur
   fs.appendFileSync(tampered.tarball, "x");
   assert.deepEqual(run("2.0.0", tampered.base).out, { code: "RUNTIME_VERIFY_FAILED" });
   assert.deepEqual(run("2.0.0", `file://${tmp}/nowhere`).out, { code: "RUNTIME_DOWNLOAD_FAILED" });
-  assert.equal(fs.readFileSync(path.join(current, "RUNTIME"), "utf8").trim(), "aiterm-runtime-1.0.0-darwin-arm64", "failures keep current");
-  assert.deepEqual(fs.readdirSync(path.join(home, ".aiterm", "runtime")).sort(), ["ACTIVATED", "current"], "no stage or lock left");
+  assert.equal(fs.readFileSync(path.join(current, "RUNTIME"), "utf8").trim(), "aiterm-runtime-1.0.0-darwin-arm64", "failures keep the active runtime");
+  assert.deepEqual(fs.readdirSync(path.join(home, ".aiterm", "runtime")).sort(), ["ACTIVATED", "active", "aiterm-runtime-1.0.0-darwin-arm64"], "no stage, lock or link left");
 
   const b = runtimeAssets("2.0.0");
   assert.deepEqual(run("2.0.0", b.base).out, { result: "PROVISIONED", version: "2.0.0" });
-  assert.equal(fs.readFileSync(path.join(home, ".aiterm", "runtime", "previous", "RUNTIME"), "utf8").trim(), "aiterm-runtime-1.0.0-darwin-arm64");
+  assert.equal(fs.readFileSync(path.join(home, ".aiterm", "runtime", "aiterm-runtime-1.0.0-darwin-arm64", "RUNTIME"), "utf8").trim(), "aiterm-runtime-1.0.0-darwin-arm64", "the older folder stays beside the new one");
+  assert.equal(fs.readFileSync(path.join(current, "RUNTIME"), "utf8").trim(), "aiterm-runtime-2.0.0-darwin-arm64");
 
   const lock = path.join(home, ".aiterm", "runtime", ".lock");
   fs.mkdirSync(lock);
@@ -273,10 +277,151 @@ test("provision bootstrap: stage, checksum, smoke, then current/previous; failur
   assert.deepEqual(run("1.0.0", a.base, other).out, { code: "PROVISION_PLATFORM_UNSUPPORTED" });
 });
 
+// Migration and retention of the POSIX activation (design: immutable folders + one active link; docs/architecture/remote-terminal.md R16).
+function provisionHarness() {
+  const home = fs.mkdtempSync(path.join(tmp, "home-act-"));
+  const darwin = stubBin("darwin", { uname: '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || echo arm64\n', sysctl: "#!/bin/sh\necho 1\n" });
+  const run = (version, base, extra = {}) => {
+    const result = spawnSync("/bin/sh", ["-s", "--", version, base], { input: prov.PROVISION_SCRIPT, encoding: "utf8", env: { PATH: String(extra.path ?? darwin) + ":" + process.env.PATH, HOME: home } });
+    return { code: result.status, out: prov.parseProvisionOutput(result.stdout), retire: prov.parseRetireOutput(result.stdout), stdout: result.stdout };
+  };
+  const root = path.join(home, ".aiterm", "runtime");
+  const name = version => "aiterm-runtime-" + version + "-darwin-arm64";
+  const swapSeconds = () => Math.floor(fs.lstatSync(path.join(root, "active")).ctimeMs / 1000);
+  return { home, root, run, name, swapSeconds, darwin };
+}
+
+test("provision on a terminal an older Aiterm provisioned: the real current/previous stay untouched, active is added beside them", { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined }, () => {
+  const h = provisionHarness();
+  for (const dir of ["current", "previous"]) {
+    fs.mkdirSync(path.join(h.root, dir, "bin"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(h.root, dir, "RUNTIME"), "legacy-" + dir + "\n");
+  }
+  const inode = dir => fs.statSync(path.join(h.root, dir)).ino;
+  const before = ["current", "previous"].map(inode);
+  assert.deepEqual(h.run("1.0.0", runtimeAssets("1.0.0").base).out, { result: "PROVISIONED", version: "1.0.0" });
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("1.0.0"));
+  assert.deepEqual(["current", "previous"].map(inode), before, "legacy directories are the same inodes");
+  for (const dir of ["current", "previous"]) assert.equal(fs.readFileSync(path.join(h.root, dir, "RUNTIME"), "utf8"), "legacy-" + dir + "\n");
+  // Several updates later with pruning on: the legacy directories are never an aiterm-runtime-* folder and are never removed.
+  for (const version of ["2.0.0", "3.0.0", "4.0.0", "5.0.0"]) assert.equal(h.run(version, runtimeAssets(version).base).out.result, "PROVISIONED");
+  assert.deepEqual(fs.readdirSync(h.root).sort(), ["ACTIVATED", "active", h.name("3.0.0"), h.name("4.0.0"), h.name("5.0.0"), "current", "previous"].sort(),
+    "newest three and the active target stay; older folders go; legacy current/previous stay");
+  assert.deepEqual(["current", "previous"].map(inode), before);
+});
+
+test("provision: a folder name that exists (re-provision after a failed smoke, rollback to a kept version) is never touched; the new copy takes a numbered name", { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined }, () => {
+  const h = provisionHarness();
+  const existing = path.join(h.root, h.name("2.0.0"));
+  fs.mkdirSync(existing, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(existing, "marker"), "keep");
+  assert.deepEqual(h.run("2.0.0", runtimeAssets("2.0.0").base).out, { result: "PROVISIONED", version: "2.0.0" });
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("2.0.0") + ".1");
+  assert.equal(fs.readFileSync(path.join(existing, "marker"), "utf8"), "keep", "the existing folder is not replaced or removed");
+  assert.equal(fs.readFileSync(path.join(h.root, "active", "RUNTIME"), "utf8").trim(), h.name("2.0.0"), "RUNTIME inside still holds the artifact name");
+  assert.equal(h.run("2.0.0", runtimeAssets("2.0.0").base).out.result, "ALREADY_CURRENT", "the numbered folder is recognised as current");
+  // Rollback to a version whose folder is kept: another unique folder, the first one untouched.
+  assert.equal(h.run("1.0.0", runtimeAssets("1.0.0").base).out.result, "PROVISIONED");
+  assert.equal(h.run("2.0.0", runtimeAssets("2.0.0").base).out.result, "PROVISIONED");
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("2.0.0") + ".2");
+  assert.equal(fs.existsSync(existing), false, "only the retention rule (newest three) removes it, after the fourth folder");
+});
+
+test("provision interrupted after the active rename and before ACTIVATED: the rerun restores the swap time for retire-stale, also on ALREADY_CURRENT", { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined }, () => {
+  const h = provisionHarness();
+  assert.equal(h.run("1.0.0", runtimeAssets("1.0.0").base).out.result, "PROVISIONED");
+  // The state the script leaves when killed between its rename(2) and the ACTIVATED write: the new folder is active, ACTIVATED still names the old swap.
+  const dest = path.join(h.root, h.name("2.0.0"));
+  fs.cpSync(path.join(h.root, h.name("1.0.0")), dest, { recursive: true, verbatimSymlinks: true });
+  fs.writeFileSync(path.join(dest, "RUNTIME"), h.name("2.0.0") + "\n");
+  fs.symlinkSync(h.name("2.0.0"), path.join(h.root, ".active.test"));
+  fs.renameSync(path.join(h.root, ".active.test"), path.join(h.root, "active"));
+  const stale = fs.readFileSync(path.join(h.root, "ACTIVATED"), "utf8");
+  assert.match(stale, new RegExp(" " + h.name("1.0.0") + "\n$"));
+  // smoke of the stand-in runtime is version specific: give the copied wrapper the 2.0.0 expectation.
+  fs.writeFileSync(path.join(dest, "bin", "aiterm-remote-terminal"), fs.readFileSync(path.join(dest, "bin", "aiterm-remote-terminal"), "utf8").replaceAll("1.0.0", "2.0.0"), { mode: 0o755 });
+  const again = h.run("2.0.0", "file:///unused");
+  assert.deepEqual(again.out, { result: "ALREADY_CURRENT", version: "2.0.0" });
+  const seconds = h.swapSeconds();
+  assert.equal(fs.readFileSync(path.join(h.root, "ACTIVATED"), "utf8"), seconds + " " + h.name("2.0.0") + "\n");
+  assert.equal(again.retire.since, String(seconds), "retire-stale gets the restored time");
+  // A same-name rerun whose ACTIVATED holds an older time of the same name is repaired the same way, and a correct file is left alone.
+  fs.writeFileSync(path.join(h.root, "ACTIVATED"), "1 " + h.name("2.0.0") + "\n");
+  assert.equal(h.run("2.0.0", "file:///unused").retire.since, String(seconds));
+  assert.equal(fs.readFileSync(path.join(h.root, "ACTIVATED"), "utf8"), seconds + " " + h.name("2.0.0") + "\n");
+  fs.rmSync(path.join(h.root, "ACTIVATED"));
+  assert.equal(h.run("2.0.0", "file:///unused").retire.since, String(seconds), "a missing ACTIVATED is restored too");
+});
+
+test("provision: a failing rename leaves the active runtime, no link and no new folder behind (RUNTIME_ACTIVATE_FAILED)", { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined }, () => {
+  const h = provisionHarness();
+  assert.equal(h.run("1.0.0", runtimeAssets("1.0.0").base).out.result, "PROVISIONED");
+  const second = runtimeAssets("2.0.0");
+  const tarball = second.tarball, dir = fs.mkdtempSync(path.join(tmp, "swap-"));
+  assert.equal(spawnSync("tar", ["-xzf", tarball, "-C", dir]).status, 0);
+  const root = path.join(dir, h.name("2.0.0"));
+  fs.rmSync(path.join(root, "node", "bin", "node"));
+  fs.writeFileSync(path.join(root, "node", "bin", "node"), "#!/bin/sh\nexit 1\n", { mode: 0o755 }); // the rename step cannot run
+  assert.equal(spawnSync("tar", ["-czf", tarball, "-C", dir, h.name("2.0.0")]).status, 0);
+  fs.writeFileSync(path.join(path.dirname(tarball), "aiterm-runtime-2.0.0-SHA256SUMS"), createHash("sha256").update(fs.readFileSync(tarball)).digest("hex") + "  " + h.name("2.0.0") + ".tar.gz\n");
+  assert.deepEqual(h.run("2.0.0", second.base).out, { code: "RUNTIME_ACTIVATE_FAILED" });
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("1.0.0"));
+  assert.deepEqual(fs.readdirSync(h.root).sort(), ["ACTIVATED", "active", h.name("1.0.0")]);
+});
+
+// Rewrites files of a built stand-in runtime (the bootstrap runs the real PROVISION_SCRIPT on it).
+function patchedAssets(version, patch) {
+  const assets = runtimeAssets(version), dir = fs.mkdtempSync(path.join(tmp, "patch-")), name = "aiterm-runtime-" + version + "-darwin-arm64";
+  assert.equal(spawnSync("tar", ["-xzf", assets.tarball, "-C", dir]).status, 0);
+  patch(path.join(dir, name));
+  assert.equal(spawnSync("tar", ["-czf", assets.tarball, "-C", dir, name]).status, 0);
+  fs.writeFileSync(path.join(path.dirname(assets.tarball), "aiterm-runtime-" + version + "-SHA256SUMS"), createHash("sha256").update(fs.readFileSync(assets.tarball)).digest("hex") + "  " + name + ".tar.gz\n");
+  return assets;
+}
+const curlOk = { skip: !posix || spawnSync("curl", ["--version"]).error !== undefined };
+// The rename(2) happens, then the helper exits nonzero (a run killed or failing after the commit point).
+const renameThenFail = root => { fs.rmSync(path.join(root, "node", "bin", "node")); fs.writeFileSync(path.join(root, "node", "bin", "node"), `#!/bin/sh\n"${process.execPath}" "$@"; rc=$?\ncase "$*" in *renameSync*) exit 1;; esac\nexit $rc\n`, { mode: 0o755 }); };
+
+test("provision: a helper that renamed the active link and then exited nonzero is a committed activation (never deleted), ACTIVATED repaired", curlOk, () => {
+  const h = provisionHarness();
+  assert.equal(h.run("1.0.0", runtimeAssets("1.0.0").base).out.result, "PROVISIONED");
+  const second = patchedAssets("2.0.0", renameThenFail);
+  const r = h.run("2.0.0", second.base);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(r.out, { result: "PROVISIONED", version: "2.0.0" });
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("2.0.0"));
+  assert.ok(fs.existsSync(path.join(h.root, h.name("2.0.0"), "RUNTIME")), "the committed target stays");
+  assert.equal(fs.readFileSync(path.join(h.root, "ACTIVATED"), "utf8"), h.swapSeconds() + " " + h.name("2.0.0") + "\n");
+  assert.equal(r.retire.since, String(h.swapSeconds()));
+  assert.equal(fs.existsSync(path.join(h.root, ".active." + "x")), false);
+});
+
+test("provision: when the commit state cannot be read the new folder is kept and the activation is reported failed", curlOk, () => {
+  const h = provisionHarness();
+  assert.equal(h.run("1.0.0", runtimeAssets("1.0.0").base).out.result, "PROVISIONED");
+  const blind = stubBin("blind", { uname: '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || echo arm64\n', sysctl: "#!/bin/sh\necho 1\n", readlink: "#!/bin/sh\nexit 1\n" });
+  const r = h.run("2.0.0", patchedAssets("2.0.0", renameThenFail).base, { path: blind });
+  assert.deepEqual(r.out, { code: "RUNTIME_ACTIVATE_FAILED" });
+  assert.ok(fs.existsSync(path.join(h.root, h.name("2.0.0"), "RUNTIME")), "an uncertain active target is never deleted");
+});
+
+test("provision: a failing prune-runtimes (exit 9) leaves a finished activation successful, on PROVISIONED and ALREADY_CURRENT", curlOk, () => {
+  const h = provisionHarness();
+  const failPrune = root => fs.writeFileSync(path.join(root, "bin", "aiterm-remote-terminal"), fs.readFileSync(path.join(root, "bin", "aiterm-remote-terminal"), "utf8").replace(/\[ "\$1" = prune-runtimes \].*\n/, '[ "$1" = prune-runtimes ] && exit 9\n'), { mode: 0o755 });
+  const assets = patchedAssets("1.0.0", failPrune);
+  const first = h.run("1.0.0", assets.base);
+  assert.equal(first.code, 0, first.stdout);
+  assert.deepEqual(first.out, { result: "PROVISIONED", version: "1.0.0" });
+  assert.equal(fs.readlinkSync(path.join(h.root, "active")), h.name("1.0.0"));
+  const again = h.run("1.0.0", "file:///unused");
+  assert.equal(again.code, 0, again.stdout);
+  assert.equal(again.out.result, "ALREADY_CURRENT");
+});
+
 // Linux: only the tools the bootstrap runs are on PATH, so the terminal has no tmux (the runtime must not need one).
 function linuxTools(machine) {
   const bin = fs.mkdtempSync(path.join(tmp, "linux-tools-"));
-  for (const tool of ["sed", "tail", "curl", "tar", "awk", "sha256sum", "cat", "cut", "mkdir", "chmod", "rm", "mv", "kill", "env", "gzip", "date"]) {
+  for (const tool of ["sed", "tail", "curl", "tar", "awk", "sha256sum", "cat", "cut", "mkdir", "chmod", "rm", "mv", "ln", "kill", "env", "gzip", "date", "readlink"]) {
     const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
     if (found) fs.symlinkSync(found, path.join(bin, tool));
   }
@@ -295,7 +440,7 @@ test("provision bootstrap on Linux: x86_64 -> x64, aarch64 -> arm64, no tmux nee
     const h = home();
     const assets = runtimeAssets("1.0.0", 0, `linux-${arch}`);
     assert.deepEqual(run(linuxTools(machine), "1.0.0", assets.base, h).out, { result: "PROVISIONED", version: "1.0.0" }, machine);
-    assert.equal(fs.readFileSync(path.join(h, ".aiterm", "runtime", "current", "RUNTIME"), "utf8").trim(), `aiterm-runtime-1.0.0-linux-${arch}`);
+    assert.equal(fs.readFileSync(path.join(h, ".aiterm", "runtime", "active", "RUNTIME"), "utf8").trim(), `aiterm-runtime-1.0.0-linux-${arch}`);
   }
   const unsupported = run(linuxTools("riscv64"), "1.0.0", "file:///nowhere", home());
   assert.deepEqual(unsupported.out, { code: "PROVISION_PLATFORM_UNSUPPORTED" });
@@ -314,10 +459,15 @@ test("POSIX remote commands prefer the provisioned runtime over another aiterm-m
   const command = remote.posixCommand("command -v aiterm-mcp");
   const resolve = () => spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", env: { HOME: home, SHELL: "/bin/false", PATH: `${other}:/usr/bin:/bin` } }).stdout.trim();
   assert.equal(resolve(), path.join(other, "aiterm-mcp"));
-  const bin = path.join(home, ".aiterm", "runtime", "current", "bin");
+  const legacy = path.join(home, ".aiterm", "runtime", "current", "bin");
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, "aiterm-mcp"), "#!/bin/sh\n", { mode: 0o755 });
+  assert.equal(resolve(), path.join(legacy, "aiterm-mcp"), "a terminal an older Aiterm provisioned");
+  const bin = path.join(home, ".aiterm", "runtime", "aiterm-runtime-9", "bin");
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, "aiterm-mcp"), "#!/bin/sh\n", { mode: 0o755 });
-  assert.equal(resolve(), path.join(bin, "aiterm-mcp"));
+  fs.symlinkSync("aiterm-runtime-9", path.join(home, ".aiterm", "runtime", "active"));
+  assert.equal(resolve(), path.join(home, ".aiterm", "runtime", "active", "bin", "aiterm-mcp"), "active wins over the legacy current");
 });
 
 // ---- terminal platform (remote-terminal.md R20) ----

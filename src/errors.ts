@@ -76,7 +76,7 @@ export class AgentResumeUnavailableError extends AitermError {
   }
 }
 
-/** A native-identity refusal (docs/architecture/native-identity.md). native_replaced = proven (gone from a complete listing, server/pane identity differs); identity_unknown = a listing or identity could not be read. */
+/** A native-identity refusal (docs/architecture/native-runtime.md). native_replaced = proven (gone from a complete listing, server/pane identity differs); identity_unknown = a listing or identity could not be read. */
 export class NativeIdentityError extends AitermError {
   /** Whether an input effect of the enclosing send had been issued when this was thrown; set where the native frame ends. */
   inputIssued?: boolean;

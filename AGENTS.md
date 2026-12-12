@@ -64,7 +64,7 @@ Aitermの製品判断・実行・releaseを制御せず、通常利用の必須�
   harness別の画面の読みの振り分け（`agentPaneObservation`・`isAgentTuiBusy`）もこのmoduleだけが持ち、coreは`kind`を渡して呼ぶ。
 - `src/harnesses/`: Claude／Codex／Grok／Cursor／Antigravity固有の起動、ready、完了、transcript、catalog。
   `src/model-catalog.ts`: `agent_models`のharness中立の形、effortの並び、形式検証。取得口と変換はadapterが持つ。
-- `src/harnesses/grok.ts`: Grok／Composerのfolder trust、入力受付、sandbox起動拒否の検出と原因付きエラーも所有する。
+- `src/harnesses/grok.ts`: Grokのfolder trust、入力受付、sandbox起動拒否の検出と原因付きエラーも所有する。
   `src/core.ts`は該当harnessで判定を呼び出すだけとし、CLIの拒否文言や設定の修復処理を持たない。
 - `src/agent-shared.ts`／`src/state-root.ts`: harness中立の相関state。
 - `src/agent-resume-diagnostic.ts`: 世代別の最初に保存できた復帰失敗。固定enum/型付きcodeのみ、既runtime集計・外部報告とは別。[lifecycle図](docs/architecture/lifecycle-state-ownership.md)。

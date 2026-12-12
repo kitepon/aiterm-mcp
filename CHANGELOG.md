@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- On macOS and Linux, remote runtime updates now switch a single link to a complete installation. Launches can continue during the switch, and running processes keep access to their version. The next update repairs an interrupted activation record. A cleanup failure no longer makes a completed update appear to have failed.
 - Native-identity refusals now report `input: "unknown"` whenever input was possible, on every path: after the paste before Enter, at the Enter key, after a machine seat's host consumed the prompt, in nested frames and standalone keys. Before this, those cases could report `not_sent` (duplicate-input risk). A pane liveness read that fails or returns an unrecognised reply at input admission is typed `identity_unknown` (`not_sent` before input, `unknown` after) instead of a plain error.
 
 ## [0.70.169] - 2026-12-12

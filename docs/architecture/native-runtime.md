@@ -22,6 +22,21 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 
 通常runtimeはpsmux3.3.8のsession0起動時にserverへの限定query権限を付ける既workaroundを持つ。失敗はstderr固定prefixの診断とfailed返却で、全session成功を保証しない。この製品実装の読取と、担当外のホスト権限運用は別であり、今回その作用は実行していない。
 
+### 入力経路のnative本人性拒否の型（0.70.169、BugHub 7681ba25）
+
+入力経路（pty_send / agent_send / 復帰dispatch / key）のnative本人性の拒否は、すべて型付きの `AgentResumeError`（`code: AGENT_RESUME_UNCONFIRMED`、`_meta["aiterm/resume_error"]`）で返る。日本語の文言は古い呼び手のためにそのまま残す。追加の項目は `input` と `reason`:
+- `reason`: `native_replaced` は証明できた時だけ（完全な一覧からsession/native idが消えた、tmuxが「sessionが無い／server無し」と答えた、serverまたはpaneの起動時刻・pane idが違う、起動世代の記録が違う）。一覧・`display-message`・process本人性の読み取りの失敗（busyなserver、書式の時間切れ、ps/procの失敗）、本人性の記録が読めない・無いは `identity_unknown`。読めない事を「置き換わった」と誤報しない。
+- `input`: この送信の最初の入力作用（send-keys / paste-buffer / load-buffer。Windowsのdirect worker送信を含む）より前の拒否は `not_sent`（呼び手は再送してよい）。最初の入力作用の後の拒否は `unknown`（呼び手は決して再送しない）。入力作用は、本人性の検査を通り、server側の条件に拒まれずに走った時に印が付く（拒まれた作用は走っていない）。
+
+```
+verify (before body, and at every tmux effect/targeted read inside the body)
+  ├ listing/display/identity unreadable ─> NativeIdentityError(identity_unknown)
+  └ proven different / gone ────────────> NativeIdentityError(native_replaced)
+frame.inputIssued: false ─ input command passes verify and runs unrefused ─> true
+withNativeSessionTarget end of frame: error.inputIssued = frame.inputIssued
+withAgentResumeTarget / withAgentNativeOperation: ─> AgentResumeError{input: inputIssued ? "unknown" : "not_sent", reason}
+```
+
 ## 環境・GUI・起動とcleanup
 
 tmux clientのUTF-8 localeが未指定/C/POSIXの時だけLC_CTYPEを補い、明示charset設定は維持する。AITERMの自席名札/TMUX値は新sessionへ継がせず、そのcallerの環境をsessionへ写す。既serverのglobal環境自体を入れ替えない。一時的なupdate-environmentをnew-session command queue内で戻し、途中失敗時も解除する。

@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
-import { AitermError } from "./errors.js";
+import { AitermError, NativeIdentityError } from "./errors.js";
 
 /** 既存launcher／stateとの互換に残す内部profile名。新規公開APIの選択軸は AgentHarness。 */
 export type AgentKind = "claude" | "codex" | "grok" | "cursor" | "antigravity";
@@ -421,17 +421,17 @@ export function readAgentGeneration(name: string): AgentGeneration | null {
       || !(value.previous_launch_id === null || (typeof value.previous_launch_id === "string" && LAUNCH_ID_RE.test(value.previous_launch_id)))
       || value.previous_launch_id === value.launch_id) throw new Error();
     return value;
-  } catch { throw new AitermError("AGENT_RESUME_UNCONFIRMED: 現在の起動世代を確認できません。", 2); }
+  } catch { throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 現在の起動世代を確認できません。", "identity_unknown"); }
 }
 /** No pointer changes until a complete per-launch metadata record is durable. Caller owns seat admission. */
 export function publishAgentGeneration(previous: AgentMetadata, next = previous): void {
   const name = previous.aiterm_session, current = readAgentGeneration(name);
   if (current && current.launch_id !== previous.launch_id)
-    throw new AitermError("AGENT_RESUME_UNCONFIRMED: 起動世代が置き換わっています。", 2);
+    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 起動世代が置き換わっています。", "native_replaced");
   if (!current) {
     const files = agentFilesOf(agentsDir(), name).filter(file => file.endsWith(".agent.json"));
     if (files.length !== 1 || files[0] !== path.basename(agentMetadataPath(name, previous.launch_id)))
-      throw new AitermError("AGENT_RESUME_UNCONFIRMED: 元の起動世代を特定できません。", 2);
+      throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 元の起動世代を特定できません。", "identity_unknown");
   }
   const source = JSON.parse(fs.readFileSync(agentMetadataPath(name, previous.launch_id), "utf8"));
   const stored = JSON.parse(fs.readFileSync(agentMetadataPath(name, next.launch_id), "utf8"));

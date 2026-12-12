@@ -9,7 +9,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AsyncLocalStorage } from "node:async_hooks";
 import stringWidth from 'string-width';
-import { AitermError, ptyDependencyError } from "./errors.js";
+import { AitermError, NativeIdentityError, ptyDependencyError } from "./errors.js";
 import { freshShared, spawnCollect } from "./spawn-collect.js";
 import { guardTmuxExecution, beforeExecutionEffect, hasExecutionCreationScope, prepareExecutionCreation, captureExecutionCreatedNative } from "./execution-effect.js";
 import { ExecutionError } from "./execution-wire.js";
@@ -18,26 +18,38 @@ import { parseNativeSessionReceipt, nativePaneTarget, nativeSessionTarget, nativ
 export type { NativeSessionReceipt } from "./native-session.js";
 type NativeTarget = { session: string | null; target: NativeSessionReceipt | null; verify: () => void;
   created?: (receipt: NativeSessionReceipt) => void; checking?: boolean; allowExitedPane?: boolean;
-  setup?: NativeSetup; creationCondition?: string; allowRefusal?: boolean };
+  setup?: NativeSetup; creationCondition?: string; allowRefusal?: boolean;
+  /** An input command (send-keys, paste-buffer, load-buffer) of this frame passed its identity check: `inputPending` until it ran unrefused, then `inputIssued`. */
+  inputPending?: boolean; inputIssued?: boolean };
 type NativeSetup = { token: string; window: string; shell: string; target: NativeSessionReceipt | null };
 const nativeTargets = new AsyncLocalStorage<NativeTarget>();
 const nativeReads = new Set(["list-sessions", "list-commands", "list-panes", "list-windows", "has-session", "display-message", "capture-pane", "show-environment", "show-options"]);
 const nativePanes = new Set(["send-keys", "paste-buffer", "pipe-pane", "capture-pane", "display-message", "list-panes", "rename-window", "set-window-option"]);
 // Every site names itself: the same refusal text from fifteen places could not be traced (macbook 2026-11-10).
-const nativeTargetUnavailable = (reason: string) => new AitermError(`AGENT_RESUME_UNCONFIRMED: native端末の本人性を確認できません。native_reason=${reason}`, 2);
+// Proven replacement only when tmux itself says the session/server is gone or its identity differs; any other read failure is identity_unknown.
+const nativeTargetUnavailable = (reason: string) => new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: native端末の本人性を確認できません。native_reason=${reason}`,
+  /^native_identity_changed|^native_pane_exited|^native_creation_marker_changed|^native_pane_gone\(.*(can't find|no server running|no such session)/is.test(reason) ? "native_replaced" : "identity_unknown");
 const tmuxFailure = (r: { code: number; stderr: string }) => `rc=${r.code} ${r.stderr.trim().split("\n")[0].slice(0, 160)}`.trim();
 function verifyNativeTarget(frame: NativeTarget): void {
   if (frame.checking) return;
   frame.checking = true;
   try { frame.verify(); } finally { frame.checking = false; }
 }
+const INPUT_COMMANDS = new Set(["send-keys", "paste-buffer", "load-buffer", "set-buffer"]);
 
 /** Target routing only: guardTmuxExecution still owns every effect authorization. */
 export function withNativeSessionTarget<T>(target: NativeSessionReceipt, verify: () => void, body: () => T, allowExitedPane = false): T {
   const enclosing = nativeTargets.getStore();
   if (enclosing && JSON.stringify(enclosing.target) !== JSON.stringify(target)) throw nativeTargetUnavailable("enclosing_target_differs");
-  const frame = { session: target.session_id, target, verify, allowExitedPane };
-  return nativeTargets.run(frame, () => { verifyNativeTarget(frame); return body(); });
+  const frame: NativeTarget = { session: target.session_id, target, verify, allowExitedPane };
+  const stamp = (error: unknown): never => { if (error instanceof NativeIdentityError) error.inputIssued ??= frame.inputIssued === true; throw error; };
+  return nativeTargets.run(frame, () => {
+    try {
+      verifyNativeTarget(frame);
+      const result = body();
+      return result instanceof Promise ? result.catch(stamp) as T : result;
+    } catch (error) { return stamp(error); }
+  });
 }
 export function hasVerifiedNativeSessionTarget(name: string): boolean {
   const frame = nativeTargets.getStore();
@@ -136,10 +148,11 @@ function nativeSessionArgs(input: string[]): string[] {
   const frame = nativeTargets.getStore();
   if (!frame) return input;
   const args = [...input];
-  let effect = false, targetedRead = false;
+  let effect = false, targetedRead = false, inputCmd = false;
   for (let start = 0; start < args.length;) {
     let end = args.indexOf(";", start); if (end < 0) end = args.length;
     const command = args[start];
+    if (INPUT_COMMANDS.has(command)) inputCmd = true;
     if (!nativeReads.has(command) && command !== "delete-buffer") effect = true;
     if (command === "new-session") {
       const named = args.findIndex((value, index) => index > start && index < end && value === "-s");
@@ -158,7 +171,7 @@ function nativeSessionArgs(input: string[]): string[] {
     start = end + 1;
   }
   if (effect || (targetedRead && frame.target)) {
-    if (frame.target) verifyNativeTarget(frame);
+    if (frame.target) { verifyNativeTarget(frame); if (inputCmd) frame.inputPending = true; }
     else if (!args.includes("new-session") && !(args.length === 3 && args[0] === "set-option" && args[1] === "-gu" && args[2] === "update-environment")) throw nativeTargetUnavailable(`effect_before_creation(${args[0]})`);
   }
   return args;
@@ -526,7 +539,10 @@ function runTmux(
   const frame = nativeTargets.getStore();
   for (let attempt = 1; ; attempt++) {
     const r = spawnOnce();
-    if (!frame?.target || args[0] !== "if-shell" || (r.stdout ?? "").trim() !== NATIVE_REFUSED) return finishTmux(r, args, observe);
+    const refused = !!frame?.target && args[0] === "if-shell" && (r.stdout ?? "").trim() === NATIVE_REFUSED;
+    if (frame?.inputPending) { frame.inputPending = false; if (!refused) frame.inputIssued = true; }
+    if (!refused) return finishTmux(r, args, observe);
+    if (!frame?.target) throw new Error("unreachable: a refusal needs a native frame");
     // The refusal branch ran, so the effect did not: issuing the same conditional command again is not a second effect.
     const target = frame.target;
     // display-message -t, like if-shell -t, answers a missing pane with blank fields and rc=0; has-session fails instead.
@@ -539,8 +555,8 @@ function runTmux(
       continue;
     }
     if (frame.allowRefusal) return finishTmux(r, args, observe);
-    throw reason === null ? new AitermError("AGENT_RESUME_UNCONFIRMED: tmuxがnative端末の照合条件を評価しませんでした（server側の書式の時間切れ）。"
-      + "端末の本人性は読み取りで一致しています。操作していません。native_reason=native_condition_unevaluated", 2)
+    throw reason === null ? new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: tmuxがnative端末の照合条件を評価しませんでした（server側の書式の時間切れ）。"
+      + "端末の本人性は読み取りで一致しています。操作していません。native_reason=native_condition_unevaluated", "identity_unknown")
       : nativeTargetUnavailable(reason);
   }
 }
@@ -717,7 +733,7 @@ export function sendPsmuxPayload(
   beforeExecutionEffect(sessionName);
   const frame = nativeTargets.getStore();
   if (frame && (!frame.target || frame.session !== sessionName)) throw nativeTargetUnavailable("send_target_differs");
-  if (frame) verifyNativeTarget(frame);
+  if (frame) { verifyNativeTarget(frame); frame.inputIssued = true; }
   const target = frame?.target;
   const proof = target ? [target.native_id, target.session_id, target.server_pid, target.pane_id, target.pane_pid].join("\t") : null;
   const worker = fileURLToPath(new URL("./psmux-send-worker.js", import.meta.url));

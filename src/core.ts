@@ -89,7 +89,7 @@ import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLog
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
-import { AitermError, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
+import { AitermError, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
 import {
   isWin,
   SOCKDIR,
@@ -4110,7 +4110,10 @@ function agentSendBusyError(name: string, pid: number | null, waitMs: number, un
 function withAgentNativeOperation<T>(name: string, mutates: boolean, body: () => T): T {
   assertSessionName(name);
   if (!isAgentSession(name)) return body();
-  const verified = hasVerifiedNativeSessionTarget(name), owner = activeAgentSendOwner.get(name);
+  let verified: boolean;
+  try { verified = hasVerifiedNativeSessionTarget(name); }
+  catch (error) { throw typedNativeIdentity(error, name, tryLoadAgentMetadata(name)?.launch_id ?? ""); }
+  const owner = activeAgentSendOwner.get(name);
   const owns = owner !== undefined ? agentSendOwner.getStore() === owner : verified && agentSendHeld.has(name);
   // An actual pinned creation/resume may inspect its TUI before publication is ready.
   if (verified && (!mutates || owns)) return body();
@@ -8478,15 +8481,18 @@ interface AgentDispatchOpts {
 
 /** Caller holds the ordinary send admission for the entire resume and submission. */
 function verifyAgentResumeNative(meta: AgentMetadata, native: AgentResumeNative, expectedLaunch = meta.launch_id, allowExitedPane = false): void {
-  const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: 復帰したnative世代が置き換わっています。", 2);
+  const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰したnative世代が置き換わっています。", "native_replaced");
   if (loadAgentMetadata(meta.aiterm_session).launch_id !== expectedLaunch
     || !isDeepStrictEqual(readAgentResumeNative(meta), native)) throw unavailable();
   verifyCreatedNative(native, allowExitedPane);
 }
 function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_id">, allowExitedPane = false): void {
-  const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: 作成したnative端末が置き換わっています。", 2);
+  // native_replaced only when proven; an unreadable listing, display-message failure or identity read is identity_unknown (BugHub 7681ba25).
+  const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative端末が置き換わっています。", "native_replaced");
+  const unreadable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative端末の本人性を取得できません。", "identity_unknown");
   const sessions = observeExecutionNativeSessions();
-  if (sessions.state !== "known" || !sessions.sessions.some(row => row.session_id === native.session_id && row.native_id === native.native_id)) throw unavailable();
+  if (sessions.state !== "known") throw unreadable();
+  if (!sessions.sessions.some(row => row.session_id === native.session_id && row.native_id === native.native_id)) throw unavailable();
   const read = () => tmux("display-message", "-p", "-t", nativePaneTarget(native), NATIVE_PANE_FORMAT);
   // tmux 3.7+ blanks a format past its 100 ms budget: an incomplete read is unknown, not a replaced native.
   const incomplete = (r: { code: number; stdout: string }) => {
@@ -8495,26 +8501,41 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   };
   let pane = read();
   for (let attempt = 1; incomplete(pane) && attempt < 4; attempt++) { pauseSync(50); pane = read(); }
-  if (incomplete(pane)) throw new AitermError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", 2);
+  if (incomplete(pane)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", "identity_unknown");
   const fields = pane.stdout.trim().split("\t");
   const exited = allowExitedPane && fields[5] === "1";
   // macOS tmux clears pane_pid after exit; only the explicit dead-pane close admits that absence.
-  if (pane.code !== 0 || fields.length !== 6 || fields.slice(0, 4).join("\t") !== [native.native_id, native.session_id, native.server_pid, native.pane_id].join("\t")
+  // tmux itself saying the pane/session/server is gone is proof; any other failure (a busy server, a spawn error) is unknown.
+  if (pane.code !== 0) throw /can't find|no server running|no such (?:session|pane)/i.test(pane.stderr) ? unavailable() : unreadable();
+  if (fields.length !== 6 || fields.slice(0, 4).join("\t") !== [native.native_id, native.session_id, native.server_pid, native.pane_id].join("\t")
     || (fields[4] !== String(native.pane_pid) && !(exited && fields[4] === ""))
     || !["0", "1"].includes(fields[5])) throw unavailable();
   const [serverStarted, paneStarted] = processStartIdentities(exited ? [native.server_pid] : [native.server_pid, native.pane_pid], process.platform);
   if ((serverStarted !== null && serverStarted !== native.server_started_identity)
     || (!exited && paneStarted !== null && paneStarted !== native.pane_started_identity)) throw unavailable();
   if (!serverStarted || (!exited && !paneStarted))
-    throw new AitermError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", 2);
+    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", "identity_unknown");
+}
+/** A native-identity refusal on an input path is typed: input not_sent before the first input effect of the send, unknown after it (caller must never replay). The Japanese message is kept. */
+function typedNativeIdentity(error: unknown, name: string, launchId: string): unknown {
+  if (!(error instanceof NativeIdentityError)) return error;
+  return new AgentResumeError("AGENT_RESUME_UNCONFIRMED", error.message.replace(/^AGENT_RESUME_UNCONFIRMED: /, ""), name, launchId, null,
+    { input: error.inputIssued ? "unknown" : "not_sent", reason: error.nativeReason });
 }
 function withAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, allowExitedPane = false): T {
+  const typed = (error: unknown): never => { throw typedNativeIdentity(error, meta.aiterm_session, meta.launch_id); };
+  try {
+    const result = withVerifiedAgentResumeTarget(meta, body, allowExitedPane);
+    return result instanceof Promise ? result.catch(typed) as T : result;
+  } catch (error) { return typed(error); }
+}
+function withVerifiedAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, allowExitedPane: boolean): T {
   if (hasVerifiedNativeSessionTarget(meta.aiterm_session)) return body();
   let native: AgentResumeNative | null;
   try { native = readAgentResumeNative(meta); }
-  catch { throw new AitermError("AGENT_RESUME_UNCONFIRMED: 復帰したnative本人性の記録を確認できません。", 2); }
+  catch { throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰したnative本人性の記録を確認できません。", "identity_unknown"); }
   if (!native) {
-    if (meta.resumed_from) throw new AitermError("AGENT_RESUME_UNCONFIRMED: 復帰したnative本人性の記録がありません。", 2);
+    if (meta.resumed_from) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰したnative本人性の記録がありません。", "identity_unknown");
     return body();
   }
   return withNativeSessionTarget(native, () => verifyAgentResumeNative(meta, native, meta.launch_id, allowExitedPane), body, allowExitedPane);

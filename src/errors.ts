@@ -76,15 +76,24 @@ export class AgentResumeUnavailableError extends AitermError {
   }
 }
 
-/** Resume failures occur before the caller's body reaches the input path. */
+/** A native-identity refusal (docs/architecture/native-runtime.md). native_replaced = proven (gone from a complete listing, server/pane identity differs); identity_unknown = a listing or identity could not be read. */
+export class NativeIdentityError extends AitermError {
+  /** Whether an input effect of the enclosing send had been issued when this was thrown; set where the native frame ends. */
+  inputIssued?: boolean;
+  constructor(message: string, readonly nativeReason: "native_replaced" | "identity_unknown") { super(message, 2); }
+}
+
+/** Resume failures occur before the caller's body reaches the input path (`input: "unknown"` only for a native-identity refusal after the first input effect). */
 export class AgentResumeError extends AitermError {
   readonly resumeFailure;
   constructor(code: "AGENT_RESUME_UNCONFIRMED" | "AGENT_RESUME_FAILED", message: string, sessionId: string, launchId: string,
-    detail: { phase: string; readiness: { status: string; reason: string } | null; vendor_reason: unknown } | null = null) {
+    detail: { phase: string; readiness: { status: string; reason: string } | null; vendor_reason: unknown } | null = null,
+    native: { input: "not_sent" | "unknown"; reason: "native_replaced" | "identity_unknown" } | null = null) {
     super(`${code}: ${message}`, 2);
     // The caller (the body) records the cause from this answer: pty_close deletes the launch's files.
     this.resumeFailure = { schema: "aiterm.agent-resume-error.v1" as const, code,
-      session_id: sessionId, launch_id: launchId, input: "not_sent" as const, recovery: "inspect_session" as const,
+      session_id: sessionId, launch_id: launchId, input: native?.input ?? "not_sent" as "not_sent" | "unknown", recovery: "inspect_session" as const,
+      ...(native ? { reason: native.reason } : {}),
       phase: detail?.phase ?? null, readiness: detail?.readiness ?? null, vendor_reason: detail?.vendor_reason ?? null };
   }
 }

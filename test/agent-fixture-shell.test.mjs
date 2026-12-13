@@ -24,6 +24,12 @@ test('renderer ownership consumes the original read budget before control input'
   assert(result.timeout>0&&result.timeout<5,'ownership waits are deducted from the existing five seconds');
 });
 
+test('the budget is a parameter: a slow boot inside it is ready, outside it is not',async()=>{
+  const slow=ms=>async()=>{await new Promise(resolve=>setTimeout(resolve,ms));return marker+'\nPS C:\\repo> ';};
+  assert.equal((await waitAgentFixtureShell(slow(250),marker,1000)).ready,true);
+  assert.deepEqual(await waitAgentFixtureShell(slow(250),marker,200),{ready:false,timeout:0});
+});
+
 test('a ready screen returned after the original budget cannot admit control input',async()=>{
   const result=await waitAgentFixtureShell(async()=>{
     await new Promise(resolve=>setTimeout(resolve,5050));

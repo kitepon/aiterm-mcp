@@ -2192,6 +2192,13 @@ registerAgentTool(
 }
 
 async function main(): Promise<void> {
+  // Sole --version/--help flags answer and exit before any stdin read (an ssh probe must not hang on the MCP transport).
+  const [flag, ...rest] = process.argv.slice(2);
+  if (flag !== undefined && rest.length === 0 && ["--version", "-v", "--help", "-h"].includes(flag)) {
+    console.log(flag.includes("v") ? pkg.version
+      : `aiterm-mcp ${pkg.version} (stdio MCP server)\nUsage: aiterm-mcp [--private-env-stdin | --version | --help]`);
+    process.exit(0);
+  }
   // A bound remote terminal sends its private values first (remote-terminal.md R5); never through argv or env.
   const privateLine = process.argv.includes("--private-env-stdin");
   if (privateLine) setPrivateEnv(await readPrivateEnvLine(process.stdin));

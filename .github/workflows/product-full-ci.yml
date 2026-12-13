@@ -103,11 +103,11 @@ jobs:
           fetch-depth: 0
       - name: fetch testgate (pull request, full scope only)
         if: github.event_name == 'pull_request' && needs.classify.outputs.test_scope == 'all'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          repository: kitepon/testgate
-          ref: a847b74301bb1324c9c64739795113c3f3637a1d # v0.3.37
-          path: _testgate
+        # actions/checkout cannot target outside the workspace, and a clone inside it pollutes git ls-files --others. v0.3.37, pinned by commit.
+        shell: bash
+        run: |
+          rm -rf "${{ runner.temp }}/testgate" && git init -q "${{ runner.temp }}/testgate" && git -C "${{ runner.temp }}/testgate" fetch -q --depth 1 https://github.com/kitepon/testgate.git a847b74301bb1324c9c64739795113c3f3637a1d && git -C "${{ runner.temp }}/testgate" checkout -q FETCH_HEAD
+          echo "PRODUCT_CI_TESTGATE_DIR=${{ runner.temp }}/testgate" >> "$GITHUB_ENV"
       - name: macOS Node
         if: matrix.environment == 'macos-hosted'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0

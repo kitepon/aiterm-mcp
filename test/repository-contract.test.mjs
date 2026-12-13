@@ -122,9 +122,14 @@ test('全workflowのjobはtimeout-minutesを持ち、PRの全件はtestgate --ba
     assert.doesNotMatch(source, /TESTGATE_FULL/u, `${name}がTESTGATE_FULLを強制しています`);
   }
   const productFull = await readFile(new URL('product-full-ci.yml', dir), 'utf8');
-  assert.match(productFull, /repository: kitepon\/testgate\n\s+ref: [0-9a-f]{40}\b/u);
+  // testgateは作業木の外(runner.temp)へ、コミットSHA固定でgitから取る。作業木の中(_testgate)は git ls-files --others を汚す。
+  assert.match(productFull, /git -C "\$\{\{ runner\.temp \}\}\/testgate" fetch -q --depth 1 https:\/\/github\.com\/kitepon\/testgate\.git [0-9a-f]{40} /u);
+  assert.match(productFull, /PRODUCT_CI_TESTGATE_DIR=\$\{\{ runner\.temp \}\}\/testgate/u);
+  assert.doesNotMatch(productFull, /_testgate|path: _testgate/u);
   assert.match(productFull, /PRODUCT_CI_TESTGATE_BASE: \$\{\{ github\.event_name == 'pull_request' && github\.base_ref \|\| '' \}\}/u);
   const runner = await readFile(new URL('../scripts/run-product-ci-tests.mjs', import.meta.url), 'utf8');
+  assert.match(runner, /path\.join\(gateDir, 'bin', 'testgate\.mjs'\)/u);
+  assert.doesNotMatch(runner, /_testgate/u);
   assert.match(runner, /'run', '--base', `origin\/\$\{gateBase\}`, '--',\s+'node', 'scripts\/run-seat-tests\.mjs', '--test', 'test\/\*\.test\.mjs'\]\);/u);
 });
 

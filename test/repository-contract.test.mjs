@@ -105,6 +105,17 @@ test('製品CIはlocal full、Markdown文書検査、tag/version一致を所有�
   assert.match(productFull, /scripts\/product-ci-plan\.mjs verify/);
   assert.equal((productFull.match(/shell:\s*pwsh/g) ?? []).length, 3);
   assert.doesNotMatch(productFull, /Progra~1\\Git\\bin\\bash\.exe/);
+  // 差分実行の入口と、書込権限をこのjobだけに閉じたprune job
+  const pkgJson = JSON.parse(await readFile('package.json', 'utf8'));
+  assert.equal(pkgJson.scripts.test, 'node scripts/test.mjs');
+  assert.doesNotMatch(pkgJson.scripts.test, /&&/);
+  const prune = ci.split(/\n  prune-absorbed-branches:\n/)[1]?.split(/\n  publish:\n/)[0] ?? '';
+  assert.match(prune, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(prune, /timeout-minutes: 5/);
+  assert.match(prune, /contents: write\n\s+pull-requests: read/);
+  assert.match(prune, /actions\/checkout@[0-9a-f]{40} # v5\.1\.0\n\s+with:\n\s+fetch-depth: 0/);
+  assert.match(prune, /git merge-tree --write-tree origin\/main "origin\/\$branch"/);
+  assert.equal((ci.match(/contents: write/g) ?? []).length, 1);
   assert.match(registry, /if: github\.event_name == 'release'/);
   assert.match(registry, /test "\$RELEASE_TAG" = "v\$version"/);
 });

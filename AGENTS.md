@@ -125,6 +125,8 @@ npm run build
 npm test
 ```
 
+`npm test`はbuildを含まない。既定はtestgateによるorigin/main差分実行で、`TESTGATE_FULL=1`か`npm test -- --full`で全件、testgate不在でも全件へ戻る。CIの全件はproduct-full-ci.ymlが明示的にbuildして走らせる。
+
 GitHub Actionsは変更した実装の依存関係から必要なテストを選び、共通変更はmacOS native、Linux workstation、Windows nativeで実行する。依存を確定できない変更は全テストへ広げ、版番号だけの変更はLinuxの配布確認へ絞る。分類と検証範囲の詳細は[RELEASE](docs/RELEASE.md)を正とする。
 製品の受入コマンドと3環境runner契約は、このrepositoryの`.github/workflows/product-full-ci.yml`が所有する。
 dotagentsの工場CIは製品gateの結果を横断受入へ使えるが、製品workflowの正本ではない。

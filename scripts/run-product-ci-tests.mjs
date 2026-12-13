@@ -59,6 +59,17 @@ requireKnownSystemGitHooks();
 if (scope === 'all') {
   requireTerminalBackend();
   build();
+  // Pull requests only: testgate runs the affected tests (or all when it cannot narrow). Push/dispatch/schedule run everything; TESTGATE_FULL is never forced.
+  const gateBase = process.env.PRODUCT_CI_TESTGATE_BASE;
+  if (gateBase) {
+    // A test file named on the command line stops testgate from narrowing, so scripts/ tests run first and testgate gets only the glob.
+    run(process.execPath, ['scripts/run-seat-tests.mjs', '--test', 'scripts/verify-release-commit.test.mjs']);
+    // The 180 s default limit applies to a full run testgate itself selects; this repository's full suite takes longer, so give it the job's own budget.
+    process.env.TESTGATE_FULL_LIMIT_SEC ??= '1700';
+    run(process.execPath, ['_testgate/bin/testgate.mjs', 'run', '--base', `origin/${gateBase}`, '--',
+      'node', 'scripts/run-seat-tests.mjs', '--test', 'test/*.test.mjs']);
+    process.exit(0);
+  }
   const files = [
     'scripts/verify-release-commit.test.mjs',
     ...readdirSync('test').filter((file) => file.endsWith('.test.mjs')).map((file) => `test/${file}`),

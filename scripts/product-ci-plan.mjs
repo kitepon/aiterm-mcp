@@ -274,7 +274,8 @@ function isTestFile(file) {
 }
 
 function isDocumentationPath(path) {
-  return /\.(?:md|mdc)$/u.test(path);
+  // Docs and their diagram assets only: images under docs/ are not product code.
+  return /\.(?:md|mdc)$/u.test(path) || /^docs\/.+\.(?:png|jpe?g|gif|svg|webp|dot)$/u.test(path);
 }
 
 function fullPlan(paths, reason, environments = PUSH_ENVIRONMENTS) {

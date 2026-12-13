@@ -55,6 +55,11 @@ test('文書だけの変更はLinuxの文書検査へ分類する', () => {
   assert.deepEqual(plan.environments, ['linux-workstation']);
 });
 
+test('docs配下の図(png/svg/dot)も文書だけの変更で、docs外の画像は製品の変更のまま', () => {
+  assert.equal(classifyPaths(['docs/architecture/remote-terminal.dot', 'docs/architecture/remote-terminal.svg', 'docs/a.png']).productChange, false);
+  assert.equal(classifyPaths(['mcpb/icon.png']).productChange, true);
+});
+
 test('Windows固有変更はLinux共通検査とWindows検査へ分類する', () => {
   const plan = classifyPaths(['src/windows-powershell.ts', 'docs/RELEASE.md']);
   assert.equal(plan.productChange, true);

@@ -37,6 +37,7 @@ permissions:
 jobs:
   ownership:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: product owns its CI contract
@@ -72,6 +73,7 @@ jobs:
     needs: [ownership, full]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.ownership.result == 'success' && needs.full.result == 'skipped' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write

@@ -69,6 +69,41 @@ jobs:
       full-command: >-
         node --version && npm --version && node scripts/run-product-ci-tests.mjs
 
+  prune-absorbed-branches:
+    # PR無しの中間branchをmain取込後に回収する。書込権限はこのjobだけ。
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - name: Delete remote branches fully absorbed into main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
+          MAIN_TREE=$(git rev-parse 'origin/main^{tree}')
+          PROTECTED=$(gh api "repos/${{ github.repository }}/branches?protected=true&per_page=100" --jq '.[].name' || true)
+          OPEN_PRS=$(gh pr list --repo "${{ github.repository }}" --state open --limit 200 --json headRefName --jq '.[].headRefName' || true)
+          SKIP=$(printf '%s\n%s\n%s\n' "main" "$PROTECTED" "$OPEN_PRS" | sed '/^$/d' | sort -u)
+          git for-each-ref --format='%(refname:short)' refs/remotes/origin/ | sed 's|^origin/||' | while IFS= read -r branch; do
+            [ -z "$branch" ] && continue
+            [ "$branch" = "HEAD" ] && continue
+            if printf '%s\n' "$SKIP" | grep -Fxq "$branch"; then
+              continue
+            fi
+            if TREE=$(git merge-tree --write-tree origin/main "origin/$branch" 2>/dev/null) && [ "$TREE" = "$MAIN_TREE" ]; then
+              echo "Pruning absorbed branch: $branch"
+              gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$branch" || true
+            fi
+          done
+
   publish:
     needs: [ownership, full]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.ownership.result == 'success' && needs.full.result == 'skipped' }}

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.173] - 2026-12-13
+
+- Add per-user verified binary-identity cache (`executable` + `size` + `mtimeMs`) for Windows PowerShell 7 resolution (`src/windows-powershell.ts`) so remote SSH calls no longer spawn `where.exe` + a full CLR `pwsh.exe` probe on every invocation, and classify `ETIMEDOUT`/resource/signal probe failures as distinct transient errors instead of missing PowerShell 7 (#166).
+- Fix Windows full-suite CI fixture startup contention and early-refusal timing assertions (#165).
+
 ## [0.70.172] - 2026-12-13
 
 - Raise image attachment limits from 4/5/25 MiB to 100 MiB (OOM safety ceiling) across ACP (`acp-seat.ts`), Claude machine (`core.ts`), and remote image transfer (`remote-image.ts`, keeping 5 MiB chunks for MCP SDK 1.32) with file-sized buffer allocation, raise `CLAUDE_MACHINE_USER_LINE_MAX_BYTES`, and widen `stream_read` window when a single line exceeds 8 MiB (#161).
@@ -3959,7 +3964,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.172...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.173...HEAD
+[0.70.173]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.172...v0.70.173
 [0.70.172]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.171...v0.70.172
 [0.70.171]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.170...v0.70.171
 [0.70.170]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.169...v0.70.170

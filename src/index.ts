@@ -528,7 +528,7 @@ server.registerTool("forward_status", {
 server.registerTool(
   "image_put",
   {
-    description: "Aiterm同士の中継用。画像のバイト列（base64、png/jpeg/gif/webp、全体で25 MiBまで）をこの端末の一時フォルダへ保存し、その絶対パスを返す。" +
+    description: "Aiterm同士の中継用。画像のバイト列（base64、png/jpeg/gif/webp、全体で100 MiBまで）をこの端末の一時フォルダへ保存し、その絶対パスを返す。" +
       "1通は10 MiB未満に収めるため、5 MiBを超える画像は upload_id（UUID）・offset（受け取り済みのバイト数）・final で順に送る。呼び手は pty_send の image を使い、直接は呼ばない。",
     inputSchema: {
       data_base64: z.string().describe("画像のバイト列（base64）。分けて送る時はその一片"),
@@ -552,7 +552,7 @@ registerRemoteAwareTool(
   "image_read",
   {
     description:
-      "席の端末にある画像ファイル1枚（絶対path、png/jpeg/gif/webp、25 MiBまで）のバイト列を返す。別端末の席はsession_idだけで現地のファイルを読む（1通の上限を超えないよう、現地とは一片ずつやり取りして1枚にして返す）。" +
+      "席の端末にある画像ファイル1枚（絶対path、png/jpeg/gif/webp、100 MiBまで）のバイト列を返す。別端末の席はsession_idだけで現地のファイルを読む（1通の上限を超えないよう、現地とは一片ずつやり取りして1枚にして返す）。" +
       "読める場所は、席の作業フォルダと一時フォルダの中だけ（symlinkは解いてから見る）。誤りのcode: IMAGE_PATH_INVALID / IMAGE_NOT_FOUND / IMAGE_PATH_NOT_ALLOWED / IMAGE_NOT_AN_IMAGE / IMAGE_TOO_LARGE。" +
       "length を付けると、offsetから最大 length バイトの一片をchunk_base64で返す（Aiterm同士の中継用）。",
     inputSchema: { session_id: z.string(), path: z.string().describe("画像ファイルの絶対path（席の端末の上のpath）"),

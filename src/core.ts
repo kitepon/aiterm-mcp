@@ -8414,10 +8414,11 @@ export function normalizeImagePrompt(prompt: string | null | undefined, hasImage
   return hasImages ? "添付画像を確認してください。" : (prompt ?? null);
 }
 
-export const CLAUDE_MACHINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
-/** Aggregate raw image limit per user message so base64 (~4/3x) + JSON framing stays safely within STREAM_READ_MAX_BYTES (8 MiB). */
-export const CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES = 5 * 1024 * 1024;
-const CLAUDE_MACHINE_USER_LINE_MAX_BYTES = 7 * 1024 * 1024 + 512 * 1024;
+export const CLAUDE_MACHINE_IMAGE_MAX_BYTES = 100 * 1024 * 1024;
+/** Aggregate raw image limit per user message (an out-of-memory ceiling only). stream_read returns a line longer than its 8 MiB window by widening the window. */
+export const CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES = 100 * 1024 * 1024;
+/** base64 (4/3x) of the total plus 1 MiB of JSON framing and text. */
+const CLAUDE_MACHINE_USER_LINE_MAX_BYTES = Math.ceil(CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES / 3) * 4 + 1024 * 1024;
 
 /** Read at most `maxBytes` from an already-opened regular file descriptor using non-blocking open on POSIX and one fixed buffer. */
 function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage: () => string): Buffer {
@@ -8434,8 +8435,8 @@ function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage:
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new AitermError(`画像パスはfileではありません: ${imagePath}`, 2);
     if (st.size > maxBytes) throw new AitermError(errorMessage(), 2);
-    // One fixed-size buffer for the budget + 1 overflow byte (allocation independent of read pattern, zero Buffer.concat).
-    const limit = maxBytes + 1;
+    // One buffer sized from the file (never the 100 MiB cap) plus 1 overflow byte; zero Buffer.concat.
+    const limit = Math.min(st.size, maxBytes) + 1;
     const out = Buffer.allocUnsafe(limit);
     let total = 0;
     while (total < limit) {

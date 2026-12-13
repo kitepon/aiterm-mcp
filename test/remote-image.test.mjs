@@ -146,7 +146,7 @@ s.setRequestHandler(CallToolRequestSchema, async r => {
   fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ name: r.params.name, args: r.params.arguments }) + "\\n");
   if (r.params.name === "image_put") {
     if (${JSON.stringify(mode)} === "old") throw new McpError(ErrorCode.InvalidParams, "Tool image_put not found");
-    if (${JSON.stringify(mode)} === "large") return { isError: true, content: [{ type: "text", text: "aiterm: IMAGE_TOO_LARGE: an image is at most 26214400 bytes" }] };
+    if (${JSON.stringify(mode)} === "large") return { isError: true, content: [{ type: "text", text: "aiterm: IMAGE_TOO_LARGE: an image is at most 104857600 bytes" }] };
     const a = r.params.arguments;
     return { content: [{ type: "text", text: "stored" }], structuredContent: { schema: "aiterm.image-put.v1", path: "/remote/tmp/aiterm-images/one.png", mime_type: "image/png", bytes: 16, ...(a.upload_id ? { upload_id: a.upload_id, received: a.offset } : {}) } };
   }
@@ -182,7 +182,9 @@ test("pty_send image to a terminal uploads the bytes, then sends the terminal's 
 test("a terminal without image_put, a refused upload and a bad local file all stop before anything is typed", { skip: process.platform === "win32" }, async t => {
   const file = path.join(tmp, "stop.png");
   fs.writeFileSync(file, png());
-  for (const [mode, image, code] of [["old", [file], "REMOTE_IMAGE_UNSUPPORTED"], ["large", [file], "IMAGE_TOO_LARGE"], ["ok", [path.join(tmp, "none.png")], "IMAGE_NOT_FOUND"]]) {
+  const huge = path.join(tmp, "huge.png"); // sparse: one byte over 100 MiB, no real bytes written
+  fs.closeSync(fs.openSync(huge, "w")); fs.truncateSync(huge, 100 * 1024 * 1024 + 1);
+  for (const [mode, image, code] of [["old", [file], "REMOTE_IMAGE_UNSUPPORTED"], ["large", [file], "IMAGE_TOO_LARGE"], ["ok", [huge], "IMAGE_TOO_LARGE"], ["ok", [path.join(tmp, "none.png")], "IMAGE_NOT_FOUND"]]) {
     const { result, calls } = await relayRun(t, mode, image);
     assert.equal(result.isError, true, mode);
     assert.match(result.content.map(item => item.text ?? "").join("\n"), new RegExp(code), mode);

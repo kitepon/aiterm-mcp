@@ -7,7 +7,7 @@ import path from "node:path";
 import { AitermError } from "./errors.js";
 import { IMAGE_EXTENSIONS } from "./core.js";
 
-export const IMAGE_MAX_BYTES = 25 * 1024 * 1024;
+export const IMAGE_MAX_BYTES = 100 * 1024 * 1024;
 export const IMAGE_MAX_COUNT = 8;
 const IMAGE_KEEP_MS = 24 * 60 * 60 * 1000;
 /** One MCP message must stay under 10 MiB (SDK 1.32 refuses more), so images travel in pieces of this size (base64 adds a third). */
@@ -84,7 +84,7 @@ export function imageReadRoots(sessionCwd: string | null | undefined): string[] 
 
 const real = (file: string): string => fs.realpathSync.native(file);
 
-/** `image_read`'s checks: ONE file, by absolute path, inside the allowed folders after symlinks are resolved, a regular file of at most 25 MiB. */
+/** `image_read`'s checks: ONE file, by absolute path, inside the allowed folders after symlinks are resolved, a regular file of at most 100 MiB. */
 function checkedImage(requested: unknown, roots: readonly string[]): { path: string; size: number } {
   if (typeof requested !== "string" || !path.isAbsolute(requested)) refuse("IMAGE_PATH_INVALID", "path must be an absolute path");
   let file: string;

@@ -62,7 +62,7 @@ The optional `expected_launch_id` binds an answer to the launch that produced it
 
 ### 既存toolの対応（machine席）
 
-- `pty_send`・`agent_launch`・steer: user messageをinboxへ（paste＋Enterはしない）。検証済み `image` 引数がある場合は送信予約・記録より前に読み込みとサイズ検査（1 ファイル 4 MiB・合計 5 MiB 上限、`stream_read` の 8 MiB 行上限を超えない範囲）を行い、`{ type: "image", source: { type: "base64", media_type, data } }` ブロックとして `message.content` 配列へ載せる（本文文字列のパス解析は行わない）。receiptの形は同じ。
+- `pty_send`・`agent_launch`・steer: user messageをinboxへ（paste＋Enterはしない）。検証済み `image` 引数がある場合は送信予約・記録より前に読み込みとサイズ検査（1 ファイル 100 MiB・合計 100 MiB 上限。メッセージ行が `stream_read` の 8 MiB 窓を超える時は、改行が入るまで窓を倍々に広げて1行を丸ごと返す）を行い、`{ type: "image", source: { type: "base64", media_type, data } }` ブロックとして `message.content` 配列へ載せる（本文文字列のパス解析は行わない）。receiptの形は同じ。
 - `pty_observe`: `state` はstate fileから。`blocked` の `reason` は、tool許可＝`tool_approval`、AskUserQuestion＝`unknown_dialog`（今の名前を保つ）。
 - `claude_approval`: 待っているtool許可（Bash等）を `pending` から出し、`approve_once`／`deny` を `control_response` で返す。AskUserQuestionはここでは答えない（`stream_send` の `control_response`）。
 - `agent_stop`・`pty_key C-c`: `interrupt` のcontrol_request。`agent_configure`: `set_model`／`apply_flag_settings` のcontrol_request。

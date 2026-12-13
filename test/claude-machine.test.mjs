@@ -636,17 +636,20 @@ test("buildClaudeMachineUserContent encodes validated images as Anthropic base64
     const written = JSON.parse(fs.readFileSync(agentClaudeMachineFilePath(s.aiterm_session, s.launch_id, "input"), "utf8").trim());
     assert.deepEqual(written.message.content, blocks);
 
-    // Individual (> 4 MiB) and aggregate (> 5 MiB) size bounds are enforced before returning blocks.
+    // 100 MiB cap: a 6 MiB PNG (over the old 4 MiB cap) passes; sparse files (no real bytes) test the bounds from fstat alone.
+    assert.equal(CLAUDE_MACHINE_IMAGE_MAX_BYTES, 100 * 1024 * 1024);
+    const six = path.join(dir, "six.png");
+    fs.writeFileSync(six, Buffer.alloc(6 * 1024 * 1024, 0x41));
+    assert.equal(buildClaudeMachineUserContent("six", [six])[1].source.data.length, Math.ceil(6 * 1024 * 1024 / 3) * 4);
+
     const bigSingle = path.join(dir, "too-big.png");
-    fs.writeFileSync(bigSingle, Buffer.alloc(CLAUDE_MACHINE_IMAGE_MAX_BYTES + 1));
+    fs.closeSync(fs.openSync(bigSingle, "w")); fs.truncateSync(bigSingle, CLAUDE_MACHINE_IMAGE_MAX_BYTES + 1);
     assert.throws(() => buildClaudeMachineUserContent("big", [bigSingle]), /上限/);
 
-    const med1 = path.join(dir, "med1.png");
-    const med2 = path.join(dir, "med2.png");
-    fs.writeFileSync(med1, Buffer.alloc(3 * 1024 * 1024));
-    fs.writeFileSync(med2, Buffer.alloc(3 * 1024 * 1024));
-    assert.ok(3 * 1024 * 1024 <= CLAUDE_MACHINE_IMAGE_MAX_BYTES && 6 * 1024 * 1024 > CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES);
-    assert.throws(() => buildClaudeMachineUserContent("aggregate", [med1, med2]), /合計サイズ/);
+    // A second image that no longer fits in the total is refused as a total overflow.
+    const full = path.join(dir, "full.png");
+    fs.closeSync(fs.openSync(full, "w")); fs.truncateSync(full, CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES);
+    assert.throws(() => buildClaudeMachineUserContent("aggregate", [six, full]), /合計サイズ/);
 
     // On POSIX, a FIFO replacement must fail immediately via O_NONBLOCK + fstatSync without blocking.
     if (process.platform !== "win32") {
@@ -663,8 +666,8 @@ test("buildClaudeMachineUserContent encodes validated images as Anthropic base64
 test("readClaudeStream advances cleanly over a near-limit replayed base64 image user line", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-claude-bigstream-"));
   const nearLimit = path.join(dir, "near.png");
-  // 3.5 MiB raw -> ~4.67 MiB base64, well within STREAM_READ_MAX_BYTES (8 MiB).
-  fs.writeFileSync(nearLimit, Buffer.alloc(3.5 * 1024 * 1024, 0x41));
+  // 6 MiB raw -> 8 MiB base64: the replayed line is longer than the 8 MiB read window and must still come back whole.
+  fs.writeFileSync(nearLimit, Buffer.alloc(6 * 1024 * 1024, 0x41));
   try {
     const content = buildClaudeMachineUserContent("big image", [nearLimit]);
     const replayedLine = JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid: "u-big" });

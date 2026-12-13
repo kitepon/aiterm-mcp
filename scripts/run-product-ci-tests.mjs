@@ -2,6 +2,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
 
 function run(command, args) {
   const result = spawnSync(command, args, { stdio: 'inherit', windowsHide: true });
@@ -66,7 +67,9 @@ if (scope === 'all') {
     run(process.execPath, ['scripts/run-seat-tests.mjs', '--test', 'scripts/verify-release-commit.test.mjs']);
     // The 180 s default limit applies to a full run testgate itself selects; this repository's full suite takes longer, so give it the job's own budget.
     process.env.TESTGATE_FULL_LIMIT_SEC ??= '1700';
-    run(process.execPath, ['_testgate/bin/testgate.mjs', 'run', '--base', `origin/${gateBase}`, '--',
+    const gateDir = process.env.PRODUCT_CI_TESTGATE_DIR;
+    if (!gateDir) throw new Error('PRODUCT_CI_TESTGATE_DIR が未設定です（testgateの置き場）');
+    run(process.execPath, [path.join(gateDir, 'bin', 'testgate.mjs'), 'run', '--base', `origin/${gateBase}`, '--',
       'node', 'scripts/run-seat-tests.mjs', '--test', 'test/*.test.mjs']);
     process.exit(0);
   }

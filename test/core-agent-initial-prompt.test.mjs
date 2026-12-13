@@ -180,10 +180,13 @@ test("openAgentWithInitialPrompt: Claudeの初回案内が未完了ならtimeout
   const sid = `claude_onboarding_${Date.now().toString(36)}`;
   const marker = "SHOULD_NOT_BE_SENT_TO_LOGIN_MENU";
   process.env.CLAUDE_BIN = fakeBin;
+  // The invariant is "refuses before ready_timeout", not a latency: a loaded Windows runner needs 16 s just to boot psmux + pwsh + Git bash.
+  // So the timeout is made large enough that waiting for it is unmistakable, and the early refusal must come in under 3/4 of it.
+  const readyTimeout = process.platform === "win32" ? 120_000 : 20_000;
   const started = performance.now();
   try {
     await assert.rejects(
-      core.openAgentWithInitialPrompt("claude", { session_name: sid, prompt: marker, ready_timeout: 20_000 }),
+      core.openAgentWithInitialPrompt("claude", { session_name: sid, prompt: marker, ready_timeout: readyTimeout }),
       (error) => {
         // 0.70.36: blocked before any prompt byte -> the launch closes its seat and refuses (R18 AGENT_STARTUP_BLOCKED).
         assert.match(error.message, /^AGENT_STARTUP_BLOCKED: .*reason=vendor_onboarding_required/u);
@@ -196,7 +199,7 @@ test("openAgentWithInitialPrompt: Claudeの初回案内が未完了ならtimeout
         return true;
       },
     );
-    assert.ok(performance.now() - started < 15_000, "ready timeoutまで待たない");
+    assert.ok(performance.now() - started < readyTimeout * 0.75, "ready timeoutまで待たない");
     assert.ok(!fs.existsSync(`${fakeBin}.prompts`) || !fs.readFileSync(`${fakeBin}.prompts`, "utf8").includes(marker), "ログイン方法の選択へpromptを送らない");
     assert.ok(!core.listSessionsResult().sessions.some((row) => row.session_id === sid), "the seat it created is closed");
   } finally {

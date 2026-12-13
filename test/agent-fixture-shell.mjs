@@ -19,11 +19,15 @@ export function agentFixtureShellReady(screen, marker) {
   return lines.includes(marker) && /^PS [^\r\n]*>\s*$/.test(lines.at(-1) ?? '');
 }
 
-export async function waitAgentFixtureShell(readScreen, marker) {
+// The wait only detects a fixture that never boots; it does not time the product. The Windows fixture chain (pwsh pane shell -> Git bash -> msys bash -> pwsh)
+// took 5.9-10.5 s to boot under the parallel full suite (run 49095807420), so Windows callers pass this larger budget; the default stays 5 s.
+export const agentFixtureShellBudgetMs = process.platform === 'win32' ? 30_000 : 5_000;
+
+export async function waitAgentFixtureShell(readScreen, marker, budgetMs = 5000) {
   const started=performance.now();
   for (;;) {
     const screen=await readScreen();
-    const remaining=5000-(performance.now()-started);
+    const remaining=budgetMs-(performance.now()-started);
     if(remaining<=0)return {ready:false,timeout:0};
     if(agentFixtureShellReady(screen,marker))return {ready:true,timeout:remaining/1000};
     await new Promise(resolve=>setTimeout(resolve,Math.min(50,remaining)));

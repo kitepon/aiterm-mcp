@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { agentFixturePrint, agentFixtureShellCommand, waitAgentFixtureShell } from "./agent-fixture-shell.mjs";
+import { agentFixturePrint, agentFixtureShellBudgetMs, agentFixtureShellCommand, waitAgentFixtureShell } from "./agent-fixture-shell.mjs";
 import { capturePtyFailure } from "./pty-failure-evidence.mjs";
 
 const hasTmux =
@@ -813,7 +813,7 @@ function appendClaudeDoneWhenLogContains(sid, needle, text, overrides = {}) {
 async function markFakeAgentReady(sid, kind = "codex") {
   let timeout = 5;
   if (process.platform === "win32" && [argvPrinterBin,fakeClaudeBin].includes(readAgentMeta(sid).agent_executable)) {
-    const owned=await waitAgentFixtureShell(()=>core.readOutput(sid,{screen:true,raw:true}),ARGV_FIXTURE_DONE);
+    const owned=await waitAgentFixtureShell(()=>core.readOutput(sid,{screen:true,raw:true}),ARGV_FIXTURE_DONE,agentFixtureShellBudgetMs);
     if (!owned.ready) assert.fail(JSON.stringify(await capturePtyFailure(core, sid, { boundary: 'fixture renderer input ownership' })));
     timeout=owned.timeout;
   }

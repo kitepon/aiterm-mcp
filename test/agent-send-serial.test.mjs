@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { agentFixturePrint, agentFixtureShellCommand, waitAgentFixtureShell } from "./agent-fixture-shell.mjs";
+import { agentFixturePrint, agentFixtureShellBudgetMs, agentFixtureShellCommand, waitAgentFixtureShell } from "./agent-fixture-shell.mjs";
 import { capturePtyFailure } from "./pty-failure-evidence.mjs";
 
 const hasTmux =
@@ -100,7 +100,7 @@ function claudeMarkerPath(sid) {
 async function markFakeClaudeReady(sid) {
   let timeout=5;
   if(process.platform==='win32') {
-    const owned=await waitAgentFixtureShell(()=>core.readOutput(sid,{screen:true,raw:true}),SERIAL_ARGV_DONE);
+    const owned=await waitAgentFixtureShell(()=>core.readOutput(sid,{screen:true,raw:true}),SERIAL_ARGV_DONE,agentFixtureShellBudgetMs);
     if(!owned.ready)assert.fail(JSON.stringify(await capturePtyFailure(core,sid,{boundary:'Claude renderer input ownership',native_start:claudeStart()})));
     timeout=owned.timeout;
   }

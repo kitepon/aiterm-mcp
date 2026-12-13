@@ -109,6 +109,25 @@ test('製品CIはlocal full、Markdown文書検査、tag/version一致を所有�
   assert.match(registry, /test "\$RELEASE_TAG" = "v\$version"/);
 });
 
+test('全workflowのjobはtimeout-minutesを持ち、PRの全件はtestgate --baseの単一ランナー経由で流し、TESTGATE_FULLを強制しない', async () => {
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  for (const name of (await readdir(dir)).filter((file) => file.endsWith('.yml'))) {
+    const source = await readFile(new URL(name, dir), 'utf8');
+    const jobs = source.split(/^jobs:\n/mu)[1]?.split(/^  (?=[\w-]+:\n)/mu).slice(1) ?? [];
+    for (const job of jobs) {
+      // 再利用workflowを呼ぶjob(uses:)にはtimeout-minutesを書けない。呼ばれた側のjobが持つ。
+      if (/^    uses:/mu.test(job)) continue;
+      assert.match(job, /^    timeout-minutes: \d+$/mu, `${name}: ${job.split('\n')[0]} にtimeout-minutesがありません`);
+    }
+    assert.doesNotMatch(source, /TESTGATE_FULL/u, `${name}がTESTGATE_FULLを強制しています`);
+  }
+  const productFull = await readFile(new URL('product-full-ci.yml', dir), 'utf8');
+  assert.match(productFull, /repository: kitepon\/testgate\n\s+ref: [0-9a-f]{40}\b/u);
+  assert.match(productFull, /PRODUCT_CI_TESTGATE_BASE: \$\{\{ github\.event_name == 'pull_request' && github\.base_ref \|\| '' \}\}/u);
+  const runner = await readFile(new URL('../scripts/run-product-ci-tests.mjs', import.meta.url), 'utf8');
+  assert.match(runner, /'run', '--base', `origin\/\$\{gateBase\}`, '--',\s+'node', 'scripts\/run-seat-tests\.mjs', '--test', 'test\/\*\.test\.mjs'\]\);/u);
+});
+
 test('現行文書は外部dotagents workflowを製品CIの正本にしない', async () => {
   const { stdout } = await execFileAsync('git', ['ls-files', '-z', '--', '*.md'], { cwd: root });
   const currentPaths = stdout.split('\0').filter(Boolean).filter((path) => (

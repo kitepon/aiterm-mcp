@@ -87,6 +87,8 @@ jobs:
     env:
       PRODUCT_CI_TEST_SCOPE: ${{ needs.classify.outputs.test_scope }}
       PRODUCT_CI_TEST_FILES: ${{ needs.classify.outputs.test_files }}
+      # Set on pull_request only: the full scope then goes through `testgate run --base`. push/dispatch/schedule stay a plain full run.
+      PRODUCT_CI_TESTGATE_BASE: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +101,13 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
+      - name: fetch testgate (pull request, full scope only)
+        if: github.event_name == 'pull_request' && needs.classify.outputs.test_scope == 'all'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: kitepon/testgate
+          ref: a847b74301bb1324c9c64739795113c3f3637a1d # v0.3.37
+          path: _testgate
       - name: macOS Node
         if: matrix.environment == 'macos-hosted'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0

@@ -295,6 +295,15 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
     assert.equal(blocks[1].mimeType, "image/png");
     assert.equal(blocks[1].data, TINY_PNG.toString("base64"));
 
+    // 100 MiB cap: a 6 MiB PNG (over the old 4 MiB cap) passes, a sparse file one byte over the cap is refused from fstat alone.
+    const six = path.join(dir, "six.png");
+    fs.writeFileSync(six, Buffer.alloc(6 * 1024 * 1024, 0x41));
+    assert.equal(buildAcpMachineUserContent("six", [six])[1].data.length, Math.ceil(6 * 1024 * 1024 / 3) * 4);
+    const huge = path.join(dir, "huge.png");
+    fs.closeSync(fs.openSync(huge, "w")); fs.truncateSync(huge, 100 * 1024 * 1024 + 1);
+    assert.throws(() => buildAcpMachineUserContent("huge", [huge]), /上限サイズを超えています/);
+    assert.throws(() => buildAcpMachineUserContent("total", [png, huge]), /上限サイズを超えています/);
+
     if (process.platform !== "win32") {
       const fifo = path.join(dir, "pipe.png");
       execFileSync("mkfifo", [fifo]);

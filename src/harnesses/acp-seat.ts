@@ -24,8 +24,8 @@ import { agentAcpMachineFilePath, readAcpMachineState } from "../acp-machine-str
 import { resolveWinPaneShell, windowsAgentArgv } from "../agent-resolver.js";
 import { hookNodeExecutable } from "./claude.js";
 
-const ACP_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
-const ACP_IMAGE_TOTAL_MAX_BYTES = 5 * 1024 * 1024;
+const ACP_IMAGE_MAX_BYTES = 100 * 1024 * 1024;
+const ACP_IMAGE_TOTAL_MAX_BYTES = 100 * 1024 * 1024;
 const ACP_IMAGE_MEDIA_TYPES: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -468,9 +468,10 @@ function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new AitermError(`画像パスは通常ファイルである必要があります: ${imagePath}`, 2);
     if (stat.size > maxBytes) throw new AitermError(`画像ファイルが上限サイズを超えています（上限 ${maxBytes} bytes）: ${imagePath}`, 2);
-    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    // Sized from the file, not the cap: a small image must not allocate 100 MiB. The +1 byte detects a file that grew past the cap.
+    const buf = Buffer.allocUnsafe(Math.min(stat.size, maxBytes) + 1);
     let total = 0;
-    while (total <= maxBytes) {
+    while (total < buf.length) {
       const n = fs.readSync(fd, buf, total, buf.length - total, null);
       if (n === 0) break;
       total += n;
@@ -487,7 +488,7 @@ function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
 
 /**
  * Build ACP v1 user message content from validated structured images.
- * Uses non-blocking POSIX open + same-fd fstatSync + single fixed buffer (4 MiB/file, 5 MiB/total).
+ * Uses non-blocking POSIX open + same-fd fstatSync + file-sized buffer (100 MiB/file, 100 MiB/total).
  * Never parses text for file paths.
  */
 export function buildAcpMachineUserContent(
@@ -502,7 +503,7 @@ export function buildAcpMachineUserContent(
     const mimeType = ACP_IMAGE_MEDIA_TYPES[path.extname(imagePath).toLowerCase()];
     if (!mimeType) throw new AitermError(`未対応の画像拡張子です（png/jpg/jpeg/gif/webp）: ${imagePath}`, 2);
     const budget = Math.min(ACP_IMAGE_MAX_BYTES, ACP_IMAGE_TOTAL_MAX_BYTES - totalRawBytes);
-    if (budget <= 0) throw new AitermError("添付画像の合計サイズが上限（5 MiB）を超えています", 2);
+    if (budget <= 0) throw new AitermError("添付画像の合計サイズが上限（100 MiB）を超えています", 2);
     const raw = readBoundedRegularImage(imagePath, budget);
     totalRawBytes += raw.length;
     blocks.push({ type: "image", data: raw.toString("base64"), mimeType });

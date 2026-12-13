@@ -13,7 +13,7 @@ import {
   type AcpMachineState,
   type AcpMachineStateFile,
 } from "./acp-machine.js";
-import { parseStreamCursor, STREAM_READ_MAX_LINES, STREAM_READ_MAX_WAIT_MS } from "./claude-machine-stream.js";
+import { parseStreamCursor, readStreamWindow, STREAM_READ_MAX_LINES, STREAM_READ_MAX_WAIT_MS } from "./claude-machine-stream.js";
 
 type Seat = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
@@ -94,8 +94,7 @@ export async function readAcpStream(seat: Seat, o: { cursor?: string; max_lines?
     if (size > start) {
       const fd = fs.openSync(file, "r");
       try {
-        const buffer = Buffer.alloc(Math.min(size - start, STREAM_READ_MAX_BYTES));
-        const n = fs.readSync(fd, buffer, 0, buffer.length, start);
+        const { buffer, n } = readStreamWindow(fd, start, size);
         let at = 0, next: number;
         while (lines.length < maxLines && (next = buffer.indexOf(10, at)) >= 0 && next < n) {
           lines.push(buffer.subarray(at, next).toString("utf8"));

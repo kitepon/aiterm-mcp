@@ -83,6 +83,17 @@ export function parseStreamCursor(seat: Seat, cursor: string | undefined): numbe
 
 export interface ClaudeStreamRead { lines: string[]; cursor: string; at_end: boolean; state: ClaudeMachineView }
 
+/** The stream bytes from `start`: up to 8 MiB, widened (doubling, to the file end) only while that window holds no newline, so one line longer than 8 MiB (an echoed user message with a large base64 image) is still returned whole instead of stalling the cursor. */
+export function readStreamWindow(fd: number, start: number, size: number): { buffer: Buffer; n: number } {
+  let cap = Math.min(size - start, STREAM_READ_MAX_BYTES);
+  for (;;) {
+    const buffer = Buffer.alloc(cap);
+    const n = fs.readSync(fd, buffer, 0, cap, start);
+    if (cap >= size - start || buffer.subarray(0, n).includes(10)) return { buffer, n };
+    cap = Math.min(size - start, cap * 2);
+  }
+}
+
 /** Whole lines of the launch's stream from the cursor, exactly as claude wrote them. */
 export async function readClaudeStream(seat: Seat, o: { cursor?: string; max_lines?: number; wait_ms?: number } = {}): Promise<ClaudeStreamRead> {
   const start = parseStreamCursor(seat, o.cursor);
@@ -100,8 +111,7 @@ export async function readClaudeStream(seat: Seat, o: { cursor?: string; max_lin
     if (size > start) {
       const fd = fs.openSync(file, "r");
       try {
-        const buffer = Buffer.alloc(Math.min(size - start, STREAM_READ_MAX_BYTES));
-        const n = fs.readSync(fd, buffer, 0, buffer.length, start);
+        const { buffer, n } = readStreamWindow(fd, start, size);
         let at = 0, next: number;
         while (lines.length < maxLines && (next = buffer.indexOf(10, at)) >= 0 && next < n) {
           lines.push(buffer.subarray(at, next).toString("utf8"));

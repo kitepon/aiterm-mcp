@@ -90,7 +90,7 @@ Aitermの `aiterm-approval-door`、`approval-door.ts`、`registerDoor` は0.70.1
 
 ## 端末の席との画像（a521、0.70.96）
 
-BellTeamは今までどおり `pty_send` に `image:[本体の上の絶対path]` を付けて送る。端末の席へはAitermが画像のバイト列を現地の一時フォルダへ運び、現地のpathで添付する（画像だけ。画像以外の添付ファイルと、端末の席への `agent_launch` の `image` は運ばない）。席が作った画像は公開tool `image_read({session_id, path})` で1枚ずつ読む（png/jpeg/gif/webp、25 MiBまで、席の作業フォルダと一時フォルダの中だけ。結果はMCPの `image` と `aiterm.image-read.v1`）。誤りのcodeと正本: [remote-terminal.md](remote-terminal.md) R23・R24。コンテナのAitermはimageの版で、0.70.96を載せた本体から使える。
+BellTeamは今までどおり `pty_send` に `image:[本体の上の絶対path]` を付けて送る。端末の席へはAitermが画像のバイト列を現地の一時フォルダへ運び、現地のpathで添付する（画像だけ。画像以外の添付ファイルと、端末の席への `agent_launch` の `image` は運ばない）。席が作った画像は公開tool `image_read({session_id, path})` で1枚ずつ読む（png/jpeg/gif/webp、100 MiBまで、席の作業フォルダと一時フォルダの中だけ。結果はMCPの `image` と `aiterm.image-read.v1`）。誤りのcodeと正本: [remote-terminal.md](remote-terminal.md) R23・R24。コンテナのAitermはimageの版で、0.70.96を載せた本体から使える。
 
 ## BellTeam固有の部品の移行表（a532b2、キロ氏の表の写し。トロニー氏の裁定 a532）
 

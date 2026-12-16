@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.174] - 2026-12-16
+
+- Loosen `antigravity-machine` quota-banner classification (`matchAntigravityQuota` in `src/harnesses/acp-seat.ts`) to match short single-line `⚠` limit/quota-reached banners by shape (covering `agy 1.5.32`'s `5-hour third-party usage limit reached` rolling-window banner and future wording tweaks while excluding Gemini's own allowance and quoted/multi-line replies) (#170).
+- Support standalone `--version`/`-v` and `--help`/`-h` CLI flags in `src/index.ts` `main()` to print and exit 0 immediately before reading stdin or starting the MCP stdio transport (#168).
+- Default local `npm test` to diff-scoped `testgate` (`scripts/test.mjs`) and add isolated `push: main` `prune-absorbed-branches` CI job (#169).
+
 ## [0.70.173] - 2026-12-13
 
 - Add per-user verified binary-identity cache (`executable` + `size` + `mtimeMs`) for Windows PowerShell 7 resolution (`src/windows-powershell.ts`) so remote SSH calls no longer spawn `where.exe` + a full CLR `pwsh.exe` probe on every invocation, and classify `ETIMEDOUT`/resource/signal probe failures as distinct transient errors instead of missing PowerShell 7 (#166).
@@ -3964,7 +3970,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.173...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.174...HEAD
+[0.70.174]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.173...v0.70.174
 [0.70.173]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.172...v0.70.173
 [0.70.172]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.171...v0.70.172
 [0.70.171]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.170...v0.70.171

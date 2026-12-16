@@ -144,10 +144,6 @@ function matchCursorAcpQuota(line: string, rpcId: number): { message: string; ot
   }
 }
 
-// agy prints account-quota banners: 1.5.20 fixed-quota (third-party / Individual) and 1.5.32+ rolling-window ("5-hour third-party usage limit reached").
-const AGY_QUOTA_RE =
-  /^\u26a0\s*((Third-party quota reached\.\s+Please switch to Gemini models or upgrade your subscription to increase your limits\.|Individual quota reached\.\s+Please upgrade your subscription to increase your limits\.|(?:\d+-hour|weekly)\s+(?:third-party|individual)\s+usage limit reached\.\s+(?:Switch to Gemini models or wait|Wait) for your limit to reset\.)(?:\s+Resets in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.)?)$/;
-
 function parseAgyResetDurationMs(spec: string | undefined): number | null {
   if (!spec) return null;
   const match = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(spec);
@@ -159,10 +155,19 @@ function parseAgyResetDurationMs(spec: string | undefined): number | null {
   return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
 }
 
+// agy account-quota banners reword between versions; match by shape, not exact sentence: one short "⚠" line naming a limit/quota being reached, with a reset time or the known switch/upgrade hint.
 function matchAntigravityQuota(text: string): { message: string; individual: boolean; resetDurationMs: number | null } | null {
-  const match = AGY_QUOTA_RE.exec(text.trim());
-  if (!match) return null;
-  return { message: match[1], individual: /^(?:Individual quota|(?:\d+-hour|weekly)\s+individual usage)/.test(match[2]), resetDurationMs: parseAgyResetDurationMs(match[3]) };
+  const t = text.trim();
+  if (!t.startsWith("\u26a0") || t.includes("\n") || t.length > 300) return null;
+  if (/\bGemini\s+(?:\w+\s+)?(?:quota|limit)/i.test(t)) return null; // Gemini's own allowance is not a third-party exhaustion; falling back to Gemini would not help
+  if (!/\b(?:limit|quota)\b/i.test(t) || !/\breach(?:ed|es|ing)?\b/i.test(t)) return null;
+  const hasReset = /\bResets?\s+(?:in\s+(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?|at\s+\S+)/i.test(t) || /\b\d{1,2}:\d{2}\b|\b20\d{2}-\d{2}-\d{2}\b/.test(t);
+  if (!hasReset && !/\b(?:switch to Gemini|upgrade your subscription)\b/i.test(t)) return null;
+  return {
+    message: t.replace(/^\u26a0\s*/, ""),
+    individual: /\bindividual\b/i.test(t),
+    resetDurationMs: parseAgyResetDurationMs(/\bResets?\s+in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\b/i.exec(t)?.[1]),
+  };
 }
 
 function isAcpEndTurnReply(line: string, rpcId: number): boolean {

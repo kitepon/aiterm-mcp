@@ -981,6 +981,145 @@ test("observeAcpDone: Antigravity official agy acp third-party quota banner prod
   assert.equal(individual.failure?.terminal, true);
   assert.equal(individual.failure?.category, "rate_limited");
 
+  // 1c. Captured agy 1.5.32 rolling-window banner, 2026-12-16 antigravity-machine.
+  const rolling = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 33m15s.\n" },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 15 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 15,
+      at: "2026-12-16T07:05:00.000Z",
+      prompt_id: "p-rolling",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 300,
+    },
+  ]);
+  assert.equal(rolling.outcome, "rate_limited");
+  assert.equal(rolling.rate_limit, "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 33m15s.");
+  assert.equal(rolling.reset_at, "2026-12-16T07:38:15.000Z");
+  assert.deepEqual(rolling.quota_exhaustion, { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" });
+  assert.equal(rolling.failure?.category, "rate_limited");
+
+  // 1d. Rolling-window banner quoted inside normal prose stays done.
+  const rollingQuoted = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "agy said: ⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 33m15s." },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 16 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 16,
+      at: "2026-12-16T07:06:00.000Z",
+      prompt_id: "p-rolling-quoted",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 400,
+    },
+  ]);
+  assert.equal(rollingQuoted.outcome, "done");
+  assert.equal(rollingQuoted.quota_exhaustion, undefined);
+
+  // 1e. Reworded future banners match by shape (Owner 2026-12-16: limit + reach + reset/hint).
+  const reworded1 = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Weekly third-party quota reached. Resets at 18:00.\n" } } },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 20 },
+    { aiterm: "prompt_completed", rpc_id: 20, at: "2026-12-16T07:20:00.000Z", prompt_id: "reworded1", session_id: meta.vendor_session_id, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2000 },
+  ]);
+  assert.equal(reworded1.outcome, "rate_limited");
+  assert.equal(reworded1.reset_at, null);
+  assert.deepEqual(reworded1.quota_exhaustion, { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" });
+  const reworded2 = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Usage limit reached. Resets in 1h20m.\n" } } },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 21 },
+    { aiterm: "prompt_completed", rpc_id: 21, at: "2026-12-16T07:20:00.000Z", prompt_id: "reworded2", session_id: meta.vendor_session_id, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2100 },
+  ]);
+  assert.equal(reworded2.outcome, "rate_limited");
+  assert.equal(reworded2.reset_at, "2026-12-16T08:40:00.000Z");
+  const rewordedInd = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Individual limit reached. Resets in 5m." } } },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 22 },
+    { aiterm: "prompt_completed", rpc_id: 22, at: "2026-12-16T07:20:00.000Z", prompt_id: "rewordedInd", session_id: meta.vendor_session_id, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2200 },
+  ]);
+  assert.equal(rewordedInd.quota_exhaustion?.group, "individual");
+  // 1f. Non-matching banners stay done.
+  const multi = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Usage limit reached. Resets in 1h20m.\nMore text" } } },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 23 },
+    { aiterm: "prompt_completed", rpc_id: 23, at: "2026-12-16T07:20:00.000Z", prompt_id: "multi", session_id: meta.vendor_session_id, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2300 },
+  ]);
+  assert.equal(multi.outcome, "done");
+  const noquota = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Warning: file not found. Resets in 1h." } } },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 24 },
+    { aiterm: "prompt_completed", rpc_id: 24, at: "2026-12-16T07:20:00.000Z", prompt_id: "noquota", session_id: meta.vendor_session_id, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2400 },
+  ]);
+  assert.equal(noquota.outcome, "done");
+  const nohint = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Quota reached." } } },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 25 },
+    { aiterm: "prompt_completed", rpc_id: 25, at: "2026-12-16T07:20:00.000Z", prompt_id: "nohint", session_id: meta.vendor_session_id, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2500 },
+  ]);
+  assert.equal(nohint.outcome, "done");
+  const long = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: meta.vendor_session_id, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Usage limit reached. Resets in 1h. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } } },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 26 },
+    { aiterm: "prompt_completed", rpc_id: 26, at: "2026-12-16T07:20:00.000Z", prompt_id: "long", session_id: meta.vendor_session_id, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2600 },
+  ]);
+  assert.equal(long.outcome, "done");
+
   // 2. Without Resets in -> reset_at is null, quota_exhaustion still emitted.
   const noReset = await runLines([
     {

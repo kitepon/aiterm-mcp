@@ -34,6 +34,7 @@ s.setRequestHandler(CallToolRequestSchema, async r => {
     model: r.params.arguments.model, reasoning_effort: null, fast: false,
   } };
   if (r.params.name === "pty_observe") return { content: [{ type: "text", text: "ok" }], structuredContent: { state: "busy" } };
+  if (r.params.name === "agent_launch" && process.env.FAKE_REFUSE) return { isError: true, content: [{ type: "text", text: "AGENT_LAUNCH_NOT_STARTED: AGENT_AUTH_REQUIRED: not logged in" }], _meta: { "aiterm/launch_error": JSON.parse(process.env.FAKE_REFUSE) } };
   if (r.params.name !== "agent_launch") return { content: [{ type: "text", text: "ok" }], structuredContent: { schema: "aiterm.pty-list-result.v1", sessions: [] } };
   return { content: [{ type: "text", text: "session_id: fake_remote" }], structuredContent: { schema: "aiterm.agent-launch-result.v1", session_id: "fake_remote",
     harness: "codex-cli", provider: "codex", managed_completion: true, event_cursor: null, wait_process: null, wait_command: null, submit_residue: null,
@@ -84,6 +85,22 @@ test("remote+ssh launch: private values on the private line, mcp_config passed w
   assert.equal(server.headers["X-Plain"], "${AITERM_MCP_HEADER_0}");
   assert.ok(!JSON.stringify(launch.arguments).includes("tok-r30") && !JSON.stringify(launch.arguments).includes("plain-secret"), "no value in the arguments");
   assert.ok(launch.arguments.env_vars.includes("AITERM_MCP_HEADER_0"));
+});
+
+test("a remote launch refusal keeps the terminal's aiterm/launch_error and adds aiterm/error_code", { skip }, async () => {
+  fakeSsh("0.70.130"); reset();
+  const refusal = { schema: "aiterm.agent-launch-error.v1", harness: "antigravity-machine", code: "AGENT_AUTH_REQUIRED", phase: "input", effect: "not_started", session_created: false, action: "ログインしてください。" };
+  process.env.FAKE_REFUSE = JSON.stringify(refusal);
+  try {
+    await withClient(async client => {
+      for (const remote of [{ host: host(), user: "kite" }, { host: host(), user: "kite", ssh: pin }]) {
+        const result = await client.callTool({ name: "agent_launch", arguments: { harness: "antigravity-machine", cwd: "/x", remote } });
+        assert.equal(result.isError, true);
+        assert.deepEqual(result._meta["aiterm/launch_error"], refusal);
+        assert.equal(result._meta["aiterm/error_code"].code, "AGENT_LAUNCH_NOT_STARTED");
+      }
+    });
+  } finally { delete process.env.FAKE_REFUSE; }
 });
 
 test("remote+ssh launch to a too-old remote is refused before the private line", { skip }, async () => {

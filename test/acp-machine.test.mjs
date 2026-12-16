@@ -981,6 +981,69 @@ test("observeAcpDone: Antigravity official agy acp third-party quota banner prod
   assert.equal(individual.failure?.terminal, true);
   assert.equal(individual.failure?.category, "rate_limited");
 
+  // 1c. Captured agy 1.5.32 rolling-window banner, 2026-12-16 antigravity-machine.
+  const rolling = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 33m15s.\n" },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 15 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 15,
+      at: "2026-12-16T07:05:00.000Z",
+      prompt_id: "p-rolling",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 300,
+    },
+  ]);
+  assert.equal(rolling.outcome, "rate_limited");
+  assert.equal(rolling.rate_limit, "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 33m15s.");
+  assert.equal(rolling.reset_at, "2026-12-16T07:38:15.000Z");
+  assert.deepEqual(rolling.quota_exhaustion, { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" });
+  assert.equal(rolling.failure?.category, "rate_limited");
+
+  // 1d. Rolling-window banner quoted inside normal prose stays done.
+  const rollingQuoted = await runLines([
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: meta.vendor_session_id,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "agy said: ⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 33m15s." },
+        },
+      },
+    },
+    { jsonrpc: "2.0", result: { stopReason: "end_turn" }, id: 16 },
+    {
+      aiterm: "prompt_completed",
+      rpc_id: 16,
+      at: "2026-12-16T07:06:00.000Z",
+      prompt_id: "p-rolling-quoted",
+      session_id: meta.vendor_session_id,
+      stop_reason: "end_turn",
+      error: null,
+      is_error: false,
+      transport_error: false,
+      stream_cursor: 400,
+    },
+  ]);
+  assert.equal(rollingQuoted.outcome, "done");
+  assert.equal(rollingQuoted.quota_exhaustion, undefined);
+
   // 2. Without Resets in -> reset_at is null, quota_exhaustion still emitted.
   const noReset = await runLines([
     {

@@ -144,9 +144,9 @@ function matchCursorAcpQuota(line: string, rpcId: number): { message: string; ot
   }
 }
 
-// agy prints one of two account-quota banners: third-party models, or the account's own (Individual) quota.
+// agy prints account-quota banners: 1.5.20 fixed-quota (third-party / Individual) and 1.5.32+ rolling-window ("5-hour third-party usage limit reached").
 const AGY_QUOTA_RE =
-  /^\u26a0\s*((Third-party quota reached\.\s+Please switch to Gemini models or upgrade|Individual quota reached\.\s+Please upgrade) your subscription to increase your limits\.(?:\s+Resets in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.)?)$/;
+  /^\u26a0\s*((Third-party quota reached\.\s+Please switch to Gemini models or upgrade your subscription to increase your limits\.|Individual quota reached\.\s+Please upgrade your subscription to increase your limits\.|(?:\d+-hour|weekly)\s+(?:third-party|individual)\s+usage limit reached\.\s+(?:Switch to Gemini models or wait|Wait) for your limit to reset\.)(?:\s+Resets in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.)?)$/;
 
 function parseAgyResetDurationMs(spec: string | undefined): number | null {
   if (!spec) return null;
@@ -162,7 +162,7 @@ function parseAgyResetDurationMs(spec: string | undefined): number | null {
 function matchAntigravityQuota(text: string): { message: string; individual: boolean; resetDurationMs: number | null } | null {
   const match = AGY_QUOTA_RE.exec(text.trim());
   if (!match) return null;
-  return { message: match[1], individual: match[2].startsWith("Individual"), resetDurationMs: parseAgyResetDurationMs(match[3]) };
+  return { message: match[1], individual: /^(?:Individual quota|(?:\d+-hour|weekly)\s+individual usage)/.test(match[2]), resetDurationMs: parseAgyResetDurationMs(match[3]) };
 }
 
 function isAcpEndTurnReply(line: string, rpcId: number): boolean {

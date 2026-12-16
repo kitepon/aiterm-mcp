@@ -7899,6 +7899,8 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
   if (!initial) return null;
   let options = initial.started?.config_option_ids ?? [];
   let values: { id?: unknown; currentValue?: unknown }[] | undefined;
+  let confirmedFamily: string | null = null;
+  const current = (list: { id?: unknown; currentValue?: unknown }[], id: string) => list.find(option => option?.id === id)?.currentValue;
   for (const [configId, value] of [["model", model], ["thought_level", effort]] as const) {
     if (value === null) continue;
     if (!options.includes(configId))
@@ -7914,16 +7916,24 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true) throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_REFUSED: 公式ACPが設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
     const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
-    if (!Array.isArray(reported) || !reported.some(option => option?.id === configId && option?.currentValue === value))
+    // agy answers a composite catalog id (<family>-<effort>) with family-only model + thought_level, so the model step also accepts that readback.
+    const family = Array.isArray(reported) ? current(reported, "model") : undefined;
+    const level = Array.isArray(reported) ? current(reported, "thought_level") : undefined;
+    const confirmed = !Array.isArray(reported) ? false : configId === "model"
+      ? family === value || (typeof family === "string" && typeof level === "string" && level.length > 0 && value === `${family}-${level}`)
+      : level === value && (confirmedFamily === null || family === confirmedFamily);
+    if (!Array.isArray(reported) || !confirmed)
       throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: 公式ACPの現在値を確認できません。", 2);
+    if (configId === "model") confirmedFamily = family as string;
     values = reported;
     options = reported.flatMap(option => typeof option?.id === "string" ? [option.id] : []);
   }
   const observedModel = values?.find(option => option?.id === "model")?.currentValue;
   const observedEffort = values?.find(option => option?.id === "thought_level")?.currentValue;
-  const confirmedModel = typeof observedModel === "string" ? observedModel : model;
-  if (model !== null && confirmedModel !== model)
+  const readbackModel = typeof observedModel === "string" ? observedModel : model;
+  if (model !== null && observedModel !== confirmedFamily)
     throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: 公式ACPのmodelが要求と一致しません。", 2);
+  const confirmedModel = model ?? readbackModel;
   if (confirmedModel) withExecutionPreparation(name, () => {
     if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
     meta.model = confirmedModel;
@@ -7931,7 +7941,7 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
   });
   return { schema: "aiterm.agent-configure-result.v1", session_id: name, provider: "antigravity", harness: "antigravity-machine",
     model, reasoning_effort: effort, fast: typeof meta.fast === "boolean" ? meta.fast : null, applies_from: "next_turn",
-    ...(confirmedModel && values ? { acp_readback: { model: confirmedModel,
+    ...(readbackModel && values ? { acp_readback: { model: readbackModel,
       reasoning_effort: typeof observedEffort === "string" ? observedEffort : null } } : {}) };
 }
 

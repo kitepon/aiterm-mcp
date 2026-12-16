@@ -96,3 +96,24 @@ test("aiterm-mcp exits promptly on stdin EOF after the MCP handshake (live handl
   assert.notEqual(result, "timeout", "aiterm-mcp stayed alive after stdin EOF");
   assert.ok(Date.now() - start < 6000);
 });
+
+test("aiterm-mcp answers an in-flight request when piped stdin closes immediately (dotagents aitermNative)", { skip }, async () => {
+  const child = spawn(process.execPath, [new URL("../dist/index.js", import.meta.url).pathname], { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env } });
+  let out = "";
+  child.stdout.on("data", d => { out += d; });
+  const exited = new Promise(resolve => child.on("exit", code => resolve(code)));
+  const lines = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "piped-test", version: "1" } } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "diagnostics", arguments: {} } },
+  ];
+  child.stdin.end(lines.map(l => JSON.stringify(l)).join("\n") + "\n");
+  const code = await Promise.race([exited, new Promise(r => setTimeout(() => r("timeout"), 20000))]);
+  if (code === "timeout") child.kill("SIGKILL");
+  assert.equal(code, 0);
+  const msgs = out.split("\n").filter(Boolean).map(l => JSON.parse(l));
+  assert.ok(msgs.some(m => m.id === 1), "initialize answered");
+  const diag = msgs.find(m => m.id === 2);
+  assert.ok(diag, "diagnostics answered before close");
+  assert.ok(JSON.stringify(diag).includes("aiterm-mcp.factory-diagnostics.v1"));
+});

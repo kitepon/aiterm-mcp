@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.176] - 2026-12-16
+
+- Isolate `aiterm-remote probe` (`pinnedCommandHost`) from the shared SSH `ControlMaster` mux (`ControlMaster=no`, `ControlPath=none`), evict wedged `ControlMaster` sockets (`ssh -O exit`) on muxed SSH connect/exec timeout, shut down `aiterm-mcp` cleanly on `stdin` `end`/`close` (with a 2 s unref'd fallback exit so lingering handles cannot leak processes or hold macOS `sshd` channels), and end `child.stdin` before `child.kill()` in `SshStdioTransport.close()` (#174).
+
 ## [0.70.175] - 2026-12-16
 
 - Preserve the remote terminal's `_meta` (including `aiterm/launch_error`) in `launchRemoteAgent` (`src/index.ts`) when a remote `agent_launch` is refused before starting a seat (such as `antigravity-machine` `AGENT_AUTH_REQUIRED`), so callers receive both `aiterm/launch_error` and `aiterm/error_code` (#172).
@@ -3974,7 +3978,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.175...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.176...HEAD
+[0.70.176]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.175...v0.70.176
 [0.70.175]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.174...v0.70.175
 [0.70.174]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.173...v0.70.174
 [0.70.173]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.172...v0.70.173

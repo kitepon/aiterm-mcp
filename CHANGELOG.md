@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.175] - 2026-12-16
+
+- Preserve the remote terminal's `_meta` (including `aiterm/launch_error`) in `launchRemoteAgent` (`src/index.ts`) when a remote `agent_launch` is refused before starting a seat (such as `antigravity-machine` `AGENT_AUTH_REQUIRED`), so callers receive both `aiterm/launch_error` and `aiterm/error_code` (#172).
+
 ## [0.70.174] - 2026-12-16
 
 - Loosen `antigravity-machine` quota-banner classification (`matchAntigravityQuota` in `src/harnesses/acp-seat.ts`) to match short single-line `⚠` limit/quota-reached banners by shape (covering `agy 1.5.32`'s `5-hour third-party usage limit reached` rolling-window banner and future wording tweaks while excluding Gemini's own allowance and quoted/multi-line replies) (#170).
@@ -3970,7 +3974,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.174...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.175...HEAD
+[0.70.175]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.174...v0.70.175
 [0.70.174]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.173...v0.70.174
 [0.70.173]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.172...v0.70.173
 [0.70.172]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.171...v0.70.172

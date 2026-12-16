@@ -2208,6 +2208,16 @@ async function main(): Promise<void> {
   await server.connect(transport);
   // The private line reader paused stdin; the transport's listener is attached now, so nothing is lost.
   if (privateLine) process.stdin.resume();
+  // The stdio transport ignores stdin EOF; without this a live handle (wait watcher, delivery interval) keeps the process and its sshd channel after the client left.
+  let stopping = false;
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
+    setTimeout(() => process.exit(0), 2000).unref();
+    void server.close().catch(() => {});
+  };
+  process.stdin.once("end", shutdown);
+  process.stdin.once("close", shutdown);
   // 受け口がまだ受け取っていない実行時エラーがあれば、別processで送る（明示して有効にした端末だけ。既定では何も起動しない）。
   triggerRuntimeErrorReport();
 }

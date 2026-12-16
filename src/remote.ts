@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { AitermError, observeAgentDone, readAgentTranscriptResult, windowsStartProcessArgumentList, type AgentWaitObservation } from "./core.js";
 import { ensureStateRoot, stateRoot } from "./agent-shared.js";
@@ -84,20 +85,20 @@ function passphraseFor(target: RemoteTarget): string | null {
 }
 
 /** sshへ渡す引数と環境。remoteCommandは現地のログインshellで実行する。 */
-export function sshInvocation(target: RemoteTarget, remoteCommand: string, options: { passphrase?: boolean } = {}): { args: string[]; env: Record<string, string> } {
+export function sshInvocation(target: RemoteTarget, remoteCommand: string, options: { passphrase?: boolean; controlMaster?: boolean } = {}): { args: string[]; env: Record<string, string> } {
+  const mux = options.controlMaster !== false && process.platform !== "win32";
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (typeof value === "string" && !key.startsWith("AITERM_SSH_")) env[key] = value;
-  if (target.trusted_ref) return { args: trustedSshArguments(target.trusted_ref, remoteCommand, process.platform === "win32" ? null : controlPath(target.trusted_ref)), env };
+  if (target.trusted_ref) return { args: trustedSshArguments(target.trusted_ref, remoteCommand, mux ? controlPath(target.trusted_ref) : null), env };
   if (target.ssh) {
     assertPinnedAlone(target);
     // "p" is not a hex digit, so a pinned master never shares a socket with a binding's (t-<ref>) one.
-    return { args: pinnedSshArguments(target, target.ssh, remoteCommand, process.platform === "win32" ? null : controlPath(`p${remoteKey(target).slice(0, 7)}`)), env };
+    return { args: pinnedSshArguments(target, target.ssh, remoteCommand, mux ? controlPath(`p${remoteKey(target).slice(0, 7)}`) : null), env };
   }
   const args = ["-T", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
   // 同じ接続先への後続呼び出しと完了待ちを一本のSSHに相乗りさせる。Windows版OpenSSHはControlMaster非対応。
-  if (process.platform !== "win32") {
-    args.push("-o", "ControlMaster=auto", "-o", `ControlPath=${controlPath()}`, "-o", "ControlPersist=600");
-  }
+  if (mux) args.push("-o", "ControlMaster=auto", "-o", `ControlPath=${controlPath()}`, "-o", "ControlPersist=600");
+  else if (process.platform !== "win32") args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
   const passphrase = options.passphrase === false ? null : passphraseFor(target);
   if (passphrase) {
     if (process.platform === "win32") throw new AitermError("REMOTE_PASSPHRASE_UNSUPPORTED: Windowsの呼び出し元ではssh-agentを使ってください", 2);
@@ -128,6 +129,14 @@ export function sshInvocation(target: RemoteTarget, remoteCommand: string, optio
   return { args, env };
 }
 
+/** A muxed ssh that timed out leaves a wedged master for ControlPersist (600 s): ask it to exit, best effort, never awaited. */
+export function evictControlMaster(args: string[], env: NodeJS.ProcessEnv): void {
+  const socket = args.find(arg => arg.startsWith("ControlPath="))?.slice("ControlPath=".length);
+  const dash = args.indexOf("--");
+  if (!socket || socket === "none" || dash < 0) return;
+  try { spawn("ssh", [...args.slice(0, dash), "-O", "exit", "--", args[dash + 1]], { env, stdio: "ignore", timeout: 3000, windowsHide: true }).on("error", () => {}).unref(); } catch { /* the master expires by itself */ }
+}
+
 /** 接続先でsshdが起動するshellの系統。コマンドの書式だけがここで分かれる。 */
 export type RemoteShell = "posix" | "powershell" | "cmd";
 
@@ -145,11 +154,11 @@ export function classifyRemoteShell(output: string): RemoteShell {
 // 判定結果はこのMCP processの間だけ覚える。接続先の一覧としては保存しない。
 const shells = new Map<string, Promise<RemoteShell>>();
 
-export function remoteShell(target: RemoteTarget): Promise<RemoteShell> {
+export function remoteShell(target: RemoteTarget, options: { controlMaster?: boolean } = {}): Promise<RemoteShell> {
   const key = remoteKey(target);
   let shell = shells.get(key);
   if (!shell) {
-    shell = runSsh(target, REMOTE_SHELL_PROBE).then(({ code, stdout, stderr }) => {
+    shell = runSsh(target, REMOTE_SHELL_PROBE, undefined, options.controlMaster).then(({ code, stdout, stderr }) => {
       if (code === 255) {
         if (target.trusted_ref || target.ssh) { const failure = classifySshFailure(stderr); throw new RemoteTerminalError(failure.code, failure.message, failure.action); }
         const detail = stderr.trim().split("\n").slice(-3).join(" / ") || "exit 255";
@@ -183,11 +192,11 @@ export function classifyRemotePlatform(output: string): RemotePlatform | null {
 const platforms = new Map<string, Promise<RemotePlatform | null>>();
 
 /** 端末のOSを1回だけ調べて、このprocessの間 接続先ごとに覚える。 */
-export function remotePlatform(target: RemoteTarget): Promise<RemotePlatform | null> {
+export function remotePlatform(target: RemoteTarget, options: { controlMaster?: boolean } = {}): Promise<RemotePlatform | null> {
   const key = remoteKey(target);
   let platform = platforms.get(key);
   if (!platform) {
-    platform = runSsh(target, REMOTE_PLATFORM_PROBE).then(({ code, stdout, stderr }) => {
+    platform = runSsh(target, REMOTE_PLATFORM_PROBE, undefined, options.controlMaster).then(({ code, stdout, stderr }) => {
       if (code === 255) {
         if (target.trusted_ref || target.ssh) { const failure = classifySshFailure(stderr); throw new RemoteTerminalError(failure.code, failure.message, failure.action); }
         const detail = stderr.trim().split("\n").slice(-3).join(" / ") || "exit 255";
@@ -335,14 +344,14 @@ async function callWarm(target: RemoteTarget, sshArgs: string[], request: Parame
 export const runtimeFirst = (target: RemoteTarget): boolean => !!target.trusted_ref || !!target.ssh;
 
 export async function callRemoteTool(target: RemoteTarget, name: string, args: Record<string, unknown>, timeoutMs = 600_000,
-  privateEnv?: Record<string, string>, meta?: Record<string, unknown>, minimumVersion?: string): Promise<RemoteCallResult> {
+  privateEnv?: Record<string, string>, meta?: Record<string, unknown>, minimumVersion?: string, controlMaster?: boolean): Promise<RemoteCallResult> {
   // Private values go only where the host key is verified: a terminal binding or a pinned ssh (R30).
   if (privateEnv && !target.trusted_ref && !target.ssh) throw new AitermError("REMOTE_PRIVATE_ENV_UNSUPPORTED: private values travel only to a terminal binding or a remote with ssh (a pinned host key)", 2);
-  const shell = await remoteShell(target);
+  const shell = await remoteShell(target, { controlMaster });
   // 信頼済み端末と固定sshはshellごとの正規のコマンド（runtimeの優先と終了codeを含む）。個別指定のremoteは従来のまま。
   const command = runtimeFirst(target) ? terminalCommand(shell, terminalProgram(privateEnv ? ["aiterm-mcp", "--private-env-stdin"] : ["aiterm-mcp"]))
     : remoteServerCommand(shell);
-  const { args: sshArgs, env } = sshInvocation(target, command);
+  const { args: sshArgs, env } = sshInvocation(target, command, { controlMaster });
   // Request _meta is opaque to the relay; progressToken belongs to this hop's client, not the caller's.
   const { progressToken: _hop, ...forwarded } = meta ?? {};
   const request = Object.keys(forwarded).length ? { name, arguments: args, _meta: forwarded } : { name, arguments: args };
@@ -366,6 +375,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
   try {
     try { await client.connect(transport, { timeout: 60_000 }); }
     catch (error) {
+      if ((error as { code?: number })?.code === ErrorCode.RequestTimeout) evictControlMaster(sshArgs, env);
       if (transport instanceof SshStdioTransport) stderr = transport.stderr;
       if (target.trusted_ref) {
         const failure = classifySshFailure(stderr);
@@ -413,8 +423,8 @@ export async function remoteWaitProcess(target: RemoteTarget, session: string, c
 
 type ObserveOptions = Parameters<typeof observeAgentDone>[1] & { remote?: RemoteTarget };
 
-function runSsh(target: RemoteTarget, command: string, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const { args, env } = sshInvocation(target, command);
+function runSsh(target: RemoteTarget, command: string, signal?: AbortSignal, controlMaster?: boolean): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const { args, env } = sshInvocation(target, command, { controlMaster });
   return new Promise((resolve, reject) => {
     const child = spawn("ssh", args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";

@@ -13,7 +13,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { ensureStateRoot, writeJson0600 } from "./agent-shared.js";
-import { callRemoteTool, powershellForShell, remotePlatform, remoteShell, sshInvocation, terminalCommand, terminalProgram, type RemotePlatform, type RemoteShell, type TerminalScript } from "./remote.js";
+import { callRemoteTool, evictControlMaster, powershellForShell, remotePlatform, remoteShell, sshInvocation, terminalCommand, terminalProgram, type RemotePlatform, type RemoteShell, type TerminalScript } from "./remote.js";
 import { PRIVATE_ENV_SCHEMA } from "./private-env.js";
 import { checkRemotePath } from "./remote-path.js";
 import { FORWARD_ID, type PinnedSsh, type RemoteTarget as SshTarget } from "./remote-contract.js";
@@ -260,7 +260,7 @@ export class SshStdioTransport implements Transport {
     if (!this.child?.stdin) throw new RemoteTerminalError("CONNECTION_LOST", "the terminal connection is closed");
     this.child.stdin.write(serializeMessage(message));
   }
-  async close(): Promise<void> { this.child?.kill(); }
+  async close(): Promise<void> { try { this.child?.stdin?.end(); } catch { /* already closed */ } this.child?.kill(); }
 }
 
 export const REMOTE_SEAT_TOOLS = new Set(["agent_launch", "pty_send", "pty_observe", "pty_read", "pty_key", "claude_turn", "agent_stop", "pty_close"]);
@@ -365,7 +365,7 @@ function execSsh(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, sign
   return new Promise((resolve, reject) => {
     const child = spawn("ssh", args, { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
-    const timer = setTimeout(() => child.kill(), timeoutMs);
+    const timer = setTimeout(() => { child.kill(); evictControlMaster(args, env); }, timeoutMs);
     signal?.addEventListener("abort", () => child.kill(), { once: true });
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
     child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-4000); });
@@ -375,13 +375,13 @@ function execSsh(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, sign
 }
 
 /** R31: the same fixed operations on a machine reached by a caller-pinned ssh (`remote.ssh`), with no binding. */
-export async function pinnedCommandHost(target: SshTarget): Promise<CommandHost> {
+export async function pinnedCommandHost(target: SshTarget, options: { controlMaster?: boolean } = {}): Promise<CommandHost> {
   if (!target.ssh) throw new RemoteTerminalError("REMOTE_INVALID", "ssh (a pinned host key) is required");
-  const platform = await remotePlatform(target);
+  const platform = await remotePlatform(target, options);
   if (platform === null) throw new RemoteTerminalError("TERMINAL_PLATFORM_UNSUPPORTED", "the machine is not a macOS, Linux or Windows system (the platform probe printed nothing recognisable)");
-  const shell = await remoteShell(target);
-  const remoteVersion = (await callRemoteTool(target, "pty_list", {}, 60_000)).remote_version ?? "0.0.0";
-  return { remoteVersion, platform, shell, exec: (script, timeoutMs) => { const { args, env } = sshInvocation(target, terminalCommand(shell, script)); return execSsh(args, env as NodeJS.ProcessEnv, timeoutMs); } };
+  const shell = await remoteShell(target, options);
+  const remoteVersion = (await callRemoteTool(target, "pty_list", {}, 60_000, undefined, undefined, undefined, options.controlMaster)).remote_version ?? "0.0.0";
+  return { remoteVersion, platform, shell, exec: (script, timeoutMs) => { const { args, env } = sshInvocation(target, terminalCommand(shell, script), options); return execSsh(args, env as NodeJS.ProcessEnv, timeoutMs); } };
 }
 
 export class RemoteTerminalConnection extends EventEmitter {

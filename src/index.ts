@@ -1704,7 +1704,8 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   const structured = result.structuredContent as any;
   // The terminal's own launch refusal (e.g. Claude authentication preflight) keeps its structure and stays an error.
   if (!structured || result.isError && structured.schema === "aiterm.agent-launch-error.v1")
-    return { content: [...result.content, remoteNote(target, result)], ...(structured ? { structuredContent: structured } : {}), isError: true };
+    return { content: [...result.content, remoteNote(target, result)], ...(structured ? { structuredContent: structured } : {}), isError: true,
+      ...(result._meta ? { _meta: result._meta } : {}) };
   try {
     if (delivery && structured.event_cursor !== null) await registerRemoteDelivery(delivery, target, structured.session_id, structured.event_cursor, null, structured.input_id);
   } catch (e) {

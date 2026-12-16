@@ -31,7 +31,7 @@ import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLa
 import { readSeatTurnsOffLoop } from "./seat-turns-worker.js";
 import { codexMcpOverrides } from "./harnesses/codex.js";
 import { withoutReplaceKeys } from "./harnesses/caller-mcp.js";
-import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { agentModelsResult } from "./model-catalog.js";
 import { agentGoalWireResultSchema, agentGoalOutputSchema } from "./agent-goal-native-result.js";
@@ -2209,15 +2209,37 @@ async function main(): Promise<void> {
   // The private line reader paused stdin; the transport's listener is attached now, so nothing is lost.
   if (privateLine) process.stdin.resume();
   // The stdio transport ignores stdin EOF; without this a live handle (wait watcher, delivery interval) keeps the process and its sshd channel after the client left.
+  // Piped batch callers close stdin right after writing requests: close only once every received request has written its response.
+  const pending = new Set<string | number>();
   let stopping = false;
-  const shutdown = () => {
+  let stdinEnded = false;
+  const closeNow = () => {
     if (stopping) return;
     stopping = true;
     setTimeout(() => process.exit(0), 2000).unref();
     void server.close().catch(() => {});
   };
-  process.stdin.once("end", shutdown);
-  process.stdin.once("close", shutdown);
+  const origOnMessage = transport.onmessage;
+  transport.onmessage = (msg: JSONRPCMessage) => {
+    if ("id" in msg && msg.id !== undefined && "method" in msg) pending.add(msg.id);
+    origOnMessage?.(msg);
+  };
+  const origSend = transport.send.bind(transport);
+  transport.send = async (msg: JSONRPCMessage) => {
+    try { await origSend(msg); } finally {
+      if ("id" in msg && msg.id !== undefined && !("method" in msg)) pending.delete(msg.id);
+      if (stdinEnded && pending.size === 0) closeNow();
+    }
+  };
+  const onStdinEnd = () => {
+    stdinEnded = true;
+    if (pending.size === 0) return closeNow();
+    setTimeout(closeNow, 15000).unref(); // abandoned long wait (agent_wait after the client left) must not hold the process
+  };
+  process.stdin.once("end", onStdinEnd);
+  process.stdin.once("close", onStdinEnd);
+  process.stdout.once("close", closeNow);
+  process.stdout.once("error", closeNow);
   // 受け口がまだ受け取っていない実行時エラーがあれば、別processで送る（明示して有効にした端末だけ。既定では何も起動しない）。
   triggerRuntimeErrorReport();
 }

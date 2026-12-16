@@ -132,7 +132,7 @@ export function main(args: string[]): void {
   if (command === "export") return oneShot(() => exportBinding(option(rest, "--ref") ?? ""), "aiterm.remote-binding-error.v1");
   // R31: the C8 / folder operations on a caller-pinned ssh, same results as remote_terminal_open / remote_terminal_command.
   if (command === "probe") return oneShot(async () => {
-    const host = await pinnedCommandHost(parseFlags(forwardRemoteSchema, { ...peerFlags(rest), ssh: sshFlags(rest) }));
+    const host = await pinnedCommandHost(parseFlags(forwardRemoteSchema, { ...peerFlags(rest), ssh: sshFlags(rest) }), { controlMaster: false });
     return { remoteVersion: host.remoteVersion, platform: host.platform };
   }, "aiterm.remote-binding-error.v1");
   if (command === "command") return oneShot(async () => {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.178] - 2026-12-17
+
+- Drain already-received in-flight JSON-RPC requests in `aiterm-mcp` `main()` (`src/index.ts`) before calling `server.close()` on `stdin` `end`/`close` (with immediate close when idle or on `stdout` `close`/`error`, and a 15 s `.unref()` grace timer for abandoned long waits), so piped batch callers such as `dotagents` `aitermNative` (`initialize` + `diagnostics` + immediate EOF) receive all responses instead of dropping `id: 2` (#178).
+
 ## [0.70.177] - 2026-12-16
 
 - Confirm composite Antigravity catalog model IDs (`<family>-<effort>`, e.g. `gemini-4-neon-high`) against `agy acp`'s family-only `configOptions.model` + `thought_level` readback in `configureAntigravityMachineSeat` (`src/core.ts`), preserving the requested composite ID in `meta.model` and receipt `model` while recording observed family + effort in `acp_readback` (#176).
@@ -3982,7 +3986,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.177...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.178...HEAD
+[0.70.178]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.177...v0.70.178
 [0.70.177]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.176...v0.70.177
 [0.70.176]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.175...v0.70.176
 [0.70.175]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.174...v0.70.175

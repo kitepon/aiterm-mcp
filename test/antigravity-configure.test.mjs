@@ -33,6 +33,11 @@ readline.createInterface({ input: process.stdin }).on("line", raw => {
     fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify(params) + "\\n");
     if (params.value !== "unconfirmed") values[params.configId] = params.value;
     if (params.configId === "model" && params.value === "fixed-effort-model") values.thought_level = "low";
+    // Real agy: a composite catalog id (<family>-<effort>) is accepted and read back as family-only model + thought_level.
+    const composite = params.configId === "model" && /^(gemini-4-neon)-(high|medium|low)$/.exec(params.value);
+    if (composite) { values.model = composite[1]; values.thought_level = composite[2]; }
+    if (params.value === "gemini-4-skew-high") { values.model = "gemini-4-neon"; values.thought_level = "high"; } // family differs from the id
+    if (params.value === "gemini-4-neon-xhigh") { values.model = "gemini-4-neon"; values.thought_level = "high"; } // effort differs from the id
     result = { configOptions: configOptions() };
   }
   if (id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -78,6 +83,32 @@ readline.createInterface({ input: process.stdin }).on("line", raw => {
     const duplicate = await apply(failedRequest, failedSettings);
     assert.equal(duplicate.structuredContent.outcome, "outcome_unknown");
     assert.equal(received().length, 4);
+
+    // Composite catalog ids: family-only readback confirms; meta.model and the receipt keep the requested id.
+    const readbackOf = async settings => {
+      const body = { id: randomUUID(), launch_id, digest: configurationRequestDigest(settings) };
+      return apply(body, settings);
+    };
+    // acp_readback is stored as the confirmed resume template (model = observed family, reasoning_effort = observed thought_level).
+    const readback = () => { const t = readAgentResumeTemplate(loadAgentMetadata(session)); return { state: t.state, model: t.model, reasoning_effort: t.reasoning_effort }; };
+    const same = await readbackOf({ model: "gemini-4-neon-high", reasoning_effort: "high" });
+    assert.equal(same.structuredContent.outcome, "applied", JSON.stringify(same));
+    assert.deepEqual(readback(), { state: "confirmed", model: "gemini-4-neon", reasoning_effort: "high" });
+    assert.equal(same.structuredContent.result.model, "gemini-4-neon-high");
+    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon-high");
+    const modelOnly2 = await readbackOf({ model: "gemini-4-neon-medium" });
+    assert.equal(modelOnly2.structuredContent.outcome, "applied", JSON.stringify(modelOnly2));
+    assert.deepEqual(readback(), { state: "confirmed", model: "gemini-4-neon", reasoning_effort: "medium" });
+    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon-medium");
+    const different = await readbackOf({ model: "gemini-4-neon-high", reasoning_effort: "low" });
+    assert.equal(different.structuredContent.outcome, "applied", JSON.stringify(different));
+    assert.deepEqual(readback(), { state: "confirmed", model: "gemini-4-neon", reasoning_effort: "low" });
+    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon-high");
+    // A readback that matches neither the id nor family-effort stays refused.
+    for (const model of ["gemini-4-skew-high", "gemini-4-neon-xhigh"]) {
+      const refused = await readbackOf({ model });
+      assert.equal(refused.structuredContent.outcome, "outcome_unknown", model + JSON.stringify(refused));
+    }
   } finally {
     await client.close();
     closeSession(session, true);

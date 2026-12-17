@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.180] - 2026-12-17
+
+- Add opt-in `include_answer` to `agent_wait` (`src/index.ts`): when `include_answer: true` and `outcome === "done"`, attach the completed turn's answer via `core.readAgentTranscriptResult` (`answer`, `answer_empty`); if transcript reading fails, preserve the `done` receipt with `answer: null` and `answer_error`; omit `answer` for non-done outcomes (#182).
+- Compact repeated `remote` and `terminal` wire schemas in `tools/list` (`src/index.ts`, `src/agent-stop.ts`): keep full canonical `remoteInputSchema` and `terminalArgumentSchema` on `agent_launch`, advertise compact object references on the other remote-aware and legacy launch tools (`153,504 -> 116,932` bytes, `-36.6 KB`), and enforce identical server-side `remoteInputSchema.parse` / `terminalArgumentSchema.parse` validation (#182).
+
 ## [0.70.179] - 2026-12-17
 
 - Read conversation identity (`acp-machine-state.json` `session_id`, matching `meta.vendor_session_id` when set) and terminal identity (`acp-stream.jsonl` + whole `latestAcpCompletion(meta)`) for ACP machine seats (`antigravity-machine`, `cursor-machine`, `grok-machine`) in `managedSeatConversation` and `managedSeatTerminal` (`src/core.ts`), so idle ACP seats report `turn: { state: "idle" }` in `aiterm.seat-turns.v1` instead of `turn: null` (#180).
@@ -3990,7 +3995,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.179...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.180...HEAD
+[0.70.180]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.179...v0.70.180
 [0.70.179]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.178...v0.70.179
 [0.70.178]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.177...v0.70.178
 [0.70.177]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.176...v0.70.177

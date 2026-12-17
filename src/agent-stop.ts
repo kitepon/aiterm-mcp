@@ -1,6 +1,7 @@
 // agent_stop (a532b2 stage 5, Tronie's ruling A via Kiro 2026-11-23): the stop key to a session and to what it called, leaf first, as a
 // neutral public tool of the default server. Terminal seats (remote-terminal.md T2) take the same call: the key goes over their trusted SSH.
 // Input {session_id | session_ids, pause_goals?}; pause_goals needs the user's goal origin (a trusted host, never a tool argument).
+import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as core from "./core.js";
 import { goalOriginFromHost } from "./agent-goal.js";
@@ -48,11 +49,11 @@ export function registerAgentStop(server: McpServer, options: { stop?: StopDepen
   server.registerTool("agent_stop", {
     description: "指定sessionとその呼出先へ末端から通常の停止キーを送る。sentはキー送信結果であり終了の証明ではない。",
     // remote: every listed id runs on that remote (a seat launched with remote+ssh is not in the terminal session map, R30).
-    inputSchema: { ...immediateStopInputSchema.shape, remote: remoteInputSchema.optional() },
+    inputSchema: { ...immediateStopInputSchema.shape, remote: z.record(z.string(), z.unknown()).optional().describe("Remote SSH target (same schema as agent_launch.remote).") },
     outputSchema: immediateStopResultSchema.shape,
   }, async (args, extra) => {
     const ids = args.session_id !== undefined ? [args.session_id] : args.session_ids ?? [];
-    const given = args.remote ? acceptRemote(args.remote) : undefined;
+    const given = args.remote ? acceptRemote(remoteInputSchema.parse(args.remote)) : undefined;
     const terminal = given ? ids : ids.filter(id => boundTerminalTarget(id));
     if (terminal.length) {
       const local = ids.filter(id => !terminal.includes(id));

@@ -4739,6 +4739,10 @@ export function freshCodexSeatTurn(meta: AgentMetadata, paneState = () => observ
 }
 
 function managedSeatConversation(meta: AgentMetadata): string | null {
+  if (isAcpMachineSeat(meta)) {
+    const id = readAcpMachineState(meta)?.session_id;
+    return typeof id === "string" && id.length > 0 && (!meta.vendor_session_id || meta.vendor_session_id === id) ? id : null;
+  }
   if (meta.kind === "antigravity") {
     const bound = antigravityBinding(meta);
     return bound && (!meta.vendor_session_id || meta.vendor_session_id === bound.conversation_id) ? bound.conversation_id : null;
@@ -4752,14 +4756,16 @@ function managedSeatConversation(meta: AgentMetadata): string | null {
 }
 
 function managedSeatTerminal(meta: AgentMetadata): string | null {
-  const file = meta.kind === "cursor" ? cursorTranscript(meta) : meta.kind === "grok" ? grokEventsTranscript(meta) : meta.event_file;
+  const acp = isAcpMachineSeat(meta);
+  const file = acp ? agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream")
+    : meta.kind === "cursor" ? cursorTranscript(meta) : meta.kind === "grok" ? grokEventsTranscript(meta) : meta.event_file;
   if (!file) return null;
   try {
     const before = fs.statSync(file);
     if (!before.isFile() || before.size === 0 || readFileRange(file, before.size - 1, before.size).toString() !== "\n") return null;
     const done = latestAgentDoneEvent(meta);
-    let identity: unknown = done ? { ...done, at: null } : null;
-    if (done && (meta.kind === "claude" || meta.kind === "antigravity")) {
+    let identity: unknown = done ? (acp ? done : { ...done, at: null }) : null;
+    if (done && !acp && (meta.kind === "claude" || meta.kind === "antigravity")) {
       identity = null;
       const tail = readFileRange(file, Math.max(0, before.size - AGENT_EVENT_TAIL_BYTES), before.size).toString("utf8");
       for (const line of tail.split("\n")) {

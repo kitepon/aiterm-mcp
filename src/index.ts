@@ -283,6 +283,9 @@ async function factoryDiagnostics(format: "v1" | "v2" = "v1"): Promise<string> {
  * 接続情報は呼び出しごとに受け取り、Aitermは保存・管理しない。
  */
 const remoteInputField = remoteInputSchema.optional().describe(remoteInputDescription);
+// Every other tool advertises a compact reference; its handler parses with the full remoteInputSchema (remote-terminal.md).
+const remoteCompactField = z.record(z.string(), z.unknown()).optional().describe("Remote SSH target (same schema as agent_launch.remote).");
+const terminalCompactField = z.record(z.string(), z.unknown()).optional().describe("Registered terminal target (same schema as agent_launch.terminal): the terminal registry's value, copy it unchanged; give cwd in the same call.");
 
 function remoteNote(target: RemoteTarget, result: RemoteCallResult): { type: "text"; text: string } {
   return { type: "text", text: `remote=${remoteLabel(target)} remote_aiterm=${result.remote_version ?? "unknown"}` };
@@ -318,11 +321,11 @@ type RemoteToolHandler = (target: RemoteTarget, args: any, extra: any) => Promis
 
 function registerRemoteAwareTool(name: string, config: any, handler: (args: any, extra: any) => Promise<any>,
   remoteHandler: RemoteToolHandler = remoteToolHandler(name)): void {
-  (server.registerTool as any)(name, { ...config, inputSchema: { ...config.inputSchema, remote: remoteInputField } },
+  (server.registerTool as any)(name, { ...config, inputSchema: { ...config.inputSchema, remote: remoteCompactField } },
     async ({ remote, ...args }: any, extra: any) => {
       try {
         // A terminal seat is addressed by session alone, like a local one (remote-terminal.md T2).
-        const target = remote ? acceptRemote(remote) : boundTerminalTarget(args.session_id);
+        const target = remote ? acceptRemote(remoteInputSchema.parse(remote)) : boundTerminalTarget(args.session_id);
         if (!target) return handler(args, extra);
         const result = await remoteHandler(target, args, extra);
         if (name === "pty_close" && !remote && closeEndsTerminalSeat(args, result)) unbindTerminalSession(args.session_id);
@@ -1283,6 +1286,7 @@ registerRemoteAwareTool(
       expected_launch_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("対象のlaunch_id固定（世代違いはEXECUTION_STALE_GENERATION）"),
       input_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("Claudeのdispatch境界input_id（cursor必須・input_ref不可）"),
       wait_ms: z.number().int().min(0).max(600_000).optional().describe("待機上限ms（0〜600000、既定30000。0は即時照会）"),
+      include_answer: z.boolean().optional().describe("trueでoutcome=doneの時だけ、完了した番の回答をreceiptのanswerへ足す（既定false。読めなくてもdone receiptは変えずanswer=null+answer_error）"),
     },
     outputSchema: {
       schema: z.literal("aiterm.agent-wait-result.v1"),
@@ -1302,6 +1306,9 @@ registerRemoteAwareTool(
       quota_exhaustion: z.record(z.string(), z.unknown()).optional(),
       error: z.string().nullable(),
       error_kind: z.string().nullable(),
+      answer: z.string().nullable().optional().describe("include_answer=trueでdoneの時だけ。完了した番の回答（読めなければnull）"),
+      answer_empty: z.boolean().optional().describe("完了した番の回答が空だった時だけtrue"),
+      answer_error: z.string().optional().describe("回答を読めなかった理由。done receiptは変わらない"),
       failure: z.object({
         category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other"]),
         execution: z.enum(["not_started", "started", "unknown"]),
@@ -1320,7 +1327,7 @@ registerRemoteAwareTool(
       }).optional(),
     },
   },
-  async ({ session_id, cursor, operation_id, input_ref, expected_launch_id, input_id, wait_ms }, extra) => {
+  async ({ session_id, cursor, operation_id, input_ref, expected_launch_id, input_id, wait_ms, include_answer }, extra) => {
     try {
       if (input_ref !== undefined && operation_id !== undefined)
         throw new core.AitermError("AGENT_WAIT_INVALID: input_ref と operation_id は併用できません。", 2);
@@ -1335,7 +1342,21 @@ registerRemoteAwareTool(
         input_id,
         signal: extra?.signal,
       });
-      return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: { ...result } };
+      const receipt: Record<string, unknown> = { ...result };
+      if (include_answer === true && result.outcome === "done") {
+        try {
+          const transcript = await core.readAgentTranscriptResult(session_id, {
+            // input_id / steer_id bind the read to that input and cannot be combined with completion (core.readAgentTranscriptResult).
+            ...(input_id !== undefined ? { input_id } : input_ref !== undefined ? { steer_id: input_ref } : { operation_id: operation_id ?? null, completion: result }),
+          });
+          receipt.answer = transcript.text;
+          if (transcript.answer_empty) receipt.answer_empty = true;
+        } catch (e) {
+          receipt.answer = null;
+          receipt.answer_error = e instanceof Error ? e.message : String(e);
+        }
+      }
+      return { content: [{ type: "text" as const, text: JSON.stringify(receipt) }], structuredContent: receipt };
     } catch (e) { return fail(e); }
   },
 );
@@ -1989,7 +2010,7 @@ function registerAgentTool(
         env_vars: z.array(z.string()).optional().describe("起動したagentへ現在のMCP processから継承する環境変数名。値はtool引数へ渡さない"),
         trust_project: z.boolean().optional().describe("対象projectを信頼し、既知のworkspace・project hooks・MCP初期同意を起動中に進める"),
         cwd: z.string().nullish().describe("作業ディレクトリ（対象リポのルート等・任意）。terminalを付ける時は必須で、その端末上のproject folderの絶対パス"),
-        terminal: terminalArgumentSchema.optional().describe(terminalArgumentDescription),
+        terminal: terminalCompactField,
         session_name: z.string().nullish().describe("セッション名（省略で自動採番）"),
         ...(kind === "claude" ? {
           append_system_prompt: z.string().min(1).optional().describe("Launch instructions added to the system prompt; kept in Aiterm state, not in the project or home"),
@@ -2023,7 +2044,7 @@ function registerAgentTool(
         caller_mcp: callerMcpOutputSchema,
       },
     },
-    async ({ terminal, ...args }: any, extra) => terminal ? launchTerminalAgent(core.agentHarness(kind), terminal, args, extra) : launchAgent(kind, args, extra),
+    async ({ terminal, ...args }: any, extra) => terminal ? launchTerminalAgent(core.agentHarness(kind), terminalArgumentSchema.parse(terminal), args, extra) : launchAgent(kind, args, extra),
   );
 }
 

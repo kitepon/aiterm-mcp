@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.179] - 2026-12-17
+
+- Read conversation identity (`acp-machine-state.json` `session_id`, matching `meta.vendor_session_id` when set) and terminal identity (`acp-stream.jsonl` + whole `latestAcpCompletion(meta)`) for ACP machine seats (`antigravity-machine`, `cursor-machine`, `grok-machine`) in `managedSeatConversation` and `managedSeatTerminal` (`src/core.ts`), so idle ACP seats report `turn: { state: "idle" }` in `aiterm.seat-turns.v1` instead of `turn: null` (#180).
+
 ## [0.70.178] - 2026-12-17
 
 - Drain already-received in-flight JSON-RPC requests in `aiterm-mcp` `main()` (`src/index.ts`) before calling `server.close()` on `stdin` `end`/`close` (with immediate close when idle or on `stdout` `close`/`error`, and a 15 s `.unref()` grace timer for abandoned long waits), so piped batch callers such as `dotagents` `aitermNative` (`initialize` + `diagnostics` + immediate EOF) receive all responses instead of dropping `id: 2` (#178).
@@ -3986,7 +3990,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.178...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.179...HEAD
+[0.70.179]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.178...v0.70.179
 [0.70.178]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.177...v0.70.178
 [0.70.177]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.176...v0.70.177
 [0.70.176]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.175...v0.70.176

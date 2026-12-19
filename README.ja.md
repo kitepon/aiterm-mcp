@@ -164,11 +164,10 @@ diagnostics、recovery、update、releaseを所有します。このREADMEと[�
 最終状態を確認する。caller側のretry、再起動、失敗の成功丸めは不要で、`grok-4.6`は従来どおり
 明示`model`としてlive catalog照合後に起動・変更できる。
 
-**v0.25.0ではGrok／Composerへ共通launcher制御を同等実装。** 起動時`reasoning_effort`、
+**v0.25.0ではGrokへ共通launcher制御を同等実装。** 起動時`reasoning_effort`、
 `write_scope:"read-only"`の`--sandbox read-only`強制、`agent_configure`による同一session内の
-model／effort変更に対応した。明示したGrok／Composer modelとComposer既定modelはPTY作成前に
+model／effort変更に対応した。明示したGrok modelはPTY作成前に
 現在の`grok models` catalogへ照合し、不在時は別modelへ黙ってfallbackせず明示失敗する。
-その後ComposerはGrok CLIから外れ、現在はCursorのmodelの一つである。
 
 **v0.24.3ではlauncherへ渡す環境変数を現在のMCP processから明示選択できる。** `env_vars`へ
 変数名だけを指定すると、aitermは起動時の現在値を読み、存在する値だけをそのagentへ渡す。永続multiplexer

@@ -22,5 +22,5 @@
     <text x="32" y="312" fill="#3fb950" font-size="23">✓ driving Codex's TUI in a persistent terminal · no human at a tmux</text>
   </g>
 
-  <text x="84" y="610" fill="#6e7681" font-size="21">ssh · docker · REPLs nest the same way — headless, over MCP · Codex · Grok · Composer</text>
+  <text x="84" y="610" fill="#6e7681" font-size="21">ssh · docker · REPLs nest the same way — headless, over MCP · Claude · Codex · Grok · Cursor · Antigravity</text>
 </svg>

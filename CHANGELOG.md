@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.182] - 2026-12-19
+
 - Restore the Claude setup-token code field when Claude Code 2.1.353 renders an empty `>` prompt on its own line.
 
 ## [0.70.181] - 2026-12-19
@@ -4001,7 +4003,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.181...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.182...HEAD
+[0.70.182]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.181...v0.70.182
 [0.70.181]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.180...v0.70.181
 [0.70.180]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.179...v0.70.180
 [0.70.179]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.178...v0.70.179

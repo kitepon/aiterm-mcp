@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.181] - 2026-12-19
+
+- Steer a resumed Claude seat's self-continued turn instead of refusing it (`src/core.ts` `dispatchAgentTurnInLock` startup gate): when a restarted Claude seat continues its interrupted turn by itself there is no completion event and no operation marker yet, so the send went through the startup ready gate, whose steer check required that marker and refused after 30 s with `AGENT_INPUT_NOT_READY state=busy reason=turn_running`. A Claude pane observed busy now selects steer; a fresh seat still waits for its composer (ADR 0147, #186).
+
 ## [0.70.180] - 2026-12-17
 
 - Add opt-in `include_answer` to `agent_wait` (`src/index.ts`): when `include_answer: true` and `outcome === "done"`, attach the completed turn's answer via `core.readAgentTranscriptResult` (`answer`, `answer_empty`); if transcript reading fails, preserve the `done` receipt with `answer: null` and `answer_error`; omit `answer` for non-done outcomes (#182).
@@ -3995,7 +3999,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.180...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.181...HEAD
+[0.70.181]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.180...v0.70.181
 [0.70.180]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.179...v0.70.180
 [0.70.179]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.178...v0.70.179
 [0.70.178]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.177...v0.70.178

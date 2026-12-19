@@ -46,6 +46,8 @@ async function readDigest(dir) {
 test('auth UI distinguishes empty code, explicit choices and unsupported input without guessing',()=>{
  assert.equal(claudeAuthPane('Paste code here if prompted >').ui.input,'authorization_code');
  assert.equal(claudeAuthPane('Paste code here if prompted > existing-draft').ui,undefined);
+ assert.equal(claudeAuthPane(' Paste code here if prompted\n >\n').ui.stage,'paste_code');
+ assert.equal(claudeAuthPane(' Paste code here if prompted\n > existing-draft\n').ui,undefined);
  assert.equal(claudeAuthPane('Press Enter to continue').ui,undefined);
  const W='─'.repeat(40),box=text=>' Paste code here if prompted\n ╭'+W+'╮\n │ '+text.padEnd(38)+' │\n ╰'+W+'╯';
  assert.equal(claudeAuthPane(box('')).ui.input,'authorization_code');

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Restore the Claude setup-token code field when Claude Code 2.1.353 renders an empty `>` prompt on its own line.
+
 ## [0.70.181] - 2026-12-19
 
 - Steer a resumed Claude seat's self-continued turn instead of refusing it (`src/core.ts` `dispatchAgentTurnInLock` startup gate): when a restarted Claude seat continues its interrupted turn by itself there is no completion event and no operation marker yet, so the send went through the startup ready gate, whose steer check required that marker and refused after 30 s with `AGENT_INPUT_NOT_READY state=busy reason=turn_running`. A Claude pane observed busy now selects steer; a fresh seat still waits for its composer (ADR 0147, #186).

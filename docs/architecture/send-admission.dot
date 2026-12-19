@@ -19,7 +19,7 @@ digraph send {
  dispatch -> submit;steer -> submit;submit -> verify;verify -> result [label="receipt evidence"];verify -> unknown [label="after-input uncertainty"];
  refusal -> release;result -> release;unknown -> release;
  pin -> refusal [label="pre-input refusal",style=dashed];
- dispatch -> refusal [label="ready / before_send refusal",style=dashed];
+ dispatch -> refusal [label="ready / before_send refusal",style=dashed];dispatch -> steer [label="startup gate: pane busy, no marker (resumed Claude), ADR 0147"];
  submit -> exception [label="paste / Enter failure",style=dashed];
  verify -> exception [label="other post-input failure",style=dashed];
  exception -> release;

@@ -9369,8 +9369,10 @@ async function dispatchAgentTurnInLock(
     const recovery = await waitAgentTuiReadyAfterCodexRateLimitRecovery(
       name, meta, o.ready_timeout ?? AGENT_TUI_READY_TIMEOUT_MS, { settledTurn: !limitDialog,
         ...(pendingSend ? { checkInput: () => assertAgentSendHarness(name, meta, false, true),
+          // A Claude pane that shows its own running-turn marker is the turn, even with no operation marker yet: a resumed
+          // seat continues its interrupted turn by itself (2026-12-19 refusal). A fresh seat has no marker before its composer.
           selectSteer: (screen: string) => agentPaneObservation(meta.kind, screen).state === "busy"
-            && agentSendTurnRunning(meta, screen) } : {}) },
+            && (meta.kind === "claude" || agentSendTurnRunning(meta, screen)) } : {}) },
     );
     codexRateLimitModelSwitch = recovery.codexRateLimitModelSwitch;
     const { ready } = recovery;

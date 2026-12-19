@@ -834,6 +834,21 @@ test("dispatchAgentTurn: 起動直後のClaudeはcomposer描画前に送信せ�
   }
 });
 
+test("sendAgentMessage: 完了eventも印も無いのに実行中と画面が示すClaudeへは、入力受付待ちで断らず差し込む", { skip: skipAgentDone }, async () => {
+  const [sid] = core.openAgent("claude", { agent_done: true });
+  try {
+    core.send(sid, agentFixturePrint("✻ Working… (3s · esc to interrupt)\n"), { force: true, raw: true, preserveAgentOperation: true });
+    await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 5, raw: true });
+    assert.equal(fs.existsSync(path.join(agentStateDir(), `${sid}.${readAgentMeta(sid).launch_id}.claude-operation.json`)), false);
+    const receipt = await core.sendAgentMessage(sid, "echo RESUMED_STEER_BODY");
+    assert.equal(receipt.schema, "aiterm.agent-steer.v1");
+    assert.equal(receipt.vendor, "claude");
+    assert.match(await core.readOutput(sid, { wait: true, until: "RESUMED_STEER_BODY", timeout: 5, raw: true }), /RESUMED_STEER_BODY/);
+  } finally {
+    core.closeSession(sid);
+  }
+});
+
 test("sendAgentMessage: 実行中のCodexへは現在ターンへ差し込む", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
     const [sid] = core.openAgent("codex", { agent_done: true });

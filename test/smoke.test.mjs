@@ -215,7 +215,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
   assert.deepEqual(claudeApproval.outputSchema.properties.status.enum, ["none", "approval_required", "submitted"]); // a471: "none" only for a machine seat with no tool permission pending
   assert.deepEqual(claudeApproval.outputSchema.properties.selected_choice.anyOf.flatMap((entry) => entry.enum ?? []), ["approve_once", "deny"]);
   const agentAuth = toolsResp.result.tools.find((t) => t.name === "agent_auth");
-  assert.deepEqual(agentAuth.inputSchema.properties.action.enum, ["start", "status", "cancel", "respond", "logout"]);
+  assert.deepEqual(agentAuth.inputSchema.properties.action.enum, ["start", "status", "cancel", "respond", "input", "logout"]);
   const agentWait = toolsResp.result.tools.find((t) => t.name === "agent_wait");
   assert.ok(agentWait.inputSchema.properties.remote, "agent_waitも標準remote中継を使う");
   assert.equal(agentWait.inputSchema.properties.wait_ms.maximum, 600000);

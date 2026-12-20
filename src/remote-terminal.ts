@@ -360,6 +360,8 @@ export const REMOTE_WINDOWS_PATH_VERSION = "0.70.8";
 export const REMOTE_CLI_OPS_VERSION = "0.70.9";
 // First remote release whose Antigravity adapter does not use print mode.
 export const ANTIGRAVITY_REMOTE_MINIMUM_VERSION = "0.70.130";
+// First release whose `aiterm-mcp --codex-auth-status` tells an expired Codex login from a live one.
+export const CODEX_AUTH_PROBE_VERSION = "0.70.183";
 
 function execSsh(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -566,6 +568,12 @@ async function cliAuthStatus(host: CommandHost, h: CliHarness, spec: CliSpec): P
   // A live login can answer "not authenticated" once while it refreshes an old token (grokAuthStatus asks again the same way).
   if (answer === false && spec.recheckMs) { await new Promise(resolve => setTimeout(resolve, spec.recheckMs)); answer = await ask(); }
   if (answer === null) throw new RemoteTerminalError("AUTH_STATUS_UNCONFIRMED", `the login state of ${h} could not be read from its status answer`);
+  // `codex login status` still says "Logged in" after the refresh token expired: ask the terminal's Aiterm (App Server) too.
+  // shortcut: a terminal older than CODEX_AUTH_PROBE_VERSION, or a probe that cannot answer, keeps the login-status answer.
+  if (answer && h === "codex-cli" && versionAtLeast(host.remoteVersion, CODEX_AUTH_PROBE_VERSION)) {
+    const probe = await host.exec(terminalProgram(["aiterm-mcp", "--codex-auth-status"]), 60_000);
+    if (probe.code === 0 && readJson(probe.stdout.trim().split("\n").pop() ?? "")?.status === "unauthenticated") answer = false;
+  }
   return { op: "cli_auth_status", harness: h, logged_in: answer };
 }
 

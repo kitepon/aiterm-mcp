@@ -153,3 +153,21 @@ test("cli_auth_status script (POSIX): runs the CLI from PATH, else from its inst
     assert.equal(run(script, { HOME: home, PATH: `${pathDir}:/usr/bin:/bin` }).stdout.trim(), "onpath", "PATH wins over the installer's place");
   }
 });
+
+test("cli_auth_status codex-cli: an expired refresh token ('Logged in' but the App Server probe says unauthenticated) is logged_in:false", async () => {
+  const answer = probe => script => script.posix.includes("--codex-auth-status") ? { code: 0, stdout: JSON.stringify({ status: probe }) + "\n", stderr: "" } : { code: 0, stdout: "Logged in using ChatGPT", stderr: "" };
+  const expired = fake({ remoteVersion: "0.70.183", answer: answer("unauthenticated") });
+  assert.deepEqual(await expired.command("cli_auth_status", undefined, "codex-cli"), { op: "cli_auth_status", harness: "codex-cli", logged_in: false });
+  const live = fake({ remoteVersion: "0.70.183", answer: answer("authenticated") });
+  assert.equal((await live.command("cli_auth_status", undefined, "codex-cli")).logged_in, true);
+  // A terminal older than the probe, and a probe that cannot answer, keep the `codex login status` answer.
+  const old = fake({ remoteVersion: "0.70.182", answer: answer("unauthenticated") });
+  assert.equal((await old.command("cli_auth_status", undefined, "codex-cli")).logged_in, true);
+  assert.equal(old.scripts.length, 1);
+  const broken = fake({ remoteVersion: "0.70.183", answer: script => script.posix.includes("--codex-auth-status") ? { code: 1, stdout: "", stderr: "boom" } : { code: 0, stdout: "Logged in", stderr: "" } });
+  assert.equal((await broken.command("cli_auth_status", undefined, "codex-cli")).logged_in, true);
+  // "Not logged in" is final without a probe.
+  const out = fake({ remoteVersion: "0.70.183", answer: () => ({ code: 1, stdout: "Not logged in", stderr: "" }) });
+  assert.equal((await out.command("cli_auth_status", undefined, "codex-cli")).logged_in, false);
+  assert.equal(out.scripts.length, 1);
+});

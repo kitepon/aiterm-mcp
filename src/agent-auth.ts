@@ -52,6 +52,9 @@ export interface AgentAuthMetadata {
   phase: "login" | "onboarding";
   env_vars: string[];
   antigravity_relogin?: "confirm" | "issued";
+  /** Codex relogin over a file login: login and status run with CODEX_HOME=codex_stage_dir (inside codex_real_home); auth.json is swapped in only once verified. */
+  codex_stage_dir?: string;
+  codex_real_home?: string;
   /** Claude only: the configuration root chosen at start (selector null = CLAUDE_CONFIG_DIR unset). */
   claude_root?: { root: string; selector: string | null };
   /** Claude only: `claude setup-token`, whose token Aiterm writes to token_file; token_written once it did. */

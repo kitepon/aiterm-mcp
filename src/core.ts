@@ -6264,6 +6264,9 @@ function loadAuthMetadata(name: string, kind: AgentKind): AgentAuthMetadata | nu
       || (value.claude_root.selector !== null && value.claude_root.selector !== value.claude_root.root)))
     || (value.login !== undefined && (kind !== "claude" || value.login !== "oauth_token" || typeof value.token_file !== "string"))
     || (value.login === undefined && (value.token_file !== undefined || value.token_written !== undefined))
+    || (value.codex_stage_dir !== undefined && (kind !== "codex" || typeof value.codex_stage_dir !== "string" || typeof value.codex_real_home !== "string"
+      || !path.isAbsolute(value.codex_real_home) || path.dirname(value.codex_stage_dir) !== value.codex_real_home
+      || !path.basename(value.codex_stage_dir).startsWith(CODEX_STAGE_PREFIX)))
     || (value.antigravity_relogin !== undefined && (kind !== "antigravity"
       || !["confirm", "issued"].includes(value.antigravity_relogin)))) {
     throw new AitermError("AGENT_AUTH_STATE_INVALID: 認証sessionの記録が不正です。", 2);
@@ -6460,10 +6463,41 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
   } catch { throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "入力後の状態を確認できません。自動再送しないでください。"); }
 }
 
+const CODEX_STAGE_PREFIX = ".aiterm-relogin-";
+
+/** Removes a staged Codex relogin directory; never touches <real>/auth.json. */
+function discardCodexStage(meta: AgentAuthMetadata): void {
+  if (meta.codex_stage_dir) { try { fs.rmSync(meta.codex_stage_dir, { recursive: true, force: true }); } catch { /* best-effort */ } }
+}
+
+/** After a verified login: atomically replace <real>/auth.json with the staged one, then drop the stage. Returns a failure message or null. */
+function promoteCodexStage(meta: AgentAuthMetadata, session: string): string | null {
+  const stage = meta.codex_stage_dir!, real = meta.codex_real_home!;
+  const src = path.join(stage, "auth.json");
+  try {
+    const st = fs.lstatSync(src);
+    if (!st.isFile() || st.size === 0) throw new Error("staged auth.json missing");
+    fs.chmodSync(src, 0o600);
+    const fd = fs.openSync(src, "r+");
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(src, path.join(real, "auth.json"));
+  } catch {
+    discardCodexStage(meta);
+    return "Codexの新しいログインを確認できましたが、元のログインへ反映できませんでした。元のログインは変えていません。";
+  }
+  if (!isWin) { try { const d = fs.openSync(real, "r"); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch { /* the rename already happened */ } }
+  discardCodexStage(meta);
+  delete meta.codex_stage_dir;
+  delete meta.codex_real_home;
+  withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), meta));
+  return null;
+}
+
 function authProcessCommand(meta: AgentAuthMetadata): string {
   const plan = authPlan(meta.kind, meta.phase, meta.login, Boolean(meta.antigravity_relogin));
   const root = meta.claude_root;
-  const env = [...(!root ? [] : root.selector === null ? ["-u", "CLAUDE_CONFIG_DIR"] : [shq(`CLAUDE_CONFIG_DIR=${root.selector}`)]),
+  const env = [...(meta.codex_stage_dir ? [shq(`CODEX_HOME=${meta.codex_stage_dir}`)] : []),
+    ...(!root ? [] : root.selector === null ? ["-u", "CLAUDE_CONFIG_DIR"] : [shq(`CLAUDE_CONFIG_DIR=${root.selector}`)]),
     ...plan.env.map(([key, value]) => shq(`${key}=${value}`))];
   const cmd = ["exec", "env", ...env, shq(agentBinForPaneShell(meta.bin)), ...plan.args.map(shq)].join(" ");
   return `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`;
@@ -6503,7 +6537,10 @@ export async function authenticateAgent(kind: AgentKind, options: {
       throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: 認証sessionは別のconfiguration_rootで始まっています。", 2);
   }
   const rootEnv = (env: NodeJS.ProcessEnv, root = claudeRoot) => root ? withClaudeConfigRoot(env, root) : env;
-  const sessionEnv = (session: string, saved: AgentAuthMetadata) => rootEnv(authSessionEnvironment(session, saved.env_vars), saved.claude_root);
+  const sessionEnv = (session: string, saved: AgentAuthMetadata) => {
+    const env = rootEnv(authSessionEnvironment(session, saved.env_vars), saved.claude_root);
+    return saved.codex_stage_dir ? { ...env, CODEX_HOME: saved.codex_stage_dir } : env;
+  };
   const result = (status: AgentAuthResult["status"], session: string | null, message: string | null,
     pane?: AgentAuthPane, label?: string | null): AgentAuthResult => {
     const receipt: AgentAuthResult = { schema: "aiterm.agent-auth-result.v1", harness: agentHarness(kind), status,
@@ -6535,6 +6572,16 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const before = await authStatus("antigravity", bin, cwd, env);
     if (before.status === "unauthenticated") return result("blocked", null, before.message ?? "Antigravity CLIは既にログアウトしています。");
     if (before.status === "failed") return result("failed", null, before.message);
+    // agy 1.6.1+ has an official `logout`; only an agy that does not know the subcommand needs the TUI /logout below.
+    const direct = spawnAgentControlCommand(bin, ["logout"], cwd, { cwd, env, encoding: "utf8", timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+    const unsupported = !direct.error && direct.status !== 0
+      && /unknown (sub)?command|unrecognized (sub)?command|no such (sub)?command|invalid (sub)?command|unknown (argument|option)|unexpected argument|not a valid (sub)?command|usage:/i
+        .test(`${direct.stdout ?? ""}\n${direct.stderr ?? ""}`);
+    if (!unsupported) {
+      const checked = await authStatus("antigravity", bin, cwd, env);
+      if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? "Antigravity CLIからログアウトしました。");
+      return result("failed", null, checked.status === "failed" ? checked.message : "Antigravityのログアウトを確認できません。");
+    }
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-agy-logout-"));
     let logoutSession: string | null = null;
     try {
@@ -6585,11 +6632,13 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (!options.session_id) throw new AitermError("AGENT_AUTH_SESSION_REQUIRED: cancelにはsession_idが必要です。", 2);
     const meta = loadAuthMetadata(options.session_id, kind);
     if (!authSessionExists(options.session_id)) {
+      if (meta) discardCodexStage(meta);
       if (meta) withExecutionPreparation(options.session_id, () => fs.unlinkSync(authMetadataPath(options.session_id!)));
       return result("blocked", null, "認証sessionは既に終了または取消済みです。");
     }
     if (!meta) throw new AitermError("AGENT_AUTH_SESSION_NOT_FOUND: 指定sessionはAitermの認証sessionではありません。", 2);
     closeSession(options.session_id);
+    discardCodexStage(meta);
     return result("blocked", null, "認証sessionを取り消しました。");
   }
   let name = options.session_id ?? null;
@@ -6607,8 +6656,12 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const before: AgentAuthStatus = (!agyRelogin && options.relogin) || login ? { status: "unauthenticated", message: null } : await authStatus(kind, bin, cwd, rootEnv(process.env));
     if (before.status === "failed") return result("failed", null, before.message);
     if (!agyRelogin && before.status === "authenticated" && !before.verify_onboarding) return result("authenticated", null, null, undefined, before.account_label);
+    // codex login --device-auth wipes auth.json on start: a relogin over a file login runs in a staged CODEX_HOME and swaps on success.
+    const codexReal = kind === "codex" && options.relogin === true ? path.resolve(process.env.CODEX_HOME || realCodexHome()) : null;
+    const staged = codexReal !== null && (() => { try { return fs.lstatSync(path.join(codexReal, "auth.json")).isFile(); } catch { return false; } })();
     [name] = openSession(name, "bash", envVars);
     meta = { kind, bin, cwd, phase: before.status === "authenticated" ? "onboarding" : "login",
+      ...(staged ? { codex_stage_dir: path.join(codexReal!, `${CODEX_STAGE_PREFIX}${name}`), codex_real_home: codexReal! } : {}),
       env_vars: envVars.filter(key => process.env[key] !== undefined), ...(claudeRoot ? { claude_root: claudeRoot } : {}),
       ...(login ? { login, token_file: tokenFile } : {}),
       ...(agyRelogin && before.status === "authenticated" ? { antigravity_relogin: "confirm" as const } : {}) };
@@ -6622,6 +6675,12 @@ export async function authenticateAgent(kind: AgentKind, options: {
       // The ~110-character token must not be wrapped into separate lines by the CLI's own layout.
       if (login && tmux("resize-window", "-t", name, "-x", "400", "-y", "50").code !== 0)
         throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: 認証画面サイズを設定できません。", 2);
+      if (meta.codex_stage_dir) {
+        fs.mkdirSync(meta.codex_stage_dir, { mode: 0o700 });
+        fs.chmodSync(meta.codex_stage_dir, 0o700);
+        const config = path.join(meta.codex_real_home!, "config.toml");
+        if (fs.existsSync(config)) fs.copyFileSync(config, path.join(meta.codex_stage_dir, "config.toml"));
+      }
       meta.launch_id = randomBytes(16).toString("hex");
       if (hasExecutionCreationScope()) {
         meta.execution_native = executionCreatedNativeBinding(name);
@@ -6629,7 +6688,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       withExecutionPreparation(name, () => writeJson0600(authMetadataPath(name!), meta));
       if (meta.launch_id && hasExecutionCreationScope()) bindExecutionCreatedLaunch({ session_id: name, launch_id: meta.launch_id });
       launchAuthProcess(name, meta);
-    } catch (error) { closeSession(name); throw error; }
+    } catch (error) { closeSession(name); discardCodexStage(meta); throw error; }
   } else if (!name) {
     const cwd = options.cwd ?? process.cwd();
     if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("cwdは存在するディレクトリの絶対パスで指定してください。", 2);
@@ -6643,32 +6702,43 @@ export async function authenticateAgent(kind: AgentKind, options: {
       undefined, checked.account_label);
   } else {
     const loaded = loadAuthMetadata(name, kind);
-    if (!authSessionExists(name)) return result("failed", null, "認証sessionが失われました。agent_authのstartで開始してください。");
+    if (!authSessionExists(name)) {
+      if (loaded) discardCodexStage(loaded);
+      return result("failed", null, "認証sessionが失われました。agent_authのstartで開始してください。");
+    }
     if (!loaded) throw new AitermError("AGENT_AUTH_SESSION_NOT_FOUND: 指定sessionはAitermの認証sessionではありません。", 2);
     meta = loaded;
   }
   const session = name as string;
+  // The staged Codex login is promoted only on a verified authenticated result, and dropped on any end without one.
+  const res: typeof result = (...a) => {
+    const r = result(...a);
+    if (!meta.codex_stage_dir) return r;
+    if (r.status === "authenticated") { const failure = promoteCodexStage(meta, session); return failure ? result("failed", null, failure) : r; }
+    if (r.status === "failed" || r.status === "blocked") discardCodexStage(meta);
+    return r;
+  };
   const exitDeadline = performance.now() + 3000;
   const deadline = options.action === "start" ? exitDeadline : performance.now();
   const originalStat = fs.lstatSync(authMetadataPath(session));
   let pendingExit = false;
   const pendingExitRefusal = (): AgentAuthResult | null => {
     if (!pendingExit) return null;
-    if (!authSessionExists(session)) return result("failed", null, "認証sessionが失われました。元の終了状態は未確認です。");
+    if (!authSessionExists(session)) return res("failed", null, "認証sessionが失われました。元の終了状態は未確認です。");
     const current = loadAuthMetadata(session, kind);
     const stat = current && fs.lstatSync(authMetadataPath(session));
     return !current || !stat || (current.launch_id ?? null) !== (meta.launch_id ?? null)
       || stat.dev !== originalStat.dev || stat.ino !== originalStat.ino || stat.birthtimeMs !== originalStat.birthtimeMs
-      ? result("failed", null, "認証sessionの世代が変わりました。元の終了状態は未確認です。") : null;
+      ? res("failed", null, "認証sessionの世代が変わりました。元の終了状態は未確認です。") : null;
   };
   for (;;) {
-    if (!authSessionExists(session)) return result("failed", null, "認証sessionが失われました。agent_authのstartで開始してください。");
+    if (!authSessionExists(session)) return res("failed", null, "認証sessionが失われました。agent_authのstartで開始してください。");
     const beforeExitRead = pendingExitRefusal();
     if (beforeExitRead) return beforeExitRead;
     const observePane = () => tmux("display-message", "-p", "-t", session,
       "#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{pid}\t#{session_id}\t#{pane_id}");
     const observed = observePane();
-    if (observed.code !== 0) return result("failed", session, "認証processの終了状態を取得できません。");
+    if (observed.code !== 0) return res("failed", session, "認証processの終了状態を取得できません。");
     const [dead, exit, signal, , , paneId] = observed.stdout.trim().split("\t");
     const screen = stripControl(captureScreen(session, 0));
     const pane = authPane(meta, screen);
@@ -6684,11 +6754,11 @@ export async function authenticateAgent(kind: AgentKind, options: {
       const wiped = tmux("clear-history", "-t", session).code === 0
         && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? ["cmd.exe", "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
       if (!wiped) closeSession(session);
-      return result("authenticated", wiped ? session : null, null);
+      return res("authenticated", wiped ? session : null, null);
     }
     const afterExitRead = pendingExitRefusal();
     if (afterExitRead) return afterExitRead;
-    if (pendingExit && dead === "0") return result("failed", null, "認証processが終了観測中に交代しました。元の終了状態は未確認です。");
+    if (pendingExit && dead === "0") return res("failed", null, "認証processが終了観測中に交代しました。元の終了状態は未確認です。");
     const agySignIn = dead === "0" && (pane.url || pane.native_input?.kind === "authorization_code"
       || pane.native_input?.kind === "choice" && /Select login method:/.test(screen));
     if (meta.antigravity_relogin && (agySignIn || meta.antigravity_relogin === "issued" && dead === "1" && exit === "0")) {
@@ -6696,60 +6766,60 @@ export async function authenticateAgent(kind: AgentKind, options: {
       try {
         const current = loadAuthMetadata(session, kind);
         if (!current || current.launch_id !== meta.launch_id || current.antigravity_relogin !== meta.antigravity_relogin)
-          return result("waiting", session, null);
+          return res("waiting", session, null);
         const checked = await authStatus(kind, current.bin, current.cwd, sessionEnv(session, current));
-        if (checked.status !== "unauthenticated") return result("failed", session,
+        if (checked.status !== "unauthenticated") return res("failed", session,
           "Antigravityのログアウトを確認できません。再送していません。");
         const rechecked = observePane();
         if (!isDeepStrictEqual(loadAuthMetadata(session, kind), current) || rechecked.code !== 0 || rechecked.stdout !== observed.stdout
           || !/^%\d+$/.test(paneId ?? ""))
-          return result("failed", null, "認証sessionの世代が変わりました。");
+          return res("failed", null, "認証sessionの世代が変わりました。");
         delete current.antigravity_relogin;
         current.phase = "login";
         withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), current));
-        if (dead === "0") return pane.input_required ? result("blocked", session, null, pane) : result("waiting", session, null, pane);
+        if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
         const respawnShell = isWin ? resolveWinPaneShell("bash") : "/bin/sh";
         if (tmux("respawn-pane", "-t", paneId, respawnShell, "-c", authProcessCommand(current)).code !== 0)
-          return result("failed", session, "再認証の公式CLIを起動できません。");
-        return result("waiting", session, null);
+          return res("failed", session, "再認証の公式CLIを起動できません。");
+        return res("waiting", session, null);
       } finally { release(); }
     }
     if (dead === "1") {
       // tmux can close the PTY before waitpid publishes either status or signal.
       if (!exit && !signal && performance.now() < exitDeadline) { pendingExit = true; await sleep(100); continue; }
-      if (signal) return result("failed", session, `公式認証processがsignalで終了しました（signal=${/^[A-Z0-9]+$/.test(signal) ? signal : "unknown"}）。`);
-      if (exit !== "0") return result("failed", session, `公式認証processが失敗しました（exit=${/^\d+$/.test(exit ?? "") ? exit : "unknown"}）。`);
-      if (meta.antigravity_relogin) return result("failed", session, "Antigravityの再認証を開始できませんでした。");
-      if (meta.login) return meta.token_written && claudeOauthTokenPresent(meta.token_file!) ? result("authenticated", session, null)
-        : result("failed", session, "公式CLIは終了しましたが、tokenを確認できません。token_fileは変えていません。");
+      if (signal) return res("failed", session, `公式認証processがsignalで終了しました（signal=${/^[A-Z0-9]+$/.test(signal) ? signal : "unknown"}）。`);
+      if (exit !== "0") return res("failed", session, `公式認証processが失敗しました（exit=${/^\d+$/.test(exit ?? "") ? exit : "unknown"}）。`);
+      if (meta.antigravity_relogin) return res("failed", session, "Antigravityの再認証を開始できませんでした。");
+      if (meta.login) return meta.token_written && claudeOauthTokenPresent(meta.token_file!) ? res("authenticated", session, null)
+        : res("failed", session, "公式CLIは終了しましたが、tokenを確認できません。token_fileは変えていません。");
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
       const afterOfficialStatus = pendingExitRefusal();
       if (afterOfficialStatus) return afterOfficialStatus;
-      if (checked.status === "failed") return result("failed", session, checked.message);
-      if (checked.status === "unauthenticated") return result("failed", session, "公式認証processは終了しましたが、公式statusは未認証です。");
-      if (!checked.verify_onboarding) return result("authenticated", session, null, undefined, checked.account_label);
-      if (meta.phase === "onboarding") return result("blocked", session, "公式CLIの初回案内の完了を確認できません。");
+      if (checked.status === "failed") return res("failed", session, checked.message);
+      if (checked.status === "unauthenticated") return res("failed", session, "公式認証processは終了しましたが、公式statusは未認証です。");
+      if (!checked.verify_onboarding) return res("authenticated", session, null, undefined, checked.account_label);
+      if (meta.phase === "onboarding") return res("blocked", session, "公式CLIの初回案内の完了を確認できません。");
       withExecutionPreparation(session, () => {
         meta.phase = "onboarding";
         writeJson0600(authMetadataPath(session), meta);
       });
       const restarted = tmux("respawn-pane", "-k", "-t", session, ...paneCommandArgs(resolveWinPaneShell("bash")));
-      if (restarted.code !== 0) return result("failed", session, "公式CLIの初回案内を起動できません。");
+      if (restarted.code !== 0) return res("failed", session, "公式CLIの初回案内を起動できません。");
       launchAuthProcess(session, meta);
-      return result("waiting", session, "公式CLIの初回案内を確認しています。");
+      return res("waiting", session, "公式CLIの初回案内を確認しています。");
     }
-    if (dead !== "0") return result("failed", session, "認証processの生存状態の形式を認識できません。");
-    if (pane.failed) return result("failed", session, null, pane);
+    if (dead !== "0") return res("failed", session, "認証processの生存状態の形式を認識できません。");
+    if (pane.failed) return res("failed", session, null, pane);
     if (pane.onboarding_complete && meta.antigravity_relogin === "confirm") {
-      return result("blocked", session, pane.message ?? "Antigravityの入力欄を確認できません。公式CLIの画面を確認してください。", pane);
+      return res("blocked", session, pane.message ?? "Antigravityの入力欄を確認できません。公式CLIの画面を確認してください。", pane);
     }
     if (pane.onboarding_complete && !meta.antigravity_relogin) {
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
-      if (checked.status === "authenticated") return result("authenticated", session, null, undefined, checked.account_label);
-      return result("failed", session, checked.message ?? "公式CLIのstatusが未認証です。");
+      if (checked.status === "authenticated") return res("authenticated", session, null, undefined, checked.account_label);
+      return res("failed", session, checked.message ?? "公式CLIのstatusが未認証です。");
     }
-    if (pane.input_required) return result("blocked", session, null, pane);
-    if (pane.url || performance.now() >= deadline) return result("waiting", session, null, pane);
+    if (pane.input_required) return res("blocked", session, null, pane);
+    if (pane.url || performance.now() >= deadline) return res("waiting", session, null, pane);
     await sleep(100);
   }
 }

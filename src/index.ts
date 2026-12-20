@@ -2221,6 +2221,14 @@ async function main(): Promise<void> {
       : `aiterm-mcp ${pkg.version} (stdio MCP server)\nUsage: aiterm-mcp [--private-env-stdin | --version | --help]`);
     process.exit(0);
   }
+  // Remote cli_auth_status: whether the Codex login is usable (an expired refresh token still passes `codex login status`). One JSON line, no credentials.
+  if (flag === "--codex-auth-status" && rest.length === 0) {
+    const { resolveAgentBin } = await import("./agent-resolver.js");
+    const { codexAuthStatus } = await import("./harnesses/codex.js");
+    const bin = resolveAgentBin("codex");
+    console.log(JSON.stringify({ status: bin ? (await codexAuthStatus(bin, process.cwd())).status : "failed" }));
+    process.exit(0);
+  }
   // A bound remote terminal sends its private values first (remote-terminal.md R5); never through argv or env.
   const privateLine = process.argv.includes("--private-env-stdin");
   if (privateLine) setPrivateEnv(await readPrivateEnvLine(process.stdin));

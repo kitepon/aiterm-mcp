@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.183] - 2026-12-20
+
+- Add Live-PTY interactive authentication to `agent_auth` (`src/core.ts`, `src/agent-auth.ts`, `src/index.ts`): additive `terminal: { screen, cols, rows, seq, alive, redacted }` viewport (soft-wrap joined via `capture-pane -J`, 16 KiB cap, right-margin trimmed, preserving `400x50` / `120x60` / `120x40` geometry) and new `action: "input"` (`text`+`submit` or named `key`, no prompt-regex gate; in-memory echoed-input & static secret redaction; control-byte & length validation; paste-buffer cleanup in `finally`; remote version floor `0.70.183`), plus 15-minute idle / 60-minute cap auth PTY TTL sweep and `relogin_safety` indicator on `start` / sessionless `status` (#190, #191).
+- Make Codex `relogin` non-destructive for file-backed `auth.json` via a staged `0700` `CODEX_HOME` inside the real Codex home with atomic `0600`+`fsync`+`rename` swap on verified `authenticated` (discarding the stage untouched on cancel/failure) (#190).
+- Use official `agy logout` directly in `agent_auth(logout)` for Antigravity (`agy 1.6.1+`), falling back to the TUI `/logout` PTY flow only on older `agy` without the subcommand (#190).
+- Upgrade remote `codex-cli` `cli_auth_status` (`src/remote-terminal.ts`) to probe real token usability via `aiterm-mcp --codex-auth-status` on terminals `>= 0.70.183` so expired refresh tokens report `logged_in: false` (#190).
+
 ## [0.70.182] - 2026-12-19
 
 - Restore the Claude setup-token code field when Claude Code 2.1.353 renders an empty `>` prompt on its own line.
@@ -4003,7 +4010,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.182...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.183...HEAD
+[0.70.183]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.182...v0.70.183
 [0.70.182]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.181...v0.70.182
 [0.70.181]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.180...v0.70.181
 [0.70.180]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.179...v0.70.180

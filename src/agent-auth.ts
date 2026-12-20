@@ -17,6 +17,20 @@ export interface AgentAuthResult {
   account_label?: string | null;
   /** Echo of the requested login mode, so a caller can refuse an Aiterm that does not know it. */
   login?: "oauth_token";
+  /** Live view of the auth PTY (screen is redacted, at most 16 KiB). Present while an auth PTY exists. */
+  terminal?: AgentAuthTerminal;
+  /** Sessionless status and start: whether a relogin keeps the current login usable until the new one is verified. */
+  relogin_safety?: "non_destructive" | "destructive";
+}
+
+export interface AgentAuthTerminal {
+  screen: string;
+  cols: number;
+  rows: number;
+  /** Increments whenever the rendered screen changes. */
+  seq: number;
+  alive: boolean;
+  redacted: boolean;
 }
 
 export interface AgentAuthPlan {
@@ -52,6 +66,11 @@ export interface AgentAuthMetadata {
   phase: "login" | "onboarding";
   env_vars: string[];
   antigravity_relogin?: "confirm" | "issued";
+  /** ISO time the auth PTY was created (idle/absolute TTL). The idle clock is a sidecar file, not part of this record. */
+  created_at?: string;
+  /** Codex relogin over a file login: login and status run with CODEX_HOME=codex_stage_dir (inside codex_real_home); auth.json is swapped in only once verified. */
+  codex_stage_dir?: string;
+  codex_real_home?: string;
   /** Claude only: the configuration root chosen at start (selector null = CLAUDE_CONFIG_DIR unset). */
   claude_root?: { root: string; selector: string | null };
   /** Claude only: `claude setup-token`, whose token Aiterm writes to token_file; token_written once it did. */

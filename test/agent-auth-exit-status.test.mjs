@@ -59,7 +59,7 @@ test('a live Antigravity OAuth rejection returns failed without input or private
  assert.equal(x.result.status,'failed');assert.equal(x.result.auth_ui.stage,'failed');
  assert.equal(x.result.session_id,'artificial-auth-exit');assert.equal(x.result.input_required,false);
  assert.equal(x.result.auth_ui.input,null);assert.equal(x.result.auth_ui.prompt_digest,null);
- assert.match(x.result.message,/invalid_grant/);assert.ok(!JSON.stringify(x.result).includes('ARTIFICIAL_PRIVATE_DETAIL'));
+ assert.match(x.result.message,/invalid_grant/);const {terminal,...legacy}=x.result;assert.ok(!JSON.stringify(legacy).includes('ARTIFICIAL_PRIVATE_DETAIL'),'legacy fields stay screen-free (the additive terminal shows the pane by design)');
  assert.equal(x.officialStatusCalls,0);
 });
 test('exit0 still requires official status confirmation',posix,async()=>{

@@ -226,7 +226,41 @@ exit 0
   }
 });
 
-test('Public Antigravity logout signs out via ephemeral /logout PTY and confirms unauthenticated', {
+test('Public Antigravity logout uses official `agy logout` without spawning a PTY, and confirms unauthenticated', {
+  skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
+}, async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-direct-logout-'));
+  const bin = path.join(cwd, 'agy');
+  const account = path.join(cwd, 'fake-account');
+  const ptyMarker = path.join(cwd, 'pty-spawned');
+  fs.writeFileSync(account, 'old');
+  fs.writeFileSync(bin, `#!/bin/bash
+if [ "$1" = models ]; then
+  if [ -f ${JSON.stringify(account)} ]; then printf 'fixture\\tFixture model\\n'; exit 0; fi
+  printf 'Please sign in to view available models\\n' >&2
+  exit 1
+fi
+if [ "$1" = logout ]; then rm -f ${JSON.stringify(account)}; exit 0; fi
+touch ${JSON.stringify(ptyMarker)}
+exit 2
+`, { mode: 0o755 });
+  const client = new Client({ name: 'agy-direct-logout-test', version: '1' });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [path.resolve('dist/index.js')],
+      env: { ...process.env, ANTIGRAVITY_BIN: bin }, stderr: 'pipe',
+    }));
+    const out = (await client.callTool({ name: 'agent_auth', arguments: { harness: 'antigravity-cli', action: 'logout', cwd } })).structuredContent;
+    assert.equal(out.status, 'blocked');
+    assert.equal(fs.existsSync(account), false);
+    assert.equal(fs.existsSync(ptyMarker), false, 'no PTY/TUI was started');
+  } finally {
+    await client.close();
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('Public Antigravity logout falls back to ephemeral /logout PTY when agy has no logout subcommand', {
   skip: process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0,
 }, async t => {
   for (const [harness, afterLogout] of [['antigravity-cli', 'exit 0'], ['antigravity-machine', '']]) {
@@ -243,6 +277,7 @@ if [ "$1" = models ]; then
   printf 'Please sign in to view available models\\n' >&2
   exit 1
 fi
+if [ "$1" = logout ]; then printf 'error: unknown command "logout"\\nUsage: agy [command]\\n' >&2; exit 1; fi
 if [ "$1" = --settings ]; then printf '%s\\n' "$2" >> ${JSON.stringify(settingsLog)}; fi
 if [ -f ${JSON.stringify(account)} ]; then
   printf '>\\n? for shortcuts\\n'

@@ -353,7 +353,9 @@ function remoteToolHandler(name: string): RemoteToolHandler {
       return remoteResult(target, await callRemoteTool(target, name, args, waitTimeout, undefined, extra?._meta, AGENT_WAIT_MINIMUM_VERSION));
     };
     case "agent_auth": return async (target, args, extra) => {
-      const minimumVersion = args.action === "logout"
+      const minimumVersion = args.action === "input"
+        ? AGENT_AUTH_LIVE_PTY_MINIMUM_VERSION
+        : args.action === "logout"
         ? AGENT_AUTH_LOGOUT_MINIMUM_VERSION
         : (args.action === "respond" || (args.action === "start" && args.relogin === true && String(args.harness ?? "").startsWith("antigravity")))
           ? AGENT_AUTH_WIN_RESPOND_MINIMUM_VERSION
@@ -1439,7 +1441,10 @@ registerRemoteAwareTool(
       "Codexの公式ログインは、始めた時点で元のログインを消す（途中でcancelしても戻らない）。Antigravityは認証画面での確認後に公式CLIが共有認証とcacheを消去する。",
     inputSchema: {
       harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
-      action: z.enum(["start", "status", "cancel", "respond", "logout"]),
+      action: z.enum(["start", "status", "cancel", "respond", "input", "logout"]),
+      text: z.string().optional().describe("action:\"input\"。認証PTYへ貼り付ける文字列（1〜8192文字、制御文字なし）。keyとは同時に指定できない"),
+      submit: z.boolean().optional().describe("action:\"input\"でtextの後にEnterを送る。既定false"),
+      key: z.enum(["Enter", "Up", "Down", "Left", "Right", "Escape", "Tab", "Backspace", "Ctrl+C", "Space"]).optional().describe("action:\"input\"。認証PTYへ送る1つのキー。textとは同時に指定できない"),
       expected_binding: authBindingSchema.optional(),
       expected_prompt_digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       response: authResponseSchema.optional(),
@@ -1464,6 +1469,9 @@ registerRemoteAwareTool(
       message: z.string().nullable(),
       account_label: z.string().nullable().optional().describe("claude-code harnessでauthenticatedの時だけ。公式statusのe-mail（表示用、資格情報ではない）。読めない時はnull"),
       login: z.enum(["oauth_token"]).optional().describe("login:\"oauth_token\"で扱った時だけ。無ければ、このAitermはそのmodeを知らない"),
+      terminal: z.object({ screen: z.string(), cols: z.number(), rows: z.number(), seq: z.number(), alive: z.boolean(), redacted: z.boolean() }).optional()
+        .describe("認証PTYの今の画面（秘密は伏せ字、最大16KiB）。start/status/inputで認証PTYがある間と、未認証で終了した時に付く。action:\"input\"で操作する"),
+      relogin_safety: z.enum(["non_destructive", "destructive"]).optional().describe("sessionなしのstatusとstart。destructiveは、公式ログインを始めた時点で今のログインが消えるもの（Antigravity、keyring保存のCodex）"),
     },
   },
   async ({ harness, ...options }: any) => {
@@ -1770,6 +1778,8 @@ const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 const AGENT_WAIT_MINIMUM_VERSION = "0.70.154";
 /** First release with agent_auth action:"logout". */
 const AGENT_AUTH_LOGOUT_MINIMUM_VERSION = "0.70.153";
+/** First release with agent_auth action:"input" (live auth PTY, AU-02c). An older terminal would reject the action after the call, so it is refused before anything is sent. */
+const AGENT_AUTH_LIVE_PTY_MINIMUM_VERSION = "0.70.183";
 /** First release with Windows psmux agent_auth respond & official agy acp --login. */
 const AGENT_AUTH_WIN_RESPOND_MINIMUM_VERSION = "0.70.155";
 const MACHINE_STREAM_LAUNCH_MINIMUM_VERSION = "0.70.125";
@@ -2219,6 +2229,14 @@ async function main(): Promise<void> {
   if (flag !== undefined && rest.length === 0 && ["--version", "-v", "--help", "-h"].includes(flag)) {
     console.log(flag.includes("v") ? pkg.version
       : `aiterm-mcp ${pkg.version} (stdio MCP server)\nUsage: aiterm-mcp [--private-env-stdin | --version | --help]`);
+    process.exit(0);
+  }
+  // Remote cli_auth_status: whether the Codex login is usable (an expired refresh token still passes `codex login status`). One JSON line, no credentials.
+  if (flag === "--codex-auth-status" && rest.length === 0) {
+    const { resolveAgentBin } = await import("./agent-resolver.js");
+    const { codexAuthStatus } = await import("./harnesses/codex.js");
+    const bin = resolveAgentBin("codex");
+    console.log(JSON.stringify({ status: bin ? (await codexAuthStatus(bin, process.cwd())).status : "failed" }));
     process.exit(0);
   }
   // A bound remote terminal sends its private values first (remote-terminal.md R5); never through argv or env.

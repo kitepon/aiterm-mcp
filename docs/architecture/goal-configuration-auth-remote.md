@@ -75,6 +75,31 @@ Codex relogin is non-destructive (0.70.183). `codex login --device-auth` wipes `
 | staged | cancel / failed / blocked / session lost / start error | discarded (stage removed, real auth.json intact) |
 | staged | process restart of Aiterm | metadata persists the stage; the next status, cancel or failure settles it as above |
 
+### Live-PTY agent_auth (0.70.183, additive on `aiterm.agent-auth-result.v1`)
+
+`respond` and `auth_ui` stay unchanged for older BellTeam builds. New, all additive:
+
+- **`terminal`** `{screen, cols, rows, seq, alive, redacted}` on `start`, `status`, `input` while an auth PTY exists, and on a `failed` result after the pane exited unauthenticated (the CLI's own error stays visible). `screen` is the `stripControl` viewport captured with `capture-pane -p -J` (soft wraps joined before any redaction), right-margin spaces trimmed per line, at most 16 KiB. `seq` increments whenever the redacted screen changes. `alive` is `pane_dead === "0"`. `url` and `user_code` remain best-effort hints.
+- **`action: "input"`** `{session_id, text? + submit?, key?}` (text XOR key). No prompt/digest gate: only the auth record owner (`loadAuthMetadata`), a live pane, the official process in the foreground and disabled pane logging are checked. `text` is pasted (`loadPtyBufferChunk` + `paste-buffer -d`, `delete-buffer` in `finally`); `submit: true` then sends Enter. `key` is one of Enter, Up, Down, Left, Right, Escape, Tab, Backspace, Ctrl+C, Space. After ~150 ms the fresh status is returned (`authenticated`/`failed` when the CLI finished). A dead pane receives nothing; its final screen is returned. Refusals are `AGENT_AUTH_INPUT_INVALID` (not issued; `text` outside 1..8192 chars, a control byte `[\x00-\x1f\x7f]`, text with key, unknown key), `AGENT_AUTH_SESSION_NOT_FOUND`, `AGENT_AUTH_INPUT_UNAVAILABLE`.
+- **`relogin_safety`** (`non_destructive` | `destructive`) on sessionless `status` and on `start`: claude, grok, cursor `non_destructive`; codex `non_destructive` unless it is authenticated with no `auth.json` file (OS keyring), then `destructive`; antigravity `destructive`.
+
+| AU | rule |
+|---|---|
+| AU-02a | Geometry: 400x50 for Claude `login: "oauth_token"`, 120x60 for Antigravity, 120x40 for every other auth PTY; `terminal.cols/rows` report the pane's real size. Soft-wrapped lines are joined by the capture before redaction, so a wrapped token or URL cannot leak a second line. |
+| AU-02b | Redaction to `[REDACTED_TOKEN]` before `terminal.screen` is returned: every tracked echoed input (a `text` with trimmed length >= 12 and no whitespace, kept in process memory only, never on disk, cleared on close, cancel, authentication and TTL; a row break inside it is tolerated) and the static shapes `sk-ant-…`, `sk-…{16,}`, `xai-…`, `Bearer …`, JWTs, and URL query parameters `code|token|access_token|refresh_token|id_token|api_key|secret`. `writeClaudeOauthToken` still reads the raw screen internally. |
+| AU-02c | `agent_auth action: "input"` to a remote terminal needs Aiterm 0.70.183 (`AGENT_AUTH_LIVE_PTY_MINIMUM_VERSION`); an older one is refused before anything is sent with `REMOTE_AITERM_TOO_OLD`. |
+
+**TTL sweep (no daemon).** The record keeps `created_at`. The idle clock (`last_activity_at`) and the screen change counter live in a sidecar `<session>.auth-activity.json`, because rewriting the record would change its binding identity (inode and mtime) that `respond` verifies. `start`, `status`, `input` (and `logout`) first sweep every `*.auth.json`: idle > 15 min or age > 60 min closes the auth PTY, calls `discardCodexStage`, deletes the record and sidecar and forgets the echoed inputs. A session that was itself swept answers `{status: "blocked", session_id: null}`. `status`, `input` and `respond` update the idle clock.
+
+| state | event | next state |
+|---|---|---|
+| live auth PTY | input text/key (pane alive, process foreground) | live (screen redrawn, seq+1 if changed) |
+| live auth PTY | input, pane dead | final (screen returned, nothing sent) |
+| live auth PTY | idle > 15 min or age > 60 min at the next start/status/input/logout | swept (PTY closed, records and Codex stage removed, `blocked`, `session_id: null`) |
+| live auth PTY | CLI exits 0 and status authenticated | authenticated |
+| live auth PTY | CLI exits non-zero / unauthenticated | failed (final `terminal` kept) |
+| any | restart of Aiterm | records and sidecar persist; echoed inputs are lost (a later echo is no longer redacted by value, static shapes still are) |
+
 Antigravity `agent_auth(logout)` runs the official `agy logout` (agy 1.6.1+, 15 s) directly after the status check, skips the PTY, and verifies `unauthenticated` -> `blocked`. Only an `agy` that reports an unknown/unsupported subcommand (older versions) falls back to the temporary-directory PTY and TUI `/logout` described above; any other `agy logout` failure is `failed` unless status already reads unauthenticated.
 
 Claudeは`configuration_root`（受入は起動と同じ`resolveClaudeConfigurationRoot`）で認証するrootを選ぶ。startで認証metadataの`claude_root`へ保存し、login起動行は`env CLAUDE_CONFIG_DIR=<root>`（既定rootは`env -u CLAUDE_CONFIG_DIR`）、全statusも同じ環境で読む。session付きのstatus/respond/cancelで違うrootを渡すと`AGENT_CONFIGURATION_ROOT_REJECTED`。authenticatedの返りは`account_label`（公式statusの`email`、表示用。無ければnull）を持つ。

@@ -27,7 +27,7 @@ function fixture(original) {
   const bin = path.join(home, "codex-bin");
   fs.writeFileSync(bin, `#!/bin/bash
 if [ "$1" = login ] && [ "$2" = status ]; then
-  if [ -s "$CODEX_HOME/auth.json" ]; then echo "Logged in using ChatGPT"; exit 0; fi
+  if [ -s "$CODEX_HOME/auth.json" ] || [ -f "$CODEX_HOME/keyring" ]; then echo "Logged in using ChatGPT"; exit 0; fi
   echo "Not logged in"; exit 1
 fi
 if [ "$1" = app-server ]; then
@@ -35,7 +35,7 @@ if [ "$1" = app-server ]; then
     id=$(printf '%s' "$line" | sed -n 's/^{"id":\\([0-9]*\\).*/\\1/p')
     [ -z "$id" ] && continue
     case "$line" in
-      *'"method":"account/read"'*) if [ -s "$CODEX_HOME/auth.json" ]; then printf '{"id":%s,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}\\n' "$id"; else printf '{"id":%s,"result":{"account":null,"requiresOpenaiAuth":true}}\\n' "$id"; fi;;
+      *'"method":"account/read"'*) if [ -s "$CODEX_HOME/auth.json" ] || [ -f "$CODEX_HOME/keyring" ]; then printf '{"id":%s,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}\\n' "$id"; else printf '{"id":%s,"result":{"account":null,"requiresOpenaiAuth":true}}\\n' "$id"; fi;;
       *) printf '{"id":%s,"result":{}}\\n' "$id";;
     esac
   done
@@ -96,5 +96,37 @@ test("Codex login without an auth.json runs directly in the real CODEX_HOME", po
   assert.deepEqual(stages(f.codexHome), []);
   assert.equal(fs.readFileSync(f.log, "utf8").trim(), `${f.codexHome} config=yes`);
   await core.authenticateAgent("codex", { action: "cancel", session_id: start.session_id });
+  sessions.pop();
+});
+
+test("Codex relogin_safety: a file login is non_destructive, a keyring login destructive, no login non_destructive", posixPty, async () => {
+  const file = fixture("ORIGINAL");
+  assert.equal((await core.authenticateAgent("codex", { action: "status", cwd: file.home })).relogin_safety, "non_destructive");
+  const keyring = fixture(null);
+  fs.writeFileSync(path.join(keyring.codexHome, "keyring"), "");
+  const kr = await core.authenticateAgent("codex", { action: "status", cwd: keyring.home });
+  assert.equal(kr.status, "authenticated");
+  assert.equal(kr.relogin_safety, "destructive");
+  const none = fixture(null);
+  assert.equal((await core.authenticateAgent("codex", { action: "status", cwd: none.home })).relogin_safety, "non_destructive");
+  process.env.CODEX_HOME = keyring.codexHome;
+  // start with relogin over a keyring login runs directly (nothing to stage) and says it is destructive
+  const direct = await core.authenticateAgent("codex", { action: "start", cwd: keyring.home, relogin: true }); sessions.push(direct.session_id);
+  assert.equal(direct.relogin_safety, "destructive");
+  assert.deepEqual(stages(keyring.codexHome), []);
+  await core.authenticateAgent("codex", { action: "cancel", session_id: direct.session_id });
+  sessions.pop();
+});
+
+test("Codex relogin: an expired auth session is swept with its staging dir and the original auth.json stays", posixPty, async () => {
+  const f = fixture("ORIGINAL");
+  const start = await core.authenticateAgent("codex", { action: "start", cwd: f.home, relogin: true }); sessions.push(start.session_id);
+  assert.equal(stages(f.codexHome).length, 1);
+  const { agentsDir } = await import("../dist/agent-shared.js");
+  fs.writeFileSync(path.join(agentsDir(), `${start.session_id}.auth-activity.json`), JSON.stringify({ last_activity_at: new Date(Date.now() - 16 * 60_000).toISOString() }));
+  const out = await core.authenticateAgent("codex", { action: "status", session_id: start.session_id });
+  assert.deepEqual([out.status, out.session_id], ["blocked", null]);
+  assert.deepEqual(stages(f.codexHome), []);
+  assert.equal(fs.readFileSync(f.auth, "utf8"), "ORIGINAL");
   sessions.pop();
 });

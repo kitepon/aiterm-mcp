@@ -186,7 +186,7 @@ test("認証session無しのGrokは、公式のmodelsの答えで状態を返す
   assert.equal(authenticated.auth_ui.stage, "complete");
   const { auth_ui, ...legacyAuthenticated } = authenticated;
   assert.deepEqual(legacyAuthenticated,
-    { schema: "aiterm.agent-auth-result.v1", harness: "grok-cli", status: "authenticated", session_id: null, url: null, user_code: null, input_required: false, message: null });
+    { schema: "aiterm.agent-auth-result.v1", harness: "grok-cli", status: "authenticated", session_id: null, url: null, user_code: null, input_required: false, message: null, relogin_safety: "non_destructive" });
   // 2026-10-05 macbook: 生きているログインで、1回目だけ「未認証」と答えた（同じ時刻にauth.jsonが更新された）。1回では決めない。
   fs.writeFileSync(`${fixture.state}.stale`, "yes");
   assert.equal((await core.authenticateAgent("grok", { action: "status" })).status, "authenticated");

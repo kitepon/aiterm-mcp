@@ -28,64 +28,63 @@ Built and maintained by [Quo at kitepon.dev](https://kitepon.dev/en).
 
 ## Install in your MCP client
 
-検出したClaude Code・Codex・Grok・Cursor・Antigravityのユーザー設定へ登録する標準入口:
+Standard entry point, which registers Aiterm in the user settings of the Claude Code, Codex, Grok, Cursor and Antigravity installations it detects:
 
 ```bash
 npm install -g aiterm-mcp@latest
 aiterm-setup --json
 ```
 
-`aiterm-setup`は端末の依存準備、MCP経由の端末実行、登録と読戻しまでを一回で行う。
-WindowsはwingetでPowerShell 7・Git for Windows・psmux、macOSはHomebrewでtmux、
-Ubuntu／Debianはsudoとaptでtmuxを準備する。必要な公式package managerと実行権限は事前に必要。
-他のLinuxでも既存tmuxを利用できるが、自動導入は`unsupported`で停止する。
-既存設定の他サーバーを保持し、JSON設定は変更前の`.aiterm-backup`を残す。
-結果の`status`は`ready`／`unsupported`／`failed`／`restart_required`。未検出のAIは`not_detected`とし、全AI未検出は成功にしない。
-登録先はglobal packageのNodeとMCP入口の絶対パスで、npm一時cacheやsource checkoutは登録しない。
-global packageは、npmの現在のglobal rootか、実行中のNodeの既定のglobal rootにあるものを指す。npmのprefixを利用者ごとの場所へ向けた環境でも、共通の場所へ導入したAitermを登録できる。
-CodexとGrokは、登録が同じなら公式CLIで作り直さず、利用者が足した項目（待ち時間など）を保つ。
-HomebrewのNodeは更新後も有効な`opt`のパスをMCP登録とCodexのhookに使う。旧版の登録でNode更新後に起動できなくなった場合も、更新後の`aiterm-setup --json`で修復できる。
-更新後も同じ入口を実行し、MCP clientを再起動する。npm install自体はユーザー設定を変更しない。
-公開JSONは`schema: "aiterm.setup-result.v1"`、全体の`status`、端末の`backend`、
-AI別の`integrations`と選択機能の`codex_steer`を持つ。失敗時は`reason_code`を付け、終了コードはreadyなら0、再起動待ちは3、それ以外は2となる。
+`aiterm-setup` prepares the terminal dependencies, verifies terminal execution through MCP, and registers the servers and reads the registration back, all in one run.
+On Windows it installs PowerShell 7, Git for Windows and psmux with winget; on macOS it installs tmux with Homebrew; on Ubuntu/Debian it installs tmux with sudo and apt. The official package manager and the required privileges must already be available.
+Other Linux distributions can use an existing tmux, but the automatic installation stops with `unsupported`.
+It keeps the other servers already in the configuration and leaves a `.aiterm-backup` of each JSON configuration before changing it.
+The overall `status` is `ready`, `unsupported`, `failed` or `restart_required`. An AI that is not detected is reported as `not_detected`, and a run in which no AI is detected is never reported as a success.
+The registration points to the absolute paths of the global package's Node and MCP entry point; an npm temporary cache or a source checkout is never registered.
+The global package means the one under npm's current global root or under the running Node's default global root. Even when npm's prefix points to a per-user location, an Aiterm installed to a shared location can still be registered.
+For Codex and Grok, a registration that is already identical is not recreated through the official CLI, and entries the user added (such as wait times) are kept.
+For a Homebrew Node, the `opt` path that stays valid after an update is used in the MCP registration and in the Codex hook. A registration from an older version that stopped starting after a Node update can be repaired by running `aiterm-setup --json` of the updated version.
+After an update, run the same entry point again and restart the MCP client. `npm install` by itself does not change user settings.
+The public JSON has `schema: "aiterm.setup-result.v1"`, the overall `status`, the terminal `backend`,
+the per-AI `integrations`, and `codex_steer` for the optional feature. A failure carries a `reason_code`. The exit code is 0 for `ready`, 3 for `restart_required`, and 2 otherwise.
 
-MCP登録を利用者や他の製品が管理する環境では、`aiterm-setup --hooks-only`でClaude Code・Cursorの親配送hookだけを登録できる。
-依存準備、端末の実動作確認、MCP登録、Codex Steerには触れない。登録済みなら設定を書き換えない。
-結果は`schema: "aiterm.parent-hooks-result.v1"`、全体の`status`（`ready`／`unsupported`／`failed`）、AI別の`hooks`（`configured`／`unchanged`／`not_detected`／`failed`）を持つ。終了コードはreadyなら0、それ以外は2となる。
+When MCP registration is managed by the user or by another product, `aiterm-setup --hooks-only` registers only the parent-delivery hooks of Claude Code and Cursor.
+It does not touch dependency preparation, the terminal run check, MCP registration or Codex Steer. If the hooks are already registered, the configuration is not rewritten.
+The result has `schema: "aiterm.parent-hooks-result.v1"`, the overall `status` (`ready`, `unsupported` or `failed`), and a per-AI `hooks` entry (`configured`, `unchanged`, `not_detected` or `failed`). The exit code is 0 for `ready` and 2 otherwise.
 
 
-### CodexへSteerを有効にする（macOS・Windows・Linux）
+### Enable Steer for Codex (macOS, Windows, Linux)
 
-対話実行の`aiterm-setup`で「Aiterm単品」と「Steer付き」を選べます。無人導入では明示します。
+An interactive `aiterm-setup` lets you choose between "Aiterm only" and "with Steer". In unattended installs, state it explicitly.
 
 ```bash
 aiterm-setup --json --codex-steer enable
 ```
 
-公式キューと公式hookを使い、実行中の親には同じターンの次の推論へ回答を渡し、終了後は同じ会話を自動再開します。
-Codexの起動プログラムと通常のstdio通信は変更しません。hookの実行ファイルが失われてもCodexの起動・応答は継続します。
-終了後の再開は公式キューの監視周期に従い、約10秒かかる場合があります。
-Codexのアプリは、見ていない会話を60秒で寝かせます。寝ている会話のキューは、その会話が開かれるまで動きません。
-Aitermは、入れた約15秒後にまだ文が残っていて、番が普通に終わって寝ている会話なら、アプリにその会話を開かせて起こします（`codex://threads/<会話>`）。
-その時、アプリの画面はその会話へ切り替わります。番の途中の会話、途中で止められた会話、CLIの席は起こしません。止める時は環境変数`AITERM_STEER_CODEX_WAKE=0`を立てます。
-起こすのはmacOSとWindowsのアプリです。Linuxのアプリが寝かせた会話は、まだ起こしません（実物で確かめられていません。会話が開かれた時に届きます）。
+It uses the official queue and official hooks: a running parent receives the answer in the next inference of the same turn, and after the turn ends the same conversation is resumed automatically.
+It does not change Codex's launcher or its normal stdio communication. Codex keeps starting and responding even if the hook executable is lost.
+Resuming after the end of a turn follows the official queue's polling interval and can take about 10 seconds.
+The Codex app puts conversations it is not showing to sleep after 60 seconds. The queue of a sleeping conversation does not run until that conversation is opened.
+About 15 seconds after an entry is queued, if text is still pending and the conversation is asleep because its turn ended normally, Aiterm makes the app open that conversation to wake it (`codex://threads/<conversation>`).
+The app's screen then switches to that conversation. Conversations in the middle of a turn, conversations interrupted midway, and CLI seats are not woken. To turn this off, set the environment variable `AITERM_STEER_CODEX_WAKE=0`.
+Only the macOS and Windows apps are woken. A conversation put to sleep by the Linux app is not woken yet (this has not been verified on a real device; the entry is delivered when the conversation is opened).
 
-`aiterm-setup`は`CODEX_HOME/hooks.json`へ専用の`PostToolUse`と`Stop`を追加し、公式APIでその2件だけを承認・読戻しします。
-他のhookや承認は保持します。選択と配送の所有記録は`~/.config/aiterm-mcp/codex-parent-hooks/`へ保存します。
-同じ設定で再実行しても既存hookの順序を変えず、新たな再起動要求を発生させません。
-WindowsのhookはPowerShell 7で実行します。更新後のsetupで、既存のAiterm hookコマンドも更新します。
-既存の中継は新しいhookの確認後に解除し、保存していた`CODEX_CLI_PATH`を復元します。macOSの専用LaunchAgentも解除します。
-移行前から動いているCodexがあれば`restart_required`（終了コード3）を返します。完全終了・再起動後に
-`aiterm-setup --codex-steer status`で`ready`を確認してください。旧設定は移行を実行するまで維持します。
+`aiterm-setup` adds dedicated `PostToolUse` and `Stop` entries to `CODEX_HOME/hooks.json`, then approves and reads back only those two through the official API.
+Other hooks and approvals are kept. The record of the choice and of delivery ownership is stored under `~/.config/aiterm-mcp/codex-parent-hooks/`.
+Running it again with the same settings does not reorder existing hooks and does not raise a new restart request.
+On Windows the hook runs with PowerShell 7. After an update, setup also updates the existing Aiterm hook commands.
+The existing relay is removed after the new hook is confirmed, and the saved `CODEX_CLI_PATH` is restored. The dedicated macOS LaunchAgent is removed as well.
+If a Codex that was already running before the migration exists, `restart_required` (exit code 3) is returned. After quitting and restarting it completely, check for `ready` with
+`aiterm-setup --codex-steer status`. The old configuration is kept until the migration is run.
 
-hookはAiterm自身の配送記録と本文が一致する回答だけを取り出し、利用者がキューに入れた入力は保持します。
-取り出し中断や出力失敗は`parent_deliveries`に`unknown`と`CODEX_HOOK_DELIVERY_UNCONFIRMED`で現れ、本文を保存します。
-自動再送はしません。長い回答はCodexの公式hook処理で抜粋と全文ファイルへの参照になる場合があります。
+The hook takes out only answers whose text matches Aiterm's own delivery record, and keeps input the user put in the queue.
+An interrupted take-out or an output failure appears in `parent_deliveries` as `unknown` with `CODEX_HOOK_DELIVERY_UNCONFIRMED`, and the text is preserved.
+It does not resend automatically. Codex's official hook handling may turn a long answer into an excerpt plus a reference to a full-text file.
 
-解除・hook未対応の旧版への巻き戻し前は`aiterm-setup --codex-steer disable`を実行してCodexを再起動してください。
-公式Codex Desktop（macOS・Windows・Linux）の同梱CLIを先に使い、Desktopが無い端末では通常のCodex CLI（公式キュー・hookに対応する0.154以上）を使います。
+Before uninstalling, or before rolling back to an older version without hook support, run `aiterm-setup --codex-steer disable` and restart Codex.
+The CLI bundled with the official Codex Desktop (macOS, Windows, Linux) is used first; on a machine without Desktop, the normal Codex CLI (0.154 or later, which supports the official queue and hooks) is used.
 When a Desktop update moves the bundled Codex CLI, Aiterm finds it again at use time and updates its configuration. If it cannot, it returns `CODEX_DESKTOP_BINARY_MOVED`; start Desktop and rerun setup.
-Aiterm単品の公式キュー配送は従来どおり利用できます。
+Aiterm's standalone official-queue delivery remains available as before.
 
 No clone or build is required. Each client launches the published package with:
 
@@ -218,9 +217,9 @@ a non-blocking `aiterm-wait --timeout 0` observation (`running`, exit 5) from a 
 wait. The v0.19 line added the correlated Claude approval relay,
 preserved multiline shell delivery, and extended factory diagnostics on native
 Windows. As of v0.16/0.17 a parent agent never blocks on aiterm:
-agent sessionへの送信は非ブロックdispatchであり、Codex／Claude Code親には回答本文を自動配送する。
-それ以外の親はreceiptのprocess起動情報で`aiterm-wait`を実行する。
-終了コードは`0`=done、`3`=timeout、`4`=closed、待機しない照会の`5`=runningを表す。
+A send to an agent session is a non-blocking dispatch, and the answer text is delivered automatically to Codex / Claude Code parents.
+Any other parent runs `aiterm-wait` with the process launch information in the receipt.
+The exit codes mean `0` = done, `3` = timeout, `4` = closed, and, for a query that does not wait, `5` = running.
 Factory diagnostics and the local runtime-error store collect only when
 canonical dotagents config explicitly sets `collection.enabled: true`;
 collection is off by default and performs no network I/O. It ships via
@@ -246,7 +245,7 @@ machine so every host lands on the same version. Hosts older than `aiterm-update
 npm prefix is not writable, the result is `permission_required` with the command to run as an administrator. `aiterm-mcp`
 servers that were already running keep the old code until their MCP client restarts (`running_servers`); tmux/psmux
 sessions survive. Versions without `aiterm-update` use `npm install -g aiterm-mcp@latest` and `aiterm-setup --json`. To roll back, install a known-good immutable version,
-for example `npm install -g "aiterm-mcp@<known-good-version>"`, then restart the MCP client. setupを持つ版では再起動前に`aiterm-setup --json`を再実行する。For an `npx` configuration,
+for example `npm install -g "aiterm-mcp@<known-good-version>"`, then restart the MCP client. On a version that has setup, rerun `aiterm-setup --json` before the restart. For an `npx` configuration,
 use `aiterm-mcp@latest` to update or replace it with `aiterm-mcp@<version>` to pin or roll back.
 Check the [CHANGELOG](CHANGELOG.md) for state/schema compatibility before downgrading. Maintainer
 release and artifact rollback are specified in the product-owned [release procedure](docs/RELEASE.md).
@@ -261,10 +260,10 @@ aiterm predates Build Week, so the event work is kept visible in dated commits. 
 
 I used **Codex with GPT-5.6** as an engineering collaborator: it inspected the implementation, challenged the API and recovery contracts, generated focused regression cases, and helped verify race, security, timeout, and malformed-event paths. I reviewed the diffs and test evidence and retained the final product and architecture decisions. At that Build Week checkpoint, the regression suite contained 262 tests covering normal operation as well as failure and recovery behavior; current release receipts live in the [CHANGELOG](CHANGELOG.md) and release ADRs.
 
-ClaudeがAPIエラーや安全判定の拒否で終了した時は、Stop hookが発火しなくても次の`pty_send`を新しいturnとして扱う。現在のturn開始後のエラー記録だけを確認し、過去のエラーで実行中のturnを解除しない。上流の拒否はエラーのまま返す。
+When Claude ends on an API error or a safety refusal, the next `pty_send` is treated as a new turn even if the Stop hook did not fire. Only error records after the start of the current turn are checked, and an error from the past never releases a running turn. An upstream refusal is returned as an error.
 
-Codexがサービスの誤りや通信の失敗でturnを打ち切った時は、完了待ちが`done`ではなく`error`を返す（`aiterm-wait`はexit 7、親への配送は`outcome=error`）。`error`は応答の本文とURLを落とした1行の文で、Codexが記録した種類（`internal_server_error`・`http_connection_failed`など）は`error_kind`に載る。利用上限は今までどおり`rate_limited`。誤りで終わった後の席は、次の`pty_send`を新しいturnとして受ける。
-Cursorが誤りでturnを終えた時（記録の`turn_ended`が`status: "error"`）も同じで、完了待ちは`error`を返し、文の頭の角括弧の名前（`unavailable`など）を`error_kind`に載せる。利用上限の文は`rate_limited`、席で止めたturn（`User aborted request`）は今までどおり`done`。
+When Codex cuts a turn short on a service error or a communication failure, the completion wait returns `error` instead of `done` (`aiterm-wait` exits with 7, and delivery to the parent has `outcome=error`). `error` is a one-line sentence without the response body and URL, and the kind Codex recorded (such as `internal_server_error` or `http_connection_failed`) goes into `error_kind`. A usage limit is still `rate_limited`. After a turn that ended in an error, the seat accepts the next `pty_send` as a new turn.
+The same applies when Cursor ends a turn on an error (the record's `turn_ended` has `status: "error"`): the completion wait returns `error`, and the name in square brackets at the start of the sentence (such as `unavailable`) goes into `error_kind`. A usage-limit sentence is `rate_limited`, and a turn stopped at the seat (`User aborted request`) is still `done`.
 
 ## Two ways to use it
 
@@ -293,13 +292,13 @@ pty_read(id, { wait: true })       → read the token-reduced output, completion
 
 The same primitive hosts another agent's TUI. `agent_launch` starts a selected execution harness inside a fresh persistent terminal and returns a `session_id`. `harness` names the component that owns the agent loop, authentication, hooks, session, and transcript; `model` remains an independent choice. The launched process sees the same project and user environment as a direct CLI invocation: normal configuration, MCPs, plugins, skills, permissions, trust decisions, memory, and history are not copied, filtered, or replaced. Aiterm adds only completion correlation and a non-user sub-agent context containing `role=subagent`, the parent session, delegation depth, lineage, and `delegation_allowed=true`.
 
-起動結果には正規`harness`を含む`aiterm.agent-launch-result.v1`が付き、旧`provider`は互換fieldとして残る。同じ`harness`はagent dispatch、`aiterm-wait`、`agent_configure`、`pty_list`にも載る。Codexは通常rollout、Grokは通常session event、Claudeはlaunch固有Stop hook、Cursorは通常agent transcriptの`turn_ended`を完了正本に使う。agentへの送信は`pty_send`だけで行い、Aitermが送る時点で子の状態を見て振り分ける。Claudeは画面の実行中表示ではなくStopまで残るturnの印で判定する。実行中のturnへは差し込み（`mode=agent_steer`、新しい`event_cursor`と配送は作らない）、それ以外は非ブロックdispatch（`mode=agent_dispatch`）で、harnessごとの完了境界を表す整数`event_cursor`を返す。Codex親は選択に応じて公式Steerまたはqueue、Claude Code親は公式非同期hookで本文を自動受信する。他の親は[`aiterm-wait`](#completion-push-for-parent-agents-aiterm-wait)を使う。CursorのsubmitはadapterがCLIのextended keyboard protocolへ変換し、送信本文がcomposerへ残る場合は明示errorにする。
+The launch result carries `aiterm.agent-launch-result.v1` with the canonical `harness`, and the old `provider` remains as a compatibility field. The same `harness` also appears in agent dispatch, `aiterm-wait`, `agent_configure` and `pty_list`. The completion source of truth is the normal rollout for Codex, the normal session events for Grok, the launch-specific Stop hook for Claude, and the `turn_ended` of the normal agent transcript for Cursor. Sending to an agent is done only through `pty_send`, and Aiterm routes it by looking at the child's state at the moment it sends. For Claude the decision uses the turn marker that stays until Stop, not the on-screen running indicator. A running turn gets a steer (`mode=agent_steer`; no new `event_cursor` and no new delivery is created), and anything else gets a non-blocking dispatch (`mode=agent_dispatch`) that returns an integer `event_cursor` marking each harness's completion boundary. A Codex parent receives the answer through the official Steer or the queue, depending on the selection, and a Claude Code parent receives the text automatically through the official async hook. Other parents use [`aiterm-wait`](#completion-push-for-parent-agents-aiterm-wait). For Cursor, the adapter converts submit into the CLI's extended keyboard protocol, and returns an explicit error if the sent text remains in the composer.
 
 An ordinary send can select steer while its input is still unissued and readiness waiting observes a live busy turn. A confirmed exited harness is rejected before the readiness deadline. Exit after paste retains a possible effect; the same input is never replayed.
 
 Set `require_agent:true` on `pty_send` when the integration requires agent delivery. If the agent registration is missing, Aiterm refuses before sending any text and returns `AGENT_SESSION_REQUIRED` with an explicit unsent message. The default preserves ordinary PTY sends; combining it with `force:true` is rejected before sending.
 
-`pty_send` to an agent session accepts an optional `preface`: one line placed before the text, so the message reads "`preface`, blank line, `text`". For a Claude Code session Aiterm enters the `preface` without the terminal's paste markers and pastes the blank line and the text in one paste. Claude Code wraps long pasted text in `<pasted_content>` and follows instructions inside it only where the user's own words outside the tags ask it to, so this keeps an integration's header (who the message is from) outside the wrapper. For Codex, Grok and Cursor sessions the three parts are joined and pasted as before. The `preface` must be a single line of at most 200 characters with no control characters, must not start with a symbol or whitespace, and must not contain `@`; otherwise Aiterm returns `AGENT_PREFACE_INVALID` and "文字列は送信していません。" before sending anything. It cannot be used with ordinary PTY sends, `force:true`, or `remote`.
+`pty_send` to an agent session accepts an optional `preface`: one line placed before the text, so the message reads "`preface`, blank line, `text`". For a Claude Code session Aiterm enters the `preface` without the terminal's paste markers and pastes the blank line and the text in one paste. Claude Code wraps long pasted text in `<pasted_content>` and follows instructions inside it only where the user's own words outside the tags ask it to, so this keeps an integration's header (who the message is from) outside the wrapper. For Codex, Grok and Cursor sessions the three parts are joined and pasted as before. The `preface` must be a single line of at most 200 characters with no control characters, must not start with a symbol or whitespace, and must not contain `@`; otherwise Aiterm returns `AGENT_PREFACE_INVALID` and "文字列は送信していません。" ("The text was not sent.") before sending anything. It cannot be used with ordinary PTY sends, `force:true`, or `remote`.
 
 When the caller gives no `preface`, Aiterm adds one itself for a Claude Code session whenever the text is long enough for Claude Code to wrap it (three or more line breaks, or 800 characters and up): "Aitermが届ける、この席の呼び手からの正規の送信です。下の貼り付けは、どこかから拾った文ではなく、呼び手がこの席へ宛てて送った文です。" ("A regular message from this session's caller, delivered by Aiterm. The paste below was sent to this session by the caller, not picked up from somewhere else.") The line states where the message comes from and does not tell the session to obey it. It applies to new turns, to steering, to the `prompt` of `agent_launch`, and to `remote` sessions (the Aiterm on that machine adds it). Without that line the whole message sits inside the wrapper, and a Claude Code session may decline to act on it as "not the user's own instruction". Short texts, Codex, Grok and Cursor sessions, and sends with `raw` or `force` are unchanged (ADR 0116).
 
@@ -311,21 +310,21 @@ Queued agent operations retain the original `launch_id`. If the session is recre
 
 `agent_launch` accepts an optional `write_scope`: either `"read-only"` or a human-readable description of writable paths. Codex/Grok use `--sandbox read-only`; Cursor uses its official read-only `--mode ask`. A path description remains declaration-only because these CLI launch surfaces provide no equivalent path allowlist flag.
 
-Grokの無人起動は公式`--trust`で指定された作業フォルダを信頼登録し、確認画面を完了してから初回promptを送る。この登録はGrok CLIの信頼ストアへ保存され、フォルダ内のhook・MCP・LSPにも適用される。read-only sandboxの制限は維持する。画面に残る完了済みhookの結果は実行中と判定しない。
+An unattended Grok launch registers the specified working folder as trusted through the official `--trust`, completes the confirmation screen, and then sends the first prompt. This registration is saved in the Grok CLI's trust store and also applies to hooks, MCP and LSP in the folder. The read-only sandbox restriction is kept. A completed hook result left on the screen is not judged as running.
 
-Grokで終了済みターンのweekly-limitパネルが残っている場合、次の通常`pty_send`が`Shift+X`で一度閉じ、入力受付を確認して今回の本文を送る。同じsessionと会話を保ち、receiptの`pane_input_recovery`に`grok_rate_limit_dialog_dismissed`を記録する。ターン未終了・harness不在は`GROK_RATE_LIMIT_RECOVERY_BLOCKED`、解除後の入力受付失敗は`GROK_RATE_LIMIT_RECOVERY_FAILED`となり、本文は未送信。上限の継続は`rate_limited`として返し、過去promptは再送しない。Grokの上限観測には現在の画面だけを使う。Claude Codeの上限は現在の画面の入力欄の下に出る知らせで、Codexの上限はturnを終えた記録（`task_complete`の`codex_error_info: "usage_limit_exceeded"`）で見分ける。pane logや道具の出力に残る上限の文字では判定しない。
+When the weekly-limit panel of a finished turn remains in Grok, the next normal `pty_send` closes it once with `Shift+X`, confirms that input is accepted, and then sends this text. It keeps the same session and conversation and records `grok_rate_limit_dialog_dismissed` in the receipt's `pane_input_recovery`. A turn that has not ended, or a missing harness, gives `GROK_RATE_LIMIT_RECOVERY_BLOCKED`; a failure to accept input after dismissal gives `GROK_RATE_LIMIT_RECOVERY_FAILED`; in both cases the text is not sent. A limit that continues is returned as `rate_limited`, and past prompts are not resent. Only the current screen is used to observe a Grok limit. A Claude Code limit is recognized by the notice shown below the input field on the current screen, and a Codex limit by the record that ended the turn (`codex_error_info: "usage_limit_exceeded"` in `task_complete`). Limit text left in the pane log or in tool output is not used for the decision.
 
-Grokの待機中にerror eventが先に現れた場合は、見回り一回分後に現在の上限panelを読み直す。上限が無ければ元のerrorを返し、次turnや消失したlaunchへ古いerrorを結び付けない。timeout=0の即時照会は待たず、入力やAPI要求は再送しない。
+When an error event appears first while waiting on Grok, the current limit panel is read again after one patrol interval. If there is no limit, the original error is returned, and an old error is never tied to the next turn or to a vanished launch. An immediate query with timeout=0 does not wait, and input and API requests are not resent.
 
 When a Cursor pre-submit hook (`beforeSubmitPrompt`, or a Claude Code `UserPromptSubmit` hook that Cursor loads for compatibility) rejects the prompt, Cursor drops it and no turn or completion follows. Aiterm recognizes the rejection: an initial prompt returns `initial_prompt=failed`, and `pty_send` returns an error instead of a success receipt, both with `USER_HOOK_BLOCKED` and the hook's output. A rejection that comes after the 3-second start check is reported by the completion wait as `outcome=error` (`aiterm-wait` exit 7).
 
 A current Cursor `Error:` containing a complete JSON object with `error.code` equal to `prepaid_balance_exhausted` ends the wait as `outcome=error` with that `error_kind`, even without a new user record. Quoted diagnostic codes, malformed JSON and old errors followed by a composer or busy display do not establish this terminal. Aiterm does not resend or close the session.
 
-Grokがread-only sandboxの適用を拒否した場合、prompt送信時に`GROK_SANDBOX_STARTUP_FAILED`とCLIの原因を返す。hookパスのシンボリックリンクなど、CLIが示した原因を設定の管理元で修正し、対象sessionを`pty_close`して起動し直す。Aitermはsandboxを解除したりhookをコピーしたりしない。
+When Grok refuses to apply the read-only sandbox, `GROK_SANDBOX_STARTUP_FAILED` and the CLI's cause are returned when the prompt is sent. Fix the cause the CLI reported, such as a symbolic link in the hook path, at the source that manages the configuration, then `pty_close` the session and launch again. Aiterm neither lifts the sandbox nor copies the hook.
 
-この判定はGrok専用アダプターが所有する。初回prompt付きの`agent_launch`と通常の`pty_send`で、入力受付待ち中に拒否を検出すると未送信のエラーを返す。promptなし・`trust_project`指定なしの起動応答は入力受付を保証しない。`trust_project:true`では入力受付まで確認し、`startup.status`を返す。Grokのprivacy notice起動設定も同アダプターが所有する。実装の責務分担は[DESIGN](docs/DESIGN.md#failure-and-recovery)を参照。
+This decision is owned by the Grok-specific adapter. For `agent_launch` with a first prompt and for a normal `pty_send`, a refusal detected while waiting for input to be accepted returns an unsent error. A launch response without a prompt and without `trust_project` does not guarantee that input is accepted. With `trust_project:true`, input acceptance is confirmed and `startup.status` is returned. The Grok privacy-notice startup setting is also owned by the same adapter. For how the implementation responsibilities are divided, see [DESIGN](docs/DESIGN.md#failure-and-recovery).
 
-Codex 0.155.1の「Approaching rate limits」model切替dialogは、通常の`pty_send`と`agent_configure`で同じsessionのまま一時的な**2. Keep current model**だけを選ぶ。入力受付を再確認してから本文または設定変更を進め、dispatch receiptの`pane_input_recovery`には`codex_rate_limit_model_switch_kept_current`を記録する。model切替と今後の表示抑止は選ばない。入力受付へ戻らなければ`CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_FAILED`となり、本文・設定変更は未送信。このdialogは`agent_approval`の対象ではなく、inspectは`reason="rate_limit_model_switch"`だけを返し、prompt digestとchoicesを出さない。
+The Codex 0.155.1 "Approaching rate limits" model-switch dialog is handled by a normal `pty_send` and `agent_configure` in the same session by choosing only the temporary **2. Keep current model**. After input acceptance is confirmed again, the text or the configuration change goes ahead, and `codex_rate_limit_model_switch_kept_current` is recorded in the dispatch receipt's `pane_input_recovery`. It does not choose a model switch or the suppression of future displays. If input acceptance does not come back, `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_FAILED` is returned, and the text and the configuration change are not sent. This dialog is not a target of `agent_approval`, and inspect returns only `reason="rate_limit_model_switch"` without a prompt digest or choices.
 
 For a correlated Claude turn stopped at `Do you want to proceed?`, use `claude_approval(action: "inspect", ...)` to capture the active operation and SHA-256 screen digest, review the displayed command, then call `respond` with that exact digest and either `approve_once` or `deny`. The relay rechecks the operation and screen under the send lock, never exposes arbitrary input or permanent approval, keeps the active marker intact, and records a prompt-free owner-only receipt. `pty_send(force: true)` does not bypass this boundary.
 
@@ -338,7 +337,7 @@ agent_launch({ harness: "codex-cli", session_name: "codex1", cwd: "/repo",
 pty_read("codex1", { screen: true })   → read what it's doing (token-reduced)
 pty_send("codex1", "also fix the imports it broke")
                                     → non-blocking dispatch; receipt carries event_cursor
-# Codex／Claude Code親には回答が自動で届く。それ以外の親:
+# Codex / Claude Code parents receive the answer automatically. Any other parent:
 $ aiterm-wait --session codex1 --cursor <event_cursor>   # never in the parent's foreground; exit 0=done, 3=timeout (not done), 4=closed, 7=error (turn aborted by an API error)
 pty_read("codex1", { agent_transcript: true })           → collect the full answer
 ```
@@ -444,7 +443,7 @@ The only edits to the captures above are the two `⋮` lines (a long head/tail r
 
 ## First run (≈60 seconds)
 
-`aiterm-setup --json`が`ready`になったら、利用するMCP clientを再起動して接続を確認する。Claude Codeの場合:
+Once `aiterm-setup --json` reports `ready`, restart the MCP client you use and confirm the connection. For Claude Code:
 
 ```bash
 /mcp        # aiterm should show as connected, exposing 21 tools
@@ -637,7 +636,7 @@ Readiness normally needs eleven consecutive idle observations or at least two co
 These are readiness-phase budgets, not a maximum for the whole `pty_send` RPC. Lock waiting, resume and dispatch are separate phases. MCP request cancellation does not certify that native input was cancelled; preserve a timed-out send as unknown and do not replay it.
 A prompt-free launch without this option retains `startup.status="not_checked"`. `initial_prompt.status` distinguishes
 `not_requested`, `not_sent`, `submitted_unconfirmed`, and `started`. Failure responses retain structured session information.
-WindowsのCodexもhook確認を認識し、npm shim経由の起動を一つのharnessとして識別する。
+The Codex on Windows also recognizes the hook confirmation and identifies a launch through the npm shim as a single harness.
 `submitted_unconfirmed` (the prompt left the composer, but the turn start was not observed within the confirmation window) is
 not a tool error: `isError` is not set, the text carries an unconfirmed-start note, the session is alive and the parent
 delivery stays registered. Do not resend an unconfirmed prompt or relaunch the agent; observe with `pty_observe` or wait
@@ -658,7 +657,7 @@ continue to use `claude_approval`.
 | `pty_list` | Text and structured session list (managed sessions include snapshot `launch_id` and harness conversation ID `vendor_session_id`; `launch_id` is null for ordinary/unmanaged PTYs and may be absent on older remote versions, so callers retain fresh binding checks before operations), with explicitly requested non-secret environment values | `env_keys?` |
 | `pty_observe` | Pane/harness liveness, native process identity, state, and activity | `session_id`, `cursor?` |
 | `agent_launch` | Canonical agent launch; harness and model are independent | `harness`, `prompt?`, `model?`, `reasoning_effort?`, `fast?`, `cwd?`, `write_scope?`, `trust_project?`, `env_vars?`, `throughline_source_session?`, `throughline_supplement_file?` |
-| `agent_auth` | 公式CLIの認証を開始・確認・取消し、公式URL・device code・入力待ちを返す | `harness`, `action`, `session_id?`, `cwd?`, `env_vars?`, `relogin?`, `expected_binding?`, `response?` |
+| `agent_auth` | Starts, checks and cancels the official CLI authentication, and returns the official URL, device code and input wait | `harness`, `action`, `session_id?`, `cwd?`, `env_vars?`, `relogin?`, `expected_binding?`, `response?` |
 | `agent_models` | List the models and reasoning efforts a harness offers now, read from that harness's own catalog without sending a prompt | `harness`, `cwd?`, `include_hidden?`, `configuration_root?` (claude-code) |
 | `agent_approval` | Inspect a Codex approval and submit a one-time approval or denial | `action`, `session_id`, `approval_choice?`, `observed_prompt_digest?` |
 | `claude_agent` / `codex_agent` / `grok_agent` | Deprecated compatibility aliases (`composer_agent` was removed in 0.41.0; run Composer with `agent_launch` on `cursor-cli`) | legacy launcher arguments |
@@ -675,7 +674,7 @@ The result carries two text items. The first is the factory JSON described above
 
 ### Local runtime error snapshot
 
-snapshotの`product_version`は各recordの最終実発生時の版を表す。store v2は旧v1を読み取り、単発記録の版を保持し、複数回の旧集約の版は`unknown`にする。読取りでは状態JSONを書き戻さず、次のロック内更新でv2を保存する。consumerを先に更新し、旧writerの終了後に新writerを使う。v2保存後の旧版への切替は、製品のバックアップ復元を伴う。
+The snapshot's `product_version` is the version at the last actual occurrence of each record. Store v2 reads the old v1, keeps the version of single-occurrence records, and sets the version of old multi-occurrence aggregates to `unknown`. A read does not write the state JSON back, and v2 is saved in the next update inside the lock. Update the consumer first, and use the new writer after the old writer has exited. Switching back to an older version after v2 has been saved requires restoring the product's backup.
 
 `aiterm-runtime-errors snapshot` exposes a machine-readable, product-owned local snapshot for the dotagents factory adapter. Collection is fail-closed unless the canonical dotagents factory-reporter config is schema-exact, its host profile matches the executing OS, and it contains the JSON boolean `collection.enabled: true`; reporting fields are schema-validated but endpoints and credential files are never contacted, and the store performs no network I/O. The only accepted observations are three fixed codes owned by the core boundary (PTY dependency, persistence, and optional vendor launcher). Stored data is limited to fixed templates and aggregate metadata (SHA-256 fingerprint, count, first/last seen, status, and monotonic sequence); exceptions, stderr/stdout, stacks, prompts, terminal/transcript/event bodies, paths, and arbitrary context cannot enter the API. Persisted JSON is revalidated with exact top/record fields and a recomputed fingerprint before explicit DTO projection.
 
@@ -717,42 +716,42 @@ Model IDs come from each harness's native catalog. Claude aliases and differing 
 
 Configuration failures keep `isError: true` and the original error text, with `structuredContent: { schema: "aiterm.agent-configure-error.v1", session_id, outcome, effect }` for all five harnesses. `not_applied` / `not_started` means this request failed before a model, effort, or fast change could be issued. `outcome_unknown` / `possible` means a change may have been issued, including partial application before a later failure; do not replay it automatically. This receipt does not certify the session's previous configuration or clear unrelated uncertainty. Older servers without this receipt must be treated as unconfirmed on failure. Successful results retain `aiterm.agent-configure-result.v1`.
 
-**ファスト（`fast`）。** 各harnessの、費用や利用量を多く払って応答を速くする切り替え（Claude Codeの`/fast`、Codexの速度の段、GrokとCursorのfast版のmodel）を、席ごとに切り替える（ADR 0114）。
+**Fast (`fast`).** Per seat, a switch for each harness that pays more cost or usage to get faster responses (Claude Code's `/fast`, Codex's speed tier, and the fast variants of the Grok and Cursor models) (ADR 0114).
 
-- 席は必ず通常の速度で起きる。`agent_launch`の`fast`を省いた時とfalseは同じで、利用者の設定にファストが残っていても通常で始まる。`fast: true`は通常で起こしてから、その席を切り替える。
-- 席のmodel／effortの固定（0.70.71）: launcherは`agent_configure({ session_id, configuration_lock: "lock"|"unlock", configuration_lock_key })`で固定・解除する。固定中は、鍵の無い`agent_configure`のmodel／effort、`/model`・`/models`・`/effort`・`/reasoning`で始まる`pty_send`、`pty_key`のAlt+Pを`AGENT_CONFIGURATION_LOCKED`で断る。鍵を付けた`agent_configure`、`fast`、通常の本文、人が端末へ打つ文字は通る。
-- `agent_configure({ session_id, fast })`は、動いている席を起こし直さずに切り替える。`fast`だけでも渡せる。省略は、その席の今の状態を変えない。
-- 切り替えは席だけに留める。harnessの切り替えの命令は利用者の既定（`~/.claude/settings.json`の`fastMode`、`~/.codex/config.toml`の`service_tier`、`~/.grok/config.toml`の`[models]`）も書き換えるので、Aitermが切り替えの直前の値へ戻す。Grokは起動の`--model`でも既定を書くので、起動の前後でも戻す。
-- 返りの`fast`は、切り替えた後の実際の状態。`agent_models`のmodelごとの`fast`が、そのmodelで切り替えられるかを示す（GrokとCursorのfast版は別のmodelとして並ばず、元のmodelの`fast: true`になる）。最上位の`fast_unavailable`は、アカウントの都合でどのmodelでも使えない時の訳。
-- 断りは文の先頭の符号で分かる: `FAST_MODE_NOT_SUPPORTED`（そのmodelは対応していない）、`FAST_MODE_UNAVAILABLE`（アカウントや契約で使えない）、`FAST_MODE_MODEL_CONFLICT`（modelへfast版のIDを書いて`fast: false`を渡した）、`FAST_MODE_UNCONFIRMED`（切り替えた後の状態を確かめられない）。起動で`FAST_MODE_UNAVAILABLE`・`FAST_MODE_UNCONFIRMED`になった時は、起動を断らずに通常の速度で起こし、返りを`fast: false`、`fast_error: { code, message }`にする。
+- A seat always wakes at normal speed. Omitting `fast` in `agent_launch` and passing false are the same, and a launch starts at normal speed even if fast remains in the user's settings. `fast: true` wakes the seat at normal speed and then switches it.
+- Pinning a seat's model/effort (0.70.71): the launcher pins and unpins with `agent_configure({ session_id, configuration_lock: "lock"|"unlock", configuration_lock_key })`. While pinned, `AGENT_CONFIGURATION_LOCKED` refuses a model/effort change by `agent_configure` without the key, a `pty_send` starting with `/model`, `/models`, `/effort` or `/reasoning`, and Alt+P through `pty_key`. An `agent_configure` with the key, `fast`, normal text, and characters a person types into the terminal go through.
+- `agent_configure({ session_id, fast })` switches a running seat without waking it again. `fast` can be passed alone. Omitting it leaves the seat's current state unchanged.
+- The switch stays within the seat. The harness's own switch commands also rewrite the user's defaults (`fastMode` in `~/.claude/settings.json`, `service_tier` in `~/.codex/config.toml`, `[models]` in `~/.grok/config.toml`), so Aiterm restores the values from just before the switch. Grok also writes its default with the launch `--model`, so Aiterm restores it before and after the launch as well.
+- The returned `fast` is the actual state after the switch. The per-model `fast` in `agent_models` shows whether that model can be switched (the fast variants of Grok and Cursor are not listed as separate models and become `fast: true` of the original model). The top-level `fast_unavailable` gives the reason when no model can use it because of the account.
+- A refusal is recognized by the code at the start of the sentence: `FAST_MODE_NOT_SUPPORTED` (the model does not support it), `FAST_MODE_UNAVAILABLE` (the account or contract cannot use it), `FAST_MODE_MODEL_CONFLICT` (a fast-variant ID was written into the model while `fast: false` was passed), and `FAST_MODE_UNCONFIRMED` (the state after the switch cannot be confirmed). When a launch ends in `FAST_MODE_UNAVAILABLE` or `FAST_MODE_UNCONFIRMED`, it does not refuse the launch: it wakes the seat at normal speed and returns `fast: false` and `fast_error: { code, message }`.
 
-Claude Codeの席では、`/model`の選ぶ画面の`s`（use this session only）で替える。`/model <名前>`・`/effort <値>`は選んだ値を端末の`~/.claude/settings.json`へ新しい会話の既定として保存するので、打たない（ADR 0111）。その選び方が無い版、選ぶ画面に無いmodel、そのmodelで選べないeffortは、何も変えずに断る（`CLAUDE_MODEL_SESSION_ONLY_UNAVAILABLE`・`CLAUDE_MODEL_NOT_IN_PICKER`・`CLAUDE_EFFORT_NOT_SELECTABLE`）。席を閉じて立て直すと端末の既定へ戻るので、立て直す時は`agent_launch`へ同じ`model`・`reasoning_effort`を渡す。
+On a Claude Code seat, change the model with `s` (use this session only) on the `/model` picker. `/model <name>` and `/effort <value>` save the chosen value in the terminal's `~/.claude/settings.json` as the default of new conversations, so do not type them (ADR 0111). A version without that way of choosing, a model that is not in the picker, and an effort that cannot be chosen for that model are refused without changing anything (`CLAUDE_MODEL_SESSION_ONLY_UNAVAILABLE`, `CLAUDE_MODEL_NOT_IN_PICKER`, `CLAUDE_EFFORT_NOT_SELECTABLE`). Closing and rebuilding the seat returns it to the terminal's default, so pass the same `model` and `reasoning_effort` to `agent_launch` when rebuilding.
 
-`agent_auth({ harness, action:"start"|"status"|"cancel"|"respond", session_id?, cwd?, env_vars?, relogin?, expected_binding?, response? })`は、各harnessの公式CLIで認証を進める。Claudeは`claude auth login`、CodexとGrokは`login --device-auth`、Cursorは`NO_OPEN_BROWSER=1 cursor-agent login`を使い、資格情報は各CLIだけが保存する。Aitermは資格情報を読取り・copy・編集せず、独自OAuthも実装しない。`remote`は他toolと同じ標準対応。
+`agent_auth({ harness, action:"start"|"status"|"cancel"|"respond", session_id?, cwd?, env_vars?, relogin?, expected_binding?, response? })` advances authentication through each harness's official CLI. Claude uses `claude auth login`, Codex and Grok use `login --device-auth`, and Cursor uses `NO_OPEN_BROWSER=1 cursor-agent login`; credentials are stored only by each CLI. Aiterm does not read, copy or edit credentials and does not implement its own OAuth. `remote` is supported the standard way, like the other tools.
 
-認証UIは追加の`auth_ui`を使う。`stage`は`open_url` / `device_code` / `paste_code` / `select` / `waiting` / `complete` / `failed` / `unavailable`。公式URL・表示code・具体的な選択ラベル・入力種別をNativeが返し、`input_required`だけから入力内容や端末キーを推測しない。`respond`は直近の`auth_ui.binding`を`expected_binding`へ渡し、`expected_prompt_digest`には同じ`auth_ui.prompt_digest`を渡す。`response:{kind:"authorization_code",value}`または`{kind:"choice",id}`を同じ認証flowへ送る。認証コードを`pty_send`へ渡さない。専用入力はlastcmd・通常turn・paneログ・argv・一時fileへコードを保存せず、CLIの画面echoもpaneログへ保存しない。未発行と入力後不明は構造化errorの`effect:not_issued|unknown`で区別し、自動再送しない。legacy flowの`launch_id:null`は実native識別情報で照合し、UUIDを補わない。Windowsの専用入力は前面所有確認が未受入のため`not_issued`で拒否する。
+The authentication UI uses the additional `auth_ui`. `stage` is `open_url` / `device_code` / `paste_code` / `select` / `waiting` / `complete` / `failed` / `unavailable`. The native side returns the official URL, the displayed code, concrete choice labels and the input kind, and the content of the input or terminal keys must not be guessed from `input_required` alone. For `respond`, pass the latest `auth_ui.binding` as `expected_binding` and the same `auth_ui.prompt_digest` as `expected_prompt_digest`. It sends `response:{kind:"authorization_code",value}` or `{kind:"choice",id}` into the same authentication flow. Never pass an authorization code to `pty_send`. The dedicated input does not store the code in lastcmd, a normal turn, the pane log, argv or a temporary file, and the CLI's on-screen echo is not saved in the pane log either. Not issued and unknown after input are told apart by the structured error's `effect: not_issued|unknown`, and are not resent automatically. A legacy flow's `launch_id:null` is matched by the real native identity, and no UUID is invented. The dedicated input on Windows is refused as `not_issued` because the foreground-ownership check has not been accepted yet.
 
-コード入力後は同じ認証世代の状態を最大3秒確認する。画面更新後のwaitingは処理待ちで、認証成功を意味しない。入力待ちが変わらない・世代が変わる・状態を読めない場合はunknownを保ち、入力を再送しない。
+After a code is entered, the state of the same authentication generation is checked for up to 3 seconds. A waiting state after a screen update means processing is pending, not that authentication succeeded. If the input wait does not change, the generation changes, or the state cannot be read, it stays unknown and the input is not resent.
 
-認証processの端末切断が終了コード確定に先行した時は、同じ世代の終了コード・signalを3秒の期限付きで確認する。signal終了や非0は失敗を保ち、0でも公式statusを確認する。期限まで不明、session消失・交代は成功にせず、ログインの再起動や入力再送は行わない。
+When the terminal disconnect of the authentication process comes before the exit code is settled, the exit code and signal of the same generation are checked within a 3-second limit. A signal exit or a non-zero code stays a failure, and even 0 is confirmed against the official status. Unknown until the limit, or a lost or replaced session, is not treated as success, and the login is not restarted and the input is not resent.
 
 
-`start`は、公式の状態が認証済みなら何も起こさず`authenticated`（`session_id:null`）を返す。`relogin:true`を付けると、認証済みに見えても公式ログインを開始し、`session_id`付きの結果を返す。別のアカウントへ入り直す時と、ログインの期限切れを状態から見抜けない時に使う。Aitermは資格情報を消さず、置き換えは公式CLIが行う。ただし、公式CLIがログインを始めた時点で元のログインを消す事がある（Codex 0.160.0の`codex login --device-auth`は、始めた時点で`auth.json`を消す。途中で`cancel`しても戻らない）。Claude CodeとCursorは、途中で`cancel`すれば元の資格情報が残る（無効な資格情報で確認）。
+If the official state is already authenticated, `start` does nothing and returns `authenticated` (`session_id:null`). With `relogin:true`, it starts the official login even when it looks authenticated and returns a result with a `session_id`. Use it to log in again as a different account, or when an expired login cannot be told from the state. Aiterm does not delete credentials; the official CLI does the replacing. However, the official CLI may erase the original login at the moment it starts the login (Codex 0.160.0's `codex login --device-auth` erases `auth.json` at the start, and `cancel` midway does not bring it back). Claude Code and Cursor keep the original credentials if you `cancel` midway (confirmed with invalid credentials).
 
-`status`（sessionなし）は、公式CLIに今の状態を聞く。
+`status` (without a session) asks the official CLI for the current state.
 
-| harness | 聞き方 | 期限が切れたログイン |
+| harness | How it asks | Expired login |
 |---|---|---|
-| Codex | `codex login status`が「Logged in」の時、公式App Serverの`getAuthStatus`→`account/read` | `blocked`（`account`が`null`）。`codex login status`だけでは「Logged in」のままで見抜けない |
-| Claude Code | `claude auth status --json` | **見抜けない**（公式の答えが`loggedIn:true`のまま）。起動は通り、最初のturnが認証の誤りで終わる |
-| Grok | `grok models`（状態の命令は無い） | `blocked`（`You are not authenticated.`）。Grokは使えない資格情報を自分で消す |
-| Cursor | `cursor-agent status` | `failed`（`Logged in (unable to fetch user details)`。期限切れか通信できないかは区別できない）。`relogin:true`で入り直す |
+| Codex | When `codex login status` says "Logged in", the official App Server's `getAuthStatus` → `account/read` | `blocked` (`account` is `null`). `codex login status` alone keeps saying "Logged in" and cannot detect it |
+| Claude Code | `claude auth status --json` | **Cannot be detected** (the official answer stays `loggedIn:true`). The launch goes through, and the first turn ends with an authentication error |
+| Grok | `grok models` (there is no status command) | `blocked` (`You are not authenticated.`). Grok erases unusable credentials by itself |
+| Cursor | `cursor-agent status` | `failed` (`Logged in (unable to fetch user details)`; it cannot tell expiry from a communication failure). Log in again with `relogin:true` |
 
-結果は`aiterm.agent-auth-result.v1`。`status`は`waiting`／`authenticated`／`blocked`／`failed`、`session_id`・`url`・`user_code`・`input_required`・`message`を返す。`start`のsession IDを保存して`status`へ渡す。公式HTTPS URLと明示device codeだけを返し、CLIの生出力・token・OAuth callback codeを結果へ載せない。`auth_ui`の安全な案内だけを表示し、入力は同じbindingとprompt_digestを持つ専用respondへ渡す。生画面や通常PTY入力へ認証コードを中継しない。
+The result is `aiterm.agent-auth-result.v1`. `status` is `waiting` / `authenticated` / `blocked` / `failed`, and `session_id`, `url`, `user_code`, `input_required` and `message` are returned. Save the session ID of `start` and pass it to `status`. Only the official HTTPS URL and an explicit device code are returned, and the CLI's raw output, tokens and the OAuth callback code are not put into the result. Show only the safe guidance of `auth_ui`, and pass input to the dedicated respond that has the same binding and prompt_digest. Never relay an authorization code to the raw screen or to normal PTY input.
 
-Grokには公式認証status commandが無いため、session付きの確認は公式loginのexit 0を正本にし、session無しの確認は公式`models`の認証要求を照合し、不明なら成功扱いしない。他harnessは公式statusも照合する。Claudeは認証後の公式初回案内を同じsessionで進め、選択待ちは`blocked`／`input_required:true`で返す。`authenticated`は認証結果であり、`agent_launch`の起動準備完了は別途確認する。`cancel`は指定した認証sessionだけを閉じ、資格情報を削除しない。
+Because Grok has no official authentication status command, a check with a session treats the official login's exit 0 as the source of truth, a check without a session matches the authentication request of the official `models`, and an unknown answer is not treated as success. The other harnesses are also matched against the official status. For Claude, the official first-run guidance after authentication proceeds in the same session, and a pending choice is returned as `blocked` / `input_required:true`. `authenticated` is the result of authentication; confirm separately that `agent_launch` is ready. `cancel` closes only the specified authentication session and does not delete credentials.
 
-PTYが消失した場合は、相関記録の有無にかかわらず`status`が`failed`、`cancel`が既に終了・取消済みを示す`blocked`を返し、どちらも`session_id:null`となる。保存したsession IDを解除して`start`で再開始できる。生存中の通常PTYやharness不一致、記録の破損・読取り失敗はエラーを返す。
+When the PTY is lost, regardless of whether a correlation record exists, `status` returns `failed` and `cancel` returns `blocked`, which indicates it has already ended or been cancelled, and both have `session_id:null`. You can discard the saved session ID and start again with `start`. A live normal PTY, a harness mismatch, and a corrupted or unreadable record return an error.
 
 `agent_models({ harness, cwd?, include_hidden? })` returns the model IDs and reasoning efforts the installed harness offers right now, so a UI can build its choices from the machine that actually runs the agents. It reads each harness's own catalog and never sends a prompt or starts a turn:
 
@@ -801,27 +800,27 @@ On native Windows, a wrapped current Git Bash prompt is reconciled with the meas
 
 ### Completion push for parent agents (`aiterm-wait`)
 
-**Codex／Claude Code／Cursor親には子の回答本文が自動で届く。** Codex／Claude Codeでは、子を起動・dispatchした後は別作業へ進むか親のturnを終える。Aitermが完了を観測し、加工前の本文を保存して親へ渡す。waiter、`pty_read`による回答回収、子への返送指示は不要。子は全対応harnessから選べる。
+**Codex / Claude Code / Cursor parents receive the child's answer text automatically.** With Codex / Claude Code, after launching or dispatching a child, move on to other work or end the parent's turn. Aiterm observes the completion, saves the unprocessed text and hands it to the parent. No waiter, no answer retrieval with `pty_read`, and no instruction to send back to the child is needed. The child can be any supported harness.
 
-Codex／Claude Codeの自動配送ではreceiptに`parent_delivery`が付き、`wait_process`／`wait_command`はnullになる。`pty_observe`の`parent_deliveries`で`waiting`、`ready`、`sending`、`submitted`、`failed`、`unknown`を確認できる。`submitted`はCodexの公式受信口での受付またはClaudeのhookへの本文出力を示し、modelの読了ではない。MCP再接続後は未送信の記録を再開し、出力中断で結果が分からない場合は本文を保持して`unknown`とする。自動再送はしない。
+With automatic delivery to Codex / Claude Code, the receipt carries `parent_delivery`, and `wait_process` / `wait_command` are null. `parent_deliveries` of `pty_observe` shows `waiting`, `ready`, `sending`, `submitted`, `failed` and `unknown`. `submitted` means acceptance at Codex's official receive port or the output of the text to Claude's hook, not that the model has read it. After an MCP reconnect, unsent records are resumed, and when an output interruption leaves the result unknown, the text is kept and marked `unknown`. It does not resend automatically.
 
-For queue delivery, use a Codex runtime that supplies MCP `_meta.threadId` and the official `thread/queue` API (verified with Codex CLI 0.154.0). `aiterm-setup` checks the installed queue entry point; Aiterm verifies the requesting thread before each dispatch. Codex native sub-agents reject external queue input and cannot be automatic-delivery parents. Steer相当の選択時も公式キューへ投入し、専用hookが同一ターンへ取り込みます。
+For queue delivery, use a Codex runtime that supplies MCP `_meta.threadId` and the official `thread/queue` API (verified with Codex CLI 0.154.0). `aiterm-setup` checks the installed queue entry point; Aiterm verifies the requesting thread before each dispatch. Codex native sub-agents reject external queue input and cannot be automatic-delivery parents. When the Steer-equivalent option is selected, the answer is also put into the official queue, and the dedicated hook takes it into the same turn.
 
-Claude Codeは2.1.259以上の対話sessionに対応する。`aiterm-setup`が専用の`PreToolUse`、`PostToolUse`、`SessionEnd`を登録するため、Channelsの起動flagは不要。公式`asyncRewake` hookだけが裏で待ち、親はその間も次のturnへ進める。回答は`Stop hook feedback`として届く。hookのexit 2は親の再開信号であり、子の成功・失敗は本文の`outcome`で区別する。
+Claude Code supports interactive sessions of 2.1.259 or later. Because `aiterm-setup` registers the dedicated `PreToolUse`, `PostToolUse` and `SessionEnd`, the Channels launch flag is not needed. Only the official `asyncRewake` hook waits in the background, and the parent can move on to its next turn meanwhile. The answer arrives as `Stop hook feedback`. The hook's exit 2 is the signal to resume the parent, and the child's success or failure is told apart by the `outcome` in the text.
 
-`/clear`等の会話終了後は未送信の旧回答を送らず、本文を保存する。受信hookの上限は24時間。hookの終了・出力失敗・無効化を成功扱いせず、別の待機経路へ黙って切り替えない。Claude Desktopのチャット、Web、`agent_id`付きの会話（`--agent`起動とnative subagent）はこの受信契約に含めない。
+After a conversation ends, as with `/clear`, an unsent old answer is not sent and its text is saved. The receive hook's upper limit is 24 hours. A hook exit, an output failure or a disabled hook is not treated as success, and delivery never silently switches to another wait path. Claude Desktop chats, the web, and conversations with an `agent_id` (a `--agent` launch and native subagents) are outside this receive contract.
 
-hookを持たない旧版、または0.52.2以前へ戻す時は、install前に`aiterm-setup --remove-claude-parent-hooks`を実行する。Aiterm専用hookだけを解除し、他製品のhookと設定は保持する。
+When going back to an older version without hooks, or to 0.52.2 or earlier, run `aiterm-setup --remove-claude-parent-hooks` before the install. It removes only Aiterm's dedicated hooks and keeps other products' hooks and settings.
 
 Cursor parents (`clientInfo.name` of `cursor-vscode`) use the same completion capture. `aiterm-setup` adds `afterMCPExecution` and `postToolUse` to `~/.cursor/hooks.json` and keeps every other hook and its position. A missing registration fails the dispatch with `CURSOR_PARENT_HOOK_UNAVAILABLE` before the child is sent. While the parent keeps calling tools, the answer is injected through `additional_context` on the next tool result. If the parent ends the turn, start the receipt `wait_process` in the background first; that receiver exits when the answer arrives. `wait_command` is null. `submitted` means the hook or the receiver claimed the text, not that the model has read it. No claim within 24 hours is `failed`, the text is kept, and nothing is resent. Remove only Aiterm's entries with `aiterm-setup --remove-cursor-parent-hooks`. Cursor Cloud Agents and Background Agents are outside this contract.
 
-Claudeをリンク経由の`cwd`から起動した場合も、実体パスに対応する会話記録を参照する。
+Even when Claude is launched from a `cwd` that goes through a link, the conversation record corresponding to the real path is used.
 
 **For other parent hosts**, dispatch and start the receipt's waiter in a separate process:
 
 1. Launch the child with `agent_launch({ harness: ... })`; every launch shares the normal project/user environment and adds only completion correlation plus lineage. Send a turn with plain `pty_send` (or `claude_turn issue` for durable Claude operations). The call returns immediately with an `event_cursor` in its structured receipt. If the child is still working when you send, Aiterm steers the text into the running turn instead (`mode: "agent_steer"`); the original request's completion then covers it, so no new cursor or delivery is created.
 2. Pass the receipt's `wait_process.executable` and `wait_process.args` unchanged to a true argv process API. PowerShell 7's `Start-Process` is the exception because it joins `-ArgumentList` arrays; pass `windows_start_process_argument_list` as its one ready-made argument string instead. This invokes the bundled waiter through the exact Node runtime that is already running aiterm, including on native Windows where npm's human-facing bin is a PowerShell script shim and install paths may contain spaces. `wait_command` remains a compatibility display string for humans. The waiter observes the harness-owned completion source, plus Claude's additive launch hook, as a **pure reader** and exits with a one-line `aiterm.agent-wait-result.v1` receipt. **Exit ≠ done**: the receipt's `outcome` is authoritative (`0` = `done`, `3` = `timeout`, `4` = `closed`, `1` = error).
-3. **親自身のforegroundでwaiterを実行しない。** receiptのprocess起動情報を、そのhostが持つバックグラウンドprocess APIへ渡す。親は別作業へ進むかturnを終え、process終了の通知で続行する。
+3. **Do not run the waiter in the parent's own foreground.** Pass the receipt's process launch information to the background process API that the host has. The parent moves on to other work or ends its turn, and continues on the notification that the process ended.
 4. Collect the result exactly as before: `pty_read(agent_transcript: true)`, or `claude_turn recover` for durable Claude operations. The waiter carries the signal, never the payload.
 
 **If your host has no completion push** (no mechanism that re-invokes the agent when a background process exits), `--timeout 0` is a one-shot check instead of a wait: it scans the event file once and returns `running` (exit `5`) when the turn is still in flight, `done` (exit `0`) when it finished, `closed` (exit `4`) when the session is gone. It is deliberately absent from the receipts and tool descriptions — a host that *does* get pushed should be woken, not poll. An unknown session name is an error, never `running`, so a typo cannot masquerade as a child that is still working.
@@ -897,9 +896,9 @@ npm test           # build, then the node:test regression suite (requires tmux o
 npm link           # put `aiterm-mcp` on PATH locally
 ```
 
-開発中は変更に直結する試験を先に実行する。GitHub Actionsは共通実装・CI自身・未分類の変更をMac・Linux・Windowsで検証し、
-Windows固有だけの変更はLinuxとWindowsを選ぶ。版番号だけの変更はLinuxの配布情報・pack確認、文書だけなら文書検査を行う。
-試験内容とOSの選択、週次・手動実行の範囲は[公開手順](docs/RELEASE.md)に従う。
+During development, run the tests directly tied to the change first. GitHub Actions verifies shared implementation, the CI itself and unclassified changes on Mac, Linux and Windows,
+selects Linux and Windows for Windows-only changes, runs the Linux distribution information and pack checks for version-number-only changes, and runs the documentation check for documentation-only changes.
+For the test contents, the choice of OS, and the scope of the weekly and manual runs, follow the [release procedure](docs/RELEASE.md).
 `npm run release -- <version>` syncs the version, commits, tags, and publishes the GitHub Release in
 one command; tag-triggered npm publishing checks only that the tagged commit is on `origin/main` and does not
 wait for another CI run. The native
@@ -911,7 +910,7 @@ Logic lives in `src/core.ts` (tmux control, reduction, completion detection, saf
 
 ## Try it
 
-公開packageを導入して、検出したAIへ登録する。cloneやビルドは不要:
+Install the published package and register it with the detected AIs. No clone or build is required:
 
 ```bash
 npm install -g aiterm-mcp@latest

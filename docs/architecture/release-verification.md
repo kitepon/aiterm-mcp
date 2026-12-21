@@ -15,7 +15,7 @@
 | Steer package | `package.json` / tsconfig / `src/index.ts` | root export＋package.json、型宣言、dist再帰JS/d.ts、1CLI。public field/例外とstorage読取依存は[接点表](external-contracts.md)へ接続 |
 | Steer CI | `.github/workflows/ci.yml` | 3OS test、tag/version/main祖先、tag job内test/pack、provenance。今回実行しない |
 
-Aitermの固定sourceはSteer `^0.5.0`、lockは0.5.0のregistry URL/integrityである。今回のSteer調査基準0.5.1と混ぜない。`scripts/fixtures/steer-release-source.json`はproducer6b446f7の通常npm tgzを固定し、CIがcheckout内cacheへ同SHA512をseedして通常npm ciする。未公開source対の確認と、registry供給/provenance確認は別。includes/filesの範囲から外れる新moduleを作る設計では、pack閉包試験まで変更境界に含める。
+Aitermの固定sourceはSteer `^0.6.0`、lockは0.6.0のregistry URL/integrityである。今回のSteer調査基準0.5.1と混ぜない。`scripts/fixtures/steer-release-source.json`はproducer8e3a2a4の通常npm tgzを固定し、CIがcheckout内cacheへ同SHA512をseedして通常npm ciする。未公開source対の確認と、registry供給/provenance確認は別。includes/filesの範囲から外れる新moduleを作る設計では、pack閉包試験まで変更境界に含める。
 
 ## 検証範囲と隔離
 

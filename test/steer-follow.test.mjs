@@ -424,8 +424,8 @@ test("aiterm-wait: --steer を受け、--operation とは併用できない", ()
   assert.equal(parseArgs(["--session", "s1", "--launch", "a".repeat(32)]).expectedLaunchId, "a".repeat(32));
   assert.throws(() => parseArgs(["--session", "s1", "--launch", "bad"]), /--launch/);
   assert.throws(() => parseArgs(["--session", "s1", "--launch", "a".repeat(32), "--launch", "b".repeat(32)]), /--launch/);
-  assert.throws(() => parseArgs(["--session", "s1", "--steer", "xyz"]), /--steer が不正/);
-  assert.throws(() => parseArgs(["--session", "s1", "--steer", "0123456789abcdef", "--operation", `sha256:${"a".repeat(64)}`]), /併用できません/);
+  assert.throws(() => parseArgs(["--session", "s1", "--steer", "xyz"]), /--steer is invalid/);
+  assert.throws(() => parseArgs(["--session", "s1", "--steer", "0123456789abcdef", "--operation", `sha256:${"a".repeat(64)}`]), /cannot be combined/);
 });
 
 // ---------------------------------------------------------------- 席の今の番

@@ -123,8 +123,15 @@ function serve(): void {
   server.connect(new StdioServerTransport()).catch(error => { console.error("aiterm-remote-terminal fatal:", error); process.exit(1); });
 }
 
+export const USAGE = "usage: aiterm-remote-terminal serve|status|register|trust-confirm|credential-load|authorize-key|provision|transcript-read|path-status|make-dir|list-dirs|runtime-smoke|retire-stale|prune-runtimes|export|install-key|install-aiterm|probe|command\n" +
+  "  serve                 stdio MCP server for one bound connection\n" +
+  "  status --ref R | register --host H --user U [--port N] [--key-file F] [--known-hosts F] [--host-key-alias A] | trust-confirm --ref R --fingerprint F\n" +
+  "  Each other command prints one JSON line (exit 0 on success, 2 on error). See the header of this file or remote-terminal.md for flags.\n" +
+  "  -h, --help            show this help (exit 0)\n";
+
 export function main(args: string[]): void {
   const [command, ...rest] = args;
+  if (command === "--help" || command === "-h" || command === "help") { process.stdout.write(USAGE); return; }
   if (command === "serve") return serve();
   // Started detached by Aiterm itself (remote-terminal.md forward keeper); not an operator command.
   if (command === "forward-keeper") return runForwardKeeper(option(rest, "--id") ?? option(rest, "--ref") ?? "");
@@ -192,7 +199,7 @@ export function main(args: string[]): void {
     const id = option(rest, "--cursor-session"), offset = option(rest, "--offset"), max = option(rest, "--max-bytes");
     return readCompletedTranscript(option(rest, "--session") ?? "", id ? { claudeSessionId: id, offset: Number(offset) } : null, max ? Number(max) : undefined);
   }, "aiterm.transcript-read-error.v1");
-  process.stderr.write("usage: aiterm-remote-terminal serve|status|register|trust-confirm|credential-load|authorize-key|provision|transcript-read|path-status|make-dir|list-dirs|runtime-smoke|retire-stale|prune-runtimes|export|install-key|install-aiterm|probe|command\n");
+  process.stderr.write(USAGE);
   process.exit(64);
 }
 

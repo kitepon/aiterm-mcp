@@ -8,7 +8,7 @@ import { goalOriginFromHost } from "./agent-goal.js";
 import { immediateStopInputSchema, immediateStopResultSchema, interruptKnownSessions, interruptKnownSessionsAndGoals } from "./execution-immediate-stop.js";
 import { boundTerminalTarget } from "./remote-terminal.js";
 import { acceptRemote, callRemoteTool } from "./remote.js";
-import { remoteInputSchema, type RemoteTarget } from "./remote-contract.js";
+import { parseCompactArgument, remoteInputSchema, type RemoteTarget } from "./remote-contract.js";
 
 /** What the stop reads and does; every piece is injectable for tests and defaults to the real one. */
 export interface StopDependencies {
@@ -53,7 +53,7 @@ export function registerAgentStop(server: McpServer, options: { stop?: StopDepen
     outputSchema: immediateStopResultSchema.shape,
   }, async (args, extra) => {
     const ids = args.session_id !== undefined ? [args.session_id] : args.session_ids ?? [];
-    const given = args.remote ? acceptRemote(remoteInputSchema.parse(args.remote)) : undefined;
+    const given = args.remote ? acceptRemote(parseCompactArgument(remoteInputSchema, args.remote, "remote")) : undefined;
     const terminal = given ? ids : ids.filter(id => boundTerminalTarget(id));
     if (terminal.length) {
       const local = ids.filter(id => !terminal.includes(id));

@@ -15,9 +15,22 @@ type Command =
   | { name: "report" }
   | { name: "reporting"; action: "enable" | "disable" | "status" };
 
+export const USAGE = [
+  "Usage: aiterm-runtime-errors <command>",
+  "  snapshot                         Print the runtime error snapshot",
+  "  ack --cursor N                   Acknowledge errors up to cursor N",
+  "  resolve --fingerprint SHA256     Mark one error fingerprint resolved",
+  "  reopen --fingerprint SHA256      Reopen a resolved error fingerprint",
+  "  report                           Send unreported errors now (only when reporting is enabled)",
+  "  reporting enable|disable|status  Turn reporting on or off, or show its state",
+  "  -h, --help                       Show this help (exit 0)",
+].join("\n");
+
+class UsageError extends Error {}
+
 function parseArgs(argv: string[]): Command {
   const [name, flag, value, ...rest] = argv;
-  if (rest.length > 0) throw new Error("引数が多すぎます");
+  if (rest.length > 0) throw new UsageError("Too many arguments");
   if (name === "snapshot" && flag === undefined) return { name };
   if (name === "ack" && flag === "--cursor" && value !== undefined && /^\d+$/.test(value)) {
     const cursor = Number(value);
@@ -30,7 +43,7 @@ function parseArgs(argv: string[]): Command {
   if (name === "reporting" && (flag === "enable" || flag === "disable" || flag === "status") && value === undefined) {
     return { name, action: flag };
   }
-  throw new Error("使い方: aiterm-runtime-errors snapshot | ack --cursor N | resolve|reopen --fingerprint SHA256 | report | reporting enable|disable|status");
+  throw new UsageError("Invalid command or arguments");
 }
 
 function emit(value: unknown): void {
@@ -54,6 +67,7 @@ function reportingStatus(): Record<string, unknown> {
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); return; }
   const command = parseArgs(argv);
   if (command.name === "report") {
     const result = await reportRuntimeErrors({ trigger: "manual" });
@@ -99,7 +113,13 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
-  main().catch(() => {
+  main().catch((error: unknown) => {
+    if (error instanceof UsageError) {
+      process.stderr.write(`aiterm-runtime-errors: ${error.message}\n${USAGE}\n`);
+      emit({ ok: false, code: "AITERM_RUNTIME_ERRORS_USAGE", message: error.message });
+      process.exitCode = 1;
+      return;
+    }
     // CLI も privacy allowlist を守り、store/config の生例外や path を stdout/stderr に反射しない。
     process.stderr.write("aiterm-runtime-errors: operation failed\n");
     emit({ ok: false, code: "AITERM_RUNTIME_ERROR_STORE_OPERATION_FAILED" });

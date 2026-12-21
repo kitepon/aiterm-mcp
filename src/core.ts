@@ -6343,12 +6343,12 @@ async function reloginSafetyOf(kind: AgentKind, bin: string, cwd: string, known?
 async function inputAgentAuth(kind: AgentKind, options: { session_id?: string; text?: string; submit?: boolean; key?: string }): Promise<AgentAuthResult> {
   const name = options.session_id;
   const invalid = (message: string) => new AuthResponseError("AGENT_AUTH_INPUT_INVALID", "not_issued", message);
-  if (!name || (options.text === undefined) === (options.key === undefined)) throw invalid("session_idと、textかkeyのどちらか一つが必要です。入力は未送信です。");
-  if (options.key !== undefined && (options.submit !== undefined || !Object.hasOwn(AUTH_INPUT_KEYS, options.key))) throw invalid("keyは決められた名前だけで、submitとは併用できません。入力は未送信です。");
+  if (!name || (options.text === undefined) === (options.key === undefined)) throw invalid("session_id and exactly one of text or key are required. Nothing was sent.");
+  if (options.key !== undefined && (options.submit !== undefined || !Object.hasOwn(AUTH_INPUT_KEYS, options.key))) throw invalid("key must be one of the allowed names and cannot be combined with submit. Nothing was sent.");
   if (options.text !== undefined && (options.text.length < 1 || options.text.length > 8192 || /[\x00-\x1f\x7f]/.test(options.text)))
-    throw invalid("textは1〜8192文字で、制御文字を含められません。入力は未送信です。");
+    throw invalid("text must be 1 to 8192 characters and cannot contain control characters. Nothing was sent.");
   if (!loadAuthMetadata(name, kind) || !authSessionExists(name))
-    throw new AuthResponseError("AGENT_AUTH_SESSION_NOT_FOUND", "not_issued", "認証sessionが見つかりません。入力は未送信です。");
+    throw new AuthResponseError("AGENT_AUTH_SESSION_NOT_FOUND", "not_issued", "Auth session not found. Nothing was sent.");
   const release = acquireSessionSendFileLock(name);
   let issued = false;
   try {
@@ -6363,7 +6363,7 @@ async function inputAgentAuth(kind: AgentKind, options: { session_id?: string; t
       if (options.text !== undefined) {
         const buffer = `auth-${process.pid}-${randomBytes(8).toString("hex")}`;
         try {
-          if (loadPtyBufferChunk(true, buffer, options.text).code !== 0) { issued = false; throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: 入力を準備できません。", 2); }
+          if (loadPtyBufferChunk(true, buffer, options.text).code !== 0) { issued = false; throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: Cannot prepare the input.", 2); }
           if (tmux(...pasteBufferBaseArgs(), "-b", buffer, "-t", binding.pane_id).code !== 0) throw new Error("input unconfirmed");
           if (options.submit === true && tmux("send-keys", "-t", binding.pane_id, "Enter").code !== 0) throw new Error("submit unconfirmed");
         } finally { tmux("delete-buffer", "-b", buffer); }
@@ -6452,7 +6452,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       const buffer = `auth-${process.pid}-${randomBytes(8).toString("hex")}`;
       try {
         if (loadPtyBufferChunk(true, buffer, answer.value).code !== 0)
-          throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: 入力を準備できません。", 2);
+          throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: Cannot prepare the input.", 2);
         check();
         // Fresh phase and empty field immediately before the first native input effect.
         pane = authPane(meta, stripControl(captureScreen(name, 0)));

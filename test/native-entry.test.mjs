@@ -47,7 +47,7 @@ test("aiterm-setup hook-entries refuses missing flags with one line on stderr an
   const run = spawnSync(process.execPath, [cli, "hook-entries", "--json"], { encoding: "utf8" });
   assert.equal(run.status, 2);
   assert.equal(run.stdout, "");
-  assert.match(run.stderr, /--json --home --state-root --socket --steer-provider/);
+  assert.match(run.stderr, /--json, --home, --state-root, --socket and --steer-provider/);
   const usage = spawnSync(process.execPath, [cli, "hook-entries", "--nope"], { encoding: "utf8" });
   assert.equal(usage.status, 2);
   assert.match(usage.stderr, /aiterm-setup hook-entries --json/);

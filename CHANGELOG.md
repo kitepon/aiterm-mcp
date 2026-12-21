@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.184] - 2026-12-21
+
+- Release candidate. Command-line help and English error text; no change to any programmatic error code or tool result shape.
+- `aiterm-runtime-errors`, `aiterm-wait` and `aiterm-remote-terminal` accept `--help` / `-h` and print English usage on stdout with exit 0 (`aiterm-wait` no longer rejects `--help` as an unknown flag; `aiterm-remote-terminal` no longer exits 64). `aiterm-setup` and `aiterm-update` print English usage. A mistyped `aiterm-runtime-errors` command now prints its usage and `{"ok":false,"code":"AITERM_RUNTIME_ERRORS_USAGE"}` instead of being reported as `AITERM_RUNTIME_ERROR_STORE_OPERATION_FAILED`.
+- The usage, help and error text of `aiterm-setup`, `aiterm-update`, `aiterm-wait` and `aiterm-runtime-errors`, the `agent_wait.include_answer` schema description, and the `AGENT_AUTH_INPUT_INVALID` messages are now English.
+- A malformed compacted `remote` or `terminal` tool argument is reported as one line (`REMOTE_INVALID: remote.host: ...`) instead of a raw ZodError JSON array.
+- `README.ja.md` is now included in the npm package. `aiterm-steer-delivery` stays at `^0.6.0`.
+
 ## [0.70.183] - 2026-12-20
 
 - Add Live-PTY interactive authentication to `agent_auth` (`src/core.ts`, `src/agent-auth.ts`, `src/index.ts`): additive `terminal: { screen, cols, rows, seq, alive, redacted }` viewport (soft-wrap joined via `capture-pane -J`, 16 KiB cap, right-margin trimmed, preserving `400x50` / `120x60` / `120x40` geometry) and new `action: "input"` (`text`+`submit` or named `key`, no prompt-regex gate; in-memory echoed-input & static secret redaction; control-byte & length validation; paste-buffer cleanup in `finally`; remote version floor `0.70.183`), plus 15-minute idle / 60-minute cap auth PTY TTL sweep and `relogin_safety` indicator on `start` / sessionless `status` (#190, #191).
@@ -4010,7 +4018,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.183...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.184...HEAD
+[0.70.184]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.183...v0.70.184
 [0.70.183]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.182...v0.70.183
 [0.70.182]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.181...v0.70.182
 [0.70.181]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.180...v0.70.181

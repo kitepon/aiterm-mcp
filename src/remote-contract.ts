@@ -114,6 +114,13 @@ export const keyInstallPeerSchema = z.object({
 }).strict();
 export const FORWARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+/** Parses a compacted tool argument; a failure is one readable line (REMOTE_INVALID: remote.host: ...), not a raw ZodError JSON array. */
+export function parseCompactArgument<S extends z.ZodType>(schema: S, value: unknown, label: string): z.infer<S> {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  throw new Error(`REMOTE_INVALID: ${parsed.error.issues.map(issue => `${[label, ...issue.path.map(String)].join(".")}: ${issue.message}`).join("; ")}`);
+}
+
 export const remoteInputDescription =
   "別端末のAitermで実行する時のSSH接続情報。hostだけならssh_configの接続名として使う。" +
   "Aitermは接続情報を保存・管理しない。passphraseは会話記録に残るため、ssh-agentかpassphrase_env（環境変数名）を推奨する。";

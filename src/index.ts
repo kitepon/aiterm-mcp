@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { loadAgentMetadata } from "./agent-metadata-reader.js";
-import { FORWARD_ID, forwardRemoteSchema, remoteInputDescription, remoteInputSchema, terminalArgumentDescription, terminalArgumentSchema, type RemoteTarget, type TerminalArgument } from "./remote-contract.js";
+import { FORWARD_ID, forwardRemoteSchema, parseCompactArgument, remoteInputDescription, remoteInputSchema, terminalArgumentDescription, terminalArgumentSchema, type RemoteTarget, type TerminalArgument } from "./remote-contract.js";
 import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION, ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
   checkTerminalPlatform, closeEndsTerminalSeat, terminalRemoteTarget, unbindTerminalSession, versionAtLeast } from "./remote-terminal.js";
 import { terminalCwdFits } from "./remote-path.js";
@@ -325,7 +325,7 @@ function registerRemoteAwareTool(name: string, config: any, handler: (args: any,
     async ({ remote, ...args }: any, extra: any) => {
       try {
         // A terminal seat is addressed by session alone, like a local one (remote-terminal.md T2).
-        const target = remote ? acceptRemote(remoteInputSchema.parse(remote)) : boundTerminalTarget(args.session_id);
+        const target = remote ? acceptRemote(parseCompactArgument(remoteInputSchema, remote, "remote")) : boundTerminalTarget(args.session_id);
         if (!target) return handler(args, extra);
         const result = await remoteHandler(target, args, extra);
         if (name === "pty_close" && !remote && closeEndsTerminalSeat(args, result)) unbindTerminalSession(args.session_id);
@@ -1288,7 +1288,7 @@ registerRemoteAwareTool(
       expected_launch_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("対象のlaunch_id固定（世代違いはEXECUTION_STALE_GENERATION）"),
       input_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("Claudeのdispatch境界input_id（cursor必須・input_ref不可）"),
       wait_ms: z.number().int().min(0).max(600_000).optional().describe("待機上限ms（0〜600000、既定30000。0は即時照会）"),
-      include_answer: z.boolean().optional().describe("trueでoutcome=doneの時だけ、完了した番の回答をreceiptのanswerへ足す（既定false。読めなくてもdone receiptは変えずanswer=null+answer_error）"),
+      include_answer: z.boolean().optional().describe("When true and only for outcome=done, add the completed turn's answer to the receipt's answer (default false). If the answer cannot be read, the done receipt is unchanged and answer=null with answer_error."),
     },
     outputSchema: {
       schema: z.literal("aiterm.agent-wait-result.v1"),
@@ -1308,7 +1308,7 @@ registerRemoteAwareTool(
       quota_exhaustion: z.record(z.string(), z.unknown()).optional(),
       error: z.string().nullable(),
       error_kind: z.string().nullable(),
-      answer: z.string().nullable().optional().describe("include_answer=trueでdoneの時だけ。完了した番の回答（読めなければnull）"),
+      answer: z.string().nullable().optional().describe("Only when include_answer=true and the outcome is done: the completed turn's answer (null if it cannot be read)."),
       answer_empty: z.boolean().optional().describe("完了した番の回答が空だった時だけtrue"),
       answer_error: z.string().optional().describe("回答を読めなかった理由。done receiptは変わらない"),
       failure: z.object({
@@ -2054,7 +2054,7 @@ function registerAgentTool(
         caller_mcp: callerMcpOutputSchema,
       },
     },
-    async ({ terminal, ...args }: any, extra) => terminal ? launchTerminalAgent(core.agentHarness(kind), terminalArgumentSchema.parse(terminal), args, extra) : launchAgent(kind, args, extra),
+    async ({ terminal, ...args }: any, extra) => terminal ? launchTerminalAgent(core.agentHarness(kind), parseCompactArgument(terminalArgumentSchema, terminal, "terminal"), args, extra) : launchAgent(kind, args, extra),
   );
 }
 

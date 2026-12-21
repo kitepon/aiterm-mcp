@@ -18,11 +18,11 @@ test("aiterm-wait: --input-ref is --steer under a neutral name", () => {
 });
 
 test("aiterm-wait: the two names are one option: a repeat, a bad value, a missing cursor-free mix are refused alike", () => {
-  assert.throws(() => parseArgs(["--session", "seat", "--cursor", "7", "--steer", ref, "--input-ref", ref]), /重複/);
-  assert.throws(() => parseArgs(["--session", "seat", "--cursor", "7", "--input-ref", ref, "--input-ref", ref]), /重複/);
-  assert.throws(() => parseArgs(["--session", "seat", "--input-ref", "not-hex"]), /--input-ref が不正/);
-  assert.throws(() => parseArgs(["--session", "seat", "--input-ref"]), /値がありません/);
-  assert.throws(() => parseArgs(["--session", "seat", "--input-ref", ref, "--operation", `sha256:${"ab".repeat(32)}`]), /併用できません/);
+  assert.throws(() => parseArgs(["--session", "seat", "--cursor", "7", "--steer", ref, "--input-ref", ref]), /duplicated/);
+  assert.throws(() => parseArgs(["--session", "seat", "--cursor", "7", "--input-ref", ref, "--input-ref", ref]), /duplicated/);
+  assert.throws(() => parseArgs(["--session", "seat", "--input-ref", "not-hex"]), /--input-ref is invalid/);
+  assert.throws(() => parseArgs(["--session", "seat", "--input-ref"]), /needs a value/);
+  assert.throws(() => parseArgs(["--session", "seat", "--input-ref", ref, "--operation", `sha256:${"ab".repeat(32)}`]), /cannot be combined/);
   assert.throws(() => parseArgs(["--session", "seat", "--cursor", "7", "--input", "a".repeat(32), "--input-ref", ref]), /--input requires/);
 });
 

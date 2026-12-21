@@ -30,7 +30,8 @@ const OPERATION_RE = /^sha256:[0-9a-f]{64}$/;
 const STEER_RE = /^[0-9a-f]{16}$/;
 const USAGE =
   "usage: aiterm-wait --session <name> [--cursor <event_cursor>] [--input <32hex>] [--operation sha256:<64hex>] [--timeout <sec>]" +
-  "（--timeout 0 は待たずに一度だけ観測する照会で、未完了は outcome=running / exit 5）";
+  " (--timeout 0 observes once without waiting; an unfinished turn is outcome=running / exit 5)" +
+  "\nExit codes: 0 done, 3 timeout, 4 closed, 5 running, 6 rate_limited, 7 error, 8 not_taken, 1 waiter error. -h, --help prints this and exits 0.";
 
 export function parseArgs(argv: string[]): WaitCommand {
   let session: string | null = null;
@@ -44,43 +45,43 @@ export function parseArgs(argv: string[]): WaitCommand {
     const a = argv[i];
     if (a === "--session" || a === "--operation" || a === "--timeout" || a === "--cursor" || a === "--steer" || a === "--input-ref" || a === "--launch" || a === "--input") {
       const v = argv[i + 1];
-      if (v === undefined) throw new Error(`${a} に値がありません。${USAGE}`);
+      if (v === undefined) throw new Error(`${a} needs a value. ${USAGE}`);
       i++;
       if (a === "--input") {
-        if (inputId !== undefined || !/^[0-9a-f]{32}$/.test(v)) throw new Error(`--input が不正又は重複しています。${USAGE}`);
+        if (inputId !== undefined || !/^[0-9a-f]{32}$/.test(v)) throw new Error(`--input is invalid or duplicated. ${USAGE}`);
         inputId = v;
       } else if (a === "--launch") {
-        if (expectedLaunchId !== undefined || !/^[0-9a-f]{32}$/.test(v)) throw new Error(`--launch が不正又は重複しています。${USAGE}`);
+        if (expectedLaunchId !== undefined || !/^[0-9a-f]{32}$/.test(v)) throw new Error(`--launch is invalid or duplicated. ${USAGE}`);
         expectedLaunchId = v;
       } else if (a === "--session") {
-        if (session !== null) throw new Error(`--session が重複しています。${USAGE}`);
-        if (!SESSION_RE.test(v)) throw new Error(`--session が不正です。${USAGE}`);
+        if (session !== null) throw new Error(`--session is duplicated. ${USAGE}`);
+        if (!SESSION_RE.test(v)) throw new Error(`--session is invalid. ${USAGE}`);
         session = v;
       } else if (a === "--operation") {
-        if (operationId !== null) throw new Error(`--operation が重複しています。${USAGE}`);
-        if (!OPERATION_RE.test(v)) throw new Error(`--operation が不正です。${USAGE}`);
+        if (operationId !== null) throw new Error(`--operation is duplicated. ${USAGE}`);
+        if (!OPERATION_RE.test(v)) throw new Error(`--operation is invalid. ${USAGE}`);
         operationId = v;
       } else if (a === "--cursor") {
-        if (cursor !== null) throw new Error(`--cursor が重複しています。${USAGE}`);
-        if (!/^\d+$/.test(v)) throw new Error(`--cursor は0以上の整数完了境界だけを受理します。${USAGE}`);
+        if (cursor !== null) throw new Error(`--cursor is duplicated. ${USAGE}`);
+        if (!/^\d+$/.test(v)) throw new Error(`--cursor accepts only a non-negative integer completion boundary. ${USAGE}`);
         cursor = Number(v);
       } else if (a === "--steer" || a === "--input-ref") {
         // --input-ref is the neutral name of --steer (0.70.105): the same value, the same rules, one of them at most.
-        if (steer !== null) throw new Error(`${a} が重複しています（--steer と --input-ref は同じ意味で、どちらか1つです）。${USAGE}`);
-        if (!STEER_RE.test(v)) throw new Error(`${a} が不正です。${USAGE}`);
+        if (steer !== null) throw new Error(`${a} is duplicated (--steer and --input-ref mean the same; give at most one). ${USAGE}`);
+        if (!STEER_RE.test(v)) throw new Error(`${a} is invalid. ${USAGE}`);
         steer = v;
       } else {
-        if (timeout !== null) throw new Error(`--timeout が重複しています。${USAGE}`);
-        if (!/^\d+$/.test(v)) throw new Error(`--timeout は0以上の整数秒だけを受理します。${USAGE}`);
+        if (timeout !== null) throw new Error(`--timeout is duplicated. ${USAGE}`);
+        if (!/^\d+$/.test(v)) throw new Error(`--timeout accepts only a non-negative integer number of seconds. ${USAGE}`);
         timeout = Number(v);
-        if (timeout > 86400) throw new Error(`--timeout は86400秒以下だけを受理します。${USAGE}`);
+        if (timeout > 86400) throw new Error(`--timeout accepts at most 86400 seconds. ${USAGE}`);
       }
     } else {
-      throw new Error(`不明な引数です: ${a}。${USAGE}`);
+      throw new Error(`Unknown argument: ${a}。${USAGE}`);
     }
   }
-  if (session === null) throw new Error(`--session は必須です。${USAGE}`);
-  if (steer !== null && operationId !== null) throw new Error(`--steer は --operation と併用できません。${USAGE}`);
+  if (session === null) throw new Error(`--session is required. ${USAGE}`);
+  if (steer !== null && operationId !== null) throw new Error(`--steer cannot be combined with --operation. ${USAGE}`);
   if (inputId && (steer !== null || cursor === null)) throw new Error(`--input requires --cursor without --steer. ${USAGE}`);
   return { session, operationId, timeout: timeout ?? 600, cursor, steer, ...(expectedLaunchId ? { expectedLaunchId } : {}), ...(inputId ? { inputId } : {}) };
 }
@@ -124,6 +125,7 @@ const OUTCOME_EXIT_CODES: Record<AgentWaitObservation["outcome"], number> = {
 };
 
 export async function main(argv: string[]): Promise<void> {
+  if (argv.includes("--help") || argv.includes("-h")) { process.stdout.write(`${USAGE}\n`); return; }
   const cmd = parseArgs(argv);
   let result: AgentWaitObservation;
   try {
@@ -148,8 +150,8 @@ export async function main(argv: string[]): Promise<void> {
           vendor: "grok",
           rate_limit: limited,
           message:
-            "Grok が利用上限に達している。別のベンダーのモデルに切り替えてください。" +
-            "（認証正本の不在は上限時に CLI が auth を自壊させた痕跡で、未ログインの誤診に注意）",
+            "Grok reached its usage limit. Switch to a model from another vendor. " +
+            "(A missing auth source is a trace of the CLI wiping its auth at the limit; do not misread it as not logged in.)",
         });
         process.exitCode = 6;
         return;

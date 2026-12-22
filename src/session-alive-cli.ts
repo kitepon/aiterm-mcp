@@ -8,7 +8,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 
 export function sessionAliveExit(session: string | undefined, has: (name: string) => number | null): 0 | 1 | 2 {
-  if (!session || !/^[A-Za-z0-9_.-]{1,128}$/.test(session)) return 2;
+  if (!session || !/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,127}$/.test(session)) return 2;
   const code = has(session);
   return code === 0 ? 0 : code === 1 ? 1 : 2;
 }
@@ -16,15 +16,20 @@ export function sessionAliveExit(session: string | undefined, has: (name: string
 /** `<session> [--tmpdir DIR]`; a --tmpdir that is not an absolute path is "cannot tell" (null), never a guess. */
 export function parseAliveArgs(argv: string[]): { session: string | undefined; tmpdir: string | undefined } | null {
   const [session, ...rest] = argv;
-  const at = rest.indexOf("--tmpdir");
-  if (at < 0) return { session, tmpdir: undefined };
-  const dir = rest[at + 1];
-  return dir && path.isAbsolute(dir) ? { session, tmpdir: dir } : null;
+  if (!session || session.startsWith("-")) return null;
+  if (rest.length === 0) return { session, tmpdir: undefined };
+  const [flag, dir] = rest;
+  return rest.length === 2 && flag === "--tmpdir" && path.isAbsolute(dir) ? { session, tmpdir: dir } : null;
 }
 
+export const USAGE = "usage: aiterm-session-alive <session> [--tmpdir <absolute dir>]\n" +
+  "  exit 0 = the session exists, 1 = confirmed absent, 2 = cannot tell (bad arguments, or tmux/psmux unusable)\n" +
+  "  -h, --help   show this help (exit 0)\n";
+
 async function main(argv: string[]): Promise<0 | 1 | 2> {
+  if (argv.length === 1 && ["--help", "-h"].includes(argv[0])) { process.stdout.write(USAGE); return 0; }
   const parsed = parseAliveArgs(argv);
-  if (!parsed) return 2;
+  if (!parsed) { process.stderr.write(USAGE); return 2; }
   if (parsed.tmpdir) process.env.TMPDIR = parsed.tmpdir; // before tmux-runtime is loaded: it derives SOCKDIR / the psmux namespace at import
   const { tmuxCommand } = await import("./tmux-runtime.js");
   return sessionAliveExit(parsed.session, name => tmuxCommand(false, "has-session", "-t", name).code);
@@ -32,4 +37,4 @@ async function main(argv: string[]): Promise<0 | 1 | 2> {
 
 let entry = false;
 try { entry = !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { /* library import */ }
-if (entry) main(process.argv.slice(2)).then(code => process.exit(code), () => process.exit(2));
+if (entry) main(process.argv.slice(2)).then(code => { process.exitCode = code; }, () => process.exit(2));

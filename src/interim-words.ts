@@ -94,7 +94,7 @@ interface InterimBoundary {
 
 export function agentInterimBoundaryPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.interim.json`);
 }
 

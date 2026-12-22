@@ -44,8 +44,8 @@ export async function configureClaudeForSessionOnly(
       await sleep(300);
       shut = closed();
     }
-    const error = new AitermError(`${code} vendor=claude session=${name}\n${reason}。` +
-      (selectionIssued ? "設定が変わった可能性があります。再送しないでください。" : "modelとreasoning_effortは変えていません。"), 2);
+    const error = new AitermError(`${code} vendor=claude session=${name}\n${reason}. ` +
+      (selectionIssued ? "The settings may have changed. Do not resend." : "model and reasoning_effort were not changed."), 2);
     error.configureRefusal = { code, relaunch, selection_excluded: !selectionIssued && shut };
     throw error;
   };
@@ -83,7 +83,7 @@ export async function configureClaudeForSessionOnly(
     }
     const error = new AitermError(
       `CLAUDE_MODEL_PICKER_NOT_SHOWN vendor=claude session=${name} state=${state.state}/${state.reason}\n` +
-        "Claude Codeの /model の選ぶ画面を読めません（Claude Codeの版で画面の形が変わった見込み）。modelとreasoning_effortは変えていません。",
+        "Cannot read the Claude Code /model picker screen (the screen layout likely changed with the Claude Code version). model and reasoning_effort were not changed.",
       2,
     );
     // 読めない画面が何を受けたかは分からないので、選ばれていないとは記録しない。
@@ -94,8 +94,8 @@ export async function configureClaudeForSessionOnly(
   if (!now.session_only) {
     return refuse(
       "CLAUDE_MODEL_SESSION_ONLY_UNAVAILABLE",
-      "このClaude Codeの /model の選ぶ画面に、この会話だけで使う選び方（s to use this session only）がありません。" +
-        "端末の既定を書き換える選び方は使いません",
+      "This Claude Code /model picker screen has no way to choose for this conversation only (s to use this session only). " +
+        "The choice that rewrites the terminal default is not used",
       true,
     );
   }
@@ -105,7 +105,7 @@ export async function configureClaudeForSessionOnly(
     // 見えていない行は、下へ送りながら集める（一周するか、端で止まるまで）。
     const known = new Map(now.rows.map((row) => [row.index, row]));
     const start = cursorOf(now);
-    if (!start) return refuse("CLAUDE_MODEL_PICKER_UNREADABLE", "選ぶ画面の今の行を読めません");
+    if (!start) return refuse("CLAUDE_MODEL_PICKER_UNREADABLE", "Cannot read the current row of the picker screen");
     let at = start.index;
     const seen = new Set([at]);
     for (let i = 0; i < 80; i++) {
@@ -124,7 +124,7 @@ export async function configureClaudeForSessionOnly(
     const alias = /^[a-z]+$/iu.test(model) && model.toLowerCase() !== "default";
     if (!target || alias) {
       const bin = meta.agent_executable ?? resolveAgentBin("claude");
-      if (!bin) return refuse("CLAUDE_MODEL_CATALOG_UNAVAILABLE", "Claude CodeのCLIが見つかりません");
+      if (!bin) return refuse("CLAUDE_MODEL_CATALOG_UNAVAILABLE", "Claude Code CLI not found");
       let catalog: AgentModelCatalog;
       try { catalog = await claudeModelChoices(bin, meta.cwd ?? process.cwd(), catalogEnv); }
       catch (error) { return refuse("CLAUDE_MODEL_CATALOG_UNAVAILABLE", error instanceof Error ? error.message : String(error)); }
@@ -139,7 +139,7 @@ export async function configureClaudeForSessionOnly(
     if (!target) {
       const names = rows.map((row) => row.resolved && row.resolved !== row.label && !/^default\b/iu.test(row.label)
         ? `${row.label} (${row.resolved})` : row.label).join(", ");
-      return refuse("CLAUDE_MODEL_NOT_IN_PICKER", `Claude Codeの /model の選ぶ画面に ${model} がありません（選べる機種: ${names}）`, offered);
+      return refuse("CLAUDE_MODEL_NOT_IN_PICKER", `${model} is not on the Claude Code /model picker screen (available models: ${names})`, offered);
     }
     for (let i = 0; i < 80 && at !== target.index; i++) {
       const before = at;
@@ -148,12 +148,12 @@ export async function configureClaudeForSessionOnly(
       now = next;
       at = cursorOf(next)!.index;
     }
-    if (at !== target.index) return refuse("CLAUDE_MODEL_PICKER_UNREADABLE", `選ぶ画面で ${target.label} の行へ動けません`);
+    if (at !== target.index) return refuse("CLAUDE_MODEL_PICKER_UNREADABLE", `Cannot move to the ${target.label} row on the picker screen`);
     // 起きた後にClaude Codeが更新された席では、「Update Claude Code to use this model」の行が出る。その行にはEnterもsも無い。
     if (!now.session_only) {
       return refuse(
         "CLAUDE_MODEL_NOT_SELECTABLE",
-        `${target.label} は、この席のClaude Codeでは選べません（選ぶ画面のその行に、選ぶためのキーが出ていません。席のClaude Codeが古い見込み）`,
+        `${target.label} cannot be selected in this seat's Claude Code (that row on the picker screen shows no key to select it; the seat's Claude Code is likely outdated)`,
         true,
       );
     }
@@ -162,17 +162,17 @@ export async function configureClaudeForSessionOnly(
 
   if (effort) {
     const wanted = CLAUDE_EFFORT_ORDER.indexOf(effort);
-    const row = cursorOf(now)?.label ?? model ?? "このmodel";
+    const row = cursorOf(now)?.label ?? model ?? "this model";
     // そのmodelに無い段は飛ばされて行き来になるので、回数で打ち切る。
     for (let i = 0; i < CLAUDE_EFFORT_ORDER.length + 3 && now.effort !== effort; i++) {
       const current: string | null = now.effort;
       const from = current === null ? -1 : CLAUDE_EFFORT_ORDER.indexOf(current);
-      if (from < 0) return refuse("CLAUDE_EFFORT_NOT_SELECTABLE", `${row} では reasoning_effort を選べません`);
+      if (from < 0) return refuse("CLAUDE_EFFORT_NOT_SELECTABLE", `reasoning_effort cannot be selected for ${row}`);
       const next = await press(wanted > from ? "Right" : "Left", (p) => p.effort !== current);
       if (!next) break;
       now = next;
     }
-    if (now.effort !== effort) return refuse("CLAUDE_EFFORT_NOT_SELECTABLE", `${row} では reasoning_effort=${effort} を選べません`);
+    if (now.effort !== effort) return refuse("CLAUDE_EFFORT_NOT_SELECTABLE", `reasoning_effort=${effort} cannot be selected for ${row}`);
   }
 
   // 打つ直前に、もう1度読んで確かめる。
@@ -181,7 +181,7 @@ export async function configureClaudeForSessionOnly(
   if (!last || !lastRow || !last.session_only
     || (targetIndex !== null && lastRow.index !== targetIndex)
     || (effort && last.effort !== effort)) {
-    return refuse("CLAUDE_MODEL_PICKER_UNREADABLE", "選ぶ直前の画面が、選んだ行・effortと合いません");
+    return refuse("CLAUDE_MODEL_PICKER_UNREADABLE", "The screen just before selection does not match the selected row and effort");
   }
   beforeChange();
   selectionIssued = true;
@@ -204,22 +204,22 @@ export async function configureClaudeForSessionOnly(
     const rows = claudeModelSwitchResults(text);
     return rows.filter(row => seen(rows, row.line) > seen(resultsBefore, row.line)).at(-1) ?? null;
   }, CLAUDE_MODEL_SWITCH_TIMEOUT_MS);
-  if (!result) return refuse("CLAUDE_MODEL_SWITCH_UNCONFIRMED", "Claude Codeの切り替えの知らせを確認できません");
+  if (!result) return refuse("CLAUDE_MODEL_SWITCH_UNCONFIRMED", "Cannot confirm Claude Code's switch notification");
   if (result.scope === "saved_as_default") {
     throw new AitermError(
       `CLAUDE_MODEL_SAVED_AS_DEFAULT vendor=claude session=${name}\n` +
-        `Claude Codeが、選んだ値を端末の既定として保存したと返しました（${result.line}）。~/.claude/settings.json を確かめてください。`,
+        `Claude Code reported that it saved the selected value as the terminal default (${result.line}). Check ~/.claude/settings.json.`,
       2,
     );
   }
   if (result.scope !== "session_only") {
     throw new AitermError(
       `CLAUDE_MODEL_SWITCH_REFUSED vendor=claude session=${name}\n` +
-        `Claude Codeがmodelを切り替えませんでした（${result.line}）。modelとreasoning_effortは変えていません。`,
+        `Claude Code did not switch the model (${result.line}). model and reasoning_effort were not changed.`,
       2,
     );
   }
   if (inTurn) return; // the turn keeps running on the new model; there is no composer to wait for
   const ready = await ui.ready();
-  if (!ready.ready) throw new AitermError("Claudeのmodel変更完了を確認できません", 2);
+  if (!ready.ready) throw new AitermError("Cannot confirm completion of the Claude model change", 2);
 }

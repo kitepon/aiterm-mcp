@@ -485,11 +485,11 @@ test("agent wait lock: 生きた別プロセスの lock は pid 診断付きで 
       });
       assert.throws(
         () => core.closeSession(sid),
-        (e) => e.code === 2 && new RegExp(`pid ${livePid}`).test(e.message) && /close できません/.test(e.message),
+        (e) => e.code === 2 && new RegExp(`pid ${livePid}`).test(e.message) && /Cannot close/.test(e.message),
       );
       assert.throws(
         () => core.killAll(),
-        (e) => e.code === 2 && /killAll できません/.test(e.message) && new RegExp(`${sid}\\(pid ${livePid}\\)`).test(e.message),
+        (e) => e.code === 2 && /Cannot killAll/.test(e.message) && new RegExp(`${sid}\\(pid ${livePid}\\)`).test(e.message),
       );
     } finally {
       try {
@@ -572,7 +572,7 @@ test("dispatchAgentTurn: 普通のPTY session は送信前に拒否する", { sk
   try {
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "echo SHOULD_NOT_BE_SENT"),
-      (e) => e.code === 2 && /agent_done 管理セッション/.test(e.message),
+      (e) => e.code === 2 && /is not an agent_done managed session/.test(e.message),
     );
     const out = await core.readOutput(sid, { screen: true, raw: true });
     assert.doesNotMatch(out, /SHOULD_NOT_BE_SENT/);
@@ -635,8 +635,8 @@ test("openAgent codex agent_done: model 上書きは共有 config を変更せ�
       assert.equal(fs.readFileSync(configPath, "utf8"), before);
       const out = await readArgvFixture(sid, t);
       assert.match(out, /<arg>-m<\/arg>\s*<arg>gpt-5\.6-terra<\/arg>/);
-      assert.match(hint, /共有 config/);
-      assert.match(hint, /proactive 自動委譲/);
+      assert.match(hint, /shared config/);
+      assert.match(hint, /proactive automatic delegation/);
     } finally {
       core.closeSession(sid);
     }
@@ -687,7 +687,7 @@ test("openAgent codex agent_done: quoted top-level pin も共有したまま引�
       const out = await readArgvFixture(sid, t);
       assert.match(out, /<arg>-m<\/arg>\s*<arg>gpt-5\.6-terra<\/arg>/);
       assert.match(out, /<arg>-c<\/arg>\s*<arg>model_reasoning_effort=high<\/arg>/);
-      assert.match(hint, /model=gpt-5\.6-terra（引数） effort=high（引数）/);
+      assert.match(hint, /model=gpt-5\.6-terra \(argument\) effort=high \(argument\)/);
     } finally {
       core.closeSession(sid);
     }
@@ -700,7 +700,7 @@ test("openAgent: 空/空白 model は session を残さず拒否する", () => {
   for (const model of ["", "   "]) {
     assert.throws(
       () => core.openAgent("codex", { model }),
-      (e) => e.code === 2 && /model が空文字/.test(e.message),
+      (e) => e.code === 2 && /model is an empty string/.test(e.message),
     );
   }
   if (!skip) assert.equal(core.listSessions(), before, "空 model の失敗が session を残した");
@@ -736,7 +736,7 @@ test("agent bin: ディレクトリや非実行fileをreadyにしない", () => 
 
 // A6: cwd の空文字・~ 未展開を明示エラーに。tmux 不要（bin 解決後・session 前に throw）。
 test("openAgent: 空文字 cwd は明示エラー（A6）", () => {
-  assert.throws(() => core.openAgent("codex", { cwd: "" }), (e) => e.code === 2 && /空/.test(e.message));
+  assert.throws(() => core.openAgent("codex", { cwd: "" }), (e) => e.code === 2 && /cwd is an empty string/.test(e.message));
 });
 test("openAgent: ~ 始まりの cwd は展開されない旨の明示エラー（A6）", () => {
   assert.throws(() => core.openAgent("codex", { cwd: "~/repo" }), (e) => e.code === 2 && /~/.test(e.message));
@@ -794,7 +794,7 @@ test("readAgentTranscript: 配送用本文は完了turnを指定して無削減�
       assert.equal(out.text, answer);
       assert.equal(out.turn_id, turnId);
       assert.equal(out.raw_chars, answer.length);
-      await assert.rejects(core.readAgentTranscriptResult(sid, { completion: { ...completion, launch_id: "b".repeat(32) }, raw: true }), /launchと一致しません/);
+      await assert.rejects(core.readAgentTranscriptResult(sid, { completion: { ...completion, launch_id: "b".repeat(32) }, raw: true }), /does not match the agent launch/);
     } finally { core.closeSession(sid); }
   });
 });
@@ -853,7 +853,7 @@ test("readAgentTranscript: Claudeはprivate transcriptでなくhook-captured res
     const forged = JSON.parse(fs.readFileSync(meta.result_file, "utf8"));
     forged.text = "別の本文";
     fs.writeFileSync(meta.result_file, JSON.stringify(forged) + "\n", { mode: 0o600 });
-    await assert.rejects(() => core.readAgentTranscript(sid), /完了eventと一致しません/);
+    await assert.rejects(() => core.readAgentTranscript(sid), /does not match the completion event/);
   } finally {
     core.closeSession(sid);
   }
@@ -885,8 +885,8 @@ test("readAgentTranscript: Claudeのinput_id付き回収は、後の番が動い
     writeTurn(later, "後の入力への回答");
     await assert.rejects(core.readAgentTranscriptResult(sid, { input_id: first }), e => e.message.startsWith("AITERM_TRANSCRIPT_INPUT_REPLACED: "));
     assert.equal((await core.readAgentTranscriptResult(sid, { input_id: later, raw: true })).text, "後の入力への回答");
-    await assert.rejects(core.readAgentTranscriptResult(sid, { input_id: first, operation_id: `sha256:${"c".repeat(64)}` }), /input_id付き回収/);
-    await assert.rejects(core.readAgentTranscriptResult(sid, { input_id: "XYZ" }), /input_id付き回収/);
+    await assert.rejects(core.readAgentTranscriptResult(sid, { input_id: first, operation_id: `sha256:${"c".repeat(64)}` }), /Retrieval with input_id/);
+    await assert.rejects(core.readAgentTranscriptResult(sid, { input_id: "XYZ" }), /Retrieval with input_id/);
   } finally {
     core.closeSession(sid);
   }
@@ -917,9 +917,9 @@ test("readAgentTranscript: Claudeのsteer_id付き回収は、後の番が動い
     const code = prefix => e => e.message.startsWith(prefix);
     const first = steer(TEXT);
     await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: "f".repeat(16) }), code("STEER_NOT_FOUND: "));
-    await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: first.steer_id, input_id: "a".repeat(32) }), /steer_id付き回収/);
-    await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: first.steer_id, operation_id: `sha256:${"c".repeat(64)}` }), /steer_id付き回収/);
-    await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: "XYZ" }), /steer_id付き回収/);
+    await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: first.steer_id, input_id: "a".repeat(32) }), /Retrieval with steer_id/);
+    await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: first.steer_id, operation_id: `sha256:${"c".repeat(64)}` }), /Retrieval with steer_id/);
+    await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: "XYZ" }), /Retrieval with steer_id/);
     // Not started yet.
     await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: first.steer_id }), code("AITERM_TRANSCRIPT_INPUT_PENDING: "));
     // The steer started its own turn (next_turn); it is running, then it ends.
@@ -941,7 +941,7 @@ test("readAgentTranscript: Claudeのsteer_id付き回収は、後の番が動い
     append({ type: "queue-operation", operation: "enqueue", timestamp: stamp(300), content: "steer taken mid turn" });
     append({ type: "queue-operation", operation: "remove", timestamp: stamp(310), content: "steer taken mid turn", reason: "absorbed_mid_turn" });
     await assert.rejects(core.readAgentTranscriptResult(sid, { steer_id: second.steer_id }), code("AITERM_TRANSCRIPT_STEER_SAME_TURN: "));
-    await assert.rejects(core.readAgentTranscriptResult(sid, { input_id: "a".repeat(32), steer_id: second.steer_id }), /steer_id付き回収/);
+    await assert.rejects(core.readAgentTranscriptResult(sid, { input_id: "a".repeat(32), steer_id: second.steer_id }), /Retrieval with steer_id/);
   } finally {
     core.closeSession(sid);
   }
@@ -1059,7 +1059,7 @@ test("readAgentTranscript: Codex が回答を空で終えたturnは、誤りに�
       assert.equal(result.text, "");
       assert.equal(result.raw_chars, 0);
       assert.equal(result.turn_id, turnId);
-      assert.match(result.display, /^このターンは完了しましたが、回答の本文は空でした。\n/);
+      assert.match(result.display, /^This turn completed, but the answer body was empty\.\n/);
       assert.match(result.display, /vendor=codex turn_id=transcript-turn-empty harness=codex-cli raw_chars=0 answer_empty=true\]$/);
       assert.doesNotMatch(result.display, /伝える事は送ったよ|前のturnの回答/);
       // 親配送の読み方（完了turnを指定）でも同じ。
@@ -1098,12 +1098,12 @@ test("readAgentTranscript: Codex のturnの本文が記録に見つからない�
       ]);
       await assert.rejects(
         () => core.readAgentTranscriptResult(sid),
-        (e) => e.code === 2 && /最終 assistant メッセージを特定できませんでした（harness=codex-cli, vendor=codex）/.test(e.message),
+        (e) => e.code === 2 && /Could not identify the final assistant message \(harness=codex-cli, vendor=codex\)/.test(e.message),
       );
       const completion = await core.observeAgentDone(sid, { cursor: 0, timeout: 0 });
       await assert.rejects(
         () => core.readAgentTranscriptResult(sid, { completion, raw: true }),
-        (e) => e.code === 2 && /transcript がまだありません/.test(e.message),
+        (e) => e.code === 2 && /There is no transcript yet/.test(e.message),
       );
     } finally {
       core.closeSession(sid);
@@ -1178,7 +1178,7 @@ test("readAgentTranscript: Grok は本文の無いassistant行だけのturnを�
         ]);
         await assert.rejects(
           () => core.readAgentTranscriptResult(sid),
-          (e) => e.code === 2 && /最終 assistant メッセージを特定できませんでした（harness=grok-cli, vendor=grok）/.test(e.message),
+          (e) => e.code === 2 && /Could not identify the final assistant message \(harness=grok-cli, vendor=grok\)/.test(e.message),
         );
       } finally {
         core.closeSession(sid);
@@ -1267,7 +1267,7 @@ test("readAgentTranscript: Grokのsteerで次turnが始まっても完了済み�
 test("readAgentTranscript: 非 agent session は既存の明示エラーを返す", async () => {
   await assert.rejects(
     () => core.readAgentTranscript("not_an_agent_transcript"),
-    (e) => e.code === 2 && /agent_done 管理セッションではありません/.test(e.message),
+    (e) => e.code === 2 && /is not an agent_done managed session/.test(e.message),
   );
 });
 
@@ -1278,7 +1278,7 @@ test("readAgentTranscript: transcript 不在は明示エラーにする", { skip
       bindTranscriptTurn(sid, "transcript-missing", "transcript-turn-missing");
       await assert.rejects(
         () => core.readAgentTranscript(sid),
-        (e) => e.code === 2 && /transcript がまだありません/.test(e.message),
+        (e) => e.code === 2 && /There is no transcript yet/.test(e.message),
       );
     } finally {
       core.closeSession(sid);
@@ -1308,7 +1308,7 @@ test("readAgentTranscript: 巨大回答は既存 reduceOutput の行数 bound �
         { type: "event_msg", payload: { type: "task_complete", turn_id: turnId } },
       ]);
       const out = await core.readAgentTranscript(sid);
-      assert.match(out, /〈20 行省略。全文は full=true、範囲は line_range="A:B"〉/);
+      assert.match(out, /<20 lines omitted; full text with full=true, a range with line_range="A:B">/);
       assert.match(out, /raw_chars=550/);
     } finally {
       core.closeSession(sid);
@@ -1324,7 +1324,7 @@ test("openAgent grok: Windows は非native GROK_BIN を session 作成前に拒�
   fs.writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   process.env.GROK_BIN = bin;
   try {
-    assert.throws(() => core.openAgent("grok", {}), /Windows native の grok\.exe/);
+    assert.throws(() => core.openAgent("grok", {}), /Windows native grok\.exe/);
   } finally {
     if (saved === undefined) delete process.env.GROK_BIN;
     else process.env.GROK_BIN = saved;

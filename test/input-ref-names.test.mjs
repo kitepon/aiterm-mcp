@@ -42,7 +42,7 @@ test("pty_read takes input_ref only (steer_id was removed in 0.70.107); without 
     const text = result => result.content.map(part => part.text ?? "").join("\n");
     const alone = await client.callTool({ name: "pty_read", arguments: { session_id: "no-such-seat", input_ref: ref } });
     assert.equal(alone.isError, true);
-    assert.match(text(alone), /agent_transcript:true時だけ/);
+    assert.match(text(alone), /only with agent_transcript:true/);
     assert.equal(other.length, 16);
   } finally { await client.close(); }
 });

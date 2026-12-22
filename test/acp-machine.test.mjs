@@ -1391,7 +1391,7 @@ test("acpMachineTranscriptText: extracts bound prompt from >32 MiB ACP stream wi
   } finally {
     fs.closeSync(hugeFd);
   }
-  assert.throws(() => acpMachineTranscriptText(meta, "p-huge"), /大きすぎる/);
+  assert.throws(() => acpMachineTranscriptText(meta, "p-huge"), /too large to read the answer body/);
 });
 
 test("host: cancel clears queued prompts, emits cancelled prompt_completed for each dropped prompt, and never drains them after active turn cancels", () => {

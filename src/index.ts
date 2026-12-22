@@ -148,7 +148,7 @@ function deliveryIdLine(delivery: DeliveryRequest | null): string {
   if (!id) return "";
   // Cursor CLIのmodelはtool結果のstructuredContentを見ないので、idle中に受け取る背景コマンドも本文に書く。
   const wait = delivery?.wait_process();
-  return `\ndelivery_id=${id}` + (wait ? `\nwait_process（ターンを終える前に背景で起動）: ${waitProcessCommandLine(wait)}` : "");
+  return `\ndelivery_id=${id}` + (wait ? `\nwait_process (start in the background before ending your turn): ${waitProcessCommandLine(wait)}` : "");
 }
 
 function completionWait(delivery: DeliveryRequest | null, session: string, eventCursor: number | null, launchId?: string, inputId?: string): { wait_process: ReturnType<typeof core.agentWaitProcess> | null; wait_command: string | null } {
@@ -165,13 +165,13 @@ type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean
  * ここでは「待つな」を断定形で先に置き、foreground 実行の禁止までを説明の側に含める。
  */
 const NON_BLOCKING_RULE =
-  "dispatch した子は投げっぱなしでよい＝親はここで待たない。" +
-  "Codex親とClaude Code親にはAitermが回答本文を自動配送する。parent_deliveryがある場合はwait起動も通常の回答回収も不要。親は作業を続けるかターンを終える。" +
-  "Cursor親にはparent_deliveryとwait_processが付く。作業を続ければ次のツール返りに回答が差し込まれ、ターンを終える前にwait_processを背景で起動するとidle中の完了でも起きられる。ポーリングとpty_read(agent_transcript:true)は不要。" +
-  "その他の親では、完了通知をreceiptの `wait_process.executable` と `wait_process.args` をそのまま親のターンを塞がない別プロセスAPIへ渡して受け、" +
-  "PowerShell 7のStart-Processだけは `windows_start_process_argument_list` を単一文字列として渡す。" +
-  `exit を完了通知として扱う（${core.AITERM_WAIT_OUTCOME_NOTE}。ポーリング不要）。` +
-  "`wait_command` は人間向け互換表示でありprocess境界へ使わない。foreground実行で親のターンを塞がない。";
+  "A dispatched child can be fire-and-forget: the parent does not wait here. " +
+  "Aiterm automatically delivers the answer body to Codex parents and Claude Code parents. When parent_delivery is present, neither starting a wait nor the usual answer retrieval is needed. The parent continues working or ends its turn. " +
+  "Cursor parents get parent_delivery and wait_process. If you keep working, the answer is injected into your next tool result; if you start wait_process in the background before ending your turn, a completion that happens while idle also wakes you. Polling and pty_read(agent_transcript:true) are unnecessary. " +
+  "Other parents receive the completion notification by passing the receipt's `wait_process.executable` and `wait_process.args` as is to a separate process API that does not block the parent's turn, " +
+  "and only for PowerShell 7 Start-Process, pass `windows_start_process_argument_list` as a single string. " +
+  `Treat exit as the completion notification (${core.AITERM_WAIT_OUTCOME_NOTE}. No polling needed). ` +
+  "`wait_command` is a human-readable compatibility display; do not use it at the process boundary. Do not block the parent's turn with foreground execution. ";
 
 const waitProcessOutputSchema = z
   .object({
@@ -374,7 +374,7 @@ function remoteToolHandler(name: string): RemoteToolHandler {
       return { ...result, structuredContent: { ...result.structuredContent, parent_deliveries: remoteParentDelivery.status(deliveryKey(args.session_id, target)) } };
     };
     case "claude_turn": return async (target, args, extra) => {
-      if (args.action === "issue") throw new core.AitermError("REMOTE_UNSUPPORTED: 別端末のclaude_turn issueには未対応です。pty_sendを使ってください", 2);
+      if (args.action === "issue") throw new core.AitermError("REMOTE_UNSUPPORTED: issuing a claude_turn on another machine is not supported. Use pty_send", 2);
       return forwardRemote(target, name, args, extra);
     };
     default: return (target, args, extra) => forwardRemote(target, name, args, extra);
@@ -430,7 +430,7 @@ async function readRemoteImage(target: RemoteTarget, args: any, extra: any): Pro
 async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<any> {
   if (args.image && args.image.length > 0) args = { ...args, image: await uploadRemoteImages(target, args.image) };
   // 現地が古い版だと、知らない引数として前置きだけが黙って落ちる。届く形を確かめられるまで通さない。
-  if (args.preface !== undefined) throw new core.AitermError("REMOTE_PREFACE_UNSUPPORTED: 別端末へのprefaceには未対応です。文字列は送信していません。", 2);
+  if (args.preface !== undefined) throw new core.AitermError("REMOTE_PREFACE_UNSUPPORTED: preface to another machine is not supported. No text was sent.", 2);
   const key = deliveryKey(args.session_id, target);
   const delivery = args.force ? null : await deliveryForRequest(extra, true);
   // 終わった依頼の回答は送る前に保存する。実行中の依頼は残る。現地が差し込みを選べばその依頼が回答を受け取る。
@@ -445,7 +445,7 @@ async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<
     if (delivery && structured.event_cursor !== null) await registerRemoteDelivery(delivery, target, structured.session_id, structured.event_cursor, null, structured.input_id);
   } catch (e) {
     delivery?.failed(e);
-    return fail(new Error(`別端末へのdispatchは済みましたが、回答配送を登録できませんでした: ${e instanceof Error ? e.message : String(e)}`));
+    return fail(new Error(`Dispatch to the other machine succeeded, but answer delivery could not be registered: ${e instanceof Error ? e.message : String(e)}`));
   }
   const waited = await remoteCompletionWait(delivery, target, structured.session_id, structured.event_cursor, structured.input_id);
   const relayed = remoteResult(target, result, { ...structured, wait_process: waited.wait_process, ...(delivery?.result() ? { parent_delivery: delivery.result() } : {}) });
@@ -484,9 +484,9 @@ server.registerTool(
   "diagnostics",
   {
     description:
-      "監視・自動化向けの read-only 診断。安全な状態語彙だけを機械可読 JSON で返す（PTY 内容・認証情報・path・環境値は返さない）。" +
-      "2つ目のtextは親配送hook（Claude Code・Cursor）の登録状態で、caller_status が setup_required なら呼出元からのagent送信は拒否される。aiterm-setup を実行する。",
-    inputSchema: { format: z.enum(["v1", "v2"]).optional().describe("既定v1は既存の固定fieldを維持。v2はPTY診断の安全なreason_codeを含む。") },
+      "Read-only diagnostics for monitoring and automation. Returns only a safe state vocabulary as machine-readable JSON (no PTY contents, credentials, paths, or environment values). " +
+      "The second text is the registration state of the parent delivery hooks (Claude Code, Cursor); when caller_status is setup_required, agent sends from the caller are refused. Run aiterm-setup.",
+    inputSchema: { format: z.enum(["v1", "v2"]).optional().describe("The default v1 keeps the existing fixed fields. v2 includes a safe reason_code for PTY diagnostics.") },
   },
   // 1つ目は項目を固定したfactory向けの契約。親配送hookの状態は別のtextに分け、既存の読み手の形を変えない。
   async ({ format }) => ({ content: [
@@ -533,13 +533,13 @@ server.registerTool("forward_status", {
 server.registerTool(
   "image_put",
   {
-    description: "Aiterm同士の中継用。画像のバイト列（base64、png/jpeg/gif/webp、全体で100 MiBまで）をこの端末の一時フォルダへ保存し、その絶対パスを返す。" +
-      "1通は10 MiB未満に収めるため、5 MiBを超える画像は upload_id（UUID）・offset（受け取り済みのバイト数）・final で順に送る。呼び手は pty_send の image を使い、直接は呼ばない。",
+    description: "For relaying between Aiterm instances. Saves image bytes (base64, png/jpeg/gif/webp, up to 100 MiB in total) to this machine's temporary folder and returns the absolute path. " +
+      "To keep each message under 10 MiB, send images over 5 MiB in order using upload_id (UUID), offset (bytes already received), and final. Callers use the image of pty_send and do not call this directly.",
     inputSchema: {
-      data_base64: z.string().describe("画像のバイト列（base64）。分けて送る時はその一片"),
-      upload_id: z.string().optional().describe("分けて送る時の組の印（UUID）"),
-      offset: z.number().int().optional().describe("分けて送る時、この一片の前までに受け取ったバイト数（一致しなければ IMAGE_UPLOAD_OFFSET）"),
-      final: z.boolean().optional().describe("分けて送る時、最後の一片ならtrue（この時に画像かを見て名前を付ける）"),
+      data_base64: z.string().describe("Image bytes (base64). When sent in pieces, one piece"),
+      upload_id: z.string().optional().describe("Marker (UUID) of the set when sending in pieces"),
+      offset: z.number().int().optional().describe("When sending in pieces, the number of bytes received before this piece (IMAGE_UPLOAD_OFFSET if it does not match)"),
+      final: z.boolean().optional().describe("When sending in pieces, true for the last piece (at this point it is checked to be an image and named)"),
     },
     outputSchema: { schema: z.literal("aiterm.image-put.v1"), path: z.string().optional(), mime_type: z.string().optional(), bytes: z.number().int().optional(),
       upload_id: z.string().optional(), received: z.number().int().optional() },
@@ -557,11 +557,11 @@ registerRemoteAwareTool(
   "image_read",
   {
     description:
-      "席の端末にある画像ファイル1枚（絶対path、png/jpeg/gif/webp、100 MiBまで）のバイト列を返す。別端末の席はsession_idだけで現地のファイルを読む（1通の上限を超えないよう、現地とは一片ずつやり取りして1枚にして返す）。" +
-      "読める場所は、席の作業フォルダと一時フォルダの中だけ（symlinkは解いてから見る）。誤りのcode: IMAGE_PATH_INVALID / IMAGE_NOT_FOUND / IMAGE_PATH_NOT_ALLOWED / IMAGE_NOT_AN_IMAGE / IMAGE_TOO_LARGE。" +
-      "length を付けると、offsetから最大 length バイトの一片をchunk_base64で返す（Aiterm同士の中継用）。",
-    inputSchema: { session_id: z.string(), path: z.string().describe("画像ファイルの絶対path（席の端末の上のpath）"),
-      offset: z.number().int().optional().describe("一片で読む時の開始バイト"), length: z.number().int().optional().describe("一片で読む時の長さ（6 MiBまで）。省略すると画像1枚をimageで返す") },
+      "Returns the bytes of one image file on the seat's machine (absolute path, png/jpeg/gif/webp, up to 100 MiB). For a seat on another machine, session_id alone reads the file there (to stay within the per-message limit, it is exchanged with that machine piece by piece and returned as one image). " +
+      "Readable locations are only inside the seat's working folder and temporary folder (symlinks are resolved first). Error codes: IMAGE_PATH_INVALID / IMAGE_NOT_FOUND / IMAGE_PATH_NOT_ALLOWED / IMAGE_NOT_AN_IMAGE / IMAGE_TOO_LARGE. " +
+      "With length, returns one piece of at most length bytes from offset as chunk_base64 (for relaying between Aiterm instances).",
+    inputSchema: { session_id: z.string(), path: z.string().describe("Absolute path of the image file (path on the seat's machine)"),
+      offset: z.number().int().optional().describe("Start byte when reading one piece"), length: z.number().int().optional().describe("Length when reading one piece (up to 6 MiB). If omitted, returns the whole image as image") },
     outputSchema: { schema: z.literal("aiterm.image-read.v1"), session_id: z.string(), path: z.string(), mime_type: z.string(), bytes: z.number().int().optional(), sha256: z.string(),
       total_bytes: z.number().int().optional(), offset: z.number().int().optional(), chunk_base64: z.string().optional() },
   },
@@ -590,13 +590,13 @@ registerRemoteAwareTool(
   "pty_open",
   {
     description:
-      "ローカル永続端末（POSIXはtmux、Windows nativeはpsmux 3.3.8以上）を1個開き、session_id を返す。backend server常駐ゆえ本サーバや " +
-      "クライアントが再起動してもセッションは生存する。リモート操作は専用ツールにせず、開いた端末の中で " +
-      'pty_send(session_id, "ssh host") と打って入る。',
+      "Opens one local persistent terminal (tmux on POSIX, psmux 3.3.8 or later on native Windows) and returns session_id. Because the backend server stays resident, " +
+      "the session survives restarts of this server or the client. There is no dedicated tool for remote operation; inside the opened terminal, " +
+      'type pty_send(session_id, "ssh host") to log in.',
     inputSchema: {
-      name: z.string().nullish().describe("セッション名（省略時は t1, t2... を自動採番）"),
-      shell: z.string().default(DEFAULT_PTY_SHELL).describe(`起動シェル（既定 ${DEFAULT_PTY_SHELL}）`),
-      env_vars: z.array(z.string()).optional().describe("sessionへ登録する環境変数名（値は現在のMCP processから読む。pty_listのenv_keysで読める）。端末の環境は、名指ししなくても現在のMCP processの環境を継ぐ"),
+      name: z.string().nullish().describe("Session name (if omitted, t1, t2... are numbered automatically)"),
+      shell: z.string().default(DEFAULT_PTY_SHELL).describe(`Shell to start (default ${DEFAULT_PTY_SHELL})`),
+      env_vars: z.array(z.string()).optional().describe("Environment variable names to register on the session (values are read from the current MCP process; readable via env_keys of pty_list). The terminal environment inherits the current MCP process environment even without naming them"),
     },
   },
   async ({ name, shell, env_vars }) => {
@@ -613,55 +613,55 @@ registerRemoteAwareTool(
   "pty_send",
   {
     description:
-      "セッションへテキストを送る。通常PTYへは送信のみ（出力は pty_read で取得）。" +
-      "agent session（launcher起動）への送信はこのtoolだけで行い、子の状態はAitermが送る時点で見て振り分ける。" +
-      "子のturnが実行中なら各harness標準の操作で現在のturnへ差し込み（mode=agent_steer）、完了は差し込み後の作業の終わりに" +
-      "元の依頼への1回だけ届く。新しいevent_cursorと配送は作らない。" +
-      "それ以外は新しいturnとしてdispatchし（mode=agent_dispatch）、TUI の ready gate と submit 分離を通して即返り、" +
-      "receipt の event_cursor を返す。" +
+      "Sends text to a session. To a normal PTY it only sends (get output with pty_read). " +
+      "Sending to an agent session (started by a launcher) is done only with this tool; Aiterm looks at the child's state at send time and routes accordingly. " +
+      "If the child's turn is running, it is injected into the current turn using each harness's standard operation (mode=agent_steer), and completion arrives at the end of the work after the injection, " +
+      "only once, for the original request. No new event_cursor or delivery is created. " +
+      "Otherwise it is dispatched as a new turn (mode=agent_dispatch), goes through the TUI ready gate and submit separation, returns immediately, " +
+      "and returns the receipt's event_cursor. " +
       NON_BLOCKING_RULE +
-      "自動配送以外の結果回収は pty_read(agent_transcript:true)、Claude の durable turn は claude_turn を使う。" +
-      "require_agent:true はagent登録が無いsessionへ打鍵せず、AGENT_SESSION_REQUIREDで未送信を返す。" +
-      "preface はagent sessionへの送信で本文の前に置く1行。Claude Codeの席では貼り付けの印なしで入れ、本文だけを貼る" +
-      "（前置きが貼り付けの包みの外へ出る）。他のharnessでは前置き・空行・本文を1つで貼る。" +
-      "force:true は非Claude agent sessionへの手動介入用の素送信。aiterm相関付きClaudeの承認UIはclaude_approvalを使う。",
+      "For result retrieval other than automatic delivery use pty_read(agent_transcript:true); for Claude durable turns use claude_turn. " +
+      "require_agent:true does not type into a session without agent registration and returns unsent with AGENT_SESSION_REQUIRED. " +
+      "preface is one line placed before the body when sending to an agent session. On Claude Code seats it is entered without the paste mark and only the body is pasted " +
+      "(the preface ends up outside the paste wrapper). On other harnesses the preface, a blank line, and the body are pasted as one. " +
+      "force:true is a raw send for manual intervention on non-Claude agent sessions. Use claude_approval for the approval UI of aiterm-correlated Claude.",
     inputSchema: {
       session_id: z.string(),
       text: z
         .string()
-        .describe("送る文字列（コマンド／prompt）。UTF-8で最大64KiB"),
-      enter: z.boolean().default(true).describe("末尾で Enter を送る（agent dispatch では常に submit）"),
+        .describe("Text to send (command/prompt). Up to 64KiB in UTF-8"),
+      enter: z.boolean().default(true).describe("Send Enter at the end (agent dispatch always submits)"),
       mark: z
         .boolean()
         .default(false)
         .describe(
-          "完了 sentinel(終了コード付き)で包む。pty_read(wait:true) が until 無しでも自動検出して" +
-            "完了確定する（POSIX shell と PowerShell に対応。SSH先の現在の標準PS promptも自動判定。PowerShell の rc は成功0／失敗1。" +
-            "fish/csh/tcsh は未対応として送信前に拒否）。" +
-            " enter:false と併用すると sentinel が実行されず完了検出が発火しない（送信後に pty_key(\"Enter\") で実行される）。",
+          "Wrap with a completion sentinel (with exit code). pty_read(wait:true) detects it automatically even without until and " +
+            "confirms completion (supports POSIX shell and PowerShell. The current standard PS prompt at an SSH destination is also detected automatically. PowerShell rc is 0 on success / 1 on failure. " +
+            "fish/csh/tcsh are unsupported and refused before sending)." +
+            " Combined with enter:false, the sentinel is not executed and completion detection does not fire (it runs with pty_key(\"Enter\") after sending).",
         ),
       force: z
         .boolean()
         .default(false)
-        .describe("非Claude agent sessionでは自動dispatchせず素送信する。aiterm相関付きClaudeのactive turnには使えない"),
-      require_agent: z.boolean().default(false).describe("agent登録が無いsessionは打鍵前に拒否する。force:trueとは併用できない"),
+        .describe("On a non-Claude agent session, send raw without automatic dispatch. Cannot be used on an active turn of aiterm-correlated Claude"),
+      require_agent: z.boolean().default(false).describe("Refuse before typing into a session without agent registration. Cannot be combined with force:true"),
       preface: z
         .string()
         .optional()
         .describe(
-          "agent session への送信（forceなし）で、本文の前に置く1行。送る文は「preface・空行・text」の並びになる。" +
-            "Claude Codeの席ではprefaceを貼り付けの印なしで入れ、textだけを貼る。Codex／Grok／Cursor／Antigravityの席では1つで貼る。" +
-            "1行・200字以内・制御文字なしで、行頭が記号や空白でなく、@ を含まない文。外れた時と通常PTY送信・force送信・remote付きでは、" +
-            "打鍵前に拒否する",
+          "One line placed before the body when sending to an agent session (without force). The sent text is \"preface, blank line, text\" in that order. " +
+            "On Claude Code seats the preface is entered without the paste mark and only text is pasted. On Codex/Grok/Cursor/Antigravity seats it is pasted as one. " +
+            "A sentence on 1 line, within 200 characters, no control characters, not starting with a symbol or whitespace, and containing no @. When violated, and with normal PTY sends, force sends, or remote, " +
+            "it is refused before typing",
         ),
-      rtk: z.boolean().default(false).describe("既知コマンドを rtk 形へ委譲して送る（rtk 不在なら素通し）"),
-      raw: z.boolean().default(false).describe("送信前サニタイズを無効化"),
+      rtk: z.boolean().default(false).describe("Delegate known commands to the rtk form before sending (passed through if rtk is absent)"),
+      raw: z.boolean().default(false).describe("Disable pre-send sanitization"),
       image: z
         .array(z.string())
         .optional()
         .describe(
-          "添付する画像ファイルの絶対パス（png/jpg/jpeg/gif/webp）。agent session への dispatch だけで使え、" +
-            "harness別の添付手順はaitermが吸収する。通常PTY送信やforce送信では指定できない",
+          "Absolute path of the image file to attach (png/jpg/jpeg/gif/webp). Usable only in dispatch to an agent session; " +
+            "aiterm absorbs the per-harness attachment procedure. Cannot be specified for normal PTY sends or force sends",
         ),
     },
     outputSchema: {
@@ -686,23 +686,23 @@ registerRemoteAwareTool(
     let delivery: DeliveryRequest | null = null;
     try {
       if (require_agent && force) {
-        throw new Error("require_agent:true は force:true と併用できません。文字列は送信していません。");
+        throw new Error("require_agent:true cannot be combined with force:true. No text was sent.");
       }
       assertNoModelInput(session_id, { text: (preface ?? "") + text });
       const agentSession = !force && core.isAgentSession(session_id);
       if (require_agent && !agentSession) {
-        throw new Error(`AGENT_SESSION_REQUIRED: session '${session_id}' のagent登録がありません。文字列は送信していません。`);
+        throw new Error(`AGENT_SESSION_REQUIRED: session '${session_id}' has no agent registration. No text was sent.`);
       }
       if (preface !== undefined) {
         if (!agentSession) {
-          throw new Error("preface は agent session への送信（forceなし）だけで使えます。文字列は送信していません。");
+          throw new Error("preface can be used only when sending to an agent session (without force). No text was sent.");
         }
         core.assertAgentPreface(preface);
       }
       if (agentSession) {
-        if (enter === false) throw new Error("agent session への dispatch は enter:false と併用できません（手動介入は force:true）");
-        if (mark) throw new Error("agent session への dispatch は mark:true と併用できません");
-        if (rtk) throw new Error("agent session への dispatch は rtk:true と併用できません");
+        if (enter === false) throw new Error("dispatch to an agent session cannot be combined with enter:false (for manual intervention use force:true)");
+        if (mark) throw new Error("dispatch to an agent session cannot be combined with mark:true");
+        if (rtk) throw new Error("dispatch to an agent session cannot be combined with rtk:true");
         delivery = await deliveryForRequest(extra);
         // 差し込みになった時、その文を取った番の終わりを待つ手がかりを返す（ADR 0122）。どの呼び手にも返す（0.70.105: 呼び手の印による出し分けは外した）。
         const receipt = await core.sendAgentMessage(session_id, text, { raw, before_send: delivery?.before_send, preface,
@@ -714,8 +714,8 @@ registerRemoteAwareTool(
               {
                 type: "text" as const,
                 text:
-                  `実行中のturnへ差し込んだ（harness=${receipt.harness}, vendor=${receipt.vendor}）。` +
-                  "完了は差し込み後の作業の終わりに、元の依頼への通知として1回だけ届く。",
+                  `Injected into the running turn (harness=${receipt.harness}, vendor=${receipt.vendor}). ` +
+                  "Completion arrives at the end of the work after the injection, only once, as a notification for the original request.",
               },
             ],
             structuredContent: {
@@ -739,7 +739,7 @@ registerRemoteAwareTool(
             {
               type: "text" as const,
               text:
-                `dispatchした（harness=${receipt.harness}, vendor=${receipt.vendor}）。\n` +
+                `Dispatched (harness=${receipt.harness}, vendor=${receipt.vendor}).\n` +
                 core.agentDispatchGuide(receipt.session_id, receipt.event_cursor) +
                 core.agentSubmitResidueWarning(receipt.session_id, receipt.submit_residue) +
                 deliveryIdLine(delivery),
@@ -762,7 +762,7 @@ registerRemoteAwareTool(
         };
       }
       if (image && image.length > 0) {
-        throw new Error("image は agent session への dispatch（forceなし）だけで使えます。通常PTY送信では本文にpathを書いてください");
+        throw new Error("image can be used only in dispatch to an agent session (without force). For normal PTY sends, write the path in the body");
       }
       const out = core.send(session_id, text, { enter, mark, force, rtk, raw });
       return {
@@ -790,51 +790,51 @@ registerRemoteAwareTool(
   "pty_read",
   {
     description:
-      "セッションの出力をトークン削減して読む（既定は前回読取位置からの増分）。" +
-      "削減: 制御文字除去 / 反復圧縮 / head+tail 折りたたみ＋復元ヒント＋メタ併記。" +
-      "agent_transcript:true は agent session の直近完了ターンの最終 assistant メッセージを公開されたharness記録から平文で返す。" +
-      "回答が空で終わったターンは誤りにせず、空のtextとanswer_empty:trueを返す。" +
-      "長い回答が screen tail で切れた時の回収用。",
+      "Reads session output with token reduction (default is the increment since the last read position). " +
+      "Reduction: control character removal / repetition compression / head+tail folding + restore hint + metadata. " +
+      "agent_transcript:true returns, as plain text, the final assistant message of the agent session's most recently completed turn from the published harness records. " +
+      "A turn that ended with an empty answer is not treated as an error; returns empty text and answer_empty:true. " +
+      "For retrieval when a long answer was cut off by the screen tail.",
     inputSchema: {
       session_id: z.string(),
       wait: z
         .boolean()
         .default(false)
-        .describe("完了まで待つ（dead / mark sentinel 自動検出 / until / 出力静止∧シェル復帰 / timeout）"),
+        .describe("Wait until completion (dead / mark sentinel auto-detection / until / output quiet and shell returned / timeout)"),
       until: z
         .string()
         .nullish()
-        .describe("この文字列が出たら完了とみなす（既定はリテラル部分一致。`$ ` や `[..]` もそのまま探せる）"),
+        .describe("Treat as complete when this string appears (default is literal substring match. `$ ` or `[..]` can be searched as is)"),
       until_regex: z
         .boolean()
         .default(false)
-        .describe("until を正規表現として扱う（既定 false＝リテラル部分一致。メタ文字を使いたい時のみ true）"),
-      timeout: z.number().default(10).describe("wait の最大待ち秒数"),
-      screen: z.boolean().default(false).describe("描画済みスクリーン(TUI 向け)"),
-      full: z.boolean().default(false).describe("増分でなく全文"),
-      lines: z.number().int().nullish().describe("末尾 N 行のみ"),
-      line_range: z.string().nullish().describe('全文からの行範囲 "A:B"'),
-      raw: z.boolean().default(false).describe("削減せず生テキスト"),
-      rtk: z.boolean().default(false).describe("直前コマンド別の自前 reducer(git/grep/pytest 等)で縮約"),
+        .describe("Treat until as a regular expression (default false = literal substring match. Set true only to use metacharacters)"),
+      timeout: z.number().default(10).describe("Maximum seconds to wait"),
+      screen: z.boolean().default(false).describe("Rendered screen (for TUI)"),
+      full: z.boolean().default(false).describe("Full text, not the increment"),
+      lines: z.number().int().nullish().describe("Last N lines only"),
+      line_range: z.string().nullish().describe('Line range "A:B" from the full text'),
+      raw: z.boolean().default(false).describe("Raw text without reduction"),
+      rtk: z.boolean().default(false).describe("Condense with a built-in per-command reducer for the last command (git/grep/pytest etc.)"),
       agent_transcript: z
         .boolean()
         .default(false)
-        .describe("agent session の直近完了ターンの最終 assistant メッセージを返す。Claudeはlaunch相関付きStop hook result、他harnessは通常transcript／session historyを使う。長い回答がscreen tailで切れた時の回収用"),
+        .describe("Returns the final assistant message of the agent session's most recently completed turn. Claude uses the launch-correlated Stop hook result; other harnesses use the normal transcript / session history. For retrieval when a long answer was cut off by the screen tail"),
       operation_id: z
         .string()
         .regex(/^sha256:[0-9a-f]{64}$/)
         .nullish()
-        .describe("Claude operationの期待ID。agent_transcript:true時だけ指定し、古い別operationの結果を拒否する"),
+        .describe("Expected ID of the Claude operation. Specify only with agent_transcript:true; rejects results of another, older operation"),
       input_ref: z
         .string()
         .regex(/^[0-9a-f]{16}$/)
         .nullish()
-        .describe("差し込みが始めた番の回答を読むID。もう1つの同じ意味の引数と同じ値で、両方を渡す時は同じ値にする。agent_transcript:true時だけ指定する"),
+        .describe("ID to read the answer of the turn started by an injection (the input_ref from that pty_send result). Specify only with agent_transcript:true"),
       input_id: z
         .string()
         .regex(/^[a-f0-9]{32}$/)
         .nullish()
-        .describe("Claudeのpty_send dispatch receiptのinput_id。agent_transcript:true時だけ指定し、その入力の番の回答を読む。後の番が動いていても拒否しない。未完了はAITERM_TRANSCRIPT_INPUT_PENDING、後の番の結果で置換済みはAITERM_TRANSCRIPT_INPUT_REPLACED"),
+        .describe("input_id from the Claude pty_send dispatch receipt. Specify only with agent_transcript:true; reads the answer of that input's turn. Not refused even if a later turn is running. AITERM_TRANSCRIPT_INPUT_PENDING if incomplete, AITERM_TRANSCRIPT_INPUT_REPLACED if superseded by a later turn's result"),
     },
     outputSchema: {
       schema: z.literal("aiterm.pty-read-result.v1"),
@@ -850,7 +850,7 @@ registerRemoteAwareTool(
         .boolean()
         .nullable()
         .optional()
-        .describe("agent_transcriptで、完了したturnの回答が空だった時だけtrue（textは空文字列）。回答を読めなかった時は誤りを返す。terminalではnull"),
+        .describe("With agent_transcript, true only when the answer of the completed turn was empty (text is an empty string). Returns an error if the answer could not be read. null for terminal"),
     },
   },
   async ({ session_id, wait, until, until_regex, timeout, screen, full, lines, line_range, raw, rtk, agent_transcript, operation_id, input_id, input_ref }) => {
@@ -858,7 +858,7 @@ registerRemoteAwareTool(
       const steer_id = input_ref;
       if (agent_transcript) {
         if (screen || full || rtk || wait || line_range != null) {
-          throw new Error("agent_transcript:true は screen / full / rtk / line_range / wait と併用できません。lines のみ指定できます。");
+          throw new Error("agent_transcript:true cannot be combined with screen / full / rtk / line_range / wait. Only lines can be specified.");
         }
         // raw:trueは本文を削減せずに返す。別端末の回答配送が全文を受け取るために使う。
         const result = await core.readAgentTranscriptResult(session_id, {
@@ -883,9 +883,9 @@ registerRemoteAwareTool(
           },
         };
       }
-      if (operation_id != null) throw new Error("operation_idはagent_transcript:true時だけ指定できます");
-      if (input_id != null) throw new Error("input_idはagent_transcript:true時だけ指定できます");
-      if (steer_id != null) throw new Error("input_refはagent_transcript:true時だけ指定できます");
+      if (operation_id != null) throw new Error("operation_id can be specified only with agent_transcript:true");
+      if (input_id != null) throw new Error("input_id can be specified only with agent_transcript:true");
+      if (steer_id != null) throw new Error("input_ref can be specified only with agent_transcript:true");
       let range: [number, number | null] | null = null;
       if (line_range) {
         const idx = line_range.indexOf(":");
@@ -897,7 +897,7 @@ registerRemoteAwareTool(
         const hiN = hi ? parseInt(hi, 10) : NaN;
         const upper = Number.isNaN(hiN) || hiN < 0 ? null : hiN;
         if (upper !== null && upper < loN) {
-          throw new Error(`line_range ${JSON.stringify(line_range)} が不正です: 上端が下端より小さい`);
+          throw new Error(`line_range ${JSON.stringify(line_range)} is invalid: the upper end is less than the lower end`);
         }
         range = [loN, upper];
       }
@@ -936,10 +936,10 @@ registerRemoteAwareTool(
 registerRemoteAwareTool(
   "pty_key",
   {
-    description: "制御キーを送る（C-c, C-d, Enter, Tab, Up, Down... の別名に対応）。acceptedは入力受付であり処理中断/会話維持の確認ではない。aiterm相関付きClaudeではC-cだけを許可し、承認UIはclaude_approvalで操作する。",
+    description: "Sends a control key (supports aliases C-c, C-d, Enter, Tab, Up, Down...). accepted means the input was received, not that processing was interrupted or the conversation was preserved. On aiterm-correlated Claude only C-c is allowed; operate the approval UI with claude_approval.",
     inputSchema: {
       session_id: z.string(),
-      key: z.string().describe('キー名（例 "C-c", "Enter", "Up"）'),
+      key: z.string().describe('Key name (e.g. "C-c", "Enter", "Up")'),
     },
     // Additive local receipt: do not require outputSchema from an older remote
     // pty_key peer that still returns the existing text-only success.
@@ -959,15 +959,15 @@ registerRemoteAwareTool(
   "pty_close",
   {
     description:
-      "セッションを閉じ、ログ／読取位置を破棄する。同じsession_idへの再試行は安全で、" +
-      "closed／already_closedのstructured receiptを返す。" +
-      "hibernate:trueはClaude・Codexのagent席を今すぐ休止し（idle時計と同じ手順）、会話と再開情報を残してhibernatedを返す。" +
-      "次のagent_launch（session_name）が同じ会話へ、保存した設定（起動時のmodel等。席の中で替えた物は持ち越さない）で再開する。turn・子process・子への配送が動いている間はAGENT_BUSYで断る（終わってから呼び直す）。" +
-      "Claudeの席が利用上限でturnを終えている時（最後の入力の後の会話記録がrate_limited）は、上限の待ち画面のままでも休止できる。" +
-      "他の理由で休止できない時はAGENT_HIBERNATE_UNAVAILABLE、席は触らない。",
+      "Closes a session and discards the log / read position. Retrying on the same session_id is safe and " +
+      "returns a structured closed / already_closed receipt. " +
+      "hibernate:true hibernates a Claude or Codex agent seat right now (same procedure as the idle clock), keeps the conversation and resume information, and returns hibernated. " +
+      "The next agent_launch (session_name) resumes the same conversation with the saved settings (launch-time model etc.; changes made inside the seat are not carried over). Refused with AGENT_BUSY while a turn, child process, or delivery to a child is active (call again after it finishes). " +
+      "When a Claude seat has ended its turn at a usage limit (the conversation record after the last input is rate_limited), it can be hibernated even while still on the limit waiting screen. " +
+      "When it cannot hibernate for other reasons, AGENT_HIBERNATE_UNAVAILABLE; the seat is not touched.",
     inputSchema: {
       session_id: z.string(),
-      hibernate: z.boolean().optional().describe("trueで閉じずに休止する（会話と再開情報を残す）。既定false"),
+      hibernate: z.boolean().optional().describe("true hibernates instead of closing (keeps the conversation and resume information). Default false"),
     },
     outputSchema: {
       schema: z.literal("aiterm.pty-close-result.v1"),
@@ -996,27 +996,27 @@ registerRemoteAwareTool(
 registerRemoteAwareTool(
   "pty_list",
   {
-    description: "握っているセッション一覧（名前 / 現在の前面コマンド / attach 状態 / サイズ / agent 情報）。",
+    description: "List of held sessions (name / current foreground command / attach state / size / agent info).",
     inputSchema: {
-      env_keys: z.array(z.string()).optional().describe("帰属確認用の非秘密環境変数名。指定したキーだけを返す"),
+      env_keys: z.array(z.string()).optional().describe("Non-secret environment variable names for ownership checks. Returns only the specified keys"),
       include: z.array(z.enum(["turn", "own_work"])).max(2).optional().describe(
-        "agent席の行へ足す事実。turn: 席の今の番（running／idle／読めない時はnull）。own_work: 席が自分で始めて終わっていない仕事（processes、child_results、tasks）。省略した呼び出しは従来どおりで、計算しない（版の確認などで呼ぶ時に重くしない）"),
+        "Facts to add to agent seat rows. turn: the seat's current turn (running / idle / null when unreadable). own_work: work the seat started itself that has not finished (processes, child_results, tasks). Calls that omit this behave as before and do not compute it (so calls such as version checks do not get heavy)"),
     },
     outputSchema: {
       schema: z.literal("aiterm.pty-list-result.v1"),
       observed_at: z.string(),
       sessions: z.array(z.object({
         session_id: z.string(), current_command: z.string().describe(
-          "前面コマンド。休止などの席は状態名（hibernated等）、端末が消えたClaudeの席（コンテナ再起動等）は\"vanished\"。次の送信で再開する"),
+          "Foreground command. Seats in states such as hibernation show the state name (hibernated etc.); a Claude seat whose terminal is gone (container restart etc.) shows \"vanished\". Resumed by the next send"),
         attached: z.boolean(),
         width: z.number(), height: z.number(),
         harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).nullable(),
         launch_id: z.string().nullable().optional().describe(
-          "一覧取得時のmanaged起動ID。通常PTYやmetadata不明時はnull、旧remote版は省略。操作時のfresh binding検証の代わりにはしない"),
+          "Managed launch ID at listing time. null for normal PTYs or unknown metadata; older remote versions omit it. Not a substitute for fresh binding verification at operation time"),
         // 0.58.3より前の現地（remote）は返さないので、無い事も受ける。
         vendor_session_id: z.string().nullable().optional().describe(
-          "agent sessionのharness側の会話ID。Claude CodeとGrokは起動時に--session-idで渡した値（席の中で会話を移した後は追わない）、" +
-            "CodexとCursorは分かった後の値。通常PTYと、まだ分からない席はnull"),
+          "Harness-side conversation ID of an agent session. For Claude Code and Grok, the value passed with --session-id at launch (moves to another conversation inside the seat are not followed), " +
+            "for Codex and Cursor, the value once known. null for normal PTYs and seats where it is not yet known"),
         environment: z.record(z.string(), z.string().nullable()),
         // Claude agent rows only (0.70.26). Transcript and Aiterm's activity record, no screen; other rows omit both.
         last_input_at: z.string().nullable().optional().describe("Claude agent rows: the last input Aiterm typed into this launch"),
@@ -1031,13 +1031,13 @@ registerRemoteAwareTool(
             // 0.70.118: the command that waits for this turn's end (Codex rows; null when the turn has no cursor), same value as the seat_turns row.
             wait_process: z.object({ executable: z.string(), args: z.array(z.string()), windows_start_process_argument_list: z.string().nullable() }).nullable().optional() }),
           z.object({ state: z.literal("idle") }),
-        ]).nullable().optional().describe("include:[\"turn\"]のagent行だけ。席の今の番。nullは今は読めない"),
+        ]).nullable().optional().describe("Only on agent rows with include:[\"turn\"]. The seat's current turn. null means unreadable now"),
         // include: ["own_work"] (0.70.108).
         own_work: z.object({
           processes: z.number().nullable(), excluded: z.number(), child_results: z.number().nullable(), exclusions_digest: z.string().nullable(),
           oldest: z.object({ exe: z.string(), args: z.array(z.string()), since: z.string() }).nullable(),
           tasks: z.number().nullable(), task: z.object({ kind: z.string(), label: z.string(), since: z.string() }).nullable(),
-        }).optional().describe("include:[\"own_work\"]のagent行だけ。席が自分で始めて終わっていない仕事。nullは根拠が無い"),
+        }).optional().describe("Only on agent rows with include:[\"own_work\"]. Work the seat started itself that has not finished. null means there is no evidence"),
       })),
     },
   },
@@ -1092,10 +1092,10 @@ const nativeProcessIdentitySchema = z.object({
 registerRemoteAwareTool(
   "pty_observe",
   {
-    description: "指定sessionの存在、paneとharnessの生存、状態と理由、native process identity、画面変化とCPU活動を構造化して観測する。画面本文と生argvは返さない。",
+    description: "Observes the specified session's existence, liveness of the pane and harness, state and reason, native process identity, screen changes, and CPU activity in structured form. Does not return screen contents or raw argv.",
     inputSchema: {
       session_id: z.string(),
-      cursor: z.string().optional().describe("前回のactivity.cursor。省略・session再作成時は活動差分をnullで返す"),
+      cursor: z.string().optional().describe("The previous activity.cursor. When omitted or the session was recreated, the activity delta is returned as null"),
     },
     outputSchema: {
       schema: z.literal("aiterm.pty-observe-result.v1"), session_id: z.string(), observed_at: z.string(),
@@ -1129,7 +1129,7 @@ function interimWordsMeta(sessionId: string, requestMeta: unknown): { _meta?: Re
   if (!request) return {};
   try {
     // 読み始める位置が付いているのに読めない時は、最後のdispatchの言葉を返さない（呼び手が別の番の言葉を出してしまう）。
-    if (request.from_invalid) throw new Error("INTERIM_FROM_INVALID: aiterm/interim_from の値を読めません");
+    if (request.from_invalid) throw new Error("INTERIM_FROM_INVALID: cannot read the value of aiterm/interim_from");
     const words = core.readSessionInterimWords(sessionId, request.after, request.from ?? null);
     return words ? { _meta: { [INTERIM_RESULT_META_KEY]: words } } : {};
   } catch (e) {
@@ -1140,7 +1140,7 @@ function interimWordsMeta(sessionId: string, requestMeta: unknown): { _meta?: Re
 registerRemoteAwareTool(
   "agent_approval",
   {
-    description: "Codexの現在の承認をinspectし、digestへ束縛した単発許可または拒否をrespondする。恒久許可は選ばない。Claudeは既存claude_approvalを使う。未知dialogはblockedのtyped errorで返す。",
+    description: "Inspects Codex's current approval and responds with a one-time allow or deny bound to the digest. Never chooses permanent allow. For Claude use the existing claude_approval. Unknown dialogs are returned as a typed blocked error.",
     inputSchema: {
       action: z.enum(["inspect", "respond"]), session_id: z.string(),
       approval_choice: z.enum(["approve_once", "deny"]).optional(), observed_prompt_digest: z.string().optional(),
@@ -1166,13 +1166,13 @@ registerRemoteAwareTool(
   "claude_turn",
   {
     description:
-      "aiterm相関付きClaude sessionのdurable operationを構造化issue／recoverするmachine-caller専用面。" +
-      "pending／unknown／completedを人間向けerror文字列の解析なしで返し、Observer固有ロジックは持たない。",
+      "A machine-caller-only surface for structured issue / recover of durable operations of an aiterm-correlated Claude session. " +
+      "Returns pending / unknown / completed without parsing human-facing error strings, and has no Observer-specific logic.",
     inputSchema: {
       action: z.enum(["issue", "recover"]),
       session_id: z.string(),
       operation_id: z.string().regex(/^sha256:[0-9a-f]{64}$/),
-      text: z.string().optional().describe("issueだけに指定するbounded turn本文"),
+      text: z.string().optional().describe("Bounded turn body specified only for issue"),
     },
     outputSchema: {
       schema: z.literal("aiterm.claude-operation-result.v1"),
@@ -1214,8 +1214,8 @@ registerRemoteAwareTool(
   "claude_approval",
   {
     description:
-      "aiterm相関付きClaudeのactive turn中に表示された権限確認UIを、turn相関を保ったまま検査・応答する専用面。" +
-      "inspectで画面digestと安全な単発Yes/Noだけを取得し、respondは同じoperation・同じdigestが現在も表示中の場合だけ送信する。",
+      "A dedicated surface to inspect and respond to the permission confirmation UI shown during an active turn of aiterm-correlated Claude, while keeping the turn correlation. " +
+      "inspect gets only the screen digest and a safe one-time Yes/No; respond sends only when the same operation and same digest are still displayed.",
     inputSchema: {
       action: z.enum(["inspect", "respond"]),
       session_id: z.string(),
@@ -1223,13 +1223,13 @@ registerRemoteAwareTool(
         .string()
         .regex(/^sha256:[0-9a-f]{64}$/)
         .nullish()
-        .describe("durable operationのID。通常pty_send由来の匿名turnでは省略する"),
-      approval_choice: z.enum(["approve_once", "deny"]).optional().describe("respondだけに指定する"),
+        .describe("ID of the durable operation. Omit for anonymous turns from a normal pty_send"),
+      approval_choice: z.enum(["approve_once", "deny"]).optional().describe("Specify only for respond"),
       observed_prompt_digest: z
         .string()
         .regex(/^sha256:[0-9a-f]{64}$/)
         .optional()
-        .describe("直前のinspectが返したdigest。respondだけに指定する"),
+        .describe("The digest returned by the latest inspect. Specify only for respond"),
     },
     outputSchema: {
       schema: z.literal("aiterm.claude-approval-result.v1"),
@@ -1276,18 +1276,18 @@ registerRemoteAwareTool(
   "agent_wait",
   {
     description:
-      "単一席のturn終了を既存MCP接続上で待つ（TUI席・machine席・remote端末共通）。aiterm-wait CLIと同じ入力束縛（cursor・operation_id・input_ref・expected_launch_id・input_id）と" +
-      "同じ正規化receipt（aiterm.agent-wait-result.v1: outcome=done/running/timeout/closed/rate_limited/error/not_taken）を返す。" +
-      "wait_ms（0〜600000、既定30000）の0は待たずに一度だけ観測し未完了ならrunning、正の値は期限切れでtimeoutを返す。" +
-      "remote端末ではpty_send・pty_listと別の専用wait接続で中継する。",
+      "Waits for a single seat's turn to end over the existing MCP connection (common to TUI seats, machine seats, and remote machines). Same input binding as the aiterm-wait CLI (cursor, operation_id, input_ref, expected_launch_id, input_id) and " +
+      "returns the same normalized receipt (aiterm.agent-wait-result.v1: outcome=done/running/timeout/closed/rate_limited/error/not_taken). " +
+      "wait_ms (0 to 600000, default 30000): 0 observes once without waiting and returns running if incomplete; a positive value returns timeout on expiry. " +
+      "For remote machines it is relayed over a dedicated wait connection separate from pty_send and pty_list.",
     inputSchema: {
-      session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe("待つ対象のagent session名"),
-      cursor: z.number().int().min(0).optional().describe("完了境界のevent_cursor（0以上の整数）"),
-      operation_id: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional().describe("Claudeのoperation_id相関（input_refと併用不可）"),
-      input_ref: z.string().regex(/^[0-9a-f]{16}$/).optional().describe("差し込みを追うinput_ref（operation_idと併用不可）"),
-      expected_launch_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("対象のlaunch_id固定（世代違いはEXECUTION_STALE_GENERATION）"),
-      input_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("Claudeのdispatch境界input_id（cursor必須・input_ref不可）"),
-      wait_ms: z.number().int().min(0).max(600_000).optional().describe("待機上限ms（0〜600000、既定30000。0は即時照会）"),
+      session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe("Name of the agent session to wait for"),
+      cursor: z.number().int().min(0).optional().describe("event_cursor of the completion boundary (integer 0 or greater)"),
+      operation_id: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional().describe("Claude operation_id correlation (cannot be combined with input_ref)"),
+      input_ref: z.string().regex(/^[0-9a-f]{16}$/).optional().describe("input_ref that follows an injection (cannot be combined with operation_id)"),
+      expected_launch_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("Pin the target launch_id (a different generation gives EXECUTION_STALE_GENERATION)"),
+      input_id: z.string().regex(/^[0-9a-f]{32}$/).optional().describe("Claude dispatch boundary input_id (cursor required; input_ref not allowed)"),
+      wait_ms: z.number().int().min(0).max(600_000).optional().describe("Maximum wait in ms (0 to 600000, default 30000. 0 queries immediately)"),
       include_answer: z.boolean().optional().describe("When true and only for outcome=done, add the completed turn's answer to the receipt's answer (default false). If the answer cannot be read, the done receipt is unchanged and answer=null with answer_error."),
     },
     outputSchema: {
@@ -1309,8 +1309,8 @@ registerRemoteAwareTool(
       error: z.string().nullable(),
       error_kind: z.string().nullable(),
       answer: z.string().nullable().optional().describe("Only when include_answer=true and the outcome is done: the completed turn's answer (null if it cannot be read)."),
-      answer_empty: z.boolean().optional().describe("完了した番の回答が空だった時だけtrue"),
-      answer_error: z.string().optional().describe("回答を読めなかった理由。done receiptは変わらない"),
+      answer_empty: z.boolean().optional().describe("true only when the answer of the completed turn was empty"),
+      answer_error: z.string().optional().describe("Reason the answer could not be read. The done receipt does not change"),
       failure: z.object({
         category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other"]),
         execution: z.enum(["not_started", "started", "unknown"]),
@@ -1332,9 +1332,9 @@ registerRemoteAwareTool(
   async ({ session_id, cursor, operation_id, input_ref, expected_launch_id, input_id, wait_ms, include_answer }, extra) => {
     try {
       if (input_ref !== undefined && operation_id !== undefined)
-        throw new core.AitermError("AGENT_WAIT_INVALID: input_ref と operation_id は併用できません。", 2);
+        throw new core.AitermError("AGENT_WAIT_INVALID: input_ref and operation_id cannot be combined.", 2);
       if (input_id !== undefined && (input_ref !== undefined || cursor === undefined))
-        throw new core.AitermError("AGENT_WAIT_INVALID: input_id には cursor が必要で、input_ref とは併用できません。", 2);
+        throw new core.AitermError("AGENT_WAIT_INVALID: input_id requires cursor and cannot be combined with input_ref.", 2);
       const result = await core.observeAgentDone(session_id, {
         operation_id: operation_id ?? null,
         timeout: (wait_ms ?? 30_000) / 1000,
@@ -1367,16 +1367,16 @@ registerRemoteAwareTool(
   "stream_read",
   {
     description:
-      "machine席（agent_launch harness:claude-machine のClaude席、またはcodex-machineのCodex席）の出力をデータで読む。claude -p stream-json（Codexは codex app-server のJSON-RPC）のstdoutの行を、解釈も整形もせず、そのまま返す" +
-      "（assistant・user・system・result・rate_limit_event・control_request（can_use_tool、AskUserQuestionを含む）など）。" +
-      "cursorは前回の返りのcursor（省略はこの起動のstreamの先頭）。wait_msを付けると、新しい行か状態の変化まで待つ。" +
-      "state.pendingは答えを待つ要求で、stream_offset/stream_endはその行のstream内の位置（cursorは`<launch_id>:<stream_end>`）。" +
-      "resume・wakeは新しい起動（launch_id）で、前の起動のcursorも、その起動のfileが残る間（席をcloseするまで）は読める。無ければSTREAM_CURSOR_STALE。vendorとharnessは返した起動の値。",
+      "Reads the output of a machine seat (a Claude seat from agent_launch harness:claude-machine, or a codex-machine Codex seat) as data. Returns the stdout lines of claude -p stream-json (for Codex, the JSON-RPC of codex app-server) as they are, without interpreting or formatting " +
+      "(assistant, user, system, result, rate_limit_event, control_request (including can_use_tool and AskUserQuestion), etc.). " +
+      "cursor is the cursor from the previous response (omit for the start of this launch's stream). With wait_ms, waits until a new line or a state change. " +
+      "state.pending holds requests waiting for an answer; stream_offset/stream_end are the positions of that line in the stream (the cursor is `<launch_id>:<stream_end>`). " +
+      "resume and wake are new launches (launch_id); the previous launch's cursor can also be read while that launch's files remain (until the seat is closed). Otherwise STREAM_CURSOR_STALE. vendor and harness are the values of the returned launch.",
     inputSchema: {
       session_id: z.string(),
-      cursor: z.string().optional().describe("前回の返りのcursor。省略は先頭"),
-      max_lines: z.number().int().min(1).max(1000).optional().describe("既定200"),
-      wait_ms: z.number().int().min(0).max(30000).optional().describe("新しい行か状態の変化まで待つ（既定0）"),
+      cursor: z.string().optional().describe("cursor from the previous response. Omit for the start"),
+      max_lines: z.number().int().min(1).max(1000).optional().describe("Default 200"),
+      wait_ms: z.number().int().min(0).max(30000).optional().describe("Wait until a new line or a state change (default 0)"),
     },
     outputSchema: {
       schema: z.literal("aiterm.stream-read.v1"),
@@ -1385,7 +1385,7 @@ registerRemoteAwareTool(
       current_launch_id: z.string(),
       vendor: z.enum(["claude", "codex", "cursor", "grok", "antigravity"]).optional().describe("Vendor of the returned launch; absent on old remotes"),
       harness: z.string().optional().describe("Harness of the returned launch; absent on old remotes"),
-      lines: z.array(z.string()).describe("claudeのstdoutの行そのまま（JSON文字列）"),
+      lines: z.array(z.string()).describe("The claude stdout line as is (JSON string)"),
       cursor: z.string(),
       at_end: z.boolean(),
       state: streamStateSchema,
@@ -1403,11 +1403,11 @@ registerRemoteAwareTool(
   "stream_send",
   {
     description:
-      "machine席のclaudeへデータを送る（codex-machine席は user・control{request.subtype: interrupt・set_overrides・goal}・response{request_id, result|error} の3つ。docs/architecture/codex-machine-stream.md）。Claudeの許す形は3つだけで、中身は書き換えない（無いuuid／request_idだけ補う）: " +
-      "user（message {role:user, content}。実行中なら同じturnへ入る。/goal もここ）、" +
-      "control_request（request.subtype は interrupt・set_model・apply_flag_settings・set_permission_mode・set_max_thinking_tokens）、" +
-      "control_response（response {subtype:success|error, request_id, response}。state.pendingにあるrequest_idの時だけ。expected_launch_idを指定すれば、その起動以外には書き込まない。" +
-      "can_use_toolへの答え: AskUserQuestionの選択は response.response.updatedInput.answers）。1回に1〜20行。",
+      "Sends data to a machine seat's claude (for codex-machine seats, three forms: user, control{request.subtype: interrupt, set_overrides, goal}, response{request_id, result|error}. docs/architecture/codex-machine-stream.md). Claude allows only three forms, and the contents are not rewritten (only missing uuid / request_id are filled in): " +
+      "user (message {role:user, content}. If running, it enters the same turn. /goal goes here too), " +
+      "control_request (request.subtype is interrupt, set_model, apply_flag_settings, set_permission_mode, or set_max_thinking_tokens), " +
+      "control_response (response {subtype:success|error, request_id, response}. Only when the request_id is in state.pending. If expected_launch_id is specified, nothing is written to any other launch. " +
+      "Answer to can_use_tool: AskUserQuestion selections go in response.response.updatedInput.answers). 1 to 20 lines per call.",
     inputSchema: {
       session_id: z.string(),
       lines: z.array(z.record(z.string(), z.unknown())).min(1).max(20),
@@ -1418,7 +1418,7 @@ registerRemoteAwareTool(
       session_id: z.string(),
       launch_id: z.string(),
       accepted: z.number().int(),
-      consumed: z.boolean().describe("hostがclaudeのstdinへ渡し終えたか"),
+      consumed: z.boolean().describe("Whether the host finished passing it to claude's stdin"),
       items: z.array(z.object({ type: z.string(), uuid: z.string().optional(), request_id: z.string().optional(), input_cursor: z.number().int() })),
     },
   },
@@ -1433,29 +1433,29 @@ registerRemoteAwareTool(
 registerRemoteAwareTool(
   "agent_auth",
   {
-    description: "各harnessの公式CLI認証を開始・確認・取消・ログアウトする。CLIごとのコマンドと認証URL/codeの抽出はAitermが所有し、資格情報は各CLIだけが保存する。" +
-      "auth_uiの段階と公式URL・選択肢を表示する。入力はrespondで同じbindingへ送り、pty_send／pty_keyへ認証コードを渡さない。" +
-      "authenticatedは認証の結果であり、agent_launchの起動準備完了とは別。remoteは他toolと同じ標準対応。" +
-      "startは公式の状態が認証済みなら何も起こさずauthenticatedを返す。relogin:trueを付けると、認証済みに見えても公式ログインを開始する" +
-      "（別のアカウントへ入り直す時、ログインの期限切れを状態から見抜けない時）。logoutは公式CLIに保存済みのログインを削除させ、公式statusで未認証を確認してからblockedを返す（Aiterm自身は資格情報ファイルを直接消さない）。" +
-      "Codexの公式ログインは、始めた時点で元のログインを消す（途中でcancelしても戻らない）。Antigravityは認証画面での確認後に公式CLIが共有認証とcacheを消去する。",
+    description: "Starts, checks, cancels, and logs out the official CLI authentication of each harness. Aiterm owns the per-CLI commands and extraction of the auth URL/code; only each CLI stores credentials. " +
+      "Shows the auth_ui stage and the official URL and choices. Send input to the same binding with respond; do not pass auth codes to pty_send / pty_key. " +
+      "authenticated is the authentication result, separate from agent_launch startup readiness. remote has standard support like other tools. " +
+      "start does nothing and returns authenticated when the official status is already authenticated. With relogin:true, starts the official login even if it appears authenticated " +
+      "(when re-logging into another account, or when login expiry cannot be detected from the status). logout has the official CLI delete the saved login and returns blocked after confirming unauthenticated via the official status (Aiterm itself does not directly delete credential files). " +
+      "Codex's official login erases the previous login the moment it starts only with keyring storage (cancelling midway does not restore it); a file-stored auth.json is staged and survives a cancel. For Antigravity, the official CLI erases the shared authentication and cache after confirmation on the authentication screen.",
     inputSchema: {
       harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
       action: z.enum(["start", "status", "cancel", "respond", "input", "logout"]),
-      text: z.string().optional().describe("action:\"input\"。認証PTYへ貼り付ける文字列（1〜8192文字、制御文字なし）。keyとは同時に指定できない"),
-      submit: z.boolean().optional().describe("action:\"input\"でtextの後にEnterを送る。既定false"),
-      key: z.enum(["Enter", "Up", "Down", "Left", "Right", "Escape", "Tab", "Backspace", "Ctrl+C", "Space"]).optional().describe("action:\"input\"。認証PTYへ送る1つのキー。textとは同時に指定できない"),
+      text: z.string().optional().describe("action:\"input\". String to paste into the auth PTY (1 to 8192 characters, no control characters). Cannot be specified together with key"),
+      submit: z.boolean().optional().describe("With action:\"input\", send Enter after text. Default false"),
+      key: z.enum(["Enter", "Up", "Down", "Left", "Right", "Escape", "Tab", "Backspace", "Ctrl+C", "Space"]).optional().describe("action:\"input\". One key to send to the auth PTY. Cannot be specified together with text"),
       expected_binding: authBindingSchema.optional(),
       expected_prompt_digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       response: authResponseSchema.optional(),
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
-      cwd: z.string().optional().describe("公式CLIを実行する作業ディレクトリの絶対パス"),
-      env_vars: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).optional().describe("startで認証PTYへ引き継ぐ環境変数名。値はreceiptへ返さない"),
-      relogin: z.boolean().optional().describe("startで、公式の状態が認証済みでも公式ログインを開始する。既定false。trueの時、authenticatedかつsession_idがnullの結果は返さない"),
-      configuration_root: z.string().min(1).optional().describe("claude-code harnessだけ。認証する設定root（CLAUDE_CONFIG_DIR）。受ける範囲はagent_launchと同じ。startで決めたrootと違う指定はAGENT_CONFIGURATION_ROOT_REJECTED"),
-      login: z.enum(["oauth_token"]).optional().describe("claude-code harnessだけ、token_fileと組。startは状態を聞かずに必ず `claude setup-token` を起こし、出たtokenをAitermがtoken_fileへ書く（本人・0600・置き換え）。" +
-        "statusはtoken_fileが本人の0600の空でない通常fileの時だけauthenticated（.credentials.jsonは見ない）。失敗・取消では書かない。receiptはloginを返す"),
-      token_file: z.string().min(1).optional().describe("login:\"oauth_token\"の書き先。許可したfolder（環境変数AITERM_CLAUDE_TOKEN_ROOTS。未設定なら<HOME>/.aiterm/claude-accounts。0.70.99までは従来の固定の置き場も受ける）の<slot>/oauth-tokenだけを受け、他はAGENT_AUTH_TOKEN_FILE_REJECTED（開始しない）"),
+      cwd: z.string().optional().describe("Absolute path of the working directory where the official CLI runs"),
+      env_vars: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).optional().describe("Environment variable names to carry over into the auth PTY at start. Values are not returned in the receipt"),
+      relogin: z.boolean().optional().describe("At start, begin the official login even if the official status is already authenticated. Default false. When true, never returns a result that is authenticated with session_id null"),
+      configuration_root: z.string().min(1).optional().describe("claude-code harness only. Settings root (CLAUDE_CONFIG_DIR) to authenticate. The accepted range is the same as agent_launch. Specifying a root different from the one set at start gives AGENT_CONFIGURATION_ROOT_REJECTED"),
+      login: z.enum(["oauth_token"]).optional().describe("claude-code harness only, paired with token_file. start always runs `claude setup-token` without asking the status, and Aiterm writes the resulting token to token_file (owned by the user, 0600, replaced). " +
+        "status is authenticated only when token_file is a non-empty regular file owned by the user with 0600 (.credentials.json is not checked). Nothing is written on failure or cancel. The receipt returns login"),
+      token_file: z.string().min(1).optional().describe("Destination for login:\"oauth_token\". Accepts only <slot>/oauth-token under an allowed folder (environment variable AITERM_CLAUDE_TOKEN_ROOTS; if unset, <HOME>/.aiterm/claude-accounts. Up to 0.70.99 the previous fixed location is also accepted); others give AGENT_AUTH_TOKEN_FILE_REJECTED (not started)"),
     },
     outputSchema: {
       schema: z.literal("aiterm.agent-auth-result.v1"),
@@ -1467,11 +1467,11 @@ registerRemoteAwareTool(
       user_code: z.string().nullable(),
       input_required: z.boolean(),
       message: z.string().nullable(),
-      account_label: z.string().nullable().optional().describe("claude-code harnessでauthenticatedの時だけ。公式statusのe-mail（表示用、資格情報ではない）。読めない時はnull"),
-      login: z.enum(["oauth_token"]).optional().describe("login:\"oauth_token\"で扱った時だけ。無ければ、このAitermはそのmodeを知らない"),
+      account_label: z.string().nullable().optional().describe("Only when authenticated on the claude-code harness. The e-mail from the official status (for display, not a credential). null when unreadable"),
+      login: z.enum(["oauth_token"]).optional().describe("Only when handled with login:\"oauth_token\". If absent, this Aiterm does not know that mode"),
       terminal: z.object({ screen: z.string(), cols: z.number(), rows: z.number(), seq: z.number(), alive: z.boolean(), redacted: z.boolean() }).optional()
-        .describe("認証PTYの今の画面（秘密は伏せ字、最大16KiB）。start/status/inputで認証PTYがある間と、未認証で終了した時に付く。action:\"input\"で操作する"),
-      relogin_safety: z.enum(["non_destructive", "destructive"]).optional().describe("sessionなしのstatusとstart。destructiveは、公式ログインを始めた時点で今のログインが消えるもの（Antigravity、keyring保存のCodex）"),
+        .describe("Current screen of the auth PTY (secrets masked, up to 16KiB). Attached while there is an auth PTY for start/status/input, and when it exited unauthenticated. Operate with action:\"input\""),
+      relogin_safety: z.enum(["non_destructive", "destructive"]).optional().describe("status and start without a session. destructive means the current login is erased the moment the official login starts (Antigravity, Codex with keyring storage)"),
     },
   },
   async ({ harness, ...options }: any) => {
@@ -1495,10 +1495,10 @@ const fastModeFailureSchema = z.object({
   message: z.string(),
 });
 const fastModeDesc =
-  "ファスト（harnessの高速の応答。費用や利用量が増える）。席は必ず通常の速度で起きる。trueはその席をfastへ切り替え、falseは通常の速度にする" +
-  "（fastに対応していないmodelでもfalseは受ける）。切り替えは席だけに留め、harnessが利用者の既定へ書いた分は切り替えの直前の値へ戻す。" +
-  "断りは文の先頭の符号で分かる: FAST_MODE_NOT_SUPPORTED（そのmodelは対応していない）、FAST_MODE_UNAVAILABLE（アカウントや契約で使えない）、" +
-  "FAST_MODE_MODEL_CONFLICT（modelへfast版のIDを書いてfalseを渡した）、FAST_MODE_UNCONFIRMED（切り替えた後の状態を確かめられない）。";
+  "Fast (the harness's high-speed responses. Cost and usage increase). A seat always wakes at normal speed. true switches that seat to fast; false sets normal speed " +
+  "(false is accepted even for models without fast support). The switch stays on the seat only; whatever the harness wrote to the user's defaults is restored to the value right before the switch. " +
+  "Refusals are identified by the code at the start of the message: FAST_MODE_NOT_SUPPORTED (that model does not support it), FAST_MODE_UNAVAILABLE (unavailable due to account or plan), " +
+  "FAST_MODE_MODEL_CONFLICT (a fast-version ID was written in model while passing false), FAST_MODE_UNCONFIRMED (the state after switching cannot be confirmed).";
 
 server.registerTool("agent_goal", {
   description: "Read or manage the CLI's real goal for an exact session/launch. clear removes the goal without stopping its turn; resume requires a paused goal. Editing objective resets native usage accounting. User mutations require trusted host provenance. No goal store or worker is created.",
@@ -1533,27 +1533,27 @@ registerRemoteAwareTool(
   "agent_configure",
   {
     description:
-      "起動済みのClaude／Codex／Grok／Cursor／Antigravity agent sessionを再起動せず、会話contextを保ったままmodel／reasoning effort／fastを変更する。" +
-      "各harnessのCLI標準model操作を使う。Cursorのreasoning_effort変更はmodelと同時指定する。" +
-      "Claude Codeの席では /model の選ぶ画面の「この会話だけ」（s）で替え、端末の ~/.claude/settings.json の既定は書き換えない。" +
-      "その選び方が無い版、選ぶ画面に無いmodel、そのmodelで選べないeffortは、何も変えずに断る。" +
-      "fastだけの指定も受ける。" + fastModeDesc,
+      "Changes model / reasoning effort / fast of a running Claude/Codex/Grok/Cursor/Antigravity agent session without restarting it, keeping the conversation context. " +
+      "Uses each harness's standard CLI model operation. Changing Cursor's reasoning_effort is specified together with model. " +
+      "On Claude Code seats it switches via \"this session only\" (s) on the /model selection screen and does not rewrite the defaults in the machine's ~/.claude/settings.json. " +
+      "Versions without that choice, models not on the selection screen, and efforts not selectable for that model are refused without changing anything. " +
+      "Specifying only fast is also accepted. " + fastModeDesc,
     inputSchema: {
-      action: z.enum(["apply", "reconcile"]).optional().describe("省略は従来apply。reconcileはrequestへ固定した保存結果だけを読み、入力や再適用を行わない"),
-      request: configurationRequestSchema.optional().describe("追跡する新規apply/reconcileの原要求。idは初回発行前に保存するUUID、launch_idは期待世代、digestは正規化した要求値のSHA256。旧事故への後付け不可"),
+      action: z.enum(["apply", "reconcile"]).optional().describe("Omitted means apply, as before. reconcile reads only the saved result fixed to the request and performs no input or reapplication"),
+      request: configurationRequestSchema.optional().describe("Original request for tracked new apply/reconcile. id is a UUID saved before first issue, launch_id is the expected generation, digest is the SHA256 of the normalized request values. Cannot be attached retroactively to past incidents"),
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-      model: z.string().min(1).nullish().describe("変更後のmodel。省略時はmodelを変更しない"),
-      reasoning_effort: z.string().min(1).nullish().describe("変更後のreasoning effort。省略時はeffortを変更しない"),
-      fast: z.boolean().nullish().describe("変更後のfast。省略時は、その席の今の状態を変えない"),
-      configuration_lock: z.enum(["lock", "unlock"]).optional().describe("launcher用。席のmodel／effortを固定・解除する。configuration_lock_keyが要り、model・reasoning_effort・fast・request・actionとは併用できない。固定中は、AIのtool呼びとして来るmodel／effortの変更とpty_sendの/model・/effort、pty_keyのAlt+Pを断る（fastは対象外）"),
-      configuration_lock_key: z.string().optional().describe("固定の鍵（記号を含む印字可能なASCII 16〜128文字）。Aitermはそのsha256だけを保存する。固定中の席のmodel／effortを変える呼びにはこの鍵が要る。鍵はlauncherだけが持ち、席のAIへ渡さない"),
+      model: z.string().min(1).nullish().describe("The new model. If omitted, the model is not changed"),
+      reasoning_effort: z.string().min(1).nullish().describe("The new reasoning effort. If omitted, the effort is not changed"),
+      fast: z.boolean().nullish().describe("The new fast setting. If omitted, the seat's current state is not changed"),
+      configuration_lock: z.enum(["lock", "unlock"]).optional().describe("For launchers. Locks or unlocks the seat's model / effort. Requires configuration_lock_key and cannot be combined with model, reasoning_effort, fast, request, or action. While locked, model / effort changes arriving as AI tool calls, pty_send /model and /effort, and pty_key Alt+P are refused (fast is exempt)"),
+      configuration_lock_key: z.string().optional().describe("Lock key (16 to 128 printable ASCII characters including symbols). Aiterm stores only its sha256. Calls that change model / effort of a locked seat require this key. Only the launcher holds the key; do not give it to the seat's AI"),
     },
     outputSchema: configurationToolOutputSchema,
   },
   async ({ action, request, session_id, model, reasoning_effort, fast, configuration_lock, configuration_lock_key }) => {
     try {
       if (configuration_lock) {
-        if (action || request || model != null || reasoning_effort != null || fast != null) throw new AitermError("CONFIGURATION_LOCK_INVALID: configuration_lockは他の設定・actionと併用できません。", 2);
+        if (action || request || model != null || reasoning_effort != null || fast != null) throw new AitermError("CONFIGURATION_LOCK_INVALID: configuration_lock cannot be combined with other settings or action.", 2);
         const lock = applyConfigurationLock(session_id, configuration_lock, configuration_lock_key);
         return { content: [{ type: "text" as const, text: JSON.stringify({ session_id, configuration_lock: lock }) }],
           structuredContent: { schema: "aiterm.agent-configure-lock.v1" as const, session_id, configuration_lock: lock } };
@@ -1585,42 +1585,42 @@ registerRemoteAwareTool(
 );
 
 const agentModelChoiceSchema = z.object({
-  id: z.string().describe("agent_launch／agent_configureのmodelへ渡すID"),
+  id: z.string().describe("ID to pass to model of agent_launch / agent_configure"),
   display_name: z.string().nullable(),
-  efforts: z.array(z.string()).describe("このmodelで選べるreasoning_effort。空ならeffort非対応"),
+  efforts: z.array(z.string()).describe("reasoning_effort values selectable for this model. Empty means effort is unsupported"),
   default_effort: z.string().nullable(),
-  hidden: z.boolean().describe("harnessが一覧で隠すmodel（Codexのinclude_hidden時だけtrueがある）"),
-  fast: z.boolean().describe("このharness・このmodelでfastへ切り替えられるか（agent_launch／agent_configureのfast: true）。" +
-    "fastが別のmodel IDのharness（Cursor・Grok）は、fast版を別のmodelとして並べず、元のmodelのここがtrueになる"),
+  hidden: z.boolean().describe("Model the harness hides from its list (true only with Codex include_hidden)"),
+  fast: z.boolean().describe("Whether this harness and model can switch to fast (fast: true of agent_launch / agent_configure). " +
+    "On harnesses where fast is a separate model ID (Cursor, Grok), the fast version is not listed as a separate model; this field of the original model is true"),
 });
 
 registerRemoteAwareTool(
   "agent_models",
   {
     description:
-      "harnessが今返すmodelとreasoning effortの候補を、そのharnessの公式の一覧から取得する。promptもturnも送らず推論を消費しない。" +
-      "Codexはapp-server model/list、Claude Codeはstream-json initializeのmodels、Grokはagent stdio initializeのmodelState、" +
-      "Cursorはcursor-agent modelsを素のmodel IDとeffortへ分けたもの。Antigravityはagy modelsのeffortを含むIDをそのまま返す。返るidとeffortsはagent_launch／agent_configureへそのまま渡せる。" +
-      "modelごとのfastは、そのmodelでfastへ切り替えられるか（harnessが返す値）。fast_unavailableは、アカウントの都合でどのmodelでも使えない時の訳。" +
-      "取得不能はMODEL_CATALOG_UNAVAILABLE、形式異常はMODEL_CATALOG_INVALIDのエラーで返し、別の一覧へfallbackしない。" +
-      "remoteを付けると別端末のharnessの候補を返す。",
+      "Gets the model and reasoning effort candidates the harness currently returns, from that harness's official list. Sends no prompt or turn and consumes no inference. " +
+      "Codex uses app-server model/list, Claude Code uses the models of stream-json initialize, Grok uses the modelState of agent stdio initialize, " +
+      "Cursor is cursor-agent models split into bare model ID and effort. Antigravity returns the effort-including IDs of agy models as is. The returned id and efforts can be passed as is to agent_launch / agent_configure. " +
+      "Per-model fast is whether that model can switch to fast (the value the harness returns). fast_unavailable is the reason when no model can use it due to the account. " +
+      "Failure to retrieve returns a MODEL_CATALOG_UNAVAILABLE error and a malformed format returns MODEL_CATALOG_INVALID; there is no fallback to another list. " +
+      "With remote, returns the candidates of the harness on another machine.",
     inputSchema: {
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).describe("候補を取得するharness"),
-      cwd: z.string().nullish().describe("CLIを実行する作業ディレクトリ（絶対パス・任意）。project設定で候補が変わるharness向け"),
-      include_hidden: z.boolean().optional().describe("Codexが一覧で隠すmodelも返す（既定false）。他のharnessには隠すmodelが無い"),
-      configuration_root: z.string().min(1).optional().describe("claude-code harnessだけ。一覧を読むアカウントの設定root（CLAUDE_CONFIG_DIR）。受ける範囲はagent_launchと同じ（既定のroot、またはAITERM_CLAUDE_CONFIG_ROOTSに並べた親の直下）。他はAGENT_CONFIGURATION_ROOT_REJECTED。省略は既定のroot"),
-      claude_login: z.string().min(1).optional().describe("claude-code harnessだけ。一覧を読むlogin（slot名、例 1st）。AITERM_CLAUDE_CONFIG_ROOTSの下の<slot>/oauth-tokenを、席の起動と同じCLAUDE_CODE_OAUTH_TOKENとして使う。tokenはAitermの外へ出さない。読めない時はCLAUDE_LOGIN_UNAVAILABLE。省略はこのAitermのenvのlogin"),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).describe("Harness to get candidates from"),
+      cwd: z.string().nullish().describe("Working directory where the CLI runs (absolute path, optional). For harnesses whose candidates vary by project settings"),
+      include_hidden: z.boolean().optional().describe("Also return models Codex hides from its list (default false). Other harnesses have no hidden models"),
+      configuration_root: z.string().min(1).optional().describe("claude-code harness only. Settings root (CLAUDE_CONFIG_DIR) of the account whose list is read. The accepted range is the same as agent_launch (the default root, or directly under a parent listed in AITERM_CLAUDE_CONFIG_ROOTS). Others give AGENT_CONFIGURATION_ROOT_REJECTED. Omitted means the default root"),
+      claude_login: z.string().min(1).optional().describe("claude-code harness only. Login whose list is read (slot name, e.g. 1st). Uses <slot>/oauth-token under AITERM_CLAUDE_CONFIG_ROOTS as CLAUDE_CODE_OAUTH_TOKEN, the same as seat launch. The token is not exposed outside Aiterm. CLAUDE_LOGIN_UNAVAILABLE when unreadable. Omitted means the login in this Aiterm's env"),
     },
     outputSchema: {
       schema: z.literal("aiterm.agent-models.v1"),
       harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
-      source: z.string().describe("取得に使ったharnessの公式の入口"),
+      source: z.string().describe("The harness's official entry point used for retrieval"),
       harness_version: z.string().nullable(),
-      default_model: z.string().nullable().describe("model省略時にharnessが使うmodel。一覧のIDで表せなければnull"),
-      efforts: z.array(z.string()).describe("全modelのeffortの和"),
-      adapter_efforts: z.record(z.string(), z.string()).describe("harnessの一覧には無く、Aitermのadapterが足したeffortと理由"),
+      default_model: z.string().nullable().describe("The model the harness uses when model is omitted. null if it cannot be expressed as a listed ID"),
+      efforts: z.array(z.string()).describe("Union of the efforts of all models"),
+      adapter_efforts: z.record(z.string(), z.string()).describe("Efforts not in the harness's list that Aiterm's adapter added, with the reason"),
       fast_unavailable: fastModeFailureSchema.nullable().optional().describe(
-        "このアカウント・この端末では、どのmodelでもfastを使えない時の訳（harnessが先に答えられる時だけ。今はClaude Code）。使える・分からない時はnull"),
+        "Reason why fast cannot be used with any model on this account and machine (only when the harness can answer in advance; currently Claude Code). null when usable or unknown"),
       models: z.array(agentModelChoiceSchema),
     },
   },
@@ -1645,38 +1645,38 @@ const kindForHarness = (harness: core.AgentHarness): core.AgentKind =>
     : harness === "cursor-cli" || harness === "cursor-machine" ? "cursor"
     : harness === "antigravity-cli" || harness === "antigravity-machine" ? "antigravity" : "grok";
 const fastModeLaunchDesc =
-  "ファスト（harnessの高速の応答。費用や利用量が増える）。省略とfalseは通常の速度で起こす（利用者の設定にfastが残っていても通常）。" +
-  "trueは通常で起こしてから、その席をfastへ切り替える。modelがfastに対応していない時（FAST_MODE_NOT_SUPPORTED）と、" +
-  "modelへfast版のIDを書いてfalseを渡した時（FAST_MODE_MODEL_CONFLICT）は起動を断る。アカウントの都合で使えない時・確かめられない時は、" +
-  "起動を断らずに通常の速度で起こし、返りの fast を false、fast_error に訳を入れる。" +
-  "modelへfast版のIDを直に書いて省略した時だけ、そのIDのまま起こす（返りの fast は true）。";
+  "Fast (the harness's high-speed responses. Cost and usage increase). Omitted and false wake at normal speed (normal even if fast remains in the user's settings). " +
+  "true wakes at normal speed, then switches the seat to fast. Launch is refused when the model does not support fast (FAST_MODE_NOT_SUPPORTED) and " +
+  "when a fast-version ID is written in model while passing false (FAST_MODE_MODEL_CONFLICT). When it is unavailable due to the account or cannot be confirmed, " +
+  "launch is not refused: the seat wakes at normal speed, and the result has fast false with the reason in fast_error. " +
+  "Only when a fast-version ID is written directly in model and fast is omitted, it wakes with that ID as is (the returned fast is true).";
 const agentModelDesc = (kind: core.AgentKind) =>
   kind === "claude"
-    ? "起動モデル（例: claude-sonnet-4-6）。省略時はClaude CLI既定"
+    ? "Launch model (e.g. claude-sonnet-4-6). Claude CLI default if omitted"
     : kind === "codex"
-    ? "起動モデル（例: gpt-5.6-sol / gpt-5.6-terra / gpt-5.6-luna）。省略時は端末 config／CLI 既定を継承" +
-      "（端末側のピンがそのまま効く。実効値は起動応答に明示される）"
+    ? "Launch model (e.g. gpt-5.6-sol / gpt-5.6-terra / gpt-5.6-luna). If omitted, inherits the machine config / CLI default " +
+      "(the machine-side pin applies as is. The effective value is stated in the launch response)"
     : kind === "cursor"
-      ? "Cursor Agent CLIで選ぶbase model（例: gpt-5.6-luna）。GPT／Claude／Grok等を選べ、effortは別指定。省略時はCursor既定"
-    : "起動モデル。省略時は grok-4.6。explicit modelを起動前にlive catalogへ照合し、不在ならfallbackせずエラー";
+      ? "Base model selected in Cursor Agent CLI (e.g. gpt-5.6-luna). GPT / Claude / Grok etc. can be chosen; effort is specified separately. Cursor default if omitted"
+    : "Launch model. grok-4.6 if omitted. An explicit model is checked against the live catalog before launch; if absent, errors without fallback";
 const agentEffortDesc = (kind: core.AgentKind) =>
   kind === "claude"
-    ? "Claude Code reasoning effort。low/medium/high/xhigh/max。省略時はCLI既定"
+    ? "Claude Code reasoning effort. low/medium/high/xhigh/max. CLI default if omitted"
     : kind === "codex"
-      ? "reasoning effort（思考レベル）。low/medium/high/xhigh/max/ultra（CLI／model 版依存）。" +
-        "ultra は max 推論＋proactive 自動委譲 ON＝使用量急増注意（明示要求時のみ）。省略時は端末 config／CLI 既定。"
+      ? "reasoning effort (thinking level). low/medium/high/xhigh/max/ultra (depends on CLI / model version). " +
+        "ultra is max reasoning plus proactive automatic delegation ON = beware of a sharp usage increase (only on explicit request). If omitted, machine config / CLI default."
       : kind === "cursor"
-        ? "Cursor catalogのeffort。指定時はmodel必須で、adapterが model-effort の正規IDへ変換してlive catalogに照合する。"
-        : "Grok Build reasoning effort。利用可能値はCLI／modelのlive catalogに従う。省略時はCLI／model既定。";
+        ? "Cursor catalog effort. When specified, model is required; the adapter converts to the canonical model-effort ID and checks it against the live catalog."
+        : "Grok Build reasoning effort. Available values follow the CLI / model live catalog. CLI / model default if omitted.";
 // 全launcher共通の完了受信ガイド。machine callerはreceiptのwait_processをそのまま別process APIへ渡す。
 // wait_commandは人間向け互換表示。文型は NON_BLOCKING_RULE と同じく「待たない」が先。
-const agentCompletionDesc = NON_BLOCKING_RULE + "自動配送以外の結果回収は pty_read(agent_transcript:true)。";
+const agentCompletionDesc = NON_BLOCKING_RULE + "For result retrieval other than automatic delivery use pty_read(agent_transcript:true). ";
 const agentEnvironmentDesc =
-  `通常CLIと同じHOME・cwd・project/user/local設定・MCP・plugin・skill・permission/trustを共有する。` +
-  `aitermは完了相関stateだけをlaunch単位で所有する。起動されたagentにはsub-agent自己認識、親session、` +
-  `delegation depth/lineage、delegation_allowed=trueを注入し、必要な追加委譲は許可する。` +
-  `別のcomputer（登録済みの端末）で起こす時は、この起動にterminal（端末の登録元が渡す値をそのまま）とcwd（その端末のproject folder）を付ける。` +
-  `ここで起こしてからcd・sshしない。秘密の値はどの引数・prompt・送信文にも書かず、env_varsに名前だけを書く。`;
+  `Shares the same HOME, cwd, project/user/local settings, MCP, plugin, skill, and permission/trust as the normal CLI. ` +
+  `aiterm owns only the completion correlation state, per launch. The launched agent is given sub-agent self-awareness, parent session, ` +
+  `delegation depth/lineage, and delegation_allowed=true, and necessary further delegation is permitted. ` +
+  `When launching on another computer (a registered terminal), add terminal (the value passed by the terminal's registration source, as is) and cwd (the project folder on that terminal) to this launch. ` +
+  `Do not launch here and then cd or ssh. Do not write secret values in any argument, prompt, or sent text; write only the names in env_vars. `;
 
 const initialPromptDeliverySchema = z.object({
   status: z.enum(["not_requested", "not_sent", "submitted_unconfirmed", "started"]),
@@ -1685,17 +1685,17 @@ const initialPromptDeliverySchema = z.object({
 const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "blocked", "pending"]), reason: z.string() });
 
 async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown }, privateEnv?: Record<string, string>): Promise<any> {
-  if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: 別端末への画像添付には未対応です", 2);
+  if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: attaching images to another machine is not supported", 2);
   if (args.auto_approve !== undefined && harness !== "antigravity-machine")
-    throw launchInputRefusal(harness, "auto_approveはantigravity-machine harnessだけで使えます。");
+    throw launchInputRefusal(harness, "auto_approve can be used only with the antigravity-machine harness.");
   if (args.auto_approve === true && args.write_scope === "read-only")
-    throw launchInputRefusal(harness, "読み取り専用席にauto_approve:trueは指定できません。");
+    throw launchInputRefusal(harness, "auto_approve:true cannot be specified on a read-only seat.");
   if (args.write_scope !== undefined && harness === "grok-machine") {
-    throw launchInputRefusal(harness, "grok-machine harnessはwrite_scopeの実効強制に対応していません（grok 1.0.92のgrok agent stdioは--sandbox read-only・GROK_SANDBOX=read-onlyを適用せずACP modesも未提供です）。write_scopeを外すかgrok-cliを使ってください");
+    throw launchInputRefusal(harness, "The grok-machine harness does not support effective enforcement of write_scope (grok 1.0.92's grok agent stdio does not apply --sandbox read-only or GROK_SANDBOX=read-only, and ACP modes are not provided either). Remove write_scope or use grok-cli");
   }
   // Refuse a settings_env the seat could not take here, not on the remote after the private line went out (a442f).
   if (args.settings_env !== undefined) {
-    if (harness !== "claude-code" && harness !== "claude-machine") throw launchInputRefusal(harness, "settings_envはclaude-code・claude-machine harnessだけで使えます。指定を外してください");
+    if (harness !== "claude-code" && harness !== "claude-machine") throw launchInputRefusal(harness, "settings_env can be used only with the claude-code and claude-machine harnesses. Remove it");
     try { checkSettingsEnv(args.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
   }
   // An Aiterm without fork_from would drop it and start a writable seat (ADR 0140), and one without Codex caller fields
@@ -1739,7 +1739,7 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
     if (delivery && structured.event_cursor !== null) await registerRemoteDelivery(delivery, target, structured.session_id, structured.event_cursor, null, structured.input_id);
   } catch (e) {
     delivery?.failed(e);
-    return fail(new Error(`別端末でagentは起動しましたが、回答配送を登録できませんでした（session_id=${structured.session_id}）: ${e instanceof Error ? e.message : String(e)}`));
+    return fail(new Error(`The agent was launched on the other machine, but answer delivery could not be registered (session_id=${structured.session_id}): ${e instanceof Error ? e.message : String(e)}`));
   }
   const waited = await remoteCompletionWait(delivery, target, structured.session_id, structured.event_cursor, structured.input_id);
   // 現地が開始未確認を誤りで返す版（0.54.0以前）でも、ここでは誤りにしない（ADR 0093）。案内が無ければ足す。
@@ -1749,7 +1749,7 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
     content: [...result.content, remoteNote(target, result),
       ...(unconfirmed && !noted
         ? [{ type: "text" as const, text: core.initialPromptUnconfirmedNote(structured.session_id, structured.initial_prompt.reason) }] : []),
-      { type: "text" as const, text: `${target.trusted_ref ? "以後このsessionは、session_idだけで呼ぶ（terminalもremoteも付けない）。" : "以後このsessionを操作する時は、同じremoteを付けて呼ぶ。"}${deliveryIdLine(delivery)}` }],
+      { type: "text" as const, text: `${target.trusted_ref ? "From now on, call this session with session_id only (add neither terminal nor remote)." : "From now on, when operating this session, call it with the same remote."}${deliveryIdLine(delivery)}` }],
     structuredContent: { ...structured, ...waited, ...(delivery?.result() ? { parent_delivery: delivery.result() } : {}),
       remote_host: remoteLabel(target), remote_version: result.remote_version },
     ...(result.isError && !unconfirmed ? { isError: true } : {}),
@@ -1867,9 +1867,9 @@ async function launchAgent(
   try {
     if (!supportsWriteScope && write_scope !== undefined) {
       if (grokHarness === "grok-machine") {
-        throw launchInputRefusal("grok-machine", "grok-machine harnessはwrite_scopeの実効強制に対応していません（grok 1.0.92のgrok agent stdioは--sandbox read-only・GROK_SANDBOX=read-onlyを適用せずACP modesも未提供です）。write_scopeを外すかgrok-cliを使ってください");
+        throw launchInputRefusal("grok-machine", "The grok-machine harness does not support effective enforcement of write_scope (grok 1.0.92's grok agent stdio does not apply --sandbox read-only or GROK_SANDBOX=read-only, and ACP modes are not provided either). Remove write_scope or use grok-cli");
       }
-      throw launchInputRefusal(core.agentHarness(kind), "claude-code harnessはwrite_scopeに対応していません。指定を外してください");
+      throw launchInputRefusal(core.agentHarness(kind), "The claude-code harness does not support write_scope. Remove it");
     }
     if (require_existing_resume && ((image?.length ?? 0) > 0 || prompt != null || throughline_source_session != null || throughline_supplement_file != null))
       throw launchInputRefusal(core.agentHarness(kind), "require_existing_resume is promptless");
@@ -1909,7 +1909,7 @@ async function launchAgent(
       ...(fork_from ? { fork_from } : {}),
     });
     // A pending resume sent no prompt: its delivery request is not left waiting.
-    if (startup.status === "pending") delivery?.failed(new core.AitermError("AGENT_RESUME_PENDING: 復帰が保留中のため、初回promptは送っていません。", 2));
+    if (startup.status === "pending") delivery?.failed(new core.AitermError("AGENT_RESUME_PENDING: the initial prompt was not sent because resume is pending.", 2));
     const postResult = await postLaunchFor(sid, post_launch, { env_vars, mcp_config });
     const forkOf = fork_from ? loadAgentMetadata(sid).fork_of : undefined;
     const launched = loadAgentMetadata(sid);
@@ -1945,7 +1945,7 @@ async function launchAgent(
     // 開始未確認（submitted_unconfirmed）は誤りにしない。sessionは立ち、promptは入力欄を離れ、配送も登録済み。
     // 誤りで返すとClaude Code親は受け口のhookを走らせず、子の回答が届かない（ADR 0093）。状態はinitial_promptと本文で伝える。
     const fastLine = fastState.fast_error
-      ? `\nfast: false（通常の速度で起こした）。${fastState.fast_error.message}`
+      ? `\nfast: false (woke at normal speed). ${fastState.fast_error.message}`
       : fast === true ? `\nfast: ${fastState.fast}` : "";
     return {
       content: [{ type: "text" as const, text: `session_id: ${sid}\n${hint}${fastLine}${deliveryIdLine(delivery)}` }],
@@ -1979,7 +1979,7 @@ function registerAgentTool(
   const supportsWriteScope = kind !== "claude";
   const writeScopeInputSchema: Record<string, z.ZodTypeAny> = supportsWriteScope
     ? {
-        write_scope: z.string().min(1).optional().describe("能力宣言。read-only、または書込みを許可するパスの説明文字列。対応harnessのread-onlyはCLI標準のread-only面で実効禁止する"),
+        write_scope: z.string().min(1).optional().describe("Capability declaration. read-only, or a description string of paths where writes are allowed. On supporting harnesses, read-only is effectively enforced by the CLI's standard read-only surface"),
       }
     : {};
   const writeScopeOutputSchema: Record<string, z.ZodTypeAny> = supportsWriteScope
@@ -1990,38 +1990,38 @@ function registerAgentTool(
       }
     : {};
   if (kind === "claude") {
-    correlatedLaunchSchema.configuration_root = z.string().min(1).optional().describe("Claude Codeの設定root（CLAUDE_CONFIG_DIR）の絶対パス。既定のroot（~/.claude、CLAUDE_CONFIG_DIRなし）か、AITERM_CLAUDE_CONFIG_ROOTSに並べた親の直下だけ。他はAGENT_CONFIGURATION_ROOT_REJECTED。休止席の再開では、新しいrootに同じ会話の記録がある時だけ替えられる");
+    correlatedLaunchSchema.configuration_root = z.string().min(1).optional().describe("Absolute path of the Claude Code settings root (CLAUDE_CONFIG_DIR). Only the default root (~/.claude, without CLAUDE_CONFIG_DIR) or directly under a parent listed in AITERM_CLAUDE_CONFIG_ROOTS. Others give AGENT_CONFIGURATION_ROOT_REJECTED. When resuming a hibernated seat, it can be changed only if the new root has the record of the same conversation");
     correlatedLaunchSchema.launch_operation_id = z
       .string()
       .regex(/^sha256:[0-9a-f]{64}$/)
       .optional()
-      .describe("promptなしClaude launchのexact replay相関ID。session_name必須");
+      .describe("Exact replay correlation ID for a Claude launch without prompt. session_name required");
   }
   server.registerTool(
     toolName,
     {
       description: desc,
       inputSchema: {
-        prompt: z.string().nullish().describe("起動時に渡す初手プロンプト（任意）。送信後は待たずに即返る"),
+        prompt: z.string().nullish().describe("First prompt passed at launch (optional). Returns immediately after sending without waiting"),
         throughline_source_session: z
           .string()
           .min(1)
           .optional()
-          .describe("同一端末のThroughline sessionから所有権を変えずに記憶を読み、promptのmissionより前へ注入する"),
+          .describe("Reads memory from a Throughline session on the same machine without changing ownership and injects it before the mission in prompt"),
         throughline_supplement_file: z
           .string()
           .min(1)
           .optional()
-          .describe("Throughline 0.10.8以降へそのまま渡すproject束縛済み長期記憶・知識の補足JSON path"),
+          .describe("Project-bound long-term memory / knowledge supplement JSON path passed as is to Throughline 0.10.8 or later"),
         model: z.string().nullish().describe(agentModelDesc(kind)),
         // CLI／model側の値集合が版で変わるため公開enumでは縛らない（core側も同方針）。
         reasoning_effort: z.string().nullish().describe(agentEffortDesc(kind)),
         fast: z.boolean().nullish().describe(fastModeLaunchDesc),
-        env_vars: z.array(z.string()).optional().describe("起動したagentへ現在のMCP processから継承する環境変数名。値はtool引数へ渡さない"),
-        trust_project: z.boolean().optional().describe("対象projectを信頼し、既知のworkspace・project hooks・MCP初期同意を起動中に進める"),
-        cwd: z.string().nullish().describe("作業ディレクトリ（対象リポのルート等・任意）。terminalを付ける時は必須で、その端末上のproject folderの絶対パス"),
+        env_vars: z.array(z.string()).optional().describe("Environment variable names the launched agent inherits from the current MCP process. Values are not passed in tool arguments"),
+        trust_project: z.boolean().optional().describe("Trust the target project and proceed with the known workspace, project hooks, and initial MCP consent during launch"),
+        cwd: z.string().nullish().describe("Working directory (target repository root etc., optional). Required when terminal is given: the absolute path of the project folder on that terminal"),
         terminal: terminalCompactField,
-        session_name: z.string().nullish().describe("セッション名（省略で自動採番）"),
+        session_name: z.string().nullish().describe("Session name (numbered automatically if omitted)"),
         ...(kind === "claude" ? {
           append_system_prompt: z.string().min(1).optional().describe("Launch instructions added to the system prompt; kept in Aiterm state, not in the project or home"),
           mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat; write secrets as ${ENV} names given in env_vars. A same-name server of the seat's own config wins and the entry is dropped (caller_mcp.dropped) unless it has replace: true"),
@@ -2037,7 +2037,7 @@ function registerAgentTool(
         provider: z.literal(kind),
         harness: z.literal(core.agentHarness(kind)),
         session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-        managed_completion: z.boolean().describe("後方互換field。trueはaiterm完了相関が有効という意味で、project/user環境の隔離を意味しない"),
+        managed_completion: z.boolean().describe("Backward-compatibility field. true means aiterm completion correlation is active, not that the project/user environment is isolated"),
         // 起動時promptでturnが走っている時だけ非null。wait_processがmachine向けprocess境界、
         // wait_commandは人間向け互換表示。
         event_cursor: z.number().int().nullable(),
@@ -2048,8 +2048,8 @@ function registerAgentTool(
         // 初回prompt dispatch後のsubmit座礁観測（additive）。true=composerに残存を確認（submit未成立の疑い）/
         // false=残存を観測せず（submit成立の保証ではない）/ null=promptなし・判定不能。
         submit_residue: z.boolean().nullable(),
-        fast: z.boolean().optional().describe("起こした後の、席のfastの状態"),
-        fast_error: fastModeFailureSchema.nullable().optional().describe("fastを頼まれたが、通常の速度で起こした時の訳"),
+        fast: z.boolean().optional().describe("The seat's fast state after waking"),
+        fast_error: fastModeFailureSchema.nullable().optional().describe("Reason it woke at normal speed although fast was requested"),
         ...writeScopeOutputSchema,
         caller_mcp: callerMcpOutputSchema,
       },
@@ -2062,36 +2062,36 @@ server.registerTool(
   "agent_launch",
   {
     description:
-      "エージェントを単一の標準入口から永続sessionへ起動する。harnessはagent loop・認証・hook・transcriptを所有する実行基盤、" +
-      "modelはそのharnessが選ぶ推論モデルであり別軸。Cursor harnessからGPT／Claude／Grok等を選んでも完了相関はCursor方式のまま。" +
-      "ComposerはCursorのmodelの一つで、harnessでもGrokのmodelでもない。harness=cursor-cli と model=composer-2.5-fast（またはcomposer-2.5）で指定する。" +
-      "remoteを付けると、SSHで入った別端末のAitermで同じ起動を行い、完了は同じ形で親へ届く。" +
+      "Launches an agent into a persistent session from a single standard entry point. harness is the execution base that owns the agent loop, authentication, hooks, and transcript; " +
+      "model is the inference model that harness selects, a separate axis. Choosing GPT / Claude / Grok etc. from the Cursor harness keeps the Cursor method of completion correlation. " +
+      "Composer is one of Cursor's models, neither a harness nor a Grok model. Specify with harness=cursor-cli and model=composer-2.5-fast (or composer-2.5). " +
+      "With remote, the same launch is performed by Aiterm on another machine reached over SSH, and completion reaches the parent in the same form. " +
       agentEnvironmentDesc + agentCompletionDesc,
     inputSchema: {
       require_existing_resume: z.boolean().optional().describe("Resume an existing saved conversation only; missing or unsupported target never creates a new session. Requires session_name and no prompt; local-only."),
-      configuration_root: z.string().min(1).optional().describe("Claude Codeの設定root（CLAUDE_CONFIG_DIR）の絶対パス。既定のroot（~/.claude、CLAUDE_CONFIG_DIRなし）か、AITERM_CLAUDE_CONFIG_ROOTSに並べた親の直下だけ。他はAGENT_CONFIGURATION_ROOT_REJECTED。休止席の再開では、新しいrootに同じ会話の記録がある時だけ替えられる" + "。claude-code harnessだけ"),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).describe("agent loop・session・hook・transcript・認証を所有する実行基盤"),
-      prompt: z.string().nullish().describe("起動時に渡す初手プロンプト（任意）。送信後は待たずに即返る"),
-      image: z.array(z.string()).optional().describe("初手プロンプトへ添付する画像ファイルの絶対パス（png/jpg/jpeg/gif/webp）"),
-      throughline_source_session: z.string().min(1).optional().describe("同一端末のThroughline sessionから読み取り専用contextを初手へ注入する"),
-      throughline_supplement_file: z.string().min(1).optional().describe("Throughline 0.10.8以降へそのまま渡すproject束縛済み長期記憶・知識の補足JSON path"),
-      model: z.string().nullish().describe("harnessが選ぶモデル。provider名ではなくlive catalog上のmodel ID"),
-      reasoning_effort: z.string().nullish().describe("harness adapterが標準CLI表現へ変換する思考レベル。Cursorではmodel同時指定が必要"),
+      configuration_root: z.string().min(1).optional().describe("Absolute path of the Claude Code settings root (CLAUDE_CONFIG_DIR). Only the default root (~/.claude, without CLAUDE_CONFIG_DIR) or directly under a parent listed in AITERM_CLAUDE_CONFIG_ROOTS. Others give AGENT_CONFIGURATION_ROOT_REJECTED. When resuming a hibernated seat, it can be changed only if the new root has the record of the same conversation" + ". claude-code harness only"),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).describe("Execution base that owns the agent loop, session, hooks, transcript, and authentication"),
+      prompt: z.string().nullish().describe("First prompt passed at launch (optional). Returns immediately after sending without waiting"),
+      image: z.array(z.string()).optional().describe("Absolute paths of image files attached to the first prompt (png/jpg/jpeg/gif/webp)"),
+      throughline_source_session: z.string().min(1).optional().describe("Injects read-only context from a Throughline session on the same machine into the first prompt"),
+      throughline_supplement_file: z.string().min(1).optional().describe("Project-bound long-term memory / knowledge supplement JSON path passed as is to Throughline 0.10.8 or later"),
+      model: z.string().nullish().describe("Model the harness selects. A model ID in the live catalog, not a provider name"),
+      reasoning_effort: z.string().nullish().describe("Thinking level the harness adapter converts to the standard CLI expression. Cursor requires model to be specified too"),
       fast: z.boolean().nullish().describe(fastModeLaunchDesc),
       auto_approve: z.boolean().optional().describe("Antigravity machine only. Auto-approve all native tool permissions. Defaults to false on a fresh seat; omit on resume to keep the saved choice. Incompatible with read-only."),
-      env_vars: z.array(z.string()).optional().describe("現在のMCP processから継承する環境変数名"),
-      trust_project: z.boolean().optional().describe("対象projectを信頼し、既知のworkspace・project hooks・MCP初期同意を起動中に進める"),
-      cwd: z.string().nullish().describe("作業ディレクトリ（絶対パス・任意）。terminalを付ける時は必須で、その端末上のproject folderの絶対パス"),
-      session_name: z.string().nullish().describe("Aiterm session名（省略で自動採番）"),
-      write_scope: z.string().min(1).optional().describe("能力宣言。read-onlyは対応harnessの標準read-only面で実効禁止する"),
-      launch_operation_id: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional().describe("Claude Codeのpromptなしexact replay相関だけで使用"),
+      env_vars: z.array(z.string()).optional().describe("Environment variable names inherited from the current MCP process"),
+      trust_project: z.boolean().optional().describe("Trust the target project and proceed with the known workspace, project hooks, and initial MCP consent during launch"),
+      cwd: z.string().nullish().describe("Working directory (absolute path, optional). Required when terminal is given: the absolute path of the project folder on that terminal"),
+      session_name: z.string().nullish().describe("Aiterm session name (numbered automatically if omitted)"),
+      write_scope: z.string().min(1).optional().describe("Capability declaration. read-only is effectively enforced by the standard read-only surface of supporting harnesses"),
+      launch_operation_id: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional().describe("Used only for Claude Code exact replay correlation without prompt"),
       remote: remoteInputField,
       terminal: terminalArgumentSchema.optional().describe(terminalArgumentDescription),
       append_system_prompt: z.string().min(1).optional().describe("Launch instructions added to the system prompt; kept in Aiterm state, not in the project or home. Never put secrets here. Codex: appended to developer_instructions after Aiterm's marker; Grok: appended to --rules; Antigravity: an always-on rule in the seat's own --add-dir folder; at most 64 KiB for these. Cursor has no system-prompt channel: the text goes in front of the first prompt, or of the first input sent to a promptless seat (at most 64 KiB)"),
       mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat. Secret header values: write ${NAME} and list NAME in env_vars. Codex, Grok, Cursor and Antigravity take only http servers {type?: \"http\", url, headers, replace?: boolean}: a literal header, 'Authorization: Bearer ${NAME}' or a header whose whole value is ${NAME}; other shapes, and a ${NAME} with no value at launch, are refused before the seat starts. A server the seat's own harness config already defines under the same name is dropped for this seat (listed in caller_mcp.dropped) unless its entry has replace: true; then it replaces that server (Codex: a user stdio server of that name runs Aiterm's relay to the given url instead). Cursor runs a server as plugin-aiterm-caller-<name> beside a same-name user server, so nothing is dropped there"),
       settings_env: z.record(z.string(), z.string()).optional().describe("claude-code only. Environment values (name -> value) written into this seat's per-launch Claude settings `env` block on every machine, and again on resume. Nothing is set when omitted. Not for secrets: AITERM_*, CLAUDE_CONFIG_DIR and names ending TOKEN/KEY/SECRET/PASSWORD/CREDENTIAL/AUTH are refused (use env_vars by name). A remote below 0.70.76 refuses with REMOTE_AITERM_TOO_OLD"),
       post_launch: postLaunchSchema.optional().describe("A command {command: string[]} run once after every launch and resume of this seat, by the Aiterm that created the native seat (a terminal-bound launch: the terminal's), as the seat's user in its cwd, no shell, 10 s (argv[0] \"node\" = the Node this Aiterm runs on). Environment: AITERM_SESSION_ID, AITERM_HOOK_EVENT (launch/resume), AITERM_SEAT_FORWARD_PORT (terminal-bound, when the seat has a route back), AITERM_SESSION_ALIVE (JSON argv of aiterm-session-alive), and the private values this launch consumed (env_vars, ${NAME} header references): never argv. It never fails the launch; the result carries post_launch {status, exit_code}. Not saved: send it on every launch and resume. Needs Aiterm 0.70.100 on the terminal."),
-      seat_role: z.enum(["delegated", "resident"]).optional().describe("起動席の役割。省略・\"delegated\"は従来のsub-agent向け報告指示を保つ。\"resident\"はトップレベルのホスト管理常駐席（host-root/depth 1）向けで、技術lineageと実委譲は保ちつつ親への報告指示を外して報告先の規定を呼び手（append_system_prompt）へ委ねる。ネスト委譲された子席（depth>=2）では拒否。別端末では0.70.134以上が必要"),
+      seat_role: z.enum(["delegated", "resident"]).optional().describe("Role of the launched seat. Omitted or \"delegated\" keeps the previous reporting instructions for sub-agents. \"resident\" is for top-level host-managed resident seats (host-root/depth 1): technical lineage and actual delegation are kept, the instructions to report to the parent are removed, and the reporting destination rules are left to the caller (append_system_prompt). Refused for nested delegated child seats (depth>=2). On another machine requires 0.70.134 or later"),
       fork_from: z.object({
         session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe("The main Aiterm seat on the same machine (the terminal or remote when given)"),
         fork_id: z.string().min(1).max(200).optional().describe("Caller's fork ID, passed to the seat as THROUGHLINE_FORK_ID"),
@@ -2101,10 +2101,10 @@ server.registerTool(
       schema: z.literal("aiterm.agent-launch-result.v1"),
       initial_prompt: initialPromptDeliverySchema,
       startup: agentStartupSchema,
-      remote_host: z.string().optional().describe("別端末で起動した時の接続先"),
-      remote_version: z.string().nullable().optional().describe("別端末のAiterm版"),
+      remote_host: z.string().optional().describe("Connection target when launched on another machine"),
+      remote_version: z.string().nullable().optional().describe("Aiterm version of the other machine"),
       harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
-      provider: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]).describe("旧互換field。新規連携はharnessを使う"),
+      provider: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]).describe("Legacy compatibility field. New integrations use harness"),
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
       managed_completion: z.boolean(),
       event_cursor: z.number().int().nullable(),
@@ -2113,8 +2113,8 @@ server.registerTool(
       wait_command: z.string().nullable(),
       parent_delivery: parentDeliveryOutputSchema.optional(),
       submit_residue: z.boolean().nullable(),
-      fast: z.boolean().optional().describe("起こした後の、席のfastの状態（この項目を返さない版の別端末では無い）"),
-      fast_error: fastModeFailureSchema.nullable().optional().describe("fastを頼まれたが、通常の速度で起こした時の訳"),
+      fast: z.boolean().optional().describe("The seat's fast state after waking (absent for other machines on versions that do not return this field)"),
+      fast_error: fastModeFailureSchema.nullable().optional().describe("Reason it woke at normal speed although fast was requested"),
       auto_approve: z.boolean().optional(),
       write_scope: z.string().optional(),
       write_scope_enforcement: z.enum(["enforced_read_only", "declaration_only_unsupported"]).optional(),
@@ -2159,35 +2159,35 @@ server.registerTool(
 registerAgentTool(
   "claude_agent",
   "claude",
-  "【旧互換alias。新規連携は agent_launch(harness=claude-code)】Claude Codeの対話エージェントTUIを永続端末に起動する。`claude -p`ではなく、" +
-    "同じ利用者可視sessionへpty_sendで継続入力する。" +
+  "[Legacy compatibility alias. New integrations use agent_launch(harness=claude-code)] Launches the Claude Code interactive agent TUI in a persistent terminal. Not `claude -p`; " +
+    "continue input with pty_send to the same user-visible session. " +
     agentEnvironmentDesc +
-    "通常settingsへlaunch固有Stop hook settingsを加算する。起動前に共有認証を構造化確認し、未認証ならsessionを作らない。" +
+    "Adds launch-specific Stop hook settings to the normal settings. Authentication is not checked before launch; a logged-out Claude Code stops at its own login screen and the initial prompt is not sent. " +
     agentCompletionDesc +
-    "Claude の durable turn は claude_turn でも回収できる。",
+    "Claude durable turns can also be retrieved with claude_turn.",
 );
 
 registerAgentTool(
   "codex_agent",
   "codex",
-  "【旧互換alias。新規連携は agent_launch(harness=codex-cli)】Codexの対話エージェント TUI を永続端末に起動する。実装・レビュー・調査を対話で回す。" +
+  "[Legacy compatibility alias. New integrations use agent_launch(harness=codex-cli)] Launches the Codex interactive agent TUI in a persistent terminal. Runs implementation, review, and investigation interactively. " +
     agentEnvironmentDesc +
-    "委譲契約を使う完全な呼び出し例: " +
-    '`codex_agent({"prompt":"<依頼>","model":"gpt-5.6-sol","reasoning_effort":"high",' +
-    '"cwd":"/absolute/path/to/repo","write_scope":"read-only"})`。' +
-    "turn は pty_send で送る（自動で非ブロック dispatch になる）。" +
+    "Complete call example using the delegation contract: " +
+    '`codex_agent({"prompt":"<request>","model":"gpt-5.6-sol","reasoning_effort":"high", ' +
+    '"cwd":"/absolute/path/to/repo","write_scope":"read-only"})`. ' +
+    "Send turns with pty_send (it automatically becomes non-blocking dispatch). " +
     agentCompletionDesc +
-    "model / reasoning_effort を引数で指定可" +
-    "（省略時は端末 config／CLI 既定を継承。実効値は起動応答に明示）。",
+    "model / reasoning_effort can be specified as arguments" +
+    " (if omitted, inherits the machine config / CLI default. The effective value is stated in the launch response).",
 );
 registerAgentTool(
   "grok_agent",
   "grok",
-  "【旧互換alias。新規連携は agent_launch(harness=grok-cli)】Grok BuildのGrokモデル（既定 grok-4.6）の対話エージェント TUIを永続端末に起動する。" +
+  "[Legacy compatibility alias. New integrations use agent_launch(harness=grok-cli)] Launches the interactive agent TUI of Grok Build's Grok model (default grok-4.6) in a persistent terminal. " +
     agentEnvironmentDesc +
-    "turn は pty_send で送る（自動で非ブロック dispatch になる）。" +
+    "Send turns with pty_send (it automatically becomes non-blocking dispatch). " +
     agentCompletionDesc +
-    "model／reasoning_effortを引数で指定可。read-only sandboxとagent_configureに対応。",
+    "model / reasoning_effort can be specified as arguments. Supports read-only sandbox and agent_configure.",
 );
 
   // 親ホストを initialize の clientInfo.name から確定させ、receipt の完了待ちコマンドを
@@ -2238,6 +2238,10 @@ async function main(): Promise<void> {
     const bin = resolveAgentBin("codex");
     console.log(JSON.stringify({ status: bin ? (await codexAuthStatus(bin, process.cwd())).status : "failed" }));
     process.exit(0);
+  }
+  if (process.argv.slice(2).some(arg => arg !== "--private-env-stdin")) {
+    console.error(`aiterm-mcp: unknown arguments: ${process.argv.slice(2).join(" ")}\nUsage: aiterm-mcp [--private-env-stdin | --version | --help]`);
+    process.exit(2);
   }
   // A bound remote terminal sends its private values first (remote-terminal.md R5); never through argv or env.
   const privateLine = process.argv.includes("--private-env-stdin");

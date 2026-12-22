@@ -105,6 +105,10 @@ export function shouldWakeForDeliveries(stateRoot: string, parent: WakeParent, d
 }
 
 function main(argv: string[]): number {
+  if (argv.length === 1 && ["--help", "-h"].includes(argv[0])) {
+    process.stdout.write(`${USAGE}\n  exit 0 = wake the MCP server, 1 = it may stay asleep, 2 = bad arguments\n  -h, --help   show this help (exit 0)\n`);
+    return 0;
+  }
   if (argv.length !== 2 || argv[0] !== "--parent" || !(argv[1] in DIRECTORY)) {
     process.stderr.write(`${USAGE}\n`);
     return 2;

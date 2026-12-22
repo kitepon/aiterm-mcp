@@ -25,15 +25,15 @@ export function readRelayConfig(directory = relayConfigDirectory()): RelayConfig
   try { text = fs.readFileSync(file, "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
   try { return relayConfigSchema.parse(JSON.parse(text)); }
-  catch { throw new CodexDeliveryError("CODEX_RELAY_CONFIG_INVALID", "Steerの設定を読めません。aiterm-setup --codex-steer statusで確認してください"); }
+  catch { throw new CodexDeliveryError("CODEX_RELAY_CONFIG_INVALID", "Cannot read the Steer settings. Check with aiterm-setup --codex-steer status"); }
 }
 
 export function prepareRelayDirectory(directory: string): void {
-  if (!path.isAbsolute(directory)) throw new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "socketディレクトリが絶対pathではありません");
+  if (!path.isAbsolute(directory)) throw new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "The socket directory is not an absolute path");
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(directory);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700) {
-    throw new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "socketディレクトリは本人所有の0700である必要があります");
+    throw new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "The socket directory must be owned by the current user with mode 0700");
   }
 }
 
@@ -42,7 +42,7 @@ export function verifyRelaySocket(socket: string): void {
   const stat = fs.lstatSync(socket);
   if (!directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o777) !== 0o700
     || !stat.isSocket() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600) {
-    throw new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "本人所有の公式socketを確認できません");
+    throw new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "Cannot confirm an official socket owned by the current user");
   }
 }
 
@@ -59,5 +59,5 @@ export function parentRelaySocket(config: RelayConfig, processes?: RuntimeProces
     if (fs.existsSync(socket)) { verifyRelaySocket(socket); return socket; }
     current = rows.get(current)?.parent_pid;
   }
-  throw new CodexDeliveryError("CODEX_STEER_RESTART_REQUIRED", "Steerを有効にしたCodex Desktopの親接続がありません。aiterm-setupの結果を確認し、Codexを再起動してください");
+  throw new CodexDeliveryError("CODEX_STEER_RESTART_REQUIRED", "There is no parent connection from a Steer-enabled Codex Desktop. Check the aiterm-setup result and restart Codex");
 }

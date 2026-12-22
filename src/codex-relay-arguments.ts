@@ -13,10 +13,10 @@ export function codexServerArguments(args: string[]): string[] | null {
     if (["proxy", "daemon", "start", "stop", "status", "generate-ts", "generate-json-schema", "--help", "-h", "--version", "-V"].includes(arg)) return null;
     if (arg === "--stdio" || arg === "--listen=stdio://") continue;
     if (arg === "--listen") {
-      if (args[++i] !== "stdio://") throw new Error("stdio以外の接続指定は変更できません");
+      if (args[++i] !== "stdio://") throw new Error("Connection settings other than stdio cannot be changed");
       continue;
     }
-    if (arg.startsWith("--listen=") || arg.startsWith("--ws-")) throw new Error("既存の接続・認証指定は変更できません");
+    if (arg.startsWith("--listen=") || arg.startsWith("--ws-")) throw new Error("Existing connection and authentication settings cannot be changed");
     result.push(arg);
   }
   return server ? result : null;

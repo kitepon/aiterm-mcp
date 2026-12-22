@@ -583,9 +583,9 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
       if (state.agentForeground) break;
       if (performance.now() >= deadline) {
         throw new AitermError(
-          `AGENT_TUI_BACKGROUNDED session=${name} foreground=${state.foregroundShell ?? "不明"}\n` +
-            "pane tty 上に agent が実在するが前面プロセスグループでなく、fg でも前面へ戻りません。" +
-            "打鍵は shell に落ちるため送信していません。pty_read(screen:true) で画面を確認してください。",
+          `AGENT_TUI_BACKGROUNDED session=${name} foreground=${state.foregroundShell ?? "unknown"}\n` +
+            "The agent exists on the pane tty but is not in the foreground process group, and fg did not bring it back to the foreground. " +
+            "Nothing was sent because keystrokes would go to the shell. Check the screen with pty_read(screen:true).",
           2,
         );
       }
@@ -609,7 +609,7 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
       if (set.status !== 0) {
         throw new AitermError(
           `AGENT_TTY_COOKED session=${name}\n` +
-            `tty が icanon/echo のままで raw へ戻せません: ${(set.stderr ?? "").trim() || `code=${set.status}`}。送信していません。`,
+            `tty is still in icanon/echo mode and cannot be restored to raw: ${(set.stderr ?? "").trim() || `code=${set.status}`}. Nothing was sent.`,
           2,
         );
       }
@@ -627,13 +627,13 @@ function pasteBufferSupportsNoSanitizeFlag(): boolean {
   const listed = tmux("list-commands");
   if (listed.code !== 0) {
     throw new AitermError(
-      `tmux paste-buffer 能力の確認に失敗しました: ${listed.stderr.trim() || `code=${listed.code}`}`,
+      `Failed to check the tmux paste-buffer capability: ${listed.stderr.trim() || `code=${listed.code}`}`,
       2,
     );
   }
   // psmux の list-commands は行頭にインデントを持つため trim して突合する。
   const usage = listed.stdout.split("\n").find((line) => line.trim().startsWith("paste-buffer"));
-  if (!usage) throw new AitermError("tmux list-commands にpaste-bufferがありません", 2);
+  if (!usage) throw new AitermError("tmux list-commands does not include paste-buffer", 2);
   // tmux 3.4は制御文字を無変換でpasteし、-S自体が無い。3.7は既定でvis(3)変換し、
   // -Sが無変換を選ぶ。version文字比較で推測せず、実際のcommand usageにflagがあるかを見る。
   return /\[-[^\]]*S[^\]]*\]/.test(usage);
@@ -657,10 +657,10 @@ function splitPtyText(text: string): string[] {
   return chunks;
 }
 
-function assertSendTextSize(text: string, context = "送信文字列"): void {
+function assertSendTextSize(text: string, context = "Text to send"): void {
   const bytes = Buffer.byteLength(text, "utf8");
   if (bytes > MAX_SEND_BYTES) {
-    throw new AitermError(`${context}が${MAX_SEND_BYTES} bytesを超えています（${bytes} bytes）`, 2);
+    throw new AitermError(`${context} exceeds ${MAX_SEND_BYTES} bytes (${bytes} bytes)`, 2);
   }
 }
 
@@ -885,9 +885,9 @@ function readLastcmd(name: string): string {
 export function attachHint(name: string): string {
   const cmd = attachCommand(name);
   return (
-    `このセッションを自分の目で見る/介入する:\n` +
+    `To view or intervene in this session yourself:\n` +
     `  ${cmd}\n` +
-    `  （抜けるには Ctrl-b d）`
+    `  (press Ctrl-b d to detach)`
   );
 }
 
@@ -946,7 +946,7 @@ async function waitCompletion(
       try {
         re = new RegExp(untilStr);
       } catch (e) {
-        throw new AitermError(`until 正規表現が不正です: ${JSON.stringify(untilStr)}（${(e as Error).message}）`, 2);
+        throw new AitermError(`Invalid until regular expression: ${JSON.stringify(untilStr)} (${(e as Error).message})`, 2);
       }
       until = (s) => re.test(s);
     } else {
@@ -1051,8 +1051,8 @@ function completionSuffix(status: string): string {
   let s = ` [is_complete=${complete ? "True" : "False"} via ${status}]`;
   if (status === "nested")
     s +=
-      " ネスト中（前面が ssh/docker/REPL 等）は出力静止だけでは完了を確定できません。" +
-      "until（リモートのプロンプト等の正規表現）か mark:true で完了を指定してください。";
+      " While nested (the foreground is ssh/docker/REPL etc.), quiet output alone cannot confirm completion. " +
+      "Specify completion with until (a regular expression such as the remote prompt) or mark:true.";
   return s;
 }
 
@@ -1076,7 +1076,7 @@ function assertNoDormantSession(name: string | null | undefined): void {
   assertSessionName(name);
   const saved = tryLoadAgentMetadata(name);
   if (saved && (readAgentLifecycle(saved) || agentDormantState(saved)))
-    throw new AitermError("AGENT_RESUME_REQUIRED: 保存した会話席はagent_launchまたはpty_sendで再開してください。", 2);
+    throw new AitermError("AGENT_RESUME_REQUIRED: Resume a saved conversation seat with agent_launch or pty_send.", 2);
 }
 
 export function openSession(name?: string | null, shell = "bash", envVars: string[] = []): [string, string] {
@@ -1090,7 +1090,7 @@ function openSessionInternal(name: string | null | undefined, shell: string, env
   shell = resolveWinPaneShell(shell);
   return withNativeSessionSetupRollback(shell, () => {
   for (const key of envVars) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AitermError("env_varsの環境変数名が不正です", 2);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AitermError("Invalid environment variable name in env_vars", 2);
   }
   try {
     fs.mkdirSync(SOCKDIR, { recursive: true });
@@ -1109,9 +1109,9 @@ function openSessionInternal(name: string | null | undefined, shell: string, env
   let nm = name || autoName();
   assertSessionName(nm);
   for (let attempt = 0; ; attempt++) {
-    if (attempt >= 20) throw new AitermError("openSession: 自動採番のリトライ上限（tmux new-session が重複以外で失敗し続けている可能性）", 2);
+    if (attempt >= 20) throw new AitermError("openSession: reached the retry limit for automatic numbering (tmux new-session may keep failing for a reason other than a duplicate name)", 2);
     if (sessionExists(nm)) {
-      if (explicit) throw new AitermError(`SESSION_EXISTS: session '${nm}' は既に存在します（list で確認）`, 2);
+      if (explicit) throw new AitermError(`SESSION_EXISTS: session '${nm}' already exists (check with list)`, 2);
     } else {
       const environment = [...banner, ...envVars.filter(key => key !== "AITERM_SESSION_ID" && launchEnvValue(key) !== undefined)
         .map(key => `${key}=${launchEnvValue(key)}`), `AITERM_SESSION_ID=${nm}`];
@@ -1123,14 +1123,14 @@ function openSessionInternal(name: string | null | undefined, shell: string, env
           const registered = tmux("set-environment", "-t", nm, entry.slice(0, at), entry.slice(at + 1));
           if (registered.code !== 0) {
             if (!hasNativeSessionSetupRollback()) tmux("kill-session", "-t", nm);
-            throw new AitermError("session環境変数を登録できません", 2);
+            throw new AitermError("Cannot register session environment variables", 2);
           }
         }
         break;
       }
       // 自動採番かつ「重複名」由来の失敗（他エージェントが同名を先に取った）なら次名でリトライ。
       const dup = /duplicate|already exists/i.test(r.stderr);
-      if (explicit || !dup) throw new AitermError("tmux new-session 失敗: " + r.stderr.trim(), 2);
+      if (explicit || !dup) throw new AitermError("tmux new-session failed: " + r.stderr.trim(), 2);
     }
     nm = nonceName();
     assertSessionName(nm);
@@ -1171,7 +1171,7 @@ function openSessionInternal(name: string | null | undefined, shell: string, env
     }
     ownTelemetryFailure(
       "AITERM.PERSISTENCE_WRITE_FAILED",
-      new AitermError("tmux pipe-pane 失敗（出力ログを配管できないため session を破棄）: " + pr.stderr.trim(), 2),
+      new AitermError("tmux pipe-pane failed (discarding the session because the output log cannot be piped): " + pr.stderr.trim(), 2),
       2,
     );
   }
@@ -1231,17 +1231,17 @@ const AGENT_PREFACE_CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/u;
  * 入力欄が命令として読む形を通さない。外れた時は何も送らずに断る。
  */
 export function assertAgentPreface(preface: string): string {
-  const reason = typeof preface !== "string" || preface.length === 0 ? "空です"
-    : AGENT_PREFACE_CONTROL_RE.test(preface) ? "改行か制御文字を含んでいます"
-    : [...preface].length > AGENT_PREFACE_MAX_CHARS ? `${AGENT_PREFACE_MAX_CHARS}字を越えています`
-    : AGENT_PREFACE_LEADING_SYMBOL_RE.test(preface) ? "行頭が記号か空白です"
-    : /\s$/u.test(preface) ? "行末が空白です"
-    : preface.includes("@") ? "@ を含んでいます"
+  const reason = typeof preface !== "string" || preface.length === 0 ? "is empty"
+    : AGENT_PREFACE_CONTROL_RE.test(preface) ? "contains a newline or control character"
+    : [...preface].length > AGENT_PREFACE_MAX_CHARS ? `exceeds ${AGENT_PREFACE_MAX_CHARS} characters`
+    : AGENT_PREFACE_LEADING_SYMBOL_RE.test(preface) ? "starts with a symbol or whitespace"
+    : /\s$/u.test(preface) ? "ends with whitespace"
+    : preface.includes("@") ? "contains @"
     : null;
   if (reason) {
     throw new AitermError(
-      `AGENT_PREFACE_INVALID: prefaceが${reason}。1行・${AGENT_PREFACE_MAX_CHARS}字以内・制御文字なしで、` +
-        "行頭が記号や空白でなく、@ を含まない文にしてください。文字列は送信していません。",
+      `AGENT_PREFACE_INVALID: preface ${reason}. Make it a single line of at most ${AGENT_PREFACE_MAX_CHARS} characters with no control characters, ` +
+        "that does not start with a symbol or whitespace and does not contain @. The text was not sent.",
       2,
     );
   }
@@ -1288,7 +1288,7 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
   assertExecutionContext(name);
   assertSessionName(name);
   const enter = o.enter ?? true;
-  if (!sessionExists(name)) throw new AitermError(`session '${name}' が無い（open してください）`, 2);
+  if (!sessionExists(name)) throw new AitermError(`session '${name}' does not exist (open it first)`, 2);
   assertInitialPromptNotPendingForSend(name, !!o.force);
   text = prepareSendText(text, o);
   let fg = "";
@@ -1298,8 +1298,8 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
     fg = paneCurrentCommandForMark(name);
     if (NON_POSIX_MARK_SHELLS.has(fg)) {
       throw new AitermError(
-        `mark は POSIX シェル(bash/sh/zsh/dash)前提です。前面が ${fg} のため sentinel の "$?" が` +
-          `正しく展開されません。until で完了パターンを指定してください。`,
+        `mark requires a POSIX shell (bash/sh/zsh/dash). The foreground is ${fg}, so the sentinel's "$?" ` +
+          `will not expand correctly. Specify the completion pattern with until.`,
         2,
       );
     }
@@ -1311,8 +1311,8 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
     // sentinelを待つため、公開上の拒否は副作用ゼロでなければならない。
     if (!o.preserveAgentOperation && managedClaudeOperation(name) !== undefined) {
       throw new AitermError(
-        "aiterm相関付きClaude agent sessionへの通常送信はturn境界を失うため拒否します。" +
-          "pty_send（forceなし＝自動dispatch）を使うか、通常対話へ切り替えるならsessionをcloseしてpty_openから手動起動し直してください。",
+        "A normal send to an aiterm-correlated Claude agent session is refused because it would lose the turn boundary. " +
+          "Use pty_send (without force = automatic dispatch), or to switch to normal interaction, close the session and start it manually again from pty_open.",
         2,
       );
     }
@@ -1322,7 +1322,7 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
       if (o.rtk) text = rtkRewrite(text);
       const markId = o.mark ? randomBytes(16).toString("hex") : null;
       if (markId !== null) text = appendMarkSentinel(text, fg, markId);
-      assertSendTextSize(text, o.rtk || o.mark ? "変換後の送信文字列" : "送信文字列");
+      assertSendTextSize(text, o.rtk || o.mark ? "Converted text to send" : "Text to send");
       const reportedText = text;
       // Agent composer paste is literal text even if native foreground metadata
       // still reports the startup shell. Keep sanitization, but never encode TUI
@@ -1336,7 +1336,7 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
       try {
         fs.writeFileSync(markpath(name), markId!);
       } catch {
-        throw new AitermError("完了印の送信IDを保存できません。文字列は送信していません。", 2);
+        throw new AitermError("Cannot save the send ID for the completion mark. The text was not sent.", 2);
       }
     } else {
       // 非 mark 送信は、未消化の古い mark 完了待ちを無効化する（前コマンドの sentinel を待ち続けない）。
@@ -1354,7 +1354,7 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
         const sent = sendPsmuxPayload(true, name, payload, bracketedPaste);
         if (sent.code !== 0) {
           throw new AitermError(
-            `psmuxのPTY送信に失敗しました${what}: ${sent.stderr.trim() || `code=${sent.code}`}`,
+            `Failed to send to the psmux PTY${what}: ${sent.stderr.trim() || `code=${sent.code}`}.`,
             2,
           );
         }
@@ -1370,14 +1370,14 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
         const bufferName = `${bufferBase}-${i}`;
         const partial =
           i > 0
-            ? " 先行chunkはPTYに入力済みでEnterは未送信です。再送前に入力を確認・消去してください。"
+            ? " Earlier chunks are already in the PTY and Enter was not sent. Check and clear the input before resending."
             : "";
         const loaded = loadPtyBufferChunk(true, bufferName, chunks[i]);
         if (loaded.code !== 0) {
           tmuxCleanup("delete-buffer", "-b", bufferName);
           throw new AitermError(
-            `tmux bufferへの送信準備に失敗しました${what}` +
-              `（chunk ${i + 1}/${chunks.length}）: ${loaded.stderr.trim() || `code=${loaded.code}`}.${partial}`,
+            `Failed to prepare the send to the tmux buffer${what}` +
+              ` (chunk ${i + 1}/${chunks.length}): ${loaded.stderr.trim() || `code=${loaded.code}`}.${partial}`,
             2,
           );
         }
@@ -1390,8 +1390,8 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
         if (pasted.code !== 0) {
           tmuxCleanup("delete-buffer", "-b", bufferName);
           throw new AitermError(
-            `tmux bufferのPTY送信に失敗しました${what}` +
-              `（chunk ${i + 1}/${chunks.length}）: ${pasted.stderr.trim() || `code=${pasted.code}`}.${partial}`,
+            `Failed to send the tmux buffer to the PTY${what}` +
+              ` (chunk ${i + 1}/${chunks.length}): ${pasted.stderr.trim() || `code=${pasted.code}`}.${partial}`,
             2,
           );
         }
@@ -1402,13 +1402,13 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
     };
     if (o.typedPreface !== undefined) {
       // 前置きは貼り付けの印なしで入れる。本文は続けて貼る。前置きだけが入って本文が失敗した時は、入力欄に前置きが残る。
-      writePty(o.typedPreface, false, "（前置き）");
+      writePty(o.typedPreface, false, " (preamble)");
       pauseSync(PTY_PASTE_CHUNK_PAUSE_MS);
       try {
         writePty(text, !!o.bracketedPaste, "");
       } catch (error) {
         if (error instanceof AitermError) {
-          throw new AitermError(`${error.message} 前置きはPTYに入力済みでEnterは未送信です。再送前に入力を確認・消去してください。`, error.code);
+          throw new AitermError(`${error.message} The preamble is already in the PTY and Enter was not sent. Check and clear the input before resending.`, error.code);
         }
         throw error;
       }
@@ -1418,8 +1418,8 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
       const entered = tmux("send-keys", "-t", name, "Enter");
       if (entered.code !== 0) {
         throw new AitermError(
-          `文字列はPTYに入力済みですがtmuxへEnterを送れませんでした: ` +
-            `${entered.stderr.trim() || `code=${entered.code}`}。再送前に入力を確認・消去してください`,
+          `The text is already in the PTY, but Enter could not be sent to tmux: ` +
+            `${entered.stderr.trim() || `code=${entered.code}`}. Check and clear the input before resending`,
           2,
         );
       }
@@ -1459,8 +1459,8 @@ export function sendKeyResult(name: string, key: string, o: { preserveAgentOpera
   // file under that operation. Exits on its own at the turn's Stop, its API-error/limit record, or its interrupt record; close too.
   if (!o.preserveAgentOperation && k !== "C-c" && isAgentSession(name) && managedClaudeOperation(name)) {
     throw new AitermError(
-      "aiterm相関付きClaude agent sessionのturnが終わるまでは、turn相関を壊さないC-cだけをpty_keyで送れます。" +
-        "他の対話操作はpty_send（自動dispatch）、終了はpty_closeを使ってください。",
+      "Until the turn of an aiterm-correlated Claude agent session ends, pty_key can send only C-c, which does not break turn correlation. " +
+        "Use pty_send (automatic dispatch) for other interaction and pty_close to terminate.",
       2,
     );
   }
@@ -1469,7 +1469,7 @@ export function sendKeyResult(name: string, key: string, o: { preserveAgentOpera
 function sendKeyResultInNative(name: string, key: string, o: { preserveAgentOperation?: boolean }): PtyKeyResult {
   assertExecutionContext(name);
   assertSessionName(name);
-  if (!sessionExists(name)) throw new AitermError(`session '${name}' が無い`, 2);
+  if (!sessionExists(name)) throw new AitermError(`session '${name}' does not exist`, 2);
   const k = KEYMAP[key.toLowerCase()] ?? key;
   const receipt = (): PtyKeyResult => ({ schema: "aiterm.pty-key-result.v1", session_id: name, key: k,
     outcome: "accepted", interruption: "unconfirmed", session_preserved: "unconfirmed" });
@@ -1490,7 +1490,7 @@ function sendKeyResultInNative(name: string, key: string, o: { preserveAgentOper
     return receipt();
   }
   const result = tmux("send-keys", "-t", name, k);
-  if (result.code !== 0) throw new AitermError("制御キー送信を確認できません。自動再送やcloseへの切替はしていません。", 2);
+  if (result.code !== 0) throw new AitermError("Cannot confirm that the control key was sent. It was not automatically resent, and no switch to close was made.", 2);
   return receipt();
 }
 
@@ -1816,7 +1816,7 @@ export async function readOutput(name: string, o: ReadOpts = {}): Promise<string
 async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
   assertSessionName(name);
   const timeout = o.timeout ?? DEFAULT_TIMEOUT;
-  if (!sessionExists(name) && !fs.existsSync(logpath(name))) throw new AitermError(`session '${name}' が無い`, 2);
+  if (!sessionExists(name) && !fs.existsSync(logpath(name))) throw new AitermError(`session '${name}' does not exist`, 2);
   // a471: a machine seat's output is data in files; the pane is not an interface.
   if (isMachineSeatByName(name)) return "machine seat: no screen. Its output is data: read it with stream_read, answer with stream_send.\n";
 
@@ -1871,7 +1871,7 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
     let from = 0;
     if (size > MAX_FULL_BYTES) from = size - MAX_FULL_BYTES;
     text = utf8SafeSliceStart(readRange(from, size)).toString("utf8");
-    if (from > 0) text = `[… 先頭 ${from} バイトを省略（ログがサイズ上限を超過。close で破棄されます）…]\n` + text;
+    if (from > 0) text = `[… first ${from} bytes omitted (the log exceeded the size limit; it is discarded on close) …]\n` + text;
     if (o.range) {
       const [lo, hi] = o.range;
       text = text.split("\n").slice(lo, hi ?? undefined).join("\n");
@@ -1904,7 +1904,7 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
       const framed = rtk.stripShellFrame(stripControl(text), cmd);
       const [reduced, rname] = rtk.reduce(cmd, framed);
       if (reduced !== null) {
-        const meta = `[aiterm ${name}: rtk:${rname} 適用 / ~${estimateTokens(reduced)} tok (raw ~${estimateTokens(text)} tok)]`;
+        const meta = `[aiterm ${name}: rtk:${rname} applied / ~${estimateTokens(reduced)} tok (raw ~${estimateTokens(text)} tok)]`;
         const agentMeta = agentReadMetadataSuffix(name);
         if (status) return reduced + "\n" + meta + agentMeta + completionSuffix(status);
         return reduced + "\n" + meta + agentMeta;
@@ -1994,13 +1994,13 @@ export interface SessionObservation {
 function decodeActivityCursor(cursor: string, name: string): ActivitySample {
   let value: any;
   try { value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); }
-  catch { throw new AitermError("活動観測cursorを読めません", 2); }
+  catch { throw new AitermError("Cannot read the activity observation cursor", 2); }
   if (value?.session_id !== name || typeof value.pane_identity !== "string"
     || typeof value.screen_digest !== "string" || !value.processes || typeof value.processes !== "object"
     || Array.isArray(value.processes) || !Object.values(value.processes).every(cpu => typeof cpu === "number" && Number.isFinite(cpu) && cpu >= 0)
     || !value.background_processes || typeof value.background_processes !== "object" || Array.isArray(value.background_processes)
     || !Object.values(value.background_processes).every(cpu => typeof cpu === "number" && Number.isFinite(cpu) && cpu >= 0))
-    throw new AitermError("活動観測cursorが対象sessionの形式と一致しません", 2);
+    throw new AitermError("The activity observation cursor does not match the format of the target session", 2);
   return value;
 }
 
@@ -2263,11 +2263,11 @@ function observeSessionNative(name: string, tableUnknown = false) {
   };
   if (!listed) return { result, native: null };
   const pane = tmux("display-message", "-p", "-t", name, "#{pane_pid}\t#{pane_dead}");
-  if (pane.code !== 0) throw new PaneReadFailure("paneの生存情報を取得できません", 2);
+  if (pane.code !== 0) throw new PaneReadFailure("Cannot get pane liveness information", 2);
   const [pidText, dead] = pane.stdout.trim().split("\t");
   const panePid = Number(pidText);
   if (!Number.isSafeInteger(panePid) || panePid < 1 || !["0", "1"].includes(dead))
-    throw new PaneReadFailure("paneの生存情報の形式を認識できません", 2);
+    throw new PaneReadFailure("Unrecognized format of pane liveness information", 2);
   const meta = tryLoadAgentMetadata(name);
   result.harness = meta ? agentHarness(meta) : null;
   result.launch_id = meta?.launch_id ?? null;
@@ -2315,7 +2315,7 @@ function observeNativeSession(name: string, cursor?: string, tableUnknown = fals
   if (!native) return result;
   const { rows, root, subtree, meta, agent } = native;
   const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
-  if (captured.code !== 0) throw new AitermError("paneの活動観測を取得できません", 2);
+  if (captured.code !== 0) throw new AitermError("Cannot get the pane activity observation", 2);
   const screen = machineSeatDriver(meta)?.observerScreen(meta!) ?? captured.stdout;
   result.token_hint = meta ? paneTokenHint(screen) : null;
   if (meta && agent) {
@@ -2545,9 +2545,9 @@ export async function hibernateAgentSession(name: string): Promise<{ schema: "ai
   // Another call finished the stop while this one waited for the seat's send lock.
   if (result.outcome === "hibernated" || hibernated()) return done;
   // Killing a running turn or its background work loses that work; the caller asks again at the turn end.
-  if (HIBERNATE_BUSY_REASONS.has(result.reason)) throw new AitermError(`AGENT_BUSY: ${result.reason}: 席は作業中のため休止していません。`, 2);
-  if (result.outcome === "unconfirmed") throw new AitermError(`AGENT_HIBERNATE_UNCONFIRMED: ${result.reason}: 停止を始めましたが休止の完了を確認できません。`, 2);
-  throw new AitermError(`AGENT_HIBERNATE_UNAVAILABLE: ${result.reason}: 席は休止していません。`, 2);
+  if (HIBERNATE_BUSY_REASONS.has(result.reason)) throw new AitermError(`AGENT_BUSY: ${result.reason}: The seat was not hibernated because it is working.`, 2);
+  if (result.outcome === "unconfirmed") throw new AitermError(`AGENT_HIBERNATE_UNCONFIRMED: ${result.reason}: Stopping has begun, but completion of hibernation cannot be confirmed.`, 2);
+  throw new AitermError(`AGENT_HIBERNATE_UNAVAILABLE: ${result.reason}: The seat was not hibernated.`, 2);
 }
 
 /** One clock tick; native completion is refreshed even when no parent is waiting for the turn. */
@@ -2703,7 +2703,7 @@ function listNativeSessionRows(runTmux: typeof tmux = tmux): string[][] {
     r = list();
   }
   if (r.code !== 0 && !/no server running|No such file or directory/i.test(r.stderr))
-    throw new AitermError("セッション一覧を取得できません: " + r.stderr.trim(), 2);
+    throw new AitermError("Cannot get the session list: " + r.stderr.trim(), 2);
   if (r.code !== 0) return [];
   const rows = r.stdout.trim().split("\n").filter(Boolean).map(line => line.split("\t"));
   for (const [name] of rows) assertSessionName(name);
@@ -2823,7 +2823,7 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
   schema: "aiterm.pty-list-result.v1"; observed_at: string; sessions: ListedSession[];
 } {
   for (const key of envKeys) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AitermError("env_keysの環境変数名が不正です", 2);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AitermError("Invalid environment variable name in env_keys", 2);
   }
   const sessions: ListedSession[] = [];
   for (const [name, command, attached, width, height] of listNativeSessionRows(runTmux)) {
@@ -2837,7 +2837,7 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
       }
       const value = tmux("show-environment", "-t", name, key);
       if (value.code !== 0 && !/unknown variable|not found|not set/i.test(value.stderr))
-        throw new AitermError("session環境変数を照会できません", 2);
+        throw new AitermError("Cannot query session environment variables", 2);
       // psmuxは指定以外の内部キーも出すため、要求されたキーと完全一致した行だけを返す。
       const selected = value.stdout.split(/\r?\n/).find(entry => entry.startsWith(`${key}=`));
       environment[key] = selected === undefined ? null : selected.slice(key.length + 1);
@@ -2903,7 +2903,7 @@ export function listSessions(result = listSessionsResult()): string {
       })
       .join("\n");
   }
-  return "(セッション無し)";
+  return "(no sessions)";
 }
 
 /** Existing agent lineage is enough to forward a stop from leaves to parent.
@@ -2956,7 +2956,7 @@ function assertSessionClosable(name: string): void {
     if (foreign.length > 0) {
       const d = foreign[0];
       throw new AitermError(
-        `agent session '${name}' は別プロセス${d.pid != null ? `（pid ${d.pid}）` : ""}の agent_done 待機中のため close できません`,
+        `Cannot close agent session '${name}' because another process${d.pid != null ? ` (pid ${d.pid})` : ""} is waiting for agent_done`,
         2,
       );
     }
@@ -2966,7 +2966,7 @@ function assertSessionClosable(name: string): void {
     if (sending.length > 0) {
       const d = sending[0];
       throw new AitermError(
-        `session '${name}' は別プロセス${d.pid != null ? `（pid ${d.pid}）` : ""}の送信中のため close できません`,
+        `Cannot close session '${name}' because another process${d.pid != null ? ` (pid ${d.pid})` : ""} is sending`,
         2,
       );
     }
@@ -3058,14 +3058,14 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
     if (executionManagementCloseTarget(name) && killed.code !== 0) {
       // Recovery must not erase the old launch metadata or report closed when
       // its one pinned native close failed. Keep the original send uncertainty.
-      throw new AitermError(`tmux sessionを閉じられませんでした: ${killed.stderr.trim() || `code=${killed.code}`}`, 2);
+      throw new AitermError(`Could not close the tmux session: ${killed.stderr.trim() || `code=${killed.code}`}`, 2);
     }
     const proof = isWin && native && meta ? readAgentResumeNative(meta) : null;
     if (proof && killed.code === 0) {
       // psmux acknowledges shutdown before its children release their executable and cwd handles.
       const deadline = performance.now() + SESSION_LIST_EXITING_RETRY_MS;
       while (isPidAlive(proof.server_pid)) {
-        if (performance.now() >= deadline) throw new AitermError("native_close_unconfirmed: psmuxの終了を確認できません。", 2);
+        if (performance.now() >= deadline) throw new AitermError("native_close_unconfirmed: Cannot confirm that psmux exited.", 2);
         pauseSync(SESSION_LIST_EXITING_POLL_MS);
       }
     }
@@ -3084,7 +3084,7 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
   };
   const meta = tryLoadAgentMetadata(name);
   if (!meta && isTornHibernatedRecord(name) && nativeKnownAbsent(name)) {
-    const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: 休止席のclose対象を確認できません。", 2);
+    const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Cannot confirm the close target of the hibernated seat.", 2);
     const token = tryCreateOwnedLock(agentSendLockPath(name));
     if (!token) throw unavailable();
     try {
@@ -3098,7 +3098,7 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
   const absent = native?.state === "known" && !native.sessions.some(row => row.session_id === name);
   if (meta && (lifecycle || absent)) {
     if (lifecycle) assertExecutionResumeSupported();
-    const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: 休止席のclose対象を確認できません。", 2);
+    const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Cannot confirm the close target of the hibernated seat.", 2);
     // A logical close must never kill a new same-name native terminal.
     const token = tryCreateOwnedLock(agentSendLockPath(name));
     if (!token) throw unavailable();
@@ -3231,7 +3231,7 @@ export function killAll(): string {
   const sessions = new Set<string>();
   const listed = tmux("list-sessions", "-F", "#{session_name}");
   if (listed.code !== 0 && !/no server running|No such file or directory|failed to connect/i.test(listed.stderr)) {
-    throw new AitermError("killAllの対象sessionを取得できません: " + listed.stderr.trim(), 2);
+    throw new AitermError("Cannot get the target sessions for killAll: " + listed.stderr.trim(), 2);
   }
   if (listed.code === 0) for (const name of listed.stdout.trim().split(/\r?\n/).filter(Boolean)) {
     assertSessionName(name);
@@ -3253,19 +3253,19 @@ export function killAll(): string {
     const foreign = liveWaitLocks(null).filter((lock) => sessions.has(lock.session));
     if (foreign.length > 0) {
       const list = foreign.map((d) => `${d.session}${d.pid != null ? `(pid ${d.pid})` : ""}`).join(",");
-      throw new AitermError(`agent_done 待機中の session があるため killAll できません: ${list}`, 2);
+      throw new AitermError(`Cannot killAll because some sessions are waiting for agent_done: ${list}`, 2);
     }
   }
   {
     const sending = liveSendLocks(null);
     if (sending.length > 0) {
       const list = sending.map((d) => `${d.session}${d.pid != null ? `(pid ${d.pid})` : ""}`).join(",");
-      throw new AitermError(`送信中の session があるため killAll できません: ${list}`, 2);
+      throw new AitermError(`Cannot killAll because some sessions are sending: ${list}`, 2);
     }
   }
   const killed = tmux("kill-server");
   if (killed.code !== 0 && !/no server running|No such file or directory|failed to connect/i.test(killed.stderr)) {
-    throw new AitermError("このsocketのserverを終了できません: " + killed.stderr.trim(), 2);
+    throw new AitermError("Cannot terminate the server of this socket: " + killed.stderr.trim(), 2);
   }
   // B9: SOCKDIR 内の .log/.offset/.lastcmd/.mark/.send.lock/.agent-send.lock 残骸も掃除する。
   try {
@@ -3313,11 +3313,11 @@ function readAgentLineageSeed(): AgentLineageSeed {
     lineage.length > 4096 ||
     !AGENT_LINEAGE_RE.test(lineage)
   ) {
-    throw new AitermError("継承したAITERM sub-agent lineage環境が不正です", 2);
+    throw new AitermError("Invalid inherited AITERM sub-agent lineage environment", 2);
   }
   const parentDepth = Number(depthRaw);
   if (!Number.isSafeInteger(parentDepth) || parentDepth < 1 || parentDepth >= 1_000_000) {
-    throw new AitermError("継承したAITERM_AGENT_DEPTHが不正です", 2);
+    throw new AitermError("Invalid inherited AITERM_AGENT_DEPTH", 2);
   }
   return { parentSessionId: session, delegationDepth: parentDepth + 1, lineagePrefix: lineage };
 }
@@ -3329,7 +3329,7 @@ function createAgentLineageContext(
 ): AgentLineageContext {
   const lineage = `${seed.lineagePrefix}>${kind}:${sessionId}`;
   if (lineage.length > 4096 || !AGENT_LINEAGE_RE.test(lineage)) {
-    throw new AitermError("AITERM sub-agent lineageが上限または形式に違反しました", 2);
+    throw new AitermError("AITERM sub-agent lineage violated the limit or format", 2);
   }
   return {
     agentRole: "subagent",
@@ -3384,9 +3384,9 @@ function runAgentApprovalInNative(options: {
   if (action === "respond") assertExecutionContext(name);
   assertSessionName(name);
   if (action === "inspect" && (selected !== undefined || expected !== undefined))
-    throw new AitermError("inspectでは承認選択とdigestを指定できません", 2);
+    throw new AitermError("inspect does not accept an approval choice or digest", 2);
   if (action === "respond" && (selected === undefined || expected === undefined))
-    throw new AitermError("respondにはapproval_choiceとobserved_prompt_digestが必要です", 2);
+    throw new AitermError("respond requires approval_choice and observed_prompt_digest", 2);
   const release = action === "respond" ? acquireSessionSendFileLock(name) : () => {};
   try {
     const meta = loadAgentMetadata(name);
@@ -3397,7 +3397,7 @@ function runAgentApprovalInNative(options: {
     };
     if (meta.kind !== "codex") return result;
     const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
-    if (captured.code !== 0) throw new AitermError("現在の承認画面を取得できません", 2);
+    if (captured.code !== 0) throw new AitermError("Cannot get the current approval screen", 2);
     const screen = captured.stdout;
     const state = codexPaneObservation(screen);
     const dialog = codexApprovalDialog(screen);
@@ -3426,7 +3426,7 @@ function runAgentApprovalInNative(options: {
     const distance = choice.index - dialog.selected_index;
     const keys = [...Array(Math.abs(distance)).fill(distance > 0 ? "Down" : "Up"), "Enter"];
     const sent = tmux("send-keys", "-t", name, ...keys);
-    if (sent.code !== 0) throw new AitermError("Codex承認入力を送れませんでした", 2);
+    if (sent.code !== 0) throw new AitermError("Could not send the Codex approval input", 2);
     result.status = "submitted"; result.reason = "choice_submitted"; result.selected_choice = selected ?? null;
     return result;
   } finally { release(); }
@@ -3470,7 +3470,7 @@ const agentMetadataNegativeCache = new Map<string, number>();
 
 
 function writeClaudeOperationMarker(meta: AgentMetadata, operationId: string | null, eventCursor?: number, inputId?: string): void {
-  if (meta.kind !== "claude") throw new AitermError("operation_id はClaude agent sessionだけで使用できます", 2);
+  if (meta.kind !== "claude") throw new AitermError("operation_id can be used only with a Claude agent session", 2);
   const operation = operationId === null ? null : validateOperationId(operationId);
   // Private interruption retains its original request frame; v3 also captures
   // the public dispatch observation, never native input acceptance.
@@ -3504,22 +3504,22 @@ function readClaudeOperationMarker(meta: AgentMetadata): ClaudeOperationMarker |
     fd = fs.openSync(file, fs.constants.O_RDONLY);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw new AitermError(`Claude operation markerを確認できません: ${(error as Error).message}`, 2);
+    throw new AitermError(`Cannot check the Claude operation marker: ${(error as Error).message}`, 2);
   }
   try {
     // parse する入力の上限だけ残す（owner・link 数・mode・O_NOFOLLOW の検査は撤去した）。
     const st = fs.fstatSync(fd);
     if (st.size > 1024) {
-      throw new AitermError("Claude operation markerが大きすぎます", 2);
+      throw new AitermError("The Claude operation marker is too large", 2);
     }
     let value: any;
     try {
       value = JSON.parse(fs.readFileSync(fd, "utf8"));
     } catch {
-      throw new AitermError("Claude operation markerを読めません", 2);
+      throw new AitermError("Cannot read the Claude operation marker", 2);
     }
     try { return parseClaudeOperationMarker(value); }
-    catch { throw new AitermError("Claude operation markerが不正です", 2); }
+    catch { throw new AitermError("Invalid Claude operation marker", 2); }
   } finally {
     fs.closeSync(fd);
   }
@@ -3530,14 +3530,14 @@ function reserveClaudeOperation(meta: AgentMetadata, operationId: string, eventC
   const active = readClaudeOperationMarker(meta);
   if (active?.operationId === validated) {
     throw new AitermError(
-      `operation ${validated} は既にdispatch済みです。再送しません。pty_read(agent_transcript:true, operation_id:...)で回収してください。`,
+      `operation ${validated} has already been dispatched. It will not be resent. Retrieve it with pty_read(agent_transcript:true, operation_id:...).`,
       2,
     );
   }
   if (active) {
     throw new AitermError(
-      `${active.operationId ? `別のoperation ${active.operationId}` : "operation_idなしのClaude turn"} が未解決です。` +
-        "Stop結果を回収するか、C-c後もStopが来なければsessionをcloseしてから次のoperationを送ってください。",
+      `${active.operationId ? `Another operation ${active.operationId}` : "A Claude turn without operation_id"} is unresolved. ` +
+        "Retrieve the Stop result, or if no Stop arrives even after C-c, close the session before sending the next operation.",
       2,
     );
   }
@@ -3548,7 +3548,7 @@ function reserveClaudeOperation(meta: AgentMetadata, operationId: string, eventC
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     // EEXIST 自体が「この operation は既に dispatch 済み」を意味する。
     // receipt の owner・link 数・mode・symlink 検査は撤去した（オーナー裁定 2026-08-19）。
-    throw new AitermError(`operation ${validated} は既にdispatch済みです。再送しません。`, 2);
+    throw new AitermError(`operation ${validated} has already been dispatched. It will not be resent.`, 2);
   }
   try {
     writeClaudeOperationMarker(meta, validated, eventCursor, inputId);
@@ -3562,8 +3562,8 @@ function reserveAnonymousClaudeTurn(meta: AgentMetadata, eventCursor?: number, i
   const active = readClaudeOperationMarker(meta);
   if (active) {
     throw new AitermError(
-      `${active.operationId ? `operation ${active.operationId}` : "operation_idなしのClaude turn"} が未解決です。` +
-        "Stop結果を回収するかsessionをcloseするまで次のturnを送れません。",
+      `${active.operationId ? `Operation ${active.operationId}` : "A Claude turn without operation_id"} is unresolved. ` +
+        "The next turn cannot be sent until the Stop result is retrieved or the session is closed.",
       2,
     );
   }
@@ -3575,7 +3575,7 @@ function managedClaudeOperation(name: string): ClaudeOperationMarker | null | un
   try {
     meta = loadAgentMetadata(name);
   } catch (error) {
-    if (error instanceof AitermError && error.message.includes("agent_done 管理セッションではありません")) return undefined;
+    if (error instanceof AitermError && error.message.includes("is not an agent_done managed session")) return undefined;
     throw error;
   }
   if (meta.kind !== "claude") return undefined;
@@ -3631,7 +3631,7 @@ function parseClaudeApprovalScreen(screen: string): {
     if (lines[i].trim() === "Do you want to proceed?") question = i;
   }
   if (question < 0) {
-    throw new AitermError("aiterm相関付きClaudeの承認UIを現在画面で確認できません（Do you want to proceed? がありません）", 2);
+    throw new AitermError("Cannot confirm the approval UI of the aiterm-correlated Claude on the current screen (Do you want to proceed? is missing)", 2);
   }
 
   const choices: ClaudeApprovalChoice[] = [];
@@ -3649,13 +3649,13 @@ function parseClaudeApprovalScreen(screen: string): {
     // 「常に許可」等は意図的に公開しない。単発Yes/No以外を自動操作できる契約にしない。
     if (!decision) continue;
     if (!Number.isSafeInteger(index) || index < 1 || seen.has(decision)) {
-      throw new AitermError("aiterm相関付きClaudeの承認UI選択肢が一意に解釈できません", 2);
+      throw new AitermError("Cannot uniquely interpret the approval UI choices of the aiterm-correlated Claude", 2);
     }
     seen.add(decision);
     choices.push({ decision, index, label });
   }
   if (!seen.has("approve_once") || !seen.has("deny")) {
-    throw new AitermError("aiterm相関付きClaudeの承認UIに安全な単発Yes/No選択肢を確認できません", 2);
+    throw new AitermError("Cannot confirm safe one-time Yes/No choices in the approval UI of the aiterm-correlated Claude", 2);
   }
   return {
     promptDigest: `sha256:${createHash("sha256").update(canonical, "utf8").digest("hex")}`,
@@ -3668,11 +3668,11 @@ function assertExpectedClaudeOperation(
   expectedOperationId: string | null,
 ): ClaudeOperationMarker {
   const active = readClaudeOperationMarker(meta);
-  if (!active) throw new AitermError("aiterm相関付きClaudeに未解決のactive operationがありません", 2);
+  if (!active) throw new AitermError("The aiterm-correlated Claude has no unresolved active operation", 2);
   if (active.operationId !== expectedOperationId) {
-    const actual = active.operationId ?? "operation_idなし";
-    const expected = expectedOperationId ?? "operation_idなし";
-    throw new AitermError(`active operationが一致しません（expected=${expected}, actual=${actual}）`, 2);
+    const actual = active.operationId ?? "no operation_id";
+    const expected = expectedOperationId ?? "no operation_id";
+    throw new AitermError(`Active operation does not match (expected=${expected}, actual=${actual})`, 2);
   }
   return active;
 }
@@ -3693,14 +3693,14 @@ async function assertClaudeMachineCameUp(sid: string): Promise<void> {
     await sleep(200);
   } while (performance.now() < deadline);
   try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
-  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Claude Codeが機械の口（claude -p stream-json）で起動しませんでした（${reason}）。席は残していません。`, 2);
+  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Claude Code did not start in machine mode (claude -p stream-json) (${reason}). No seat was left.`, 2);
 }
 
 /** The launch receipt line of a Codex machine seat: where the data is, and the hooks Codex will not run (ruling c: listed, never a refusal). */
 function codexMachineLaunchHint(sid: string, meta: AgentMetadata): string {
   const untrusted = readCodexMachineState(meta)?.untrusted_hooks ?? [];
-  const hooks = untrusted.length ? `\n未信頼のhook（Codexは実行しません。席のCODEX_HOMEで信頼してください）: ${untrusted.map(h => `${h.event}:${h.status}`).join(", ")}` : "";
-  return `機械の口（codex app-server）の席。出力はデータで、stream_read(${sid}) で読み、stream_send で答える（画面は無い）。承認と質問に時間切れも自動の答えもない。${hooks}`;
+  const hooks = untrusted.length ? `\nUntrusted hooks (Codex will not run them; trust them in the seat's CODEX_HOME): ${untrusted.map(h => `${h.event}:${h.status}`).join(", ")}` : "";
+  return `Machine-mode (codex app-server) seat. Output is data: read it with stream_read(${sid}) and answer with stream_send (there is no screen). Approvals and questions have no timeout and no automatic answer.${hooks}`;
 }
 
 /**
@@ -3765,10 +3765,10 @@ async function assertAcpMachineCameUp(sid: string, label: string): Promise<void>
   } catch { /* best effort */ }
   const harness = agentHarness(meta);
   try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
-  if (authFailed) throw launchAuthRequired(harness, `${label} の ACP 認証に失敗しました。ログイン状態を確認してください。`);
+  if (authFailed) throw launchAuthRequired(harness, `ACP authentication for ${label} failed. Check the login state.`);
   const stageDetail = openFailedStage ? `${openFailedStage}${openFailedError ? `: ${openFailedError}` : ""}` : openFailedError;
   const detail = stageDetail ? `${reason} (${stageDetail})` : reason;
-  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: ${label}が機械の口（ACP）で起動しませんでした（${detail}）。席は残していません。`, 2);
+  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: ${label} did not start in machine mode (ACP) (${detail}). No seat was left.`, 2);
 }
 
 async function assertCodexMachineCameUp(sid: string): Promise<void> {
@@ -3822,7 +3822,7 @@ async function assertCodexMachineCameUp(sid: string): Promise<void> {
   }
   try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
   const detail = detailExtra ? `${reason} (${detailExtra})` : reason;
-  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Codexが機械の口（codex app-server）で起動しませんでした（${detail}）。席は残していません。`, 2);
+  throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: Codex did not start in machine mode (codex app-server) (${detail}). No seat was left.`, 2);
 }
 
 /** a471: model / effort / fast of a machine seat are control requests; the answer is read from the stream. */
@@ -3837,10 +3837,10 @@ async function configureClaudeMachineSeat(name: string, want: { model: string | 
     let answer: Record<string, unknown>;
     try { answer = await claudeControlRequest(meta, request); }
     catch (error) {
-      throw new AitermError(`CLAUDE_MODEL_SWITCH_UNCONFIRMED vendor=claude session=${name}\n${error instanceof Error ? error.message : String(error)}。再送しないでください。`, 2);
+      throw new AitermError(`CLAUDE_MODEL_SWITCH_UNCONFIRMED vendor=claude session=${name}\n${error instanceof Error ? error.message : String(error)}. Do not resend.`, 2);
     }
     if (answer.subtype !== "success")
-      throw new AitermError(`CLAUDE_MODEL_SWITCH_REFUSED vendor=claude session=${name}\nClaude Codeが設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+      throw new AitermError(`CLAUDE_MODEL_SWITCH_REFUSED vendor=claude session=${name}\nClaude Code did not accept the setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
   }
 }
 
@@ -3854,13 +3854,13 @@ function claudeMachineApproval(meta: AgentMetadata, action: "inspect" | "respond
   const pending = claudeMachineView(meta).pending.find(p => p.subtype === "can_use_tool" && p.tool_name !== "AskUserQuestion");
   const raw = pending ? readClaudeStreamLine(meta, pending.stream_offset) : null;
   if (!pending || raw === null) {
-    if (action === "respond") throw new AitermError("答える権限確認が現在ありません。inspectし直してください", 2);
+    if (action === "respond") throw new AitermError("There is currently no permission check to answer. Run inspect again", 2);
     return { ...base, status: "none", prompt_digest: null, choices: [], selected_choice: null, at: new Date().toISOString() };
   }
   const promptDigest = `sha256:${createHash("sha256").update(`${meta.launch_id}\n${pending.request_id}\n${raw}`, "utf8").digest("hex")}`;
   const choices: ClaudeApprovalChoice[] = [{ decision: "approve_once", index: 1, label: "Yes" }, { decision: "deny", index: 2, label: "No" }];
   if (action === "inspect") return { ...base, status: "approval_required", prompt_digest: promptDigest, choices, selected_choice: null, at: new Date().toISOString() };
-  if (digest !== promptDigest) throw new AitermError("承認がinspect後に変化しました。再度inspectしてから判断してください", 2);
+  if (digest !== promptDigest) throw new AitermError("The approval changed after inspect. Inspect again before deciding", 2);
   const input = (JSON.parse(raw) as { request?: { input?: unknown } }).request?.input ?? {};
   const response = choice === "approve_once" ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "Denied from the Aiterm seat" };
   const [item] = appendClaudeInput(meta, [{ type: "control_response", response: { subtype: "success", request_id: pending.request_id, response } }]);
@@ -3889,14 +3889,14 @@ function runClaudeApprovalInNative({
 }): ClaudeApprovalResult {
   if (action === "respond") assertExecutionContext(name);
   assertSessionName(name);
-  if (!sessionExists(name)) throw new AitermError(`session '${name}' が無い`, 2);
+  if (!sessionExists(name)) throw new AitermError(`session '${name}' does not exist`, 2);
   const meta = loadAgentMetadata(name);
-  if (meta.kind !== "claude") throw new AitermError("claude_approvalはaiterm相関付きClaude agent sessionだけで使用できます", 2);
+  if (meta.kind !== "claude") throw new AitermError("claude_approval can be used only with an aiterm-correlated Claude agent session", 2);
   const operationId = operationIdInput == null ? null : validateOperationId(operationIdInput);
 
   if (action === "inspect") {
     if (approvalChoice != null || observedPromptDigest != null) {
-      throw new AitermError("claude_approval inspectにapproval_choice／observed_prompt_digestは指定できません", 2);
+      throw new AitermError("claude_approval inspect does not accept approval_choice / observed_prompt_digest", 2);
     }
     if (isClaudeMachine(meta)) return claudeMachineApproval(meta, action, operationId);
     assertExpectedClaudeOperation(meta, operationId);
@@ -3914,12 +3914,12 @@ function runClaudeApprovalInNative({
     };
   }
 
-  if (action !== "respond") throw new AitermError(`claude_approval actionが不正です: ${action}`, 2);
+  if (action !== "respond") throw new AitermError(`Invalid claude_approval action: ${action}`, 2);
   if (approvalChoice == null || observedPromptDigest == null) {
-    throw new AitermError("claude_approval respondにはapproval_choiceとobserved_prompt_digestが必要です", 2);
+    throw new AitermError("claude_approval respond requires approval_choice and observed_prompt_digest", 2);
   }
   if (!OPERATION_ID_RE.test(observedPromptDigest)) {
-    throw new AitermError("observed_prompt_digestはsha256:<64 lowercase hex>で指定してください", 2);
+    throw new AitermError("Specify observed_prompt_digest as sha256:<64 lowercase hex>", 2);
   }
   if (isClaudeMachine(meta)) return claudeMachineApproval(meta, action, operationId, approvalChoice, observedPromptDigest);
 
@@ -3929,13 +3929,13 @@ function runClaudeApprovalInNative({
     assertExpectedClaudeOperation(meta, operationId);
     const observed = parseClaudeApprovalScreen(captureScreen(name, CLAUDE_APPROVAL_SCREEN_LINES));
     if (observed.promptDigest !== observedPromptDigest) {
-      throw new AitermError("承認UIがinspect後に変化しました。再度inspectしてから判断してください", 2);
+      throw new AitermError("The approval UI changed after inspect. Inspect again before deciding", 2);
     }
     const choice = observed.choices.find((entry) => entry.decision === approvalChoice);
-    if (!choice) throw new AitermError(`承認UIに${approvalChoice}の安全な選択肢がありません`, 2);
+    if (!choice) throw new AitermError(`The approval UI has no safe ${approvalChoice} choice`, 2);
     const sent = tmux("send-keys", "-t", name, String(choice.index), "Enter");
     if (sent.code !== 0) {
-      throw new AitermError(`Claude承認入力を送れませんでした: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
+      throw new AitermError(`Could not send the Claude approval input: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
     }
     const at = new Date().toISOString();
     const result: ClaudeApprovalResult = {
@@ -3965,7 +3965,7 @@ function hasClaudeDispatchReceipt(meta: AgentMetadata, operationId: string): boo
     return fs.statSync(file).isFile();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw new AitermError(`Claude dispatch receiptを確認できません: ${(error as Error).message}`, 2);
+    throw new AitermError(`Cannot check the Claude dispatch receipt: ${(error as Error).message}`, 2);
   }
 }
 
@@ -4068,18 +4068,18 @@ function acquireSessionSendFileLock(name: string): () => void {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       lastProbe = probeWaitLock(p);
       if (!lastProbe.live) {
-        const detail = lastProbe.pid != null ? `pid ${lastProbe.pid}` : "owner不明";
+        const detail = lastProbe.pid != null ? `pid ${lastProbe.pid}` : "owner unknown";
         throw new AitermError(
-          `session '${name}' に前回送信のlock残骸があります（${detail}）。` +
-            `自動回収は並行送信の混線を招くため行いません。` +
-            `pty_listで対象を確認し、pty_closeでsessionを閉じてから同じIDで再作成してください`,
+          `A stale lock from a previous send remains on session '${name}' (${detail}). ` +
+            `It is not reclaimed automatically because that could interleave concurrent sends. ` +
+            `Check the target with pty_list, close the session with pty_close, then recreate it with the same ID`,
           2,
         );
       }
       if (Date.now() >= deadline) {
-        const detail = lastProbe.pid != null ? `pid ${lastProbe.pid}` : "owner不明";
+        const detail = lastProbe.pid != null ? `pid ${lastProbe.pid}` : "owner unknown";
         throw new AitermError(
-          `session '${name}' は別プロセスの送信中です（${detail}）。${SESSION_SEND_LOCK_WAIT_MS}ms待ってもlockを取得できませんでした`,
+          `Another process is sending to session '${name}' (${detail}). Could not acquire the lock after waiting ${SESSION_SEND_LOCK_WAIT_MS}ms`,
           2,
         );
       }
@@ -4245,7 +4245,7 @@ function withAgentNativeOperation<T>(name: string, mutates: boolean, body: () =>
   const owns = owner !== undefined ? agentSendOwner.getStore() === owner : verified && agentSendHeld.has(name);
   // An actual pinned creation/resume may inspect its TUI before publication is ready.
   if (verified && (!mutates || owns)) return body();
-  const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: 席は休止・停止・復帰中、または他の入力処理中です。操作していません。", 2);
+  const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: The seat is hibernating, stopping or resuming, or is processing other input. Nothing was done.", 2);
   const execute = () => {
     const meta = loadAgentMetadata(name);
     if (readAgentLifecycle(meta) || agentDormantState(meta)) throw unavailable();
@@ -4302,7 +4302,7 @@ async function withAgentSendLock<T>(name: string, run: () => Promise<T>, untouch
         }
         const meta = pinResume ? held : null;
         if (meta && !readAgentLifecycle(meta)) {
-          const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "復帰対象のnativeを確認できません。本文は送信していません。", name, meta.launch_id);
+          const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Cannot confirm the native to be resumed. The body was not sent.", name, meta.launch_id);
           let failed: boolean;
           try {
             failed = !!failedCodexResumeRecipe(meta);
@@ -4478,7 +4478,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
     const done = latestCodexCompletion(meta, readTranscriptLines);
     if (!done) {
       throw new AitermError(
-        `agent session '${meta.aiterm_session}' は起動時 prompt の完了待ちです。${agentWaitGuide(meta.aiterm_session)}`,
+        `agent session '${meta.aiterm_session}' is waiting for the startup prompt to complete. ${agentWaitGuide(meta.aiterm_session)}`,
         2,
       );
     }
@@ -4490,7 +4490,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
     const done = latestAcpCompletion(meta);
     if (!done) {
       throw new AitermError(
-        `agent session '${meta.aiterm_session}' は起動時 prompt の完了待ちです。${agentWaitGuide(meta.aiterm_session)}`,
+        `agent session '${meta.aiterm_session}' is waiting for the startup prompt to complete. ${agentWaitGuide(meta.aiterm_session)}`,
         2,
       );
     }
@@ -4502,7 +4502,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
     const done = latestCursorCompletion(meta, readTranscriptLines);
     if (!done) {
       throw new AitermError(
-        `agent session '${meta.aiterm_session}' は起動時 prompt の完了待ちです。${agentWaitGuide(meta.aiterm_session)}`,
+        `agent session '${meta.aiterm_session}' is waiting for the startup prompt to complete. ${agentWaitGuide(meta.aiterm_session)}`,
         2,
       );
     }
@@ -4513,7 +4513,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
   if (meta.kind === "grok" && meta.completion_route === "grok_transcript") {
     if (!latestGrokCompletion(meta, readTranscriptLines)) {
       throw new AitermError(
-        `agent session '${meta.aiterm_session}' は起動時 prompt の完了待ちです。${agentWaitGuide(meta.aiterm_session)}`,
+        `agent session '${meta.aiterm_session}' is waiting for the startup prompt to complete. ${agentWaitGuide(meta.aiterm_session)}`,
         2,
       );
     }
@@ -4523,7 +4523,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
   const size = safeStatSize(meta.event_file);
   if (size === 0) {
     throw new AitermError(
-      `agent session '${meta.aiterm_session}' は起動時 prompt の完了待ちです。${agentWaitGuide(meta.aiterm_session)}`,
+      `agent session '${meta.aiterm_session}' is waiting for the startup prompt to complete. ${agentWaitGuide(meta.aiterm_session)}`,
       2,
     );
   }
@@ -4532,13 +4532,13 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
   const tail = lines.pop() ?? "";
   const scanned = scanAgentDoneLines(lines, meta);
   if (scanned.ambiguousHarnessSession) {
-    throw new AitermError("agent event file に複数の vendor_session_id が混在しています。該当セッションを閉じて起動し直してください。", 2);
+    throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
   }
   if (!scanned.event) {
     const malformed = scanned.malformedEvents ? ` malformed_events=${scanned.malformedEvents}` : "";
     const partial = tail.trim() ? " partial_event=true" : "";
     throw new AitermError(
-      `agent session '${meta.aiterm_session}' は起動時 prompt の完了 event をまだ確認できません。${agentWaitGuide(meta.aiterm_session)}${malformed}${partial}`,
+      `Cannot yet confirm the startup prompt completion event of agent session '${meta.aiterm_session}'. ${agentWaitGuide(meta.aiterm_session)}${malformed}${partial}`,
       2,
     );
   }
@@ -4580,22 +4580,22 @@ function completedClaudeOperationEvent(meta: AgentMetadata, operationId: string)
   const size = safeStatSize(meta.event_file);
   if (size === 0) return null;
   if (size > AGENT_EVENT_MAX_BYTES) {
-    throw new AitermError("agent event file が大きすぎるためClaude operationを安全に回収できません", 2);
+    throw new AitermError("Cannot safely retrieve the Claude operation because the agent event file is too large", 2);
   }
   const text = readFileRange(meta.event_file, 0, size).toString("utf8");
   const lines = text.split("\n");
   const tail = lines.pop() ?? "";
-  if (tail.length > 0) throw new AitermError("Claude operation event fileに未完結lineがあります", 2);
+  if (tail.length > 0) throw new AitermError("The Claude operation event file has an incomplete line", 2);
   let match: AgentDoneEvent | null = null;
   for (const line of lines) {
     if (!line.trim()) continue;
     if (Buffer.byteLength(line, "utf8") > 64 * 1024) {
-      throw new AitermError("Claude operation event lineが上限を超えています", 2);
+      throw new AitermError("A Claude operation event line exceeds the limit", 2);
     }
     const parsed = parseAgentDoneEvent(line, meta);
-    if (parsed.malformed) throw new AitermError("Claude operation eventが不正です", 2);
+    if (parsed.malformed) throw new AitermError("Invalid Claude operation event", 2);
     if (!parsed.event || parsed.event.operation_id !== operationId) continue;
-    if (match !== null) throw new AitermError("Claude operation completion eventが重複しています", 2);
+    if (match !== null) throw new AitermError("Duplicate Claude operation completion event", 2);
     match = parsed.event;
   }
   return match;
@@ -4632,7 +4632,7 @@ function recoverAgentHarnessSession(meta: AgentMetadata): void {
   if (size === 0) return;
   if (size > AGENT_EVENT_MAX_BYTES) {
     throw new AitermError(
-      "agent event file が大きすぎるため timeout 後のsessionを安全に回収できません。該当セッションを閉じて起動し直してください。",
+      "Cannot safely recover the session after timeout because the agent event file is too large. Close the session and start it again.",
       2,
     );
   }
@@ -4642,7 +4642,7 @@ function recoverAgentHarnessSession(meta: AgentMetadata): void {
   const scanned = scanAgentDoneLines(lines, meta);
   if (scanned.ambiguousHarnessSession) {
     throw new AitermError(
-      "agent event file に複数の vendor_session_id が混在しています。該当セッションを閉じて起動し直してください。",
+      "The agent event file mixes multiple vendor_session_id values. Close the session and start it again.",
       2,
     );
   }
@@ -4674,15 +4674,15 @@ function agentCompletionCursor(meta: AgentMetadata): number {
 }
 
 function transcriptUnavailable(): never {
-  throw new AitermError(`TRANSCRIPT_UNAVAILABLE: transcript がまだありません。ターン完了後に再取得してください。${agentWaitGuide()}`, 2);
+  throw new AitermError(`TRANSCRIPT_UNAVAILABLE: There is no transcript yet. Fetch it again after the turn completes. ${agentWaitGuide()}`, 2);
 }
 
 /** 完了したturnの回答が空だった時に、人とAIが読む表示へ出す文。機械はstructuredContentのanswer_emptyを見る。 */
-const AGENT_ANSWER_EMPTY_NOTICE = "このターンは完了しましたが、回答の本文は空でした。";
+const AGENT_ANSWER_EMPTY_NOTICE = "This turn completed, but the answer body was empty.";
 
 function transcriptNotFound(vendor: AgentKind): never {
   throw new AitermError(
-    `TRANSCRIPT_NOT_FOUND: 最終 assistant メッセージを特定できませんでした（harness=${agentHarness(vendor)}, vendor=${vendor}）。screen で確認してください。`,
+    `TRANSCRIPT_NOT_FOUND: Could not identify the final assistant message (harness=${agentHarness(vendor)}, vendor=${vendor}). Check with screen.`,
     2,
   );
 }
@@ -4692,7 +4692,7 @@ function readTranscriptLines(file: string): string[] {
     return fs.readFileSync(file, "utf8").split("\n");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") transcriptUnavailable();
-    throw new AitermError(`transcript を読めません: ${(e as Error).message}`, 2);
+    throw new AitermError(`Cannot read the transcript: ${(e as Error).message}`, 2);
   }
 }
 
@@ -4905,20 +4905,20 @@ function readManagedSeatTurn(meta: AgentMetadata): ManagedSeatTurn | null | type
  */
 async function steeredTurnDone(name: string, meta: AgentMetadata, steerId: string, pending: () => never): Promise<AgentDoneEvent | null> {
   const entry = readSteerEntry(meta, steerId);
-  if (!entry) throw new AitermError("STEER_NOT_FOUND: この席に、その差し込みの控えがありません。", 2);
+  if (!entry) throw new AitermError("STEER_NOT_FOUND: This seat has no record of that steer.", 2);
   const out: { done: AgentDoneEvent | null } = { done: null };
   const seen = await observeSteerDone(meta, entry, 0, {
-    plain: async () => { throw new AitermError("AITERM_TRANSCRIPT_STEER_UNREADABLE: 差し込みの位置から会話の記録を読めません。", 2); },
+    plain: async () => { throw new AitermError("AITERM_TRANSCRIPT_STEER_UNREADABLE: Cannot read the conversation record from the position of the steer.", 2); },
     parseDone: line => parseAgentDoneEvent(line, meta).event,
     rateLimit: () => null,
     turnIdle: () => { try { return isAgentTuiIdleReady(meta.kind, captureScreen(name, AGENT_TUI_READY_LINES)); } catch { return false; } },
   }, out);
   if (seen.steer?.placement === "same_turn") {
-    throw new AitermError(`AITERM_TRANSCRIPT_STEER_SAME_TURN: steer ${steerId} は動いていた番が取りました。この差し込み自身の回答はありません。`, 2);
+    throw new AitermError(`AITERM_TRANSCRIPT_STEER_SAME_TURN: steer ${steerId} was taken by the turn that was already running. There is no separate answer for this steer.`, 2);
   }
-  if (seen.outcome === "not_taken") throw new AitermError(`AITERM_TRANSCRIPT_STEER_NOT_TAKEN: steer ${steerId} は会話へ入っていません。`, 2);
-  if (seen.outcome === "error") throw new AitermError(`AITERM_TRANSCRIPT_STEER_TURN_FAILED: steer ${steerId} の番は誤りで終わりました: ${seen.error ?? "unknown"}`, 2);
-  if (seen.outcome === "closed") throw new AitermError(`TRANSCRIPT_UNAVAILABLE: steer ${steerId} の席は閉じています。`, 2);
+  if (seen.outcome === "not_taken") throw new AitermError(`AITERM_TRANSCRIPT_STEER_NOT_TAKEN: steer ${steerId} has not entered the conversation.`, 2);
+  if (seen.outcome === "error") throw new AitermError(`AITERM_TRANSCRIPT_STEER_TURN_FAILED: The turn of steer ${steerId} ended in an error: ${seen.error ?? "unknown"}`, 2);
+  if (seen.outcome === "closed") throw new AitermError(`TRANSCRIPT_UNAVAILABLE: The seat of steer ${steerId} is closed.`, 2);
   return seen.outcome === "done" ? out.done : pending();
 }
 
@@ -4929,23 +4929,23 @@ export async function readAgentTranscriptResult(
 ): Promise<AgentTranscriptResult> {
   const meta = loadAgentMetadata(name);
   if (o.completion && (o.completion.outcome !== "done" || o.completion.launch_id !== meta.launch_id || o.completion.session_id !== name)) {
-    throw new AitermError("回収対象の完了情報がagent launchと一致しません", 2);
+    throw new AitermError("The completion information to retrieve does not match the agent launch", 2);
   }
   const operationId = o.operation_id == null ? null : validateOperationId(o.operation_id);
   if (operationId && meta.kind !== "claude") {
-    throw new AitermError("operation_id付き回収はClaude agent sessionだけで使用できます", 2);
+    throw new AitermError("Retrieval with operation_id can be used only with a Claude agent session", 2);
   }
   const inputId = o.input_id ?? null;
   if (inputId !== null && (!/^[a-f0-9]{32}$/.test(inputId) || meta.kind !== "claude" || operationId || o.completion)) {
-    throw new AitermError("input_id付き回収はClaude agent sessionだけで、operation_idと併用せず32桁の小文字16進で指定してください", 2);
+    throw new AitermError("Retrieval with input_id is only for Claude agent sessions; specify it as 32 lowercase hex digits, without combining it with operation_id", 2);
   }
   const steerId = o.steer_id ?? null;
   if (steerId !== null && (!/^[0-9a-f]{16}$/.test(steerId) || (meta.kind !== "claude" && !isAcpMachineSeat(meta)) || operationId || inputId !== null || o.completion)) {
-    throw new AitermError("steer_id付き回収はClaudeまたはACP machine agent sessionだけで、operation_id・input_idと併用せず16桁の小文字16進で指定してください", 2);
+    throw new AitermError("Retrieval with steer_id is only for Claude or ACP machine agent sessions; specify it as 16 lowercase hex digits, without combining it with operation_id or input_id", 2);
   }
   const bound = inputId !== null ? `input ${inputId}` : steerId !== null ? `steer ${steerId}` : null;
   const inputPending = (): never => {
-    throw new AitermError(`AITERM_TRANSCRIPT_INPUT_PENDING: ${bound} の番はまだ完了していません。同じ${inputId !== null ? "input_id" : "steer_id"}で後から再取得してください。${agentWaitGuide(name)}`, 2);
+    throw new AitermError(`AITERM_TRANSCRIPT_INPUT_PENDING: The turn for ${bound} has not completed yet. Fetch it again later with the same ${inputId !== null ? "input_id" : "steer_id"}. ${agentWaitGuide(name)}`, 2);
   };
   // 入力に束縛した回収は、その入力の完了だけを読む。後の番のmarkerはこの回収と無関係。
   if (meta.kind === "claude" && !o.completion && bound === null) {
@@ -4953,8 +4953,8 @@ export async function readAgentTranscriptResult(
     let active = readClaudeOperationMarker(meta);
     if (active) active = await settlePublishedClaudeCompletionMarker(meta, active);
     if (active) {
-      const label = active.operationId ? `operation ${active.operationId}` : "operation_idなしのClaude turn";
-      throw new AitermError(`TRANSCRIPT_TURN_ACTIVE: ${label} はまだ完了していません。Stop完了後に同じsessionから再取得してください。${agentWaitGuide(name)}`, 2);
+      const label = active.operationId ? `operation ${active.operationId}` : "A Claude turn without operation_id";
+      throw new AitermError(`TRANSCRIPT_TURN_ACTIVE: ${label} has not completed yet. Fetch it again from the same session after Stop completes. ${agentWaitGuide(name)}`, 2);
     }
   }
   // wait timeout は「失敗」ではなく状態不明。後着した同一launchの完了eventから
@@ -4963,7 +4963,7 @@ export async function readAgentTranscriptResult(
   if (!meta.vendor_session_id) {
     if (bound) inputPending();
     throw new AitermError(
-      `agent session '${name}' はまだターンが完了していません。agent_done 完了後に再取得してください。${agentWaitGuide(name)}`,
+      `The turn of agent session '${name}' has not completed yet. Fetch it again after agent_done completes. ${agentWaitGuide(name)}`,
       2,
     );
   }
@@ -4972,10 +4972,10 @@ export async function readAgentTranscriptResult(
   if (bound && !done) inputPending();
   if (o.completion && (isAcpMachineSeat(meta) || (meta.kind !== "codex" && meta.kind !== "grok"))
     && (!done || done.turn_id !== o.completion.turn_id || done.operation_id !== o.completion.operation_id)) {
-    throw new AitermError("回収対象の完了情報が置換されました。別の回答は配送しません", 2);
+    throw new AitermError("The completion information to retrieve was replaced. A different answer will not be delivered", 2);
   }
   if (operationId && !done) {
-    throw new AitermError(`operation ${operationId} はまだ完了していません。同じoperation_idで後から再取得してください。${agentWaitGuide(name)}`, 2);
+    throw new AitermError(`operation ${operationId} has not completed yet. Fetch it again later with the same operation_id. ${agentWaitGuide(name)}`, 2);
   }
   const turnId = o.completion?.turn_id ?? done?.turn_id ?? null;
   // 各harnessの読み取りは、回答の場所を見つけたら文字列（空でもよい）、見つからなければnullを返す。
@@ -4988,7 +4988,7 @@ export async function readAgentTranscriptResult(
   } else if (meta.kind === "claude") {
     if (!done) transcriptUnavailable();
     text = readClaudeResultText(meta, done, operationId, transcriptUnavailable, bound ? () => {
-      throw new AitermError(`AITERM_TRANSCRIPT_INPUT_REPLACED: ${bound} の回答は後の番の結果で置き換わりました。この入力の本文はもう読めません。`, 2);
+      throw new AitermError(`AITERM_TRANSCRIPT_INPUT_REPLACED: The answer for ${bound} was replaced by the result of a later turn. The body for this input can no longer be read.`, 2);
     } : undefined);
   } else if (meta.kind === "antigravity") {
     if (!done || done.done_status !== "turn_done") transcriptUnavailable();
@@ -5056,7 +5056,7 @@ function agentReadMetadataSuffix(name: string, screen?: string): string {
   try {
     meta = loadAgentMetadata(name);
   } catch (e) {
-    if (e instanceof AitermError && e.message.includes("agent_done 管理セッションではありません")) {
+    if (e instanceof AitermError && e.message.includes("is not an agent_done managed session")) {
       agentMetadataNegativeCache.set(name, now + AGENT_METADATA_NEGATIVE_CACHE_TTL_MS);
     }
     return "";
@@ -5082,8 +5082,8 @@ function assertInitialPromptNotPendingForSend(name: string, force: boolean): voi
   if (!meta) return;
   if (meta.initial_prompt !== "pending" && meta.initial_prompt !== "sent") return;
   throw new AitermError(
-    `agent session '${name}' は起動時 prompt の完了待ちです。通常 pty_send は混入防止のため送信しません。` +
-      `${agentWaitGuide(name)}完了後に再度 pty_send するか、手動介入が必要な場合だけ force:true を明示してください。`,
+    `agent session '${name}' is waiting for the startup prompt to complete. A normal pty_send is not sent, to prevent mixing. ` +
+      `${agentWaitGuide(name)} After it completes, pty_send again, or specify force:true explicitly only if manual intervention is needed.`,
     2,
   );
 }
@@ -5091,7 +5091,7 @@ function assertInitialPromptNotPendingForSend(name: string, force: boolean): voi
 
 // aiterm-wait の exit 契約（CLI と各所の案内文で共有する正）。exit≠完了: outcome が done の時だけ完了。
 export const AITERM_WAIT_OUTCOME_NOTE =
-  `exit 0=done / 3=timeout（既定${DEFAULT_AGENT_DONE_TIMEOUT}秒・未完了） / 4=closed / 7=error（harnessの記録でturnがAPIエラー等で打ち切られた。結果は無い）。receiptのoutcomeが正で、done以外は未完了`;
+  `exit 0=done / 3=timeout (default ${DEFAULT_AGENT_DONE_TIMEOUT} seconds, not completed) / 4=closed / 7=error (the harness records show the turn was cut off by an API error etc.; there is no result). The receipt outcome is authoritative; anything other than done is not completed`;
 
 export type AgentWaitProcess = {
   executable: string;
@@ -5171,36 +5171,36 @@ export function agentWaitLaunchForm(command: string): string {
   if (parentClientName === "claude-code") {
     return `Bash(command: ${JSON.stringify(command)}, run_in_background: true)`;
   }
-  return `\`${command}\` を親のターンを塞がない別プロセスとして起動`;
+  return `\`${command}\` launched as a separate process that does not block the parent's turn`;
 }
 
 // dispatch / 起動時 prompt 送信後の共通案内。第一文で「待たない」を宣言し、待ち方は後段に置く。
 export function agentDispatchGuide(session: string, cursor: number): string {
   const parent = autoDeliveryParent();
   if (parent === "Cursor") {
-    return "回答はこの会話へ自動で届く。作業を続ければ次のツール返りに差し込まれる。" +
-      "ターンを終える前に、この結果のwait_processのコマンドを背景（block_until_ms: 0）で起動しておけば、idle中に完了しても起きられる。" +
-      "ポーリング・pty_read(agent_transcript:true)は不要。";
+    return "The answer arrives in this conversation automatically. If you keep working, it is inserted into the next tool return. " +
+      "If you start this result's wait_process command in the background (block_until_ms: 0) before ending the turn, you can be woken even if it completes while idle. " +
+      "No polling or pty_read(agent_transcript:true) is needed.";
   }
   if (parent) {
-    return `回答本文はAitermがこの${parent}親へ自動配送する。wait起動・ポーリング・通常の回答回収は不要。` +
-      "親は作業を続けるかターンを終え、順番待ちから届く子の回答で続行する。";
+    return `Aiterm delivers the answer body to this ${parent} parent automatically. No wait launch, polling, or normal answer retrieval is needed. ` +
+      "The parent continues working or ends its turn, and proceeds when the child's answer arrives from the queue.";
   }
   const cmd = `aiterm-wait --session ${session} --cursor ${cursor}`;
   return (
-    `投げっぱなしでよい＝ここで待たない。親は自分の作業へ戻るか、このターンを終える。\n` +
-    `完了通知: ${agentWaitLaunchForm(cmd)}。exit が完了通知（${AITERM_WAIT_OUTCOME_NOTE}）。\n` +
-    `foreground 実行は親を最大 ${DEFAULT_AGENT_DONE_TIMEOUT} 秒塞ぐので使わない。回収: pty_read(agent_transcript:true)`
+    `Fire and forget = do not wait here. The parent returns to its own work or ends this turn.\n` +
+    `Completion notice: ${agentWaitLaunchForm(cmd)}. The exit is the completion notice (${AITERM_WAIT_OUTCOME_NOTE}).\n` +
+    `Do not run it in the foreground, as that blocks the parent for up to ${DEFAULT_AGENT_DONE_TIMEOUT} seconds. Retrieve with: pty_read(agent_transcript:true)`
   );
 }
 
 // 未完了 session へ触った時の共通案内。ここでも待つのは waiter プロセスであって親ではない。
 export function agentWaitGuide(session?: string): string {
   const parent = autoDeliveryParent();
-  if (parent === "Cursor") return "回答はこの会話へ届く。完了通知はreceiptのwait_processを背景で起動して受ける。ポーリングは不要。";
-  if (parent) return `回答本文はこの${parent}親へ自動配送される。親は作業を続けるかターンを終える。`;
+  if (parent === "Cursor") return "The answer arrives in this conversation. Receive the completion notice by starting the receipt's wait_process in the background. No polling is needed.";
+  if (parent) return `The answer body is delivered automatically to this ${parent} parent. The parent continues working or ends its turn.`;
   const cmd = `aiterm-wait --session ${session ?? "<session_id>"} --cursor 0`;
-  return `完了通知は ${agentWaitLaunchForm(cmd)} で受ける（親はここで待たない・polling 不要）。receipt の outcome=done を確認してから再取得する。`;
+  return `Receive the completion notice via ${agentWaitLaunchForm(cmd)} (the parent does not wait here; no polling needed). Confirm the receipt's outcome=done before fetching again.`;
 }
 
 export type { AgentWaitObservation } from "./agent-shared.js";
@@ -5237,7 +5237,7 @@ export async function observeAgentDone(
         ...result, at: Number.isFinite(Date.parse(result.at)) ? result.at : new Date().toISOString(),
       });
       requestAgentIdleClock(name, result.launch_id);
-    } catch { process.stderr.write("aiterm: AGENT_ACTIVITY_UNCONFIRMED: 番の終了時刻を保存できません。完了結果は保持し、休止判定では記録を再確認してください。\n"); }
+    } catch { process.stderr.write("aiterm: AGENT_ACTIVITY_UNCONFIRMED: Cannot save the turn end time. The completion result is kept; recheck the record when judging hibernation.\n"); }
   }
   return result;
 }
@@ -5252,14 +5252,14 @@ async function observeAgentDoneInternal(
   if (o.expected_launch_id && meta.launch_id !== o.expected_launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const operationId = o.operation_id == null ? null : validateOperationId(o.operation_id);
   if (operationId && meta.kind !== "claude") {
-    throw new AgentWaitInputError("operation_id はClaude agent sessionだけで使用できます", 2);
+    throw new AgentWaitInputError("operation_id can be used only with a Claude agent session", 2);
   }
   if (o.cursor != null && (!Number.isInteger(o.cursor) || o.cursor < 0)) {
-    throw new AgentWaitInputError("cursor は0以上の整数完了境界で指定してください", 2);
+    throw new AgentWaitInputError("Specify cursor as an integer completion boundary of 0 or more", 2);
   }
   const timeout = o.timeout ?? DEFAULT_AGENT_DONE_TIMEOUT;
   if (o.steer != null) {
-    if (operationId) throw new AgentWaitInputError("steer は operation_id と併用できません", 2);
+    if (operationId) throw new AgentWaitInputError("steer cannot be combined with operation_id", 2);
     const plain = async (cursor: number, timeoutSeconds: number): Promise<AgentWaitObservation> => {
       const { quota_exhaustion: _quota, ...result } = await observeAgentDone(name, {
         timeout: timeoutSeconds, cursor, signal: o.signal, expected_launch_id: meta.launch_id,
@@ -5268,9 +5268,9 @@ async function observeAgentDoneInternal(
     };
     const entry = readSteerEntry(meta, o.steer);
     if (!entry) {
-      if (meta.kind === "grok") throw new AgentWaitInputError("STEER_NOT_FOUND: Grokの差し込み控えがありません。旧turnの完了は使いません。", 2);
+      if (meta.kind === "grok") throw new AgentWaitInputError("STEER_NOT_FOUND: There is no Grok steer record. The completion of an old turn is not used.", 2);
       // 控えが無い（古くて消えた）。位置が渡されていれば、今までの待ち（その位置より後の最初の完了）で返す。
-      if (o.cursor == null) throw new AgentWaitInputError("STEER_NOT_FOUND: この席に、その差し込みの控えがありません。", 2);
+      if (o.cursor == null) throw new AgentWaitInputError("STEER_NOT_FOUND: This seat has no record of that steer.", 2);
       return { ...await plain(o.cursor, timeout), steer: { placement: "unknown", taken_at: null } };
     }
     return observeSteerDone(meta, entry, timeout, {
@@ -5382,7 +5382,7 @@ async function observeAgentDoneInternal(
     }
     if (size > cursor) {
       if (size - cursor > AGENT_EVENT_MAX_BYTES) {
-        throw new AitermError("agent event file の増分が大きすぎます。該当セッションを閉じて起動し直してください。", 2);
+        throw new AitermError("The agent event file increment is too large. Close the session and start it again.", 2);
       }
       carry += readFileRange(meta.event_file, cursor, size).toString("utf8");
       cursor = size;
@@ -5391,7 +5391,7 @@ async function observeAgentDoneInternal(
       const scanned = scanAgentDoneLines(parts, meta, operationId, o.input_id);
       malformedEvents += scanned.malformedEvents;
       if (scanned.ambiguousHarnessSession) {
-        throw new AitermError("agent event file に複数の vendor_session_id が混在しています。該当セッションを閉じて起動し直してください。", 2);
+        throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
       }
       if (o.input_id && !scanned.event && parts.some(line => parseAgentDoneEvent(line, meta).event !== null))
         throw new AitermError("AGENT_WAIT_INPUT_CHANGED: completion belongs to another or unconfirmed input", 2);
@@ -5628,11 +5628,11 @@ async function waitCursorPromptVisible(name: string, text: string): Promise<Curs
 // 起動時promptは入力欄を離れたが、確認時間の内にturnの開始を見られなかった時の案内。この返りは誤り（isError）にしない。
 // 誤りで返すと、Claude Code親は受け口のhook（PostToolUse）を走らせず、登録済みの配送が届かない（ADR 0093）。
 // 親が同じ依頼で起動し直すと子が2つ動くので、再送も再起動もしない事を先に書く。
-export const INITIAL_PROMPT_UNCONFIRMED_MARK = "turnの開始は未確認";
+export const INITIAL_PROMPT_UNCONFIRMED_MARK = "turn start unconfirmed";
 export function initialPromptUnconfirmedNote(name: string, reason: string): string {
   return (
-    `注意: ${INITIAL_PROMPT_UNCONFIRMED_MARK}（reason=${reason}）。promptは入力欄を離れているので、再送もagentの起動し直しもしない。` +
-    `開始していれば結果は上の方法で届く。確かめる時は pty_observe(${name}) で状態を見る。`
+    `Note: ${INITIAL_PROMPT_UNCONFIRMED_MARK} (reason=${reason}). The prompt has left the input field, so neither resend it nor restart the agent. ` +
+    `If the turn has started, the result arrives as described above. To check, look at the state with pty_observe(${name}).`
   );
 }
 
@@ -5648,10 +5648,10 @@ export function launchStartUnconfirmed(structured: {
 export function agentSubmitResidueWarning(name: string, residue: boolean | null): string {
   if (residue !== true) return "";
   return (
-    `\n警告: submit_residue=true＝送信 text が composer に残存しており submit 未成立の疑いがある` +
-    `（実行中 turn への queued message が表示されている可能性もある）。` +
-    `pty_read(${name}, screen:true) で状態を確認してから、座礁していれば pty_key(${name}, "Enter") で再 submit、` +
-    `破棄するなら pty_key(${name}, "Escape") を使う。盲目的に Enter を送らない（queued だった場合の二重 submit 防止）。`
+    `\nWarning: submit_residue=true = the sent text remains in the composer and the submit may not have gone through ` +
+    `(a queued message for the running turn may also be what is shown). ` +
+    `Check the state with pty_read(${name}, screen:true); if it is stranded, resubmit with pty_key(${name}, "Enter"), ` +
+    `or discard it with pty_key(${name}, "Escape"). Do not send Enter blindly (this prevents a double submit if it was queued).`
   );
 }
 
@@ -5659,7 +5659,7 @@ function assertAgentSubmitDelivered(name: string, kind: AgentKind, residue: Agen
   if (kind !== "cursor" || residue.residue !== true) return;
   throw new AitermError(
     `submit_residue=true vendor=${kind} session=${name}\n` +
-      "送信 text がcomposerへ残っており、turnを開始できませんでした。",
+      "The sent text remained in the composer, and the turn could not be started.",
     2,
   );
 }
@@ -5677,7 +5677,7 @@ export async function __testSettleAgentDoneScreen(
   samples: AgentScreenSample[],
   opts: { minDelayMs?: number; pollMs?: number; maxPolls?: number; minSamples?: number } = {},
 ): Promise<AgentScreenSettleResult & { sleeps: number[] }> {
-  if (samples.length === 0) throw new AitermError("screen settle test samples が空です", 2);
+  if (samples.length === 0) throw new AitermError("screen settle test samples are empty", 2);
   let i = 0;
   const sleeps: number[] = [];
   const result = await settleAgentDoneScreenImpl(
@@ -5701,7 +5701,7 @@ export async function __testWaitAgentTuiReady(
     // 画面を読むたびの「記録の上でturnが終わっているか」。足りない分は最後の値を使う。
     settled?: boolean[]; settledSamples?: number; settledPollMs?: number; codexRateLimitRecovery?: boolean } = {},
 ): Promise<AgentTuiReadyWaitResult & { sleeps: number[] }> {
-  if (samples.length === 0) throw new AitermError("agent ready test samples が空です", 2);
+  if (samples.length === 0) throw new AitermError("agent ready test samples are empty", 2);
   let i = 0;
   const sleeps: number[] = [];
   // virtualClockは待った分だけ進む時計。実時間を使わずに締切の扱いを確かめる。
@@ -5751,7 +5751,7 @@ export async function __testWaitCursorPromptVisible(
   samples: string[],
   opts: { pollMs?: number; maxSamples?: number } = {},
 ): Promise<CursorPromptVisibleResult & { sleeps: number[] }> {
-  if (samples.length === 0) throw new AitermError("Cursor prompt反映待ちのtest samplesが空です", 2);
+  if (samples.length === 0) throw new AitermError("Cursor prompt visibility wait test samples are empty", 2);
   let i = 0;
   const sleeps: number[] = [];
   const result = await waitCursorPromptVisibleImpl(
@@ -5838,7 +5838,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       return driver.appendInput(machine, [{ type: "user", ...(o.promptUuid ? { uuid: o.promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor;
     });
     if (!(await driver.waitInputConsumed(machine, end)))
-      throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
+      throw new AitermError(`vendor=${driver.vendor} session=${name}\nThe machine seat's host did not accept the ${o.subject} (the seat's ${driver.vendor} may have exited). Do not resend.`, 2);
     o.checkInput?.(true);
     return;
   }
@@ -5862,7 +5862,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     if (!visible.visible) {
       throw new AitermError(
         `vendor=cursor session=${name}\n` +
-          `${o.subject}がCursorの入力欄へ反映されたことを確認できないため、Enterは送信していません。`,
+          `Enter was not sent because it could not be confirmed that the ${o.subject} appeared in Cursor's input field.`,
         2,
       );
     }
@@ -5887,7 +5887,7 @@ async function sendAgentPromptText(
   const prefaced = kind === undefined ? { body: text } : splitAgentPreface(kind, null, text, { defaultForWrapped: true });
   await submitAgentComposerText(name, kind, prefaced.body, {
     force: true, raw: false, typedPreface: prefaced.typedPreface, preserveAgentOperation: true,
-    admission: "none", subject: "送信prompt",
+    admission: "none", subject: "prompt",
     inputMeta,
     images,
     preparedClaudeContent,
@@ -5906,9 +5906,9 @@ export interface InitialAgentPromptResult {
 // 利用者が端末で済ませるしかない起動前の状態。reasonだけでは直し方が分からないので案内を添える。
 function startupBlockedHint(reason: string): string {
   if (reason === "vendor_onboarding_required") {
-    return "\nClaude Codeの初回案内（テーマ・ログイン方法の選択・セキュリティの注意）か、利用規約の更新への回答が済んでいません。`claude auth status` がログイン済みでも、" +
-      "済むまでは起動のたびにこの画面で止まります。規約への回答はアカウントの持ち主が選ぶもので、Aitermは答えません。" +
-      "対象端末で一度 `claude` を起動し、画面の案内を最後まで進めてください。";
+    return "\nThe Claude Code first-run guidance (theme, login method choice, security notes) or the response to a terms of service update is not finished. Even if `claude auth status` shows you are logged in, " +
+      "every launch stops at this screen until it is finished. The account owner chooses the response to the terms; Aiterm does not answer. " +
+      "Launch `claude` once on the target machine and complete the on-screen guidance.";
   }
   return "";
 }
@@ -5920,7 +5920,7 @@ function startupBlockedRefusal(name: string, kind: AgentKind, reason: string, sc
   const harness = seat ? agentHarness(seat) : agentHarness(kind);
   try { closeSessionInternal(name, true); } catch { return null; }
   return launchStartupBlocked(harness, reason, startupBlockedHint(reason).trim()
-    || `起動の途中の画面（${reason}）で止まりました。端末でそのAIを一度起動して画面を進めてから、起こし直してください。`,
+    || `Stopped at a screen partway through startup (${reason}). Launch that AI once in a terminal, advance past the screen, then wake it again.`,
     startupScreenExcerpt(screen));
 }
 
@@ -6042,11 +6042,11 @@ async function sendInitialAgentPromptInLock(
 ): Promise<InitialAgentPromptResult> {
   const meta = loadAgentMetadata(name);
   if (meta.initial_prompt === "done") {
-    throw new AitermError(`agent session '${name}' の起動時 prompt は既に完了しています`, 2);
+    throw new AitermError(`The startup prompt of agent session '${name}' has already completed`, 2);
   }
   if (meta.initial_prompt === "pending" || meta.initial_prompt === "sent") {
     throw new AitermError(
-      `agent session '${name}' は起動時 prompt の完了待ちです。初回応答完了後に再度操作してください。`,
+      `agent session '${name}' is waiting for the startup prompt to complete. Try again after the first response completes.`,
       2,
     );
   }
@@ -6057,7 +6057,7 @@ async function sendInitialAgentPromptInLock(
     setInitialDelivery(meta, { status: "not_sent", reason: startup.reason, turn_started: false }, null);
     throw Object.assign(new AitermError(
       `initial_prompt=not_sent vendor=${meta.kind} ready=false harness=${agentHarness(meta)}\n` +
-        `agent session '${name}' の起動準備が完了していないため、promptは送信していません。reason=${startup.reason}` +
+        `The prompt was not sent because agent session '${name}' is not ready to start. reason=${startup.reason}` +
         startupBlockedHint(startup.reason),
       2,
     ), { startupBlocked: startup.reason, startupScreen: startupScreens.get(startup) });
@@ -6102,7 +6102,7 @@ async function sendInitialAgentPromptInLock(
     setInitialPromptState(meta, "failed");
     throw new AitermError(
       `initial_prompt=failed vendor=cursor harness=${agentHarness(meta)}\n` +
-        `起動時promptがCursorのcomposerへ残り、Enter再送後もturnを開始できませんでした。`,
+        `The startup prompt remained in Cursor's composer, and the turn could not be started even after resending Enter.`,
       2,
     );
   }
@@ -6122,7 +6122,7 @@ async function sendInitialAgentPromptInLock(
     if (state.state === "blocked" && state.reason === "user_hook_blocked") {
       setInitialDelivery(meta, { status: "submitted_unconfirmed", reason: "user_hook_blocked", turn_started: false }, startOffset);
       setInitialPromptState(meta, "failed");
-      throw new AitermError(userHookBlockedMessage(`initial_prompt=failed vendor=${meta.kind} harness=${agentHarness(meta)}`, "起動時prompt", state.detail), 2);
+      throw new AitermError(userHookBlockedMessage(`initial_prompt=failed vendor=${meta.kind} harness=${agentHarness(meta)}`, "startup prompt", state.detail), 2);
     }
     const completed = await observeAgentDone(name, { cursor: startOffset, timeout: 0, input_id: inputId });
     if (completed.outcome === "done") {
@@ -6137,7 +6137,7 @@ async function sendInitialAgentPromptInLock(
   return {
     text:
       `initial_prompt=pending vendor=${meta.kind} event_cursor=${startOffset} harness=${agentHarness(meta)}\n` +
-      `起動時 prompt を送信した。${agentDispatchGuide(name, startOffset)}` +
+      `Sent the startup prompt. ${agentDispatchGuide(name, startOffset)}` +
       (delivery.status === "submitted_unconfirmed" ? `\n${initialPromptUnconfirmedNote(name, delivery.reason)}` : "") +
       agentSubmitResidueWarning(name, residue.residue),
     event_cursor: startOffset,
@@ -6157,7 +6157,7 @@ export function isAgentSession(name: string): boolean {
     catch {
       // A confirmed torn hibernated record is no agent seat: callers see a missing session (observe), AGENT_SESSION_REQUIRED or a failed plain send.
       if (isTornHibernatedRecord(name) && nativeKnownAbsent(name)) return false;
-      throw new AitermError("AGENT_RESUME_UNCONFIRMED: 保存した会話席の起動記録を確認できません。", 2);
+      throw new AitermError("AGENT_RESUME_UNCONFIRMED: Cannot confirm the launch record of the saved conversation seat.", 2);
     }
     return true;
   }
@@ -6201,7 +6201,7 @@ async function waitForScreenText(name: string, text: string, timeoutMs = 3_000):
     if (screen.includes(text)) return screen;
     await sleep(100);
   } while (performance.now() < deadline);
-  throw new AitermError(`${agentLabel(loadAgentMetadata(name).kind)} の ${text} 画面を確認できません`, 2);
+  throw new AitermError(`Cannot confirm the ${text} screen of ${agentLabel(loadAgentMetadata(name).kind)}`, 2);
 }
 
 
@@ -6226,20 +6226,20 @@ async function waitForGrokConfigurationResult(
     });
     const error = added.find((line) =>
       /^(?:Unknown model:|unknown effort level|Usage: \/(?:model|effort)\b|Invalid (?:model|reasoning effort)|.*does not support reasoning effort)/i.test(line));
-    if (error) throw new AitermError(`Grokの設定変更に失敗しました: ${error}`, 2);
+    if (error) throw new AitermError(`Failed to change Grok settings: ${error}`, 2);
     if (added.some((line) => /^(?:Switched to |✓?\s*Default model:)/.test(line))) return;
     // Grok Build 1.0.3では成功通知が次の再描画で消えることがある。変更前には無かった
     // target model／effortが常駐footerへ現れた場合も、harness自身の最終状態として受理する。
     if (!footerAlreadyMatched && grokFooterHasConfiguration(screen, model, effort)) return;
     await sleep(100);
   } while (performance.now() < deadline);
-  throw new AitermError(`${agentLabel(loadAgentMetadata(name).kind)} の設定変更完了を確認できません`, 2);
+  throw new AitermError(`Cannot confirm that the ${agentLabel(loadAgentMetadata(name).kind)} settings change completed`, 2);
 }
 
 function sendMenuChoice(name: string, ...choices: string[]): void {
   const sent = tmux("send-keys", "-t", name, ...choices);
   if (sent.code !== 0) {
-    throw new AitermError(`agent設定の選択を送れませんでした: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
+    throw new AitermError(`Could not send the agent settings selection: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
   }
 }
 
@@ -6252,7 +6252,7 @@ async function recoverCodexRateLimitModelSwitch(name: string, meta: AgentMetadat
   const live = observeSession(name);
   if (live.harness_alive !== true) {
     throw new AitermError(
-      `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_BLOCKED: ${live.reason}。今回の文字列は送信していません。`, 2,
+      `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_BLOCKED: ${live.reason}. The text was not sent this time.`, 2,
     );
   }
   sendMenuChoice(name, String(dialog.keepCurrentIndex));
@@ -6324,12 +6324,12 @@ function loadAuthMetadata(name: string, kind: AgentKind): AgentAuthMetadata | nu
   let value: AgentAuthMetadata;
   try { value = JSON.parse(source); }
   catch (error) {
-    if (error instanceof SyntaxError) throw new AitermError("AGENT_AUTH_STATE_INVALID: 認証sessionの記録が不正です。", 2);
+    if (error instanceof SyntaxError) throw new AitermError("AGENT_AUTH_STATE_INVALID: The authentication session record is invalid.", 2);
     throw error;
   }
   if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new AitermError("AGENT_AUTH_STATE_INVALID: 認証sessionの記録が不正です。", 2);
-  if (value.kind !== kind) throw new AitermError("AGENT_AUTH_HARNESS_MISMATCH: 認証sessionのharnessが一致しません。", 2);
+    throw new AitermError("AGENT_AUTH_STATE_INVALID: The authentication session record is invalid.", 2);
+  if (value.kind !== kind) throw new AitermError("AGENT_AUTH_HARNESS_MISMATCH: The harness of the authentication session does not match.", 2);
   if (typeof value.bin !== "string" || typeof value.cwd !== "string" || !path.isAbsolute(value.cwd)
     || !["login", "onboarding"].includes(value.phase) || !Array.isArray(value.env_vars)
     || value.env_vars.some(key => typeof key !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
@@ -6342,7 +6342,7 @@ function loadAuthMetadata(name: string, kind: AgentKind): AgentAuthMetadata | nu
       || !path.basename(value.codex_stage_dir).startsWith(CODEX_STAGE_PREFIX)))
     || (value.antigravity_relogin !== undefined && (kind !== "antigravity"
       || !["confirm", "issued"].includes(value.antigravity_relogin)))) {
-    throw new AitermError("AGENT_AUTH_STATE_INVALID: 認証sessionの記録が不正です。", 2);
+    throw new AitermError("AGENT_AUTH_STATE_INVALID: The authentication session record is invalid.", 2);
   }
   return value;
 }
@@ -6366,10 +6366,10 @@ function authSessionEnvironment(name: string, keys: string[]): NodeJS.ProcessEnv
   const env = { ...process.env };
   for (const key of keys) {
     const value = tmux("show-environment", "-t", name, key);
-    if (value.code !== 0) throw new AitermError("AGENT_AUTH_ENV_UNAVAILABLE: 認証sessionの環境を読めません。", 2);
+    if (value.code !== 0) throw new AitermError("AGENT_AUTH_ENV_UNAVAILABLE: Cannot read the authentication session environment.", 2);
     if (value.stdout.trim() === `-${key}`) delete env[key];
     else if (value.stdout.startsWith(`${key}=`)) env[key] = value.stdout.slice(key.length + 1).replace(/\r?\n$/, "");
-    else throw new AitermError("AGENT_AUTH_ENV_INVALID: 認証sessionの環境の形式が不正です。", 2);
+    else throw new AitermError("AGENT_AUTH_ENV_INVALID: Invalid format of the authentication session environment.", 2);
   }
   return env;
 }
@@ -6377,7 +6377,7 @@ function authSessionEnvironment(name: string, keys: string[]): NodeJS.ProcessEnv
 /** Dedicated authentication panes never persist terminal output, including a CLI echo. */
 function disableAuthLogging(name: string): void {
   if (tmux("pipe-pane", "-t", name).code !== 0)
-    throw new AitermError("AGENT_AUTH_LOGGING_UNCONFIRMED: 認証入力を送信していません。", 2);
+    throw new AitermError("AGENT_AUTH_LOGGING_UNCONFIRMED: The authentication input was not sent.", 2);
 }
 
 function readAuthBinding(name: string, kind: AgentKind): AuthBinding | null {
@@ -6442,9 +6442,9 @@ async function inputAgentAuth(kind: AgentKind, options: { session_id?: string; t
       touchAuthActivity(name);
     }
   } catch (error) {
-    if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "入力後の結果を確認できません。自動再送しないでください。");
+    if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the result after input. Do not automatically resend.");
     if (error instanceof AuthResponseError) throw error;
-    throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec((error as Error).message)?.[0] ?? "AGENT_AUTH_INPUT_UNAVAILABLE", "not_issued", error instanceof AitermError ? error.message : "入力を送信できません。");
+    throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec((error as Error).message)?.[0] ?? "AGENT_AUTH_INPUT_UNAVAILABLE", "not_issued", error instanceof AitermError ? error.message : "Cannot send input.");
   } finally { release(); }
   await sleep(150);
   return authenticateAgent(kind, { action: "status", session_id: name });
@@ -6455,12 +6455,12 @@ function assertAuthProcessOwned(name: string, kind: AgentKind, binding: AuthBind
   if (!isWin) {
     const checkedProcess = spawnSync("/bin/ps", ["-p", String(binding.pane_pid), "-o", "stat="], { encoding: "utf8", timeout: 1000 });
     if (checkedProcess.status !== 0 || !checkedProcess.stdout.includes("+") || /^T/.test(checkedProcess.stdout.trim()))
-      throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: 公式認証processが端末の前面にありません。", 2);
+      throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: The official authentication process is not in the terminal foreground.", 2);
   } else {
     const ownerMeta = loadAuthMetadata(name, kind);
     let rows: RuntimeProcess[];
     try { rows = readRuntimeProcesses(); } catch {
-      throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: Windowsの認証process所有を確認できません。", 2);
+      throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: Cannot confirm ownership of the Windows authentication process.", 2);
     }
     const subtree = processSubtree(rows, binding.pane_pid);
     const binBase = ownerMeta ? path.basename(ownerMeta.bin).toLowerCase() : "";
@@ -6469,7 +6469,7 @@ function assertAuthProcessOwned(name: string, kind: AgentKind, binding: AuthBind
       return AGENT_COMMAND_PATTERNS[kind].test(exe) || (binBase !== "" && row.command.toLowerCase().includes(binBase));
     });
     if (!subtree.some(row => row.pid === binding.pane_pid) || matches.length === 0)
-      throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: 公式認証processがWindows端末paneで稼働していません。", 2);
+      throw new AitermError("AGENT_AUTH_INPUT_UNAVAILABLE: The official authentication process is not running in the Windows terminal pane.", 2);
   }
 }
 
@@ -6478,7 +6478,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
   const expected = authBindingSchema.safeParse(options.expected_binding);
   const response = authResponseSchema.safeParse(options.response);
   if (!name || !expected.success || !response.success || expected.data.session_id !== name || !/^[a-f0-9]{64}$/.test(options.expected_prompt_digest ?? ""))
-    throw new AuthResponseError("AGENT_AUTH_RESPONSE_INVALID", "not_issued", "入力と対象の指定が不正です。入力は未送信です。");
+    throw new AuthResponseError("AGENT_AUTH_RESPONSE_INVALID", "not_issued", "Invalid input and target specification. The input was not sent.");
   const release = acquireSessionSendFileLock(name);
   let issued = false;
   let logout = false;
@@ -6488,7 +6488,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       const binding = readAuthBinding(name, kind);
       if (!binding || JSON.stringify(metadataUpdated ? { ...binding, metadata_identity: expected.data.metadata_identity } : binding)
         !== JSON.stringify(expected.data))
-        throw new AitermError("AGENT_AUTH_STALE_BINDING: 認証の世代が一致しません。", 2);
+        throw new AitermError("AGENT_AUTH_STALE_BINDING: The authentication generation does not match.", 2);
       assertAuthProcessOwned(name, kind, binding);
       return binding;
     };
@@ -6498,11 +6498,11 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
     let pane = authPane(meta, stripControl(captureScreen(name, 0)));
     const answer = response.data;
     if (authPromptDigest(pane) !== options.expected_prompt_digest)
-      throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 入力画面が変わりました。", 2);
+      throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: The input screen has changed.", 2);
     if (answer.kind === "authorization_code" && pane.ui?.input !== "authorization_code")
-      throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 認証コードの入力待ちではありません。", 2);
+      throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: Not waiting for an authentication code.", 2);
     if (answer.kind === "choice" && !pane.ui?.choices.some(choice => choice.id === answer.id))
-      throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 表示された選択肢と一致しません。", 2);
+      throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: Does not match the displayed choices.", 2);
     disableAuthLogging(binding.pane_id);
     check();
     workspaceTrust = pane.native_input?.kind === "workspace_trust";
@@ -6510,7 +6510,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       const current = authPane(meta, stripControl(captureScreen(name, 0)));
       if (answer.kind !== "choice" || answer.id !== "option-1" || current.native_input
         || authPromptDigest(current) !== options.expected_prompt_digest)
-        throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 再認証の画面が変わりました。", 2);
+        throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: The re-authentication screen has changed.", 2);
       // Commit before the terminal effect so an uncertain submission is never repeated.
       withExecutionPreparation(name, () => writeJson0600(authMetadataPath(name), { ...meta, antigravity_relogin: "issued" }));
       check(true);
@@ -6527,7 +6527,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
         check();
         // Fresh phase and empty field immediately before the first native input effect.
         pane = authPane(meta, stripControl(captureScreen(name, 0)));
-        if (pane.ui?.input !== "authorization_code" || authPromptDigest(pane) !== options.expected_prompt_digest) throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: 入力段階が変わりました。", 2);
+        if (pane.ui?.input !== "authorization_code" || authPromptDigest(pane) !== options.expected_prompt_digest) throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: The input stage has changed.", 2);
         issued = true;
         if (tmux(...pasteBufferBaseArgs(), "-b", buffer, "-t", binding.pane_id).code !== 0)
           throw new Error("native input unconfirmed");
@@ -6555,9 +6555,9 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       }
     }
   } catch (error) {
-    if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "入力後の結果を確認できません。自動再送しないでください。");
+    if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the result after input. Do not automatically resend.");
     if (error instanceof AitermError) throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec(error.message)?.[0] ?? "AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", error.message);
-    throw new AuthResponseError("AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", "入力を送信できません。");
+    throw new AuthResponseError("AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", "Cannot send input.");
   } finally { release(); }
   if (logout) {
     try {
@@ -6566,7 +6566,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       if (loadAuthMetadata(name, kind)?.launch_id !== expected.data.launch_id) throw new Error("auth session changed");
       return result;
     } catch {
-      throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "ログアウト後の状態を確認できません。自動再送しないでください。");
+      throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the state after logout. Do not automatically resend.");
     }
   }
   try {
@@ -6591,7 +6591,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       // Native input and its redraw are asynchronous; observe without submitting again.
     } while (performance.now() < deadline);
     throw new Error("native input consumption unconfirmed");
-  } catch { throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "入力後の状態を確認できません。自動再送しないでください。"); }
+  } catch { throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the state after input. Do not automatically resend."); }
 }
 
 const AUTH_IDLE_TTL_MS = 900_000;
@@ -6706,7 +6706,7 @@ function promoteCodexStage(meta: AgentAuthMetadata, session: string): string | n
     fs.renameSync(src, path.join(real, "auth.json"));
   } catch {
     discardCodexStage(meta);
-    return "Codexの新しいログインを確認できましたが、元のログインへ反映できませんでした。元のログインは変えていません。";
+    return "Confirmed the new Codex login, but could not apply it to the original login. The original login was not changed.";
   }
   if (!isWin) { try { const d = fs.openSync(real, "r"); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch { /* the rename already happened */ } }
   discardCodexStage(meta);
@@ -6743,22 +6743,22 @@ export async function authenticateAgent(kind: AgentKind, options: {
 }): Promise<AgentAuthResult> {
   if (options.action !== "status" || options.session_id !== undefined) assertExecutionContext(options.session_id);
   if (options.configuration_root !== undefined && kind !== "claude")
-    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_rootはclaude-code harnessだけで使えます。", 2);
+    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_root can be used only with the claude-code harness.", 2);
   const claudeRoot = options.configuration_root === undefined ? undefined : resolveClaudeConfigurationRoot(options.configuration_root);
   if ((options.login !== undefined || options.token_file !== undefined) && (kind !== "claude" || options.login !== "oauth_token" || options.token_file === undefined || options.action === "logout"))
-    throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: login:\"oauth_token\"はclaude-code harnessだけで、token_fileと組でstart/status/respond/cancelに使えます。開始していません。", 2);
+    throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: login:\"oauth_token\" can be used only with the claude-code harness, paired with token_file, for start/status/respond/cancel. Nothing was started.", 2);
   const tokenFile = options.token_file === undefined ? undefined : claudeOauthTokenFile(options.token_file);
   // The mode of an existing session is its own; a request naming another mode or file is refused like another root.
   // A broken or foreign record fails later at its usual place, in the usual order.
   let savedAuth: AgentAuthMetadata | null = null;
   try { if (options.session_id !== undefined && options.action !== "start" && options.action !== "logout") savedAuth = loadAuthMetadata(options.session_id, kind); } catch { /* below */ }
   if (savedAuth && tokenFile !== undefined && savedAuth.token_file !== tokenFile)
-    throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: 認証sessionは別のloginかtoken_fileで始まっています。", 2);
+    throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: The authentication session was started with a different login or token_file.", 2);
   const login = options.action === "start" || options.action === "logout" || !savedAuth ? options.login : savedAuth.login;
   if (claudeRoot && options.session_id !== undefined && options.action !== "start" && options.action !== "logout") {
     const saved = loadAuthMetadata(options.session_id, kind);
     if (saved && (saved.claude_root?.root !== claudeRoot.root || saved.claude_root.selector !== claudeRoot.selector))
-      throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: 認証sessionは別のconfiguration_rootで始まっています。", 2);
+      throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: The authentication session was started with a different configuration_root.", 2);
   }
   const rootEnv = (env: NodeJS.ProcessEnv, root = claudeRoot) => root ? withClaudeConfigRoot(env, root) : env;
   const sessionEnv = (session: string, saved: AgentAuthMetadata) => {
@@ -6781,28 +6781,28 @@ export async function authenticateAgent(kind: AgentKind, options: {
   };
   const swept = options.action === "cancel" || options.action === "respond" ? new Set<string>() : sweepAuthSessions();
   if (options.session_id !== undefined && swept.has(options.session_id) && options.action !== "start" && options.action !== "logout")
-    return result("blocked", null, "認証sessionは15分の無操作または60分の上限で期限切れになり、閉じました。agent_authのstartで開始してください。");
+    return result("blocked", null, "The authentication session expired after 15 minutes of inactivity or the 60-minute limit and was closed. Start with agent_auth start.");
   if (options.action === "respond") return respondAgentAuth(kind, options);
   if (options.action === "input") return inputAgentAuth(kind, options);
   if (options.action === "logout") {
     if (options.session_id !== undefined)
-      throw new AitermError("AGENT_AUTH_LOGOUT_REJECTED: logoutにはsession_idを指定できません。", 2);
+      throw new AitermError("AGENT_AUTH_LOGOUT_REJECTED: session_id cannot be specified for logout.", 2);
     const cwd = options.cwd ?? process.cwd();
-    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("cwdは存在するディレクトリの絶対パスで指定してください。", 2);
+    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("Specify cwd as the absolute path of an existing directory.", 2);
     const bin = resolveAgentBin(kind);
-    if (!bin) return result("failed", null, `${agentLabel(kind)}の公式CLIが見つかりません。`);
+    if (!bin) return result("failed", null, `The official CLI of ${agentLabel(kind)} was not found.`);
     const env = rootEnv(process.env);
     if (kind !== "antigravity") {
       const args = kind === "claude" ? ["auth", "logout"] : ["logout"];
       const ran = spawnAgentControlCommand(bin, args, cwd, { cwd, env, encoding: "utf8", timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
-      if (ran.error) return result("failed", null, `${agentLabel(kind)}の公式ログアウトを実行できません。`);
+      if (ran.error) return result("failed", null, `Cannot run the official logout of ${agentLabel(kind)}.`);
       const checked = await authStatus(kind, bin, cwd, env);
-      if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? `${agentLabel(kind)}からログアウトしました。`);
-      if (ran.status !== 0) return result("failed", null, `${agentLabel(kind)}の公式ログアウトが失敗しました。`);
-      return result("failed", null, checked.status === "failed" ? checked.message : `${agentLabel(kind)}の公式ログアウト後も認証済みのままです。`);
+      if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? `Logged out of ${agentLabel(kind)}.`);
+      if (ran.status !== 0) return result("failed", null, `The official logout of ${agentLabel(kind)} failed.`);
+      return result("failed", null, checked.status === "failed" ? checked.message : `Still authenticated after the official logout of ${agentLabel(kind)}.`);
     }
     const before = await authStatus("antigravity", bin, cwd, env);
-    if (before.status === "unauthenticated") return result("blocked", null, before.message ?? "Antigravity CLIは既にログアウトしています。");
+    if (before.status === "unauthenticated") return result("blocked", null, before.message ?? "Antigravity CLI is already logged out.");
     if (before.status === "failed") return result("failed", null, before.message);
     // agy 1.6.1+ has an official `logout`; only an agy that does not know the subcommand needs the TUI /logout below.
     const direct = spawnAgentControlCommand(bin, ["logout"], cwd, { cwd, env, encoding: "utf8", timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
@@ -6811,8 +6811,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
         .test(`${direct.stdout ?? ""}\n${direct.stderr ?? ""}`);
     if (!unsupported) {
       const checked = await authStatus("antigravity", bin, cwd, env);
-      if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? "Antigravity CLIからログアウトしました。");
-      return result("failed", null, checked.status === "failed" ? checked.message : "Antigravityのログアウトを確認できません。");
+      if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? "Logged out of Antigravity CLI.");
+      return result("failed", null, checked.status === "failed" ? checked.message : "Cannot confirm the Antigravity logout.");
     }
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-agy-logout-"));
     let logoutSession: string | null = null;
@@ -6821,10 +6821,10 @@ export async function authenticateAgent(kind: AgentKind, options: {
       const settings = JSON.stringify({ trustedWorkspaces: trusted });
       [logoutSession] = openSession(null, "bash", []);
       if (tmux("set-option", "-t", logoutSession, "remain-on-exit", "on").code !== 0)
-        return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: ログアウトprocessの終了観測を設定できません。");
+        return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: Cannot set up exit observation of the logout process.");
       disableAuthLogging(logoutSession);
       if (tmux("resize-window", "-t", logoutSession, "-x", "120", "-y", "60").code !== 0)
-        return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: Antigravityの画面サイズを設定できません。");
+        return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: Cannot set the Antigravity screen size.");
       const cmd = `cd ${shq(paneCwdArgument(tmpDir))} && exec env ${shq(agentBinForPaneShell(bin))} --settings ${shq(settings)}`;
       send(logoutSession, cmd, { enter: true, force: true, raw: true });
       let issued = false;
@@ -6839,7 +6839,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
         const screen = stripControl(captureScreen(logoutSession, 0));
         if (!issued) {
           const readyPane = antigravityAuthPane(screen, tmpDir);
-          if (readyPane.ui?.title === "Antigravityの再認証" && /^%\d+$/.test(paneId ?? "")) {
+          if (readyPane.ui?.title === "Antigravity re-authentication" && /^%\d+$/.test(paneId ?? "")) {
             issued = true;
             afterDeadline = performance.now() + 15000;
             if (tmux("send-keys", "-t", paneId, "-l", "/logout").code !== 0
@@ -6857,35 +6857,35 @@ export async function authenticateAgent(kind: AgentKind, options: {
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* best-effort */ }
     }
     const checked = await authStatus("antigravity", bin, cwd, env);
-    if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? "Antigravity CLIからログアウトしました。");
-    return result("failed", null, checked.status === "failed" ? checked.message : "Antigravityのログアウトを確認できません。");
+    if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? "Logged out of Antigravity CLI.");
+    return result("failed", null, checked.status === "failed" ? checked.message : "Cannot confirm the Antigravity logout.");
   }
   if (options.action === "cancel") {
-    if (!options.session_id) throw new AitermError("AGENT_AUTH_SESSION_REQUIRED: cancelにはsession_idが必要です。", 2);
+    if (!options.session_id) throw new AitermError("AGENT_AUTH_SESSION_REQUIRED: cancel requires session_id.", 2);
     const meta = loadAuthMetadata(options.session_id, kind);
     if (!authSessionExists(options.session_id)) {
       if (meta) discardCodexStage(meta);
       if (meta) withExecutionPreparation(options.session_id, () => fs.unlinkSync(authMetadataPath(options.session_id!)));
-      return result("blocked", null, "認証sessionは既に終了または取消済みです。");
+      return result("blocked", null, "The authentication session has already ended or been canceled.");
     }
-    if (!meta) throw new AitermError("AGENT_AUTH_SESSION_NOT_FOUND: 指定sessionはAitermの認証sessionではありません。", 2);
+    if (!meta) throw new AitermError("AGENT_AUTH_SESSION_NOT_FOUND: The specified session is not an Aiterm authentication session.", 2);
     closeSession(options.session_id);
     authEchoed.delete(options.session_id);
     discardCodexStage(meta);
-    return result("blocked", null, "認証sessionを取り消しました。");
+    return result("blocked", null, "Canceled the authentication session.");
   }
   let name = options.session_id ?? null;
   let meta: AgentAuthMetadata;
   if (options.action === "start") {
     const cwd = options.cwd ?? process.cwd();
-    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("cwdは存在するディレクトリの絶対パスで指定してください。", 2);
+    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("Specify cwd as the absolute path of an existing directory.", 2);
     const bin = resolveAgentBin(kind);
-    if (!bin) return result("failed", null, `${agentLabel(kind)}の公式CLIが見つかりません。`);
+    if (!bin) return result("failed", null, `The official CLI of ${agentLabel(kind)} was not found.`);
     const agyRelogin = kind === "antigravity" && options.relogin === true;
     // Antigravityは古いログインの存在を確かめてから、共有ログアウトの確認を出す。
     const envVars = options.env_vars ?? [];
     if (claudeRoot && envVars.includes("CLAUDE_CONFIG_DIR"))
-      throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: env_varsのCLAUDE_CONFIG_DIRとconfiguration_rootは同時に指定できません。", 2);
+      throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: CLAUDE_CONFIG_DIR in env_vars and configuration_root cannot be specified together.", 2);
     const before: AgentAuthStatus = (!agyRelogin && options.relogin) || login ? { status: "unauthenticated", message: null } : await authStatus(kind, bin, cwd, rootEnv(process.env));
     if (before.status === "failed") return result("failed", null, before.message);
     reloginSafety = await reloginSafetyOf(kind, bin, cwd, options.relogin === true ? undefined : before);
@@ -6901,12 +6901,12 @@ export async function authenticateAgent(kind: AgentKind, options: {
       ...(agyRelogin && before.status === "authenticated" ? { antigravity_relogin: "confirm" as const } : {}) };
     try {
       const kept = tmux("set-option", "-t", name, "remain-on-exit", "on");
-      if (kept.code !== 0) throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: 認証processの終了観測を設定できません。", 2);
+      if (kept.code !== 0) throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set up exit observation for the authentication process.", 2);
       disableAuthLogging(name);
       // AU-02a: the ~110-character Claude token must not wrap (400x50); AGY 1.4.12 hides its OAuth code field at 80x24 (120x60); the rest get 120x40.
       const [cols, rows, required] = login ? ["400", "50", true] : kind === "antigravity" ? ["120", "60", true] : ["120", "40", false];
       if (tmux("resize-window", "-t", name, "-x", cols, "-y", rows).code !== 0 && required)
-        throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: 認証画面サイズを設定できません。", 2);
+        throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set the authentication screen size.", 2);
       writeAuthActivity(name, { last_activity_at: meta.created_at });
       if (meta.codex_stage_dir) {
         fs.mkdirSync(meta.codex_stage_dir, { mode: 0o700 });
@@ -6924,23 +6924,23 @@ export async function authenticateAgent(kind: AgentKind, options: {
     } catch (error) { closeSession(name); discardCodexStage(meta); throw error; }
   } else if (!name) {
     const cwd = options.cwd ?? process.cwd();
-    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("cwdは存在するディレクトリの絶対パスで指定してください。", 2);
+    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("Specify cwd as the absolute path of an existing directory.", 2);
     const bin = resolveAgentBin(kind);
-    if (!bin) return result("failed", null, `${agentLabel(kind)}の公式CLIが見つかりません。`);
+    if (!bin) return result("failed", null, `The official CLI for ${agentLabel(kind)} was not found.`);
     if (tokenFile) return claudeOauthTokenPresent(tokenFile) ? result("authenticated", null, null)
-      : result("blocked", null, "token_fileがありません。agent_authのstartで開始してください。");
+      : result("blocked", null, "token_file is missing. Start with agent_auth start.");
     const checked = await authStatus(kind, bin, cwd, rootEnv(process.env));
     reloginSafety = await reloginSafetyOf(kind, bin, cwd, checked);
     return result(checked.status === "authenticated" ? "authenticated" : checked.status === "failed" ? "failed" : "blocked",
-      null, checked.message ?? (checked.status === "unauthenticated" ? "公式CLIの認証が必要です。agent_authのstartで開始してください。" : null),
+      null, checked.message ?? (checked.status === "unauthenticated" ? "Official CLI authentication is required. Start with agent_auth start." : null),
       undefined, checked.account_label);
   } else {
     const loaded = loadAuthMetadata(name, kind);
     if (!authSessionExists(name)) {
       if (loaded) discardCodexStage(loaded);
-      return result("failed", null, "認証sessionが失われました。agent_authのstartで開始してください。");
+      return result("failed", null, "The authentication session was lost. Start with agent_auth start.");
     }
-    if (!loaded) throw new AitermError("AGENT_AUTH_SESSION_NOT_FOUND: 指定sessionはAitermの認証sessionではありません。", 2);
+    if (!loaded) throw new AitermError("AGENT_AUTH_SESSION_NOT_FOUND: The specified session is not an Aiterm authentication session.", 2);
     meta = loaded;
     touchAuthActivity(name);
   }
@@ -6959,21 +6959,21 @@ export async function authenticateAgent(kind: AgentKind, options: {
   let pendingExit = false;
   const pendingExitRefusal = (): AgentAuthResult | null => {
     if (!pendingExit) return null;
-    if (!authSessionExists(session)) return res("failed", null, "認証sessionが失われました。元の終了状態は未確認です。");
+    if (!authSessionExists(session)) return res("failed", null, "The authentication session was lost. The original exit state is unconfirmed.");
     const current = loadAuthMetadata(session, kind);
     const stat = current && fs.lstatSync(authMetadataPath(session));
     return !current || !stat || (current.launch_id ?? null) !== (meta.launch_id ?? null)
       || stat.dev !== originalStat.dev || stat.ino !== originalStat.ino || stat.birthtimeMs !== originalStat.birthtimeMs
-      ? res("failed", null, "認証sessionの世代が変わりました。元の終了状態は未確認です。") : null;
+      ? res("failed", null, "The authentication session generation changed. The original exit state is unconfirmed.") : null;
   };
   for (;;) {
-    if (!authSessionExists(session)) return res("failed", null, "認証sessionが失われました。agent_authのstartで開始してください。");
+    if (!authSessionExists(session)) return res("failed", null, "The authentication session was lost. Start with agent_auth start.");
     const beforeExitRead = pendingExitRefusal();
     if (beforeExitRead) return beforeExitRead;
     const observePane = () => tmux("display-message", "-p", "-t", session,
       "#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{pid}\t#{session_id}\t#{pane_id}");
     const observed = observePane();
-    if (observed.code !== 0) return res("failed", session, "認証processの終了状態を取得できません。");
+    if (observed.code !== 0) return res("failed", session, "Could not get the exit state of the authentication process.");
     const [dead, exit, signal, , , paneId] = observed.stdout.trim().split("\t");
     const screen = stripControl(captureScreen(session, 0));
     const pane = authPane(meta, screen);
@@ -6993,7 +6993,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     }
     const afterExitRead = pendingExitRefusal();
     if (afterExitRead) return afterExitRead;
-    if (pendingExit && dead === "0") return res("failed", null, "認証processが終了観測中に交代しました。元の終了状態は未確認です。");
+    if (pendingExit && dead === "0") return res("failed", null, "The authentication process was replaced during exit observation. The original exit state is unconfirmed.");
     const agySignIn = dead === "0" && (pane.url || pane.native_input?.kind === "authorization_code"
       || pane.native_input?.kind === "choice" && /Select login method:/.test(screen));
     if (meta.antigravity_relogin && (agySignIn || meta.antigravity_relogin === "issued" && dead === "1" && exit === "0")) {
@@ -7004,54 +7004,54 @@ export async function authenticateAgent(kind: AgentKind, options: {
           return res("waiting", session, null);
         const checked = await authStatus(kind, current.bin, current.cwd, sessionEnv(session, current));
         if (checked.status !== "unauthenticated") return res("failed", session,
-          "Antigravityのログアウトを確認できません。再送していません。");
+          "Could not confirm the Antigravity logout. Nothing was resent.");
         const rechecked = observePane();
         if (!isDeepStrictEqual(loadAuthMetadata(session, kind), current) || rechecked.code !== 0 || rechecked.stdout !== observed.stdout
           || !/^%\d+$/.test(paneId ?? ""))
-          return res("failed", null, "認証sessionの世代が変わりました。");
+          return res("failed", null, "The authentication session generation changed.");
         delete current.antigravity_relogin;
         current.phase = "login";
         withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), current));
         if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
         const respawnShell = isWin ? resolveWinPaneShell("bash") : "/bin/sh";
         if (tmux("respawn-pane", "-t", paneId, respawnShell, "-c", authProcessCommand(current)).code !== 0)
-          return res("failed", session, "再認証の公式CLIを起動できません。");
+          return res("failed", session, "Could not start the official CLI for re-authentication.");
         return res("waiting", session, null);
       } finally { release(); }
     }
     if (dead === "1") {
       // tmux can close the PTY before waitpid publishes either status or signal.
       if (!exit && !signal && performance.now() < exitDeadline) { pendingExit = true; await sleep(100); continue; }
-      if (signal) return res("failed", session, `公式認証processがsignalで終了しました（signal=${/^[A-Z0-9]+$/.test(signal) ? signal : "unknown"}）。`);
-      if (exit !== "0") return res("failed", session, `公式認証processが失敗しました（exit=${/^\d+$/.test(exit ?? "") ? exit : "unknown"}）。`);
-      if (meta.antigravity_relogin) return res("failed", session, "Antigravityの再認証を開始できませんでした。");
+      if (signal) return res("failed", session, `The official authentication process exited on a signal (signal=${/^[A-Z0-9]+$/.test(signal) ? signal : "unknown"}).`);
+      if (exit !== "0") return res("failed", session, `The official authentication process failed (exit=${/^\d+$/.test(exit ?? "") ? exit : "unknown"}).`);
+      if (meta.antigravity_relogin) return res("failed", session, "Could not start Antigravity re-authentication.");
       if (meta.login) return meta.token_written && claudeOauthTokenPresent(meta.token_file!) ? res("authenticated", session, null)
-        : res("failed", session, "公式CLIは終了しましたが、tokenを確認できません。token_fileは変えていません。");
+        : res("failed", session, "The official CLI exited, but the token could not be confirmed. token_file was not changed.");
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
       const afterOfficialStatus = pendingExitRefusal();
       if (afterOfficialStatus) return afterOfficialStatus;
       if (checked.status === "failed") return res("failed", session, checked.message);
-      if (checked.status === "unauthenticated") return res("failed", session, "公式認証processは終了しましたが、公式statusは未認証です。");
+      if (checked.status === "unauthenticated") return res("failed", session, "The official authentication process exited, but the official status is unauthenticated.");
       if (!checked.verify_onboarding) return res("authenticated", session, null, undefined, checked.account_label);
-      if (meta.phase === "onboarding") return res("blocked", session, "公式CLIの初回案内の完了を確認できません。");
+      if (meta.phase === "onboarding") return res("blocked", session, "Could not confirm that the official CLI's first-run onboarding completed.");
       withExecutionPreparation(session, () => {
         meta.phase = "onboarding";
         writeJson0600(authMetadataPath(session), meta);
       });
       const restarted = tmux("respawn-pane", "-k", "-t", session, ...paneCommandArgs(resolveWinPaneShell("bash")));
-      if (restarted.code !== 0) return res("failed", session, "公式CLIの初回案内を起動できません。");
+      if (restarted.code !== 0) return res("failed", session, "Could not start the official CLI's first-run onboarding.");
       launchAuthProcess(session, meta);
-      return res("waiting", session, "公式CLIの初回案内を確認しています。");
+      return res("waiting", session, "Checking the official CLI's first-run onboarding.");
     }
-    if (dead !== "0") return res("failed", session, "認証processの生存状態の形式を認識できません。");
+    if (dead !== "0") return res("failed", session, "Unrecognized format of the authentication process liveness state.");
     if (pane.failed) return res("failed", session, null, pane);
     if (pane.onboarding_complete && meta.antigravity_relogin === "confirm") {
-      return res("blocked", session, pane.message ?? "Antigravityの入力欄を確認できません。公式CLIの画面を確認してください。", pane);
+      return res("blocked", session, pane.message ?? "Could not confirm the Antigravity input box. Check the official CLI screen.", pane);
     }
     if (pane.onboarding_complete && !meta.antigravity_relogin) {
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta));
       if (checked.status === "authenticated") return res("authenticated", session, null, undefined, checked.account_label);
-      return res("failed", session, checked.message ?? "公式CLIのstatusが未認証です。");
+      return res("failed", session, checked.message ?? "The official CLI status is unauthenticated.");
     }
     if (pane.input_required) return res("blocked", session, null, pane);
     if (pane.url || performance.now() >= deadline) return res("waiting", session, null, pane);
@@ -7068,15 +7068,15 @@ export async function listAgentModels(
   options: { cwd?: string | null; include_hidden?: boolean; configuration_root?: string; claude_login?: string } = {},
 ): Promise<AgentModelCatalog> {
   if ((options.configuration_root !== undefined || options.claude_login !== undefined) && kind !== "claude")
-    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_rootとclaude_loginはclaude-code harnessだけで使えます。", 2);
+    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_root and claude_login can only be used with the claude-code harness.", 2);
   const rooted = options.configuration_root === undefined ? process.env
     : withClaudeConfigRoot(process.env, resolveClaudeConfigurationRoot(options.configuration_root));
   const claudeEnv = options.claude_login === undefined ? rooted : withClaudeSlotLogin(rooted, options.claude_login, options.configuration_root !== undefined);
   const cwd = options.cwd ?? process.cwd();
-  if (!path.isAbsolute(cwd)) throw new AitermError("cwd は絶対パスで指定してください", 2);
-  if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError(`cwd が見つかりません: ${cwd}`, 2);
+  if (!path.isAbsolute(cwd)) throw new AitermError("Specify cwd as an absolute path", 2);
+  if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError(`cwd not found: ${cwd}`, 2);
   const bin = resolveAgentBin(kind);
-  if (!bin) throw catalogUnavailable(agentLabel(kind), `${agentLabel(kind)} の CLI が見つかりません`);
+  if (!bin) throw catalogUnavailable(agentLabel(kind), `The CLI for ${agentLabel(kind)} was not found`);
   switch (kind) {
     case "claude": return claudeModelChoices(bin, cwd, claudeEnv);
     case "codex": return codexModelChoices(bin, options.include_hidden === true);
@@ -7172,7 +7172,7 @@ async function assertClaudeFastSupported(bin: string, cwd: string, model: string
   const key = model ?? "default";
   if (!catalog.fast_ids?.[key]) {
     throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-      `Claude Code の ${key} はfastに対応していません（対応: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "なし"}）。${untouched}`);
+      `Claude Code ${key} does not support fast (supported: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "none"}). ${untouched}`);
   }
   return catalog.fast_unavailable ?? null;
 }
@@ -7183,7 +7183,7 @@ async function assertCodexFastSupported(bin: string, codexHome: string, model: s
   const effective = model ?? readCodexConfigPins(path.join(codexHome, "config.toml")).model.value ?? catalog.default_model;
   if (!effective || !catalog.fast_ids?.[effective]) {
     throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-      `Codex の ${effective ?? "（modelを特定できません）"} はfastに対応していません（対応: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "なし"}）。${untouched}`);
+      `Codex ${effective ?? "(could not identify the model)"} does not support fast (supported: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "none"}). ${untouched}`);
   }
 }
 
@@ -7196,10 +7196,10 @@ async function planLaunchFast(
   const plan: LaunchFastPlan = { model: o.model, cursor_fast: false, state: variant, switch_after_ready: false, fast_error: null };
   if (o.fast === false && variant) {
     throw new FastModeError("FAST_MODE_MODEL_CONFLICT",
-      `model=${o.model} はfast版のIDですが、fast: false が渡されました。元のmodel IDを渡すか、fastを省いてください。起動していません。`);
+      `model=${o.model} is a fast-version ID, but fast: false was passed. Pass the original model ID or omit fast. Nothing was launched.`);
   }
   if (o.fast !== true || variant) return plan;
-  const untouched = "起動していません。";
+  const untouched = "Nothing was launched.";
   const bin = resolveAgentBin(kind);
   // CLIが無い時は、後の起動が同じ訳で断る。ここでは先へ進める。
   if (!bin) return plan;
@@ -7216,18 +7216,18 @@ async function planLaunchFast(
   }
   if (kind === "cursor") {
     if (!o.model) {
-      throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor のfastはmodelごとです。modelを指定してください。${untouched}`);
+      throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor fast is per model. Specify model. ${untouched}`);
     }
     assertCursorModelAvailable(bin, cwd, o.model, o.effort, true);
     return { ...plan, cursor_fast: true, state: true };
   }
-  if (kind === "antigravity") throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLIに低遅延fast切替の公式契約はありません（/boostは別の実行方式です）。起動していません。");
+  if (kind === "antigravity") throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no official contract for switching to low-latency fast (/boost is a different execution mode). Nothing was launched.");
   const base = o.model ?? GROK_MODEL_DEFAULTS[kind];
   const catalog = await grokCatalogForFast(bin, cwd, base);
   const fastId = catalog.fast_ids?.[base];
   if (!fastId) {
     throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-      `Grok の ${base} にfast版のmodelがありません（fast版があるmodel: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "なし"}）。${untouched}`);
+      `Grok ${base} has no fast-version model (models with a fast version: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "none"}). ${untouched}`);
   }
   return { ...plan, model: fastId, state: true };
 }
@@ -7317,7 +7317,7 @@ function recordAgentFast(meta: AgentMetadata, fast: boolean): void {
 /** 動いている席のfastを切り替える。返りは切り替えた後の状態。席は入力待ちである事（呼び手が確かめる）。 */
 async function switchAgentFast(name: string, meta: AgentMetadata, target: boolean, verified = false): Promise<boolean> {
   if (meta.kind === "antigravity") {
-    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLIに低遅延fast切替の公式契約はありません（/boostは別の実行方式です）");
+    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no official contract for switching to low-latency fast (/boost is a different execution mode)");
     recordAgentFast(meta, false); return false;
   }
   if (isClaudeMachine(meta)) {
@@ -7327,7 +7327,7 @@ async function switchAgentFast(name: string, meta: AgentMetadata, target: boolea
   }
   if (isCodexMachine(meta)) {
     const answer = await codexControlRequest(meta, { subtype: "set_overrides", serviceTier: target ? "priority" : "default" });
-    if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", `Codex machine hostがfast設定を受け付けませんでした。`);
+    if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", `The Codex machine host did not accept the fast setting.`);
     recordAgentFast(meta, target);
     return target;
   }
@@ -7336,14 +7336,14 @@ async function switchAgentFast(name: string, meta: AgentMetadata, target: boolea
     const rawModel = meta.model ?? state?.current?.model ?? state?.started?.model ?? null;
     const baseModel = rawModel ? rawModel.replace(/-fast$/, "") : null;
     if (!baseModel) {
-      if (target) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursor machine席の現在modelを確認できません。");
+      if (target) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Could not confirm the current model of the Cursor machine seat.");
       recordAgentFast(meta, false); return false;
     }
     const modelArg = cursorModelArgument(baseModel, null, target)!;
     const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
     const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_model", modelId: modelArg } }]);
     const answer = await waitAcpControlReply(meta, item.request_id!, offset);
-    if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursor ACPがfast設定を受け付けませんでした。");
+    if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursor ACP did not accept the fast setting.");
     recordAgentFast(meta, target);
     return target;
   }
@@ -7356,7 +7356,7 @@ async function switchAgentFast(name: string, meta: AgentMetadata, target: boolea
       const nextModel = target
         ? (modelIsFastVariant("grok", currentModel) ? currentModel : fastIds[currentModel] ?? null)
         : (Object.entries(fastIds).find(([, fastId]) => fastId === currentModel)?.[0] ?? currentModel);
-      if (!nextModel) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Grok の ${currentModel} にfast版のmodelがありません。`);
+      if (!nextModel) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Grok ${currentModel} has no fast-version model.`);
       if (nextModel !== (state?.current?.model ?? state?.started?.model)) {
         const configIds = state?.started?.config_option_ids ?? [];
         const request: Record<string, unknown> = configIds.includes("model")
@@ -7365,7 +7365,7 @@ async function switchAgentFast(name: string, meta: AgentMetadata, target: boolea
         const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
         const [item] = appendAcpInput(meta, [{ type: "control", request }]);
         const answer = await waitAcpControlReply(meta, item.request_id!, offset);
-        if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Grok ACPがfast設定を受け付けませんでした。");
+        if (answer.ok !== true) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Grok ACP did not accept the fast setting.");
       }
     }
     recordAgentFast(meta, target);
@@ -7412,31 +7412,31 @@ async function switchClaudeOpusPlan(name: string, meta: AgentMetadata, beforeCha
       ui.key("Escape");
       await sleep(300);
     }
-    const error = new AitermError(`CLAUDE_MODEL_SWITCH_UNCONFIRMED vendor=claude session=${name}\nClaude Codeへ /model opusplan を送りましたが、結果の行を確かめられません。modelは変わった可能性があります。再送しないでください。`, 2);
+    const error = new AitermError(`CLAUDE_MODEL_SWITCH_UNCONFIRMED vendor=claude session=${name}\nSent /model opusplan to Claude Code, but could not confirm the result line. The model may have changed. Do not resend.`, 2);
     error.configureRefusal = { code: "CLAUDE_MODEL_SWITCH_UNCONFIRMED", relaunch: false, selection_excluded: false };
     throw error;
   }
   const ready = await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS);
   if (seen.scope !== "saved_as_default" && seen.scope !== "session_only")
-    throw new AitermError(`CLAUDE_MODEL_SWITCH_REFUSED vendor=claude session=${name}\nClaude Codeがmodelを切り替えませんでした（${seen.line}）。`, 2);
-  if (!ready.ready) throw new AitermError("Claudeのmodel変更完了を確認できません", 2);
+    throw new AitermError(`CLAUDE_MODEL_SWITCH_REFUSED vendor=claude session=${name}\nClaude Code did not switch the model (${seen.line}).`, 2);
+  if (!ready.ready) throw new AitermError("Could not confirm that the Claude model change completed", 2);
 }
 
 async function switchClaudeFast(name: string, meta: AgentMetadata, target: boolean, verified = false): Promise<boolean> {
   // もう通常の速度なら何も打たない（/fast off は、もう off でも利用者の設定を書き直す）。
   if (!target && meta.fast !== true && !claudeFastIndicatorShown(captureScreen(name, AGENT_TUI_READY_LINES))) return false;
-  const untouched = "席の速度は変えていません。";
+  const untouched = "The seat's speed was not changed.";
   if (target && !verified) {
     // 対応していないmodelで /fast on を打つと、Claude Codeは勝手にOpusへ替える。送る前に一覧で確かめる。
     const bin = meta.agent_executable ?? resolveAgentBin("claude");
-    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", `Claude Code の CLI が見つからず、fastの対応を確かめられません。${untouched}`);
+    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", `The Claude Code CLI was not found, so fast support could not be checked. ${untouched}`);
     if (meta.model === undefined) {
       throw new FastModeError("FAST_MODE_UNCONFIRMED",
-        `この席のmodelが控えに無く（前の版のAitermが起こした席）、fastの対応を確かめられません。agent_configureへmodelも渡してください。${untouched}`);
+        `There is no record of this seat's model (the seat was started by an earlier version of Aiterm), so fast support could not be checked. Pass model to agent_configure as well. ${untouched}`);
     }
     const unavailable = await assertClaudeFastSupported(bin, meta.cwd ?? process.cwd(), meta.model, untouched,
       { ...process.env, CLAUDE_CONFIG_DIR: meta.claude_home ?? claudeConfigDir() });
-    if (unavailable) throw new FastModeError("FAST_MODE_UNAVAILABLE", `${unavailable.message.replace(/^FAST_MODE_UNAVAILABLE: /, "")}${untouched}`);
+    if (unavailable) throw new FastModeError("FAST_MODE_UNAVAILABLE", `${unavailable.message.replace(/^FAST_MODE_UNAVAILABLE: /, "")} ${untouched}`);
   }
   const settings = path.join(meta.claude_home ?? claudeConfigDir(), "settings.json");
   // Claude Codeは結果の行を出す前に、利用者の設定へ fastMode を書く（on は true、off は項目を消す）。切り替えの前の値へ戻す。
@@ -7454,12 +7454,12 @@ async function switchClaudeFast(name: string, meta: AgentMetadata, target: boole
   await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS);
   if (!seen) {
     throw new FastModeError("FAST_MODE_UNCONFIRMED",
-      `Claude Codeへ ${target ? "/fast on" : "/fast off"} を送りましたが、結果の行を確かめられません。席の速度は変わった可能性があります。`);
+      `Sent ${target ? "/fast on" : "/fast off"} to Claude Code, but could not confirm the result line. The seat's speed may have changed.`);
   }
-  if (seen.state === "unavailable") throw new FastModeError("FAST_MODE_UNAVAILABLE", `Claude Code: ${seen.line}。${untouched}`);
+  if (seen.state === "unavailable") throw new FastModeError("FAST_MODE_UNAVAILABLE", `Claude Code: ${seen.line}. ${untouched}`);
   if (seen.state === "unchanged") throw new FastModeError("FAST_MODE_UNCONFIRMED", `Claude Code: ${seen.line}`);
   if ((seen.state === "on") !== target) {
-    throw new FastModeError("FAST_MODE_UNCONFIRMED", `Claude Codeの結果の行が頼んだ向きと違います（${seen.line}）。`);
+    throw new FastModeError("FAST_MODE_UNCONFIRMED", `Claude Code's result line does not match the requested direction (${seen.line}).`);
   }
   return target;
 }
@@ -7476,7 +7476,7 @@ async function toggleCodexFast(name: string): Promise<boolean> {
   if (!offered) {
     for (let i = 0; i < "/fast".length; i++) sendMenuChoice(name, "BSpace");
     throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-      "Codexの入力欄に /fast の命令が出ません（このmodel・この設定では速度の段を切り替えられません）。席の速度は変えていません。");
+      "The /fast command does not appear in the Codex input box (the speed tier cannot be switched with this model or setting). The seat's speed was not changed.");
   }
   sendKey(name, "Enter", { preserveAgentOperation: true });
   for (const deadline = performance.now() + CODEX_FAST_NOTICE_TIMEOUT_MS; performance.now() < deadline; await sleep(120)) {
@@ -7484,7 +7484,7 @@ async function toggleCodexFast(name: string): Promise<boolean> {
     if (now.length > before.length || (now.length > 0 && now.at(-1) !== before.at(-1))) return now.at(-1) === "fast";
   }
   throw new FastModeError("FAST_MODE_UNCONFIRMED",
-    "Codexへ /fast を送りましたが、切り替えた後の「Service tier set to …」の行を確かめられません。席の速度は変わった可能性があります。");
+    "Sent /fast to Codex, but could not confirm the \"Service tier set to …\" line after switching. The seat's speed may have changed.");
 }
 
 async function switchCodexFast(name: string, meta: AgentMetadata, target: boolean, verified = false): Promise<boolean> {
@@ -7496,8 +7496,8 @@ async function switchCodexFast(name: string, meta: AgentMetadata, target: boolea
   const bin = meta.agent_executable ?? resolveAgentBin("codex");
   const codexHome = meta.codex_home ?? realCodexHome();
   if (target && !verified) {
-    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Codex の CLI が見つからず、fastの対応を確かめられません。席の速度は変えていません。");
-    await assertCodexFastSupported(bin, codexHome, meta.model ?? null, "席の速度は変えていません。");
+    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", "The Codex CLI was not found, so fast support could not be checked. The seat's speed was not changed.");
+    await assertCodexFastSupported(bin, codexHome, meta.model ?? null, "The seat's speed was not changed.");
   }
   // /fast は切り替えのたびに、利用者のconfig.tomlへ service_tier を保存する。切り替えの直前の値へ戻す。
   return keepingCodexDefaults(bin, codexHome, ["service_tier"], async () => {
@@ -7505,7 +7505,7 @@ async function switchCodexFast(name: string, meta: AgentMetadata, target: boolea
     // 控えと実際が違っていた時（席で人が切り替えた等）は、1回で逆へ動く。もう1回打って頼まれた向きにする。
     if (state !== target) state = await toggleCodexFast(name);
     if (state !== target) {
-      throw new FastModeError("FAST_MODE_UNCONFIRMED", "Codexの /fast を2回打っても、頼まれた向きになりません。");
+      throw new FastModeError("FAST_MODE_UNCONFIRMED", "Pressing Codex /fast twice did not reach the requested direction.");
     }
     return target;
   });
@@ -7536,7 +7536,7 @@ async function keepingCodexDefaults<T>(bin: string | null, codexHome: string, ke
       // Codexは切り替えの知らせを出した後に保存する。保存を待ってから戻す。
       await sleep(USER_DEFAULT_SETTLE_MS);
       try {
-        if (!bin) throw new AitermError("Codex の CLI が見つかりません", 2);
+        if (!bin) throw new AitermError("The Codex CLI was not found", 2);
         await restoreCodexDefaults(bin, codexHome, before);
       } catch { /* 下で、fileのその行を直す */ }
       fixInFile();
@@ -7569,7 +7569,7 @@ async function waitCursorPickerView(name: string, view: "list" | "parameters" | 
     if (cursorPickerView(screen) === view) return screen;
     await sleep(100);
   } while (performance.now() < deadline);
-  throw new AitermError(`Cursor の /model の画面（${view === "list" ? "選ぶ画面" : view === "parameters" ? "Edit Parameters" : "閉じた後"}）を確認できません`, 2);
+  throw new AitermError(`Could not confirm the Cursor /model screen (${view === "list" ? "selection screen" : view === "parameters" ? "Edit Parameters" : "after closing"})`, 2);
 }
 
 const CURSOR_PARAMETER_STEP_TIMEOUT_MS = 800;
@@ -7626,13 +7626,13 @@ async function toggleCursorFast(name: string, meta: AgentMetadata, target: boole
     parameters = await waitCursorPickerView(name, "parameters");
   } catch {
     await closeWithoutChange();
-    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Cursorの今のmodelには、パラメータの画面がありません。席の速度は変えていません。");
+    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Cursor's current model has no parameter screen. The seat's speed was not changed.");
     return false;
   }
   const row = cursorFastParameter(parameters);
   if (!row) {
     await closeWithoutChange();
-    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Cursorの今のmodelのパラメータに、Fastの行がありません。席の速度は変えていません。");
+    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "The parameters of Cursor's current model have no Fast row. The seat's speed was not changed.");
     return false;
   }
   if (row.state === target) {
@@ -7641,7 +7641,7 @@ async function toggleCursorFast(name: string, meta: AgentMetadata, target: boole
   }
   if (!(await moveCursorParameterTo(name, "Fast"))) {
     await closeWithoutChange();
-    throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursorのパラメータの画面で、Fastの行へ動かせません。選ばずに閉じました。席の速度は変えていません。");
+    throw new FastModeError("FAST_MODE_UNCONFIRMED", "Could not move to the Fast row on the Cursor parameter screen. Closed it without selecting. The seat's speed was not changed.");
   }
   sendMenuChoice(name, "Enter");
   let now = row;
@@ -7651,7 +7651,7 @@ async function toggleCursorFast(name: string, meta: AgentMetadata, target: boole
   }
   if (now.state !== target) {
     await closeWithoutChange();
-    throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursorのパラメータの画面で、Fastの行の印が替わりません。選ばずに閉じました。");
+    throw new FastModeError("FAST_MODE_UNCONFIRMED", "The Fast row's mark did not change on the Cursor parameter screen. Closed it without selecting.");
   }
   sendMenuChoice(name, "Escape");
   await waitCursorPickerView(name, "list");
@@ -7661,7 +7661,7 @@ async function toggleCursorFast(name: string, meta: AgentMetadata, target: boole
   const ready = await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS);
   const shown = cursorHeaderShowsFast(captureScreen(name, AGENT_TUI_READY_LINES));
   if (!ready.ready || (shown !== null && shown !== target)) {
-    throw new FastModeError("FAST_MODE_UNCONFIRMED", "Cursorの見出しのmodelの表示で、切り替えた後の状態を確かめられません。席の速度は変わった可能性があります。");
+    throw new FastModeError("FAST_MODE_UNCONFIRMED", "Could not confirm the state after switching from the model shown in the Cursor header. The seat's speed may have changed.");
   }
   return target;
 }
@@ -7680,12 +7680,12 @@ async function sendGrokModelCommand(
 }
 
 async function switchGrokFast(name: string, meta: AgentMetadata, target: boolean): Promise<boolean> {
-  const untouched = "席の速度は変えていません。";
+  const untouched = "The seat's speed was not changed.";
   // 足元のmodelの表示（「Grok 4.7 Fast (high)」）が、もう頼まれた向きなら、一覧を引かない。
   const shown = grokFooterModelName(captureScreen(name, AGENT_TUI_READY_LINES));
   if (shown !== null && / Fast$/.test(shown) === target) return target;
   const bin = meta.agent_executable ?? resolveAgentBin(meta.kind);
-  if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", `Grok の CLI が見つからず、fastの対応を確かめられません。${untouched}`);
+  if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", `The Grok CLI was not found, so fast support could not be checked. ${untouched}`);
   let catalog = await grokModelChoices(bin, meta.cwd ?? process.cwd());
   let current = grokModelFromFooter(captureScreen(name, AGENT_TUI_READY_LINES), catalog);
   if (!current || (target && !catalog.fast_ids?.[current.base])) {
@@ -7694,12 +7694,12 @@ async function switchGrokFast(name: string, meta: AgentMetadata, target: boolean
     catalog = await grokModelChoices(bin, meta.cwd ?? process.cwd());
     current = grokModelFromFooter(captureScreen(name, AGENT_TUI_READY_LINES), catalog);
   }
-  if (!current) throw new FastModeError("FAST_MODE_UNCONFIRMED", `Grokの足元から、今のmodelを読めません。${untouched}`);
+  if (!current) throw new FastModeError("FAST_MODE_UNCONFIRMED", `Could not read the current model from Grok's footer. ${untouched}`);
   if (current.fast === target) return target;
   const next = target ? catalog.fast_ids?.[current.base] : current.base;
   if (!next) {
     throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-      `Grok の ${current.base} にfast版のmodelがありません（fast版があるmodel: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "なし"}）。${untouched}`);
+      `Grok ${current.base} has no fast-version model (models with a fast version: ${Object.keys(catalog.fast_ids ?? {}).join(", ") || "none"}). ${untouched}`);
   }
   // 切り替えの知らせを取り逃しても、足元のmodelの表示が頼んだ向きになっていれば、切り替わっている。
   let noticeError: unknown = null;
@@ -7708,9 +7708,9 @@ async function switchGrokFast(name: string, meta: AgentMetadata, target: boolean
   if (after?.fast === target) return target;
   if (noticeError && after?.fast === current.fast) {
     throw new FastModeError("FAST_MODE_UNCONFIRMED",
-      `Grokが /model ${next} を受け付けたのを確かめられません（${noticeError instanceof Error ? noticeError.message : String(noticeError)}）。足元のmodelの表示は前のままです。`);
+      `Could not confirm that Grok accepted /model ${next} (${noticeError instanceof Error ? noticeError.message : String(noticeError)}). The model shown in the footer is unchanged.`);
   }
-  throw new FastModeError("FAST_MODE_UNCONFIRMED", "Grokの足元のmodelの表示で、切り替えた後の状態を確かめられません。席の速度は変わった可能性があります。");
+  throw new FastModeError("FAST_MODE_UNCONFIRMED", "Could not confirm the state after switching from the model shown in Grok's footer. The seat's speed may have changed.");
 }
 
 /** 起動の後、入力待ちになった席をfastへ切り替える。出来なかった訳は返りへ入れ、起動は続ける。 */
@@ -7724,7 +7724,7 @@ async function applyLaunchFast(name: string, meta: AgentMetadata): Promise<FastM
     if (failure) return failure;
     return {
       code: "FAST_MODE_UNCONFIRMED",
-      message: `FAST_MODE_UNCONFIRMED: 起動の後の切り替えで失敗しました: ${error instanceof Error ? error.message : String(error)}`,
+      message: `FAST_MODE_UNCONFIRMED: Switching after launch failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }
@@ -8028,7 +8028,7 @@ export async function pauseAgentGoalForStop(target: { session_id: string; launch
 }
 
 function agentConfigureNotReady(name: string): AitermError {
-  return new AitermError(`agent session '${name}' は入力待ちではありません。番またはgoalが継続する場合はgoalを停止または完了にしてから agent_configure してください。設定は変えていません。`, 2);
+  return new AitermError(`agent session '${name}' is not waiting for input. If a turn or goal is continuing, stop or complete the goal before running agent_configure. Settings were not changed.`, 2);
 }
 
 export async function configureAgent(
@@ -8044,13 +8044,13 @@ export async function configureAgent(
     const model = opts.model?.trim() || null;
     const effort = opts.reasoning_effort?.trim() || null;
     const fast = opts.fast ?? null;
-    if (!model && !effort && fast === null) throw new AitermError("model、reasoning_effort、fast のいずれかを指定してください", 2);
+    if (!model && !effort && fast === null) throw new AitermError("Specify one of model, reasoning_effort, or fast", 2);
     if ((model && /[\r\n]/.test(model)) || (effort && /[\r\n]/.test(effort))) {
-      throw new AitermError("model／reasoning_effort に改行を含められません", 2);
+      throw new AitermError("model / reasoning_effort cannot contain newlines", 2);
     }
     if (fast === false && modelIsFastVariant(loadAgentMetadata(name).kind, model)) {
       throw new FastModeError("FAST_MODE_MODEL_CONFLICT",
-        `model=${model} はfast版のIDですが、fast: false が渡されました。元のmodel IDを渡すか、fastを省いてください。設定は変えていません。`);
+        `model=${model} is a fast-version ID, but fast: false was passed. Pass the original model ID or omit fast. Settings were not changed.`);
     }
     // 設定替えは席の入力欄へ命令を打つので、送信と同じ行列（ADR 0088）に並ぶ。替えている間に届いた文は、替え終えてから席へ入る（ADR 0120）。
     // 番が動いている席では、何も打たずにすぐ断る（ADR 0120の2026-11-07の直し）。待っても守る物が無く、呼び手の差し込みを止めていた。
@@ -8068,7 +8068,7 @@ export async function configureAgent(
         checkGeneration();
         const current = loadAgentMetadata(name), saved = readAgentResumeTemplate(current);
         if (readAgentLifecycle(current) || agentDormantState(current))
-          throw new AitermError("AGENT_RESUME_REQUIRED: 設定を変える前に保存した会話席をagent_launchで再開してください。設定は変えていません。", 2);
+          throw new AitermError("AGENT_RESUME_REQUIRED: Resume the saved conversation seat with agent_launch before changing settings. Settings were not changed.", 2);
         let invalidated = false;
         const result = await configureAgentInLock(name, model, effort, fast, () => {
           if (saved && !invalidated) {
@@ -8104,7 +8104,7 @@ export async function configureAgent(
           checkGeneration();
           // 記録の終わりの後も、画面の作業中の行が一瞬残る。番の最中の設定替えはすぐ断るので、行が消えるまで待つ。
           if (codexTurnSettled(loadAgentMetadata(name)) && !isAgentTuiBusy("codex", captureScreen(name, AGENT_TUI_READY_LINES))) return;
-          if (performance.now() >= deadline) throw new AitermError("GOAL_CONFIGURE_TURN_END_UNCONFIRMED: 30分以内に現在の番の終了を確認できません。設定は変えていません。", 2);
+          if (performance.now() >= deadline) throw new AitermError("GOAL_CONFIGURE_TURN_END_UNCONFIRMED: Could not confirm that the current turn ended within 30 minutes. Settings were not changed.", 2);
           await sleep(AGENT_TUI_READY_POLL_MS);
         }
       },
@@ -8172,19 +8172,19 @@ async function configureCodexMachineSeat(name: string, meta: AgentMetadata, mode
   if ((model || effort) && bin) {
     const catalog = await codexModelChoices(bin, true, home);
     const target = catalog.models.find(item => item.id === (model ?? meta.model ?? catalog.default_model));
-    if (model && !target) throw new AitermError(`Codexのmodel ${model} はcatalogにありません。設定は変えていません。`, 2);
+    if (model && !target) throw new AitermError(`Codex model ${model} is not in the catalog. Settings were not changed.`, 2);
     if (effort && target && !target.efforts.includes(effort))
-      throw new AitermError(`Codexの ${target.id} で選べるreasoning_effortは ${target.efforts.join("/")} です。設定は変えていません。`, 2);
+      throw new AitermError(`The reasoning_effort values selectable for Codex ${target.id} are ${target.efforts.join("/")}. Settings were not changed.`, 2);
   }
   if (fast === true) {
-    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Codex の CLI が見つからず、fastの対応を確かめられません。設定は変えていません。");
-    await assertCodexFastSupported(bin, home, model ?? meta.model ?? null, "設定は変えていません。");
+    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", "The Codex CLI was not found, so fast support could not be checked. Settings were not changed.");
+    await assertCodexFastSupported(bin, home, model ?? meta.model ?? null, "Settings were not changed.");
   }
   if (model || effort || fast !== null) {
     beforeChange();
     const answer = await codexControlRequest(meta, { subtype: "set_overrides", ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       ...(fast !== null ? { serviceTier: fast ? "priority" : "default" } : {}) });
-    if (answer.ok !== true) throw new AitermError(`CODEX_MODEL_SWITCH_REFUSED vendor=codex session=${name}\nhostが設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+    if (answer.ok !== true) throw new AitermError(`CODEX_MODEL_SWITCH_REFUSED vendor=codex session=${name}\nThe host did not accept the setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
   }
   if (model) withExecutionPreparation(name, () => { meta.model = model; writeAgentMetadata(meta); });
   if (fast !== null) recordAgentFast(meta, fast);
@@ -8199,7 +8199,7 @@ type ConfigureReceiptWithReadback = AgentConfigureResult & {
 
 async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
   beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
-  if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLIにはfast切替がありません。設定は変えていません。");
+  if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no fast switch. Settings were not changed.");
   const idle = () => {
     if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
       throw new ExecutionError("EXECUTION_STALE_GENERATION");
@@ -8215,7 +8215,7 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
   for (const [configId, value] of [["model", model], ["thought_level", effort]] as const) {
     if (value === null) continue;
     if (!options.includes(configId))
-      throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_UNSUPPORTED: ${configId} はこの席の設定にありません。`, 2);
+      throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_UNSUPPORTED: ${configId} is not among this seat's settings.`, 2);
     const issued = await withExecutionNativeAdmission(name, () => {
       if (!idle()) throw agentConfigureNotReady(name);
       const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
@@ -8225,7 +8225,7 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
       return { requestId: item.request_id!, offset };
     });
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
-    if (answer.ok !== true) throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_REFUSED: 公式ACPが設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+    if (answer.ok !== true) throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_REFUSED: The official ACP did not accept the setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
     const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
     // agy answers a composite catalog id (<family>-<effort>) with family-only model + thought_level, so the model step also accepts that readback.
     const family = Array.isArray(reported) ? current(reported, "model") : undefined;
@@ -8234,7 +8234,7 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
       ? family === value || (typeof family === "string" && typeof level === "string" && level.length > 0 && value === `${family}-${level}`)
       : level === value && (confirmedFamily === null || family === confirmedFamily);
     if (!Array.isArray(reported) || !confirmed)
-      throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: 公式ACPの現在値を確認できません。", 2);
+      throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: Could not confirm the current value from the official ACP.", 2);
     if (configId === "model") confirmedFamily = family as string;
     values = reported;
     options = reported.flatMap(option => typeof option?.id === "string" ? [option.id] : []);
@@ -8243,7 +8243,7 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
   const observedEffort = values?.find(option => option?.id === "thought_level")?.currentValue;
   const readbackModel = typeof observedModel === "string" ? observedModel : model;
   if (model !== null && observedModel !== confirmedFamily)
-    throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: 公式ACPのmodelが要求と一致しません。", 2);
+    throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: The official ACP's model does not match the request.", 2);
   const confirmedModel = model ?? readbackModel;
   if (confirmedModel) withExecutionPreparation(name, () => {
     if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
@@ -8259,14 +8259,14 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
 async function configureCursorMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
   beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
   validateCursorModelEffort(model, effort);
-  if (!model && effort) throw new AitermError("Cursorのreasoning_effort変更にはmodelも指定してください", 2);
+  if (!model && effort) throw new AitermError("To change Cursor reasoning_effort, specify model as well", 2);
   const bin = meta.agent_executable ?? resolveAgentBin("cursor");
   if (model && bin) {
     assertCursorModelAvailable(bin, meta.cwd ?? process.cwd(), model, effort);
     if (fast === true && !modelIsFastVariant("cursor", model)) {
       const fastIds = Object.keys(cursorModelChoices(bin, meta.cwd ?? process.cwd()).fast_ids ?? {});
       if (!fastIds.some(key => key === model || key.startsWith(`${model}-`))) {
-        throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor の ${model} にfast版がありません。設定は変えていません。`);
+        throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor ${model} has no fast version. Settings were not changed.`);
       }
     }
   }
@@ -8293,7 +8293,7 @@ async function configureCursorMachineSeat(name: string, meta: AgentMetadata, mod
     });
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true)
-      throw new AitermError(`CURSOR_ACP_CONFIG_REFUSED: 公式ACPがmodel設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+      throw new AitermError(`CURSOR_ACP_CONFIG_REFUSED: The official ACP did not accept the model setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
   }
   if (model) withExecutionPreparation(name, () => {
     if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
@@ -8324,7 +8324,7 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
       if (fastIds[model]) nextModel = fastIds[model];
       else if (fast === true) {
         throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-          `Grok の ${model} にfast版のmodelがありません（fast版があるmodel: ${Object.keys(fastIds).join(", ") || "なし"}）。設定は変えていません。`);
+          `Grok ${model} has no fast-version model (models with a fast version: ${Object.keys(fastIds).join(", ") || "none"}). Settings were not changed.`);
       }
     }
   }
@@ -8343,7 +8343,7 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
       if (fast === true) {
         if (modelIsFastVariant("grok", currentModel)) nextModel = currentModel;
         else if (fastIds[currentModel]) nextModel = fastIds[currentModel];
-        else throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Grok の ${currentModel} にfast版のmodelがありません。設定は変えていません。`);
+        else throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Grok ${currentModel} has no fast-version model. Settings were not changed.`);
       } else {
         const base = Object.entries(fastIds).find(([, fastId]) => fastId === currentModel)?.[0];
         if (base) nextModel = base;
@@ -8367,7 +8367,7 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
     });
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true)
-      throw new AitermError(`GROK_ACP_CONFIG_REFUSED: 公式ACPがmodel設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+      throw new AitermError(`GROK_ACP_CONFIG_REFUSED: The official ACP did not accept the model setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
     const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
     if (Array.isArray(reported)) {
       configIds = reported.flatMap(option => typeof option?.id === "string" ? [option.id] : []);
@@ -8377,7 +8377,7 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
   }
   if (effort) {
     if (configIds.length > 0 && !configIds.includes("reasoning_effort"))
-      throw new AitermError("GROK_ACP_CONFIG_UNSUPPORTED: reasoning_effort はこのmodelの設定にありません。", 2);
+      throw new AitermError("GROK_ACP_CONFIG_UNSUPPORTED: reasoning_effort is not among this model's settings.", 2);
     const issued = await withExecutionNativeAdmission(name, () => {
       if (!idle()) throw agentConfigureNotReady(name);
       const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
@@ -8388,7 +8388,7 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
     });
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true)
-      throw new AitermError(`GROK_ACP_CONFIG_REFUSED: 公式ACPがreasoning_effort設定を受け付けませんでした（${JSON.stringify(answer).slice(0, 200)}）。`, 2);
+      throw new AitermError(`GROK_ACP_CONFIG_REFUSED: The official ACP did not accept the reasoning_effort setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
     const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
     if (Array.isArray(reported)) {
       const found = reported.find(option => option?.id === "reasoning_effort")?.currentValue;
@@ -8447,7 +8447,7 @@ async function configureAgentInLock(
   if (!ready.ready) {
     if (codexRateLimitModelSwitch) {
       throw new AitermError(
-        `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_FAILED: ${codexPaneObservation(ready.lastScreen).reason}。設定変更は送信していません。`, 2,
+        `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_FAILED: ${codexPaneObservation(ready.lastScreen).reason}. The setting change was not sent.`, 2,
       );
     }
     throw agentConfigureNotReady(name);
@@ -8469,15 +8469,15 @@ async function configureAgentInLock(
     });
   };
   if (meta.kind === "antigravity") {
-    if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLIには低遅延fast切替がありません。設定は変えていません。");
+    if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no low-latency fast switch. Settings were not changed.");
     const bin = meta.agent_executable ?? resolveAgentBin(meta.kind);
-    if (!bin) throw new AitermError("Antigravity CLIが見つかりません", 2);
+    if (!bin) throw new AitermError("Antigravity CLI was not found", 2);
     const catalog = antigravityModelChoices(bin, meta.cwd ?? process.cwd());
     const current = antigravityCurrentModel(captureScreen(name, AGENT_TUI_READY_LINES), catalog);
-    if (!current) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: 席の現在modelを確認できません", 2);
+    if (!current) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: Could not confirm the seat's current model", 2);
     const requested = model ?? (effort ? current.replace(/-(low|medium|high|xhigh|max)$/, `-${effort}`) : current);
     const target = catalog.models.find(item => item.id === requested);
-    if (!target || (effort && !target.efforts.includes(effort))) throw new AitermError("Antigravity modelとeffortの組み合わせがcatalogにありません。設定は変えていません。", 2);
+    if (!target || (effort && !target.efforts.includes(effort))) throw new AitermError("The combination of Antigravity model and effort is not in the catalog. Settings were not changed.", 2);
     if (target.id !== current) {
       const config = path.join(meta.antigravity_home!, "settings.json");
       await withUserConfigLock(config, async () => {
@@ -8487,7 +8487,7 @@ async function configureAgentInLock(
           await sendAgentPromptText(name, `/model ${target.id}`, meta.kind);
           const deadline = performance.now() + 10000;
           while (antigravityCurrentModel(captureScreen(name, AGENT_TUI_READY_LINES), catalog) !== target.id) {
-            if (performance.now() >= deadline) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: 変更後のmodelを確認できません", 2);
+            if (performance.now() >= deadline) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: Could not confirm the model after the change", 2);
             await sleep(100);
           }
         } finally { restoreJsonSetting(config, before, ["model"]); }
@@ -8499,18 +8499,18 @@ async function configureAgentInLock(
   // fast: true は、modelやeffortを替える前に対応を確かめる（断る時は何も変えない）。
   let fastVerified = false;
   if (fast === true && (meta.kind === "claude" || meta.kind === "codex")) {
-    const untouched = "設定は変えていません。";
+    const untouched = "Settings were not changed.";
     const bin = meta.agent_executable ?? resolveAgentBin(meta.kind);
-    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", `${agentLabel(meta.kind)} の CLI が見つからず、fastの対応を確かめられません。${untouched}`);
+    if (!bin) throw new FastModeError("FAST_MODE_UNCONFIRMED", `The CLI for ${agentLabel(meta.kind)} was not found, so fast support could not be checked. ${untouched}`);
     if (meta.kind === "claude") {
       const target = model ?? meta.model;
       if (target === undefined) {
         throw new FastModeError("FAST_MODE_UNCONFIRMED",
-          `この席のmodelが控えに無く（前の版のAitermが起こした席）、fastの対応を確かめられません。modelも渡してください。${untouched}`);
+          `There is no record of this seat's model (the seat was started by an earlier version of Aiterm), so fast support could not be checked. Pass model as well. ${untouched}`);
       }
       const unavailable = await assertClaudeFastSupported(bin, meta.cwd ?? process.cwd(), target, untouched,
         claudeSeatEnv() ?? { ...process.env, CLAUDE_CONFIG_DIR: meta.claude_home ?? claudeConfigDir() });
-      if (unavailable) throw new FastModeError("FAST_MODE_UNAVAILABLE", `${unavailable.message.replace(/^FAST_MODE_UNAVAILABLE: /, "")}${untouched}`);
+      if (unavailable) throw new FastModeError("FAST_MODE_UNAVAILABLE", `${unavailable.message.replace(/^FAST_MODE_UNAVAILABLE: /, "")} ${untouched}`);
     } else {
       await assertCodexFastSupported(bin, meta.codex_home ?? realCodexHome(), model ?? meta.model ?? null, untouched);
     }
@@ -8529,17 +8529,17 @@ async function configureAgentInLock(
     // ultracodeはClaude Codeが自分で「this session only」と返すsession設定で、選ぶ画面には出ない。
     const level = effort && CLAUDE_EFFORTS.has(effort) ? effort : null;
     if (effort && !level && effort !== "ultracode") {
-      throw new AitermError("Claude Code の reasoning_effort は low/medium/high/xhigh/max/ultracode のいずれかです。設定は変えていません。", 2);
+      throw new AitermError("Claude Code reasoning_effort must be one of low/medium/high/xhigh/max/ultracode. Settings were not changed.", 2);
     }
     if (isClaudeMachine(meta)) {
       // a471: the host turns these into set_model / apply_flag_settings control requests; no picker, no screen keys.
       if (model?.toLowerCase() === "opusplan")
-        throw new AitermError(`CLAUDE_MODEL_NOT_SELECTABLE vendor=claude session=${name}\nmachine席では opusplan を席の中で選べません（起動のmodelで指定してください）。設定は変えていません。`, 2);
+        throw new AitermError(`CLAUDE_MODEL_NOT_SELECTABLE vendor=claude session=${name}\nA machine seat cannot select opusplan from inside the seat (specify it as the launch model). Settings were not changed.`, 2);
       if (model || level || fast !== null) { beforeChange(); await configureClaudeMachineSeat(name, { model, effort: level, fast }); }
       if (effort && !level) {
         beforeChange();
         await sendAgentPromptText(name, `/effort ${effort}`);
-        if (!(await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS)).ready) throw new AitermError(`Claudeのeffort変更完了を確認できません`, 2);
+        if (!(await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS)).ready) throw new AitermError(`Could not confirm that the Claude effort change completed`, 2);
       }
       rememberModel();
       if (fast !== null) recordAgentFast(meta, fast);
@@ -8557,7 +8557,7 @@ async function configureAgentInLock(
       beforeChange();
       await sendAgentPromptText(name, `/effort ${effort}`);
       const effortReady = await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS);
-      if (!effortReady.ready) throw new AitermError(`Claudeのeffort変更完了を確認できません`, 2);
+      if (!effortReady.ready) throw new AitermError(`Could not confirm that the Claude effort change completed`, 2);
     }
     rememberModel();
     if (fast !== null) { beforeChange(); recordAgentFast(meta, await switchClaudeFast(name, meta, fast, fastVerified)); }
@@ -8567,16 +8567,16 @@ async function configureAgentInLock(
 
   if (meta.kind === "cursor") {
     validateCursorModelEffort(model, effort);
-    if (!model && effort) throw new AitermError("Cursorのreasoning_effort変更にはmodelも指定してください", 2);
+    if (!model && effort) throw new AitermError("To change Cursor reasoning_effort, specify model as well", 2);
     if (model) {
       const bin = resolveAgentBin("cursor");
-      if (!bin) throw new AitermError("Cursor Agent CLI の CLI が見つかりません", 2);
+      if (!bin) throw new AitermError("The CLI for Cursor Agent CLI was not found", 2);
       assertCursorModelAvailable(bin, meta.cwd ?? process.cwd(), model, effort);
       if (fast === true && !modelIsFastVariant("cursor", model)) {
         // そのmodelのどの組にもfast版が無ければ、modelを替える前に断る（組ごとの有無は、替えた後のパラメータの画面で分かる）。
         const fastIds = Object.keys(cursorModelChoices(bin, meta.cwd ?? process.cwd()).fast_ids ?? {});
         if (!fastIds.some((key) => key === model || key.startsWith(`${model}-`))) {
-          throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor の ${model} にfast版がありません。設定は変えていません。`);
+          throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor ${model} has no fast version. Settings were not changed.`);
         }
       }
     }
@@ -8588,7 +8588,7 @@ async function configureAgentInLock(
       beforeChange();
       await sendAgentPromptText(name, `/model ${model}`, meta.kind);
       const modelReady = await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS);
-      if (!modelReady.ready) throw new AitermError("Cursorのmodel変更完了を確認できません", 2);
+      if (!modelReady.ready) throw new AitermError("Could not confirm that the Cursor model change completed", 2);
       if (!effort) return;
       await sendAgentPromptText(name, "/model", meta.kind);
       await waitCursorPickerView(name, "list");
@@ -8600,21 +8600,21 @@ async function configureAgentInLock(
         await waitCursorPickerView(name, "list").catch(() => undefined);
         sendMenuChoice(name, "Escape");
         await redrawCursorComposer(name);
-        throw new AitermError(`Cursorのパラメータの画面で ${navigation.label} の行へ動かせません。reasoning effortは選んでいません。`, 2);
+        throw new AitermError(`Could not move to the ${navigation.label} row on the Cursor parameter screen. No reasoning effort was selected.`, 2);
       }
       sendMenuChoice(name, "Enter");
       let selected = false;
       for (const deadline = performance.now() + CURSOR_FAST_ROW_TIMEOUT_MS; !selected && performance.now() < deadline; await sleep(100)) {
         selected = cursorEffortSelected(captureScreen(name, AGENT_TUI_READY_LINES), navigation.label);
       }
-      if (!selected) throw new AitermError(`Cursor の ${navigation.label} ✓ 画面を確認できません`, 2);
+      if (!selected) throw new AitermError(`Could not confirm the Cursor ${navigation.label} ✓ screen`, 2);
       sendMenuChoice(name, "Escape");
       await waitCursorPickerView(name, "list");
       sendMenuChoice(name, "Enter");
       await waitCursorPickerView(name, null);
       await redrawCursorComposer(name);
       const effortReady = await waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS);
-      if (!effortReady.ready) throw new AitermError("Cursorのreasoning effort変更完了を確認できません", 2);
+      if (!effortReady.ready) throw new AitermError("Could not confirm that the Cursor reasoning effort change completed", 2);
     });
     rememberModel();
     if (fast !== null) { beforeChange(); recordAgentFast(meta, await switchCursorFast(name, meta, fast)); }
@@ -8631,14 +8631,14 @@ async function configureAgentInLock(
     let next = model;
     if (model) {
       const bin = resolveAgentBin(meta.kind);
-      if (!bin) throw new AitermError(`${agentLabel(meta.kind)} の CLI が見つかりません`, 2);
+      if (!bin) throw new AitermError(`The CLI for ${agentLabel(meta.kind)} was not found`, 2);
       assertGrokModelAvailable(bin, meta.cwd ?? process.cwd(), model);
       if ((fast ?? (meta.fast === true)) && !modelIsFastVariant("grok", model)) {
         const fastIds = (await grokCatalogForFast(bin, meta.cwd ?? process.cwd(), model)).fast_ids ?? {};
         if (fastIds[model]) next = fastIds[model];
         else if (fast === true) {
           throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-            `Grok の ${model} にfast版のmodelがありません（fast版があるmodel: ${Object.keys(fastIds).join(", ") || "なし"}）。設定は変えていません。`);
+            `Grok ${model} has no fast-version model (models with a fast version: ${Object.keys(fastIds).join(", ") || "none"}). Settings were not changed.`);
         }
       }
     }
@@ -8700,18 +8700,18 @@ export function validateAttachedImages(images: readonly string[] | undefined): r
   if (!images || images.length === 0) return [];
   return images.map((image, index) => {
     if (typeof image !== "string" || !path.isAbsolute(image)) {
-      throw new AitermError(`image[${index}] は画像ファイルの絶対パスで指定してください: ${String(image)}`, 2);
+      throw new AitermError(`Specify image[${index}] as the absolute path of an image file: ${String(image)}`, 2);
     }
     if (!IMAGE_EXTENSIONS.has(path.extname(image).toLowerCase())) {
-      throw new AitermError(`image[${index}] の拡張子に対応していません（png/jpg/jpeg/gif/webp）: ${image}`, 2);
+      throw new AitermError(`The extension of image[${index}] is not supported (png/jpg/jpeg/gif/webp): ${image}`, 2);
     }
     let st: fs.Stats;
     try {
       st = fs.statSync(image);
     } catch {
-      throw new AitermError(`image[${index}] が読めません: ${image}`, 2);
+      throw new AitermError(`Cannot read image[${index}]: ${image}`, 2);
     }
-    if (!st.isFile()) throw new AitermError(`image[${index}] はfileではありません: ${image}`, 2);
+    if (!st.isFile()) throw new AitermError(`image[${index}] is not a file: ${image}`, 2);
     return image;
   });
 }
@@ -8722,7 +8722,7 @@ export function buildCodexMachineUserContent(
   images: readonly string[] | undefined,
 ): string | Array<{ type: "text"; text: string; text_elements: [] } | { type: "localImage"; path: string }> {
   if (!images || images.length === 0) return text;
-  const body = text.trim().length > 0 ? text : "添付画像を確認してください。";
+  const body = text.trim().length > 0 ? text : "Please check the attached images.";
   return [
     { type: "text", text: body, text_elements: [] },
     ...images.map(image => ({ type: "localImage" as const, path: image })),
@@ -8732,7 +8732,7 @@ export function buildCodexMachineUserContent(
 /** 画像添付がある時に省略・空白のみの prompt を既定文言へ正規化する。 */
 export function normalizeImagePrompt(prompt: string | null | undefined, hasImages: boolean): string | null {
   if (typeof prompt === "string" && prompt.trim().length > 0) return prompt;
-  return hasImages ? "添付画像を確認してください。" : (prompt ?? null);
+  return hasImages ? "Please check the attached images." : (prompt ?? null);
 }
 
 export const CLAUDE_MACHINE_IMAGE_MAX_BYTES = 100 * 1024 * 1024;
@@ -8750,11 +8750,11 @@ function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage:
   try {
     fd = fs.openSync(imagePath, openFlags);
   } catch {
-    throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+    throw new AitermError(`Cannot read the image file: ${imagePath}`, 2);
   }
   try {
     const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw new AitermError(`画像パスはfileではありません: ${imagePath}`, 2);
+    if (!st.isFile()) throw new AitermError(`The image path is not a file: ${imagePath}`, 2);
     if (st.size > maxBytes) throw new AitermError(errorMessage(), 2);
     // One buffer sized from the file (never the 100 MiB cap) plus 1 overflow byte; zero Buffer.concat.
     const limit = Math.min(st.size, maxBytes) + 1;
@@ -8769,7 +8769,7 @@ function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage:
     return out.subarray(0, total);
   } catch (e) {
     if (e instanceof AitermError) throw e;
-    throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+    throw new AitermError(`Cannot read the image file: ${imagePath}`, 2);
   } finally {
     try { fs.closeSync(fd); } catch { /* ignore */ }
   }
@@ -8790,21 +8790,21 @@ export function buildClaudeMachineUserContent(
   let totalRawBytes = 0;
   for (const imagePath of images) {
     const mediaType = IMAGE_MEDIA_TYPES[path.extname(imagePath).toLowerCase()];
-    if (!mediaType) throw new AitermError(`未対応の画像拡張子です（png/jpg/jpeg/gif/webp）: ${imagePath}`, 2);
+    if (!mediaType) throw new AitermError(`Unsupported image extension (png/jpg/jpeg/gif/webp): ${imagePath}`, 2);
     const remainingTotal = CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES - totalRawBytes;
     const budget = Math.min(CLAUDE_MACHINE_IMAGE_MAX_BYTES, remainingTotal);
     const isTotalCap = remainingTotal < CLAUDE_MACHINE_IMAGE_MAX_BYTES;
     const buf = readBoundedImageFile(imagePath, budget, () =>
       isTotalCap
-        ? `添付画像の合計サイズが上限（${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes）を超えています`
-        : `画像ファイルが上限（${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes）を超えています: ${imagePath}`,
+        ? `The total size of the attached images exceeds the limit (${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes)`
+        : `The image file exceeds the limit (${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes): ${imagePath}`,
     );
     totalRawBytes += buf.length;
     blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data: buf.toString("base64") } });
   }
   const serializedBytes = Buffer.byteLength(JSON.stringify(blocks), "utf8");
   if (serializedBytes > CLAUDE_MACHINE_USER_LINE_MAX_BYTES) {
-    throw new AitermError(`添付画像を含むメッセージサイズが上限（${CLAUDE_MACHINE_USER_LINE_MAX_BYTES} bytes）を超えています`, 2);
+    throw new AitermError(`The message size including attached images exceeds the limit (${CLAUDE_MACHINE_USER_LINE_MAX_BYTES} bytes)`, 2);
   }
   return blocks.length > 0 ? blocks : text;
 }
@@ -8818,14 +8818,14 @@ export function buildClaudeMachineUserContent(
 export function attachImages(text: string, images: readonly string[] | undefined): string {
   const valid = validateAttachedImages(images);
   if (valid.length === 0) return text;
-  const lines = valid.map((image, index) => `[aiterm 添付画像 ${index + 1}/${valid.length}] ${image}`);
-  const body = text.trim().length > 0 ? text : "添付画像を確認してください。";
-  return `${body}\n\n${lines.join("\n")}\n添付画像は上のファイルを読んで確認する。`;
+  const lines = valid.map((image, index) => `[aiterm attached image ${index + 1}/${valid.length}] ${image}`);
+  const body = text.trim().length > 0 ? text : "Please check the attached images.";
+  return `${body}\n\n${lines.join("\n")}\nCheck the attached images by reading the files above.`;
 }
 
 function userHookBlockedMessage(head: string, what: string, detail: string | undefined): string {
-  return `${head}\nUSER_HOOK_BLOCKED: 利用者のhookが${what}を拒否したため、turnは始まっていません。完了通知も来ません。` +
-    `hookを直すか外してから送り直してください。hookの出力: ${detail ?? "(不明)"}`;
+  return `${head}\nUSER_HOOK_BLOCKED: A user hook rejected ${what}, so the turn did not start. No completion notice will arrive either. ` +
+    `Fix or remove the hook, then send again. Hook output: ${detail ?? "(unknown)"}`;
 }
 
 const CURSOR_START_CONFIRM_MS = 3000;
@@ -8845,7 +8845,7 @@ async function assertCursorPromptNotHookBlocked(name: string): Promise<void> {
     const state = cursorPaneObservation(screen);
     if (state.state === "busy") return;
     if (state.state === "blocked" && state.reason === "user_hook_blocked") {
-      throw new AitermError(userHookBlockedMessage(`vendor=cursor session=${name}`, "送信した文", state.detail), 2);
+      throw new AitermError(userHookBlockedMessage(`vendor=cursor session=${name}`, "the sent text", state.detail), 2);
     }
     await sleep(100);
   } while (performance.now() < deadline || (performance.now() < hookDeadline && cursorPromptHooksRunning(screen)));
@@ -8864,15 +8864,15 @@ interface AgentDispatchOpts {
 
 /** Caller holds the ordinary send admission for the entire resume and submission. */
 function verifyAgentResumeNative(meta: AgentMetadata, native: AgentResumeNative, expectedLaunch = meta.launch_id, allowExitedPane = false): void {
-  const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰したnative世代が置き換わっています。", "native_replaced");
+  const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The resumed native generation has been replaced.", "native_replaced");
   if (loadAgentMetadata(meta.aiterm_session).launch_id !== expectedLaunch
     || !isDeepStrictEqual(readAgentResumeNative(meta), native)) throw unavailable();
   verifyCreatedNative(native, allowExitedPane);
 }
 function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_id">, allowExitedPane = false): void {
   // native_replaced only when proven; an unreadable listing, display-message failure or identity read is identity_unknown (BugHub 7681ba25).
-  const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative端末が置き換わっています。", "native_replaced");
-  const unreadable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative端末の本人性を取得できません。", "identity_unknown");
+  const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The created native terminal has been replaced.", "native_replaced");
+  const unreadable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native terminal.", "identity_unknown");
   const sessions = observeExecutionNativeSessions();
   if (sessions.state !== "known") throw unreadable();
   if (!sessions.sessions.some(row => row.session_id === native.session_id && row.native_id === native.native_id)) throw unavailable();
@@ -8884,7 +8884,7 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   };
   let pane = read();
   for (let attempt = 1; incomplete(pane) && attempt < 4; attempt++) { pauseSync(50); pane = read(); }
-  if (incomplete(pane)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", "identity_unknown");
+  if (incomplete(pane)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native.", "identity_unknown");
   const fields = pane.stdout.trim().split("\t");
   const exited = allowExitedPane && fields[5] === "1";
   // macOS tmux clears pane_pid after exit; only the explicit dead-pane close admits that absence.
@@ -8897,7 +8897,7 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   if ((serverStarted !== null && serverStarted !== native.server_started_identity)
     || (!exited && paneStarted !== null && paneStarted !== native.pane_started_identity)) throw unavailable();
   if (!serverStarted || (!exited && !paneStarted))
-    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", "identity_unknown");
+    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native.", "identity_unknown");
 }
 /** A native-identity refusal on an input path is typed: input not_sent before the first input effect of the send, unknown after it (caller must never replay). The Japanese message is kept. */
 function typedNativeIdentity(error: unknown, name: string, launchId: string, issued = nativeInputIssued()): unknown {
@@ -8919,16 +8919,16 @@ function withVerifiedAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, al
   if (hasVerifiedNativeSessionTarget(meta.aiterm_session)) return body();
   let native: AgentResumeNative | null;
   try { native = readAgentResumeNative(meta); }
-  catch { throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰したnative本人性の記録を確認できません。", "identity_unknown"); }
+  catch { throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not verify the identity record of the resumed native.", "identity_unknown"); }
   if (!native) {
-    if (meta.resumed_from) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰したnative本人性の記録がありません。", "identity_unknown");
+    if (meta.resumed_from) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: There is no identity record of the resumed native.", "identity_unknown");
     return body();
   }
   return withNativeSessionTarget(native, () => verifyAgentResumeNative(meta, native, meta.launch_id, allowExitedPane), body, allowExitedPane);
 }
 
 function confirmedAgentResumeRecipe(meta: AgentMetadata, lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin) {
-  const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: 保存した休止会話の再開情報を確認できません。", 2);
+  const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Could not verify the resume information of the saved hibernated conversation.", 2);
   const recipe = readAgentResumeRecipe(meta);
   const expectedRoot = meta.kind === "codex" ? meta.codex_home
     : meta.kind === "cursor" ? meta.cursor_home
@@ -8983,7 +8983,7 @@ function resumeSourceRecord(meta: AgentMetadata): AgentLifecycle | AgentResumeRe
 }
 
 function assertFailedCodexNativeAbsent(meta: AgentMetadata): void {
-  const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "元のnative不在を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
+  const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm that the original native is absent. The body was not sent.", meta.aiterm_session, meta.launch_id);
   const current = observeExecutionNativeSessions(), native = readAgentResumeNative(meta);
   if (!native || current.state !== "known" || current.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   const processes = readRuntimeProcesses();
@@ -8997,7 +8997,7 @@ function assertFailedCodexNativeAbsent(meta: AgentMetadata): void {
 
 function prepareColdCodexRecovery(meta: AgentMetadata): AgentResumeRecoveryOrigin {
   const recipe = failedCodexResumeRecipe(meta), native = readAgentResumeNative(meta);
-  if (!recipe || !native || !meta.resumed_from) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "復帰元を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
+  if (!recipe || !native || !meta.resumed_from) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm the resume source. The body was not sent.", meta.aiterm_session, meta.launch_id);
   assertFailedCodexNativeAbsent(meta);
   const attempt = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: meta.resumed_from })!;
   const proof = captureCodexRecoveryProof(meta);
@@ -9032,7 +9032,7 @@ function failedCodexResumeRecipe(meta: AgentMetadata) {
 async function completeFailedCodexResume(meta: AgentMetadata, readyTimeout: number): Promise<AgentMetadata> {
   const name = meta.aiterm_session;
   const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED",
-    "同じ会話の復帰準備を確認できません。本文は送信していません。", name, meta.launch_id);
+    "Could not confirm the preparation to resume the same conversation. The body was not sent.", name, meta.launch_id);
   const recipe = failedCodexResumeRecipe(meta), native = readAgentResumeNative(meta);
   if (!recipe || !native) throw unavailable();
   const source = previousResumeMetadata(meta);
@@ -9265,8 +9265,8 @@ function adoptVanishedAgentNative(meta: AgentMetadata): void {
   try { commitWorkingAgentResume(meta, prepareWorkingAgentResume(meta)); }
   catch (error) {
     if (error instanceof ExecutionError) throw error;
-    throw new AitermError(`AGENT_SESSION_REQUIRED: session '${meta.aiterm_session}' のnative端末が無く、保存した会話へ再開できません。` +
-      "文字列は送信していません。agent_launchで起動し直してください。", 2);
+    throw new AitermError(`AGENT_SESSION_REQUIRED: session '${meta.aiterm_session}' has no native terminal and cannot be resumed into the saved conversation. ` +
+      "The text was not sent. Launch again with agent_launch.", 2);
   }
 }
 
@@ -9333,19 +9333,19 @@ function saveResumeReady(old: Pick<AgentMetadata, "aiterm_session" | "launch_id"
 async function settlePendingResume(name: string, current: AgentMetadata, attempt: AgentResumeAttempt, readyTimeout: number): Promise<AgentMetadata> {
   const old = { aiterm_session: name, launch_id: attempt.launch_id };
   const saved = readAgentResumeRecipe(current);
-  if (!saved) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, current.launch_id);
+  if (!saved) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm the previous resume. The body was not sent. Do not resend; check the seat's state.", name, current.launch_id);
   let phase: ResumeFailurePhase = "readiness", readiness: AgentResumeFailure["readiness"] = null;
   try {
     const ready = await prepareAgentInput(name, current, { ready_timeout: readyTimeout }, true);
     readiness = safeResumeReadiness(ready);
     if (ready.status !== "ready") {
       if (claudeMachineRestartingOnPolicyRefusal(current)) throw new AgentResumePendingError(name, current.launch_id);
-      throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, current.launch_id);
+      throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm the previous resume. The body was not sent. Do not resend; check the seat's state.", name, current.launch_id);
     }
     if (saved.fast && ready.reason !== "turn_running") {
       phase = "configuration_restore";
       const failed = await applyLaunchFast(name, current);
-      if (failed || current.fast !== true) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "fastを戻せません。", name, current.launch_id);
+      if (failed || current.fast !== true) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not restore fast.", name, current.launch_id);
     }
     phase = "ready_save";
     saveResumeReady(old, current, saved, attempt);
@@ -9358,7 +9358,7 @@ async function settlePendingResume(name: string, current: AgentMetadata, attempt
     recordAgentResumeFailure({ session_id: name, launch_id: current.launch_id, previous_launch_id: attempt.launch_id, next_launch_id: current.launch_id,
       phase, readiness, attempted_at: attempt.at, attempt_record: attemptRecord, vendor_reason: vendorReason }, error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
-      `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
+      `Could not confirm the resume into the same conversation. The body was not sent. Do not resend; check the seat's state.${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
       name, current.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }
 }
@@ -9369,7 +9369,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
   const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED",
-    "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, previous.launch_id);
+    "Could not confirm the previous resume. The body was not sent. Do not resend; check the seat's state.", name, previous.launch_id);
   const ownAttempt = readAgentResumeAttempt(previous);
   if (!lifecycle) {
     if (previous.resumed_from) {
@@ -9434,8 +9434,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   if (recipe.kind === "codex") controlEnv.CODEX_HOME = recipe.configuration_root;
   if (recipe.fast) {
     if (recipe.kind === "claude") {
-      if (await assertClaudeFastSupported(recipe.executable, recipe.cwd, recipe.model, "本文は送信していません。", controlEnv)) throw uncertain();
-    } else await assertCodexFastSupported(recipe.executable, recipe.configuration_root, recipe.model, "本文は送信していません。", controlEnv);
+      if (await assertClaudeFastSupported(recipe.executable, recipe.cwd, recipe.model, "The body was not sent.", controlEnv)) throw uncertain();
+    } else await assertCodexFastSupported(recipe.executable, recipe.configuration_root, recipe.model, "The body was not sent.", controlEnv);
   }
   const lineage: AgentLineageContext = { agentRole: "subagent", parentSessionId: previous.parent_session_id!,
     delegationDepth: previous.delegation_depth!, lineage: previous.lineage!, delegationAllowed: true };
@@ -9576,7 +9576,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     vendorReason = readClaudeMachineVendorReason(next);
     recordFailure(error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
-      `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
+      `Could not confirm the resume into the same conversation. The body was not sent. Do not resend; check the seat's state.${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
       name, next?.launch_id ?? previous.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }
   });
@@ -9594,7 +9594,7 @@ function loadAgentMetadataForSend(name: string): AgentMetadata {
   try { return loadAgentMetadata(name); }
   catch (error) {
     if (isTornHibernatedRecord(name) && nativeKnownAbsent(name)) {
-      throw new AitermError(`AGENT_SESSION_REQUIRED: session '${name}' の保存した会話席の記録が失われており、再開できません。close で片付けてください。`, 2);
+      throw new AitermError(`AGENT_SESSION_REQUIRED: The record of the saved conversation seat for session '${name}' has been lost, so it cannot be resumed. Clean it up with close.`, 2);
     }
     throw error;
   }
@@ -9636,7 +9636,7 @@ async function dispatchAgentTurnInLock(
   const meta = loadAgentMetadata(name);
   const operationId = o.operation_id == null ? null : validateOperationId(o.operation_id);
   if (operationId && meta.kind !== "claude") {
-    throw new AitermError("operation_id はClaude agent sessionだけで使用できます", 2);
+    throw new AitermError("operation_id can only be used with a Claude agent session", 2);
   }
   bindCompletedInitialPrompt(meta);
   // Codex/Grokはbind済みのfollow-upでも毎回idleを確認してからtranscript境界を切る。
@@ -9659,7 +9659,7 @@ async function dispatchAgentTurnInLock(
     if (live.harness_alive !== true || done?.done_status !== "turn_error") {
       const reason = live.harness_alive !== true ? live.reason : "latest_turn_not_error";
       throw new AitermError(
-        `GROK_RATE_LIMIT_RECOVERY_BLOCKED: ${reason}。終了済み上限パネルと確認できません。今回の文字列は送信していません。`, 2,
+        `GROK_RATE_LIMIT_RECOVERY_BLOCKED: ${reason}. Could not confirm it is a finished rate-limit panel. This text was not sent.`, 2,
       );
     }
     sendKey(name, limitDialog.dismissKey);
@@ -9676,7 +9676,7 @@ async function dispatchAgentTurnInLock(
     if (!grokRestoredPromptCleared) {
       throw new AitermError(
         `GROK_UNACCEPTED_PROMPT_NOT_CLEARED vendor=grok session=${name}\n` +
-          "Grokが受け取らずに入力欄へ戻した前の文を、消せませんでした。文字列は送信していません。pty_read(screen:true)で入力欄を確かめてください。", 2,
+          "Could not clear the previous text that Grok did not accept and returned to the input box. The text was not sent. Check the input box with pty_read(screen:true).", 2,
       );
     }
   }
@@ -9699,20 +9699,20 @@ async function dispatchAgentTurnInLock(
     if (!ready.ready) {
       if (codexRateLimitModelSwitch) {
         throw new AitermError(
-          `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_FAILED: ${codexPaneObservation(ready.lastScreen).reason}。今回の文字列は送信していません。`, 2,
+          `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_FAILED: ${codexPaneObservation(ready.lastScreen).reason}. This text was not sent.`, 2,
         );
       }
       if (limitDialog) {
         const reason = grokPaneObservation(ready.lastScreen).reason;
         throw new AitermError(
-          `GROK_RATE_LIMIT_RECOVERY_FAILED: ${reason}。上限パネル解除後の入力受付を確認できません。今回の文字列は送信していません。`, 2,
+          `GROK_RATE_LIMIT_RECOVERY_FAILED: ${reason}. Could not confirm input acceptance after dismissing the rate-limit panel. This text was not sent.`, 2,
         );
       }
       // 待たずに断るのは、応答が要る既知の画面（承認・確認のmodal）の時。どの画面で断ったかを残す。
       const state = agentPaneObservation(meta.kind, ready.lastScreen);
       throw new AitermError(
-        `AGENT_INPUT_NOT_READY: agent session '${name}' の ${agentLabel(meta.kind)} TUI が入力受付状態になりません。文字列は送信していません。` +
-          "少し後で pty_read(screen:true) を確認し、TUI が起動済みなら再度 pty_send してください。" +
+        `AGENT_INPUT_NOT_READY: The ${agentLabel(meta.kind)} TUI of agent session '${name}' does not become ready for input. The text was not sent. ` +
+          "Check pty_read(screen:true) a little later, and if the TUI has started, run pty_send again." +
           `\nstate=${state.state} reason=${state.reason}`,
         2,
       );
@@ -9737,7 +9737,7 @@ async function dispatchAgentTurnInLock(
   await submitAgentComposerText(name, meta.kind, dispatchText, {
     inputMeta: meta,
     force: o.force, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
-    admission: "native", subject: "送信prompt",
+    admission: "native", subject: "prompt",
     images: o.images,
     preparedClaudeContent,
     ...(pendingSend ? { checkInput: (started: boolean) => assertAgentSendHarness(name, meta, started) } : {}),
@@ -9872,8 +9872,8 @@ async function clearClaudeSelectMenuBeforeInput(name: string): Promise<string[]>
   if (menu.kind !== "rate_limit_options") {
     throw refusal("CLAUDE_SELECT_MENU_OPEN",
       `vendor=claude session=${name}\n` +
-        `Claude Codeの選ぶ画面が開いています（見出し: ${menu.heading ?? "不明"}）。打った文字は選択の操作として読まれるため、文字列は送信していません。` +
-        "pty_read(screen:true) で画面を確かめてください。");
+        `A Claude Code selection screen is open (heading: ${menu.heading ?? "unknown"}). Typed characters would be read as selection operations, so the text was not sent. ` +
+        "Check the screen with pty_read(screen:true).");
   }
   sendMenuChoice(name, "Escape");
   for (const deadline = performance.now() + CLAUDE_SELECT_MENU_CLOSE_TIMEOUT_MS; performance.now() < deadline;) {
@@ -9882,8 +9882,8 @@ async function clearClaudeSelectMenuBeforeInput(name: string): Promise<string[]>
   }
   throw refusal("CLAUDE_RATE_LIMIT_MENU_NOT_CLOSED",
     `vendor=claude session=${name}\n` +
-      "利用枠の上限の選ぶ画面（/rate-limit-options）をEscで閉じられませんでした。文字列は送信していません。" +
-      "pty_read(screen:true) で画面を確かめてください。");
+      "Could not close the usage-limit selection screen (/rate-limit-options) with Esc. The text was not sent. " +
+      "Check the screen with pty_read(screen:true).");
 }
 
 /**
@@ -9945,8 +9945,8 @@ function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted 
   const starting = current.reason === "harness_start_unconfirmed";
   if (!current.exists || current.harness_alive === false || (starting && !waiting)) {
     throw new AitermError(
-      (inputStarted ? `agent session '${name}' の ${agentLabel(meta.kind)} への入力完了を確認できません。本文を再送しないでください。`
-        : `AGENT_INPUT_TARGET_UNAVAILABLE: agent session '${name}' の ${agentLabel(meta.kind)} TUI が入力受付状態になりません。文字列は送信していません。`) +
+      (inputStarted ? `Could not confirm that input to ${agentLabel(meta.kind)} in agent session '${name}' completed. Do not resend the body.`
+        : `AGENT_INPUT_TARGET_UNAVAILABLE: The ${agentLabel(meta.kind)} TUI of agent session '${name}' does not become ready for input. The text was not sent.`) +
         `\nstate=${current.state} reason=${current.reason}`, 2,
     );
   }
@@ -9965,8 +9965,8 @@ function agentSendTurnRunning(meta: AgentMetadata, screen: string): boolean {
   if (running && meta.kind === "grok" && grokPromptAwaitingAccept(screen)) {
     throw new AitermError(
       `GROK_PROMPT_NOT_ACCEPTED_YET vendor=grok session=${meta.aiterm_session}\n` +
-        "Grokが前の文をまだ受け取っていません（画面の「Waiting for the agent to accept the prompt」）。文字列は送信していません。" +
-        "前の文の完了待ちが終わってから送り直してください。Grokは120秒受け取れないと、前の文を自分から取り消します。", 2,
+        "Grok has not yet accepted the previous text (the screen shows \"Waiting for the agent to accept the prompt\"). The text was not sent. " +
+        "Send again after the wait for the previous text to complete ends. If Grok cannot accept it for 120 seconds, it cancels the previous text on its own.", 2,
     );
   }
   // Cursor can retain a stale busy indicator after its recorded turn ended.
@@ -10024,7 +10024,7 @@ async function steerRunningTurn(
   // Claudeのoperation相関は変えない。差し込みは実行中turnの一部であり、新しいturnを予約しない。
   await submitAgentComposerText(name, meta.kind, text, {
     force: true, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
-    admission: "native", subject: "差し込む文",
+    admission: "native", subject: "injected text",
     inputMeta: meta,
     images: o.images,
     preparedClaudeContent,
@@ -10058,7 +10058,7 @@ async function steerRunningTurn(
         await o.before_send?.(boundary);
         assertAgentSendHarness(name, meta, true);
       } catch (cause) {
-        const error = new AitermError(`STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\n本文は新turnで受理されましたが、完了配送の登録を確認できません。本文を再送しないでください。`, 2);
+        const error = new AitermError(`STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\nThe body was accepted as a new turn, but registration of completion delivery could not be confirmed. Do not resend the body.`, 2);
         error.cause = cause;
         error.sendFailure = steerUnknownFailure(meta, "STEER_NOT_QUEUED", receipt.follow);
         throw error;
@@ -10069,8 +10069,8 @@ async function steerRunningTurn(
     if (!sawQueue) {
       const error = new AitermError(
         `STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\n` +
-          `差し込む文が${label}の待ち行列へ入ったことを確認できません。子のturnが送る直前に終わっていた時は、` +
-          `文が新しいturnとして始まった可能性があります。受理は不明です。本文を再送しないでください。`, 2,
+          `Could not confirm that the injected text entered ${label}'s queue. If the child's turn had ended just before sending, ` +
+          `the text may have started as a new turn. Acceptance is unknown. Do not resend the body.`, 2,
       );
       error.sendFailure = steerUnknownFailure(meta, "STEER_NOT_QUEUED", receipt.follow);
       throw error;
@@ -10082,7 +10082,7 @@ async function steerRunningTurn(
     if (!await waitSteerScreen(name, screen => !queued(screen), stillRunning)) {
       const error = new AitermError(
         `STEER_STILL_QUEUED vendor=${meta.kind} session=${name}\n` +
-          `差し込む文が${label}の待ち行列に残っています。受理は不明です。本文を再送しないでください。`, 2,
+          `The injected text remains in ${label}'s queue. Acceptance is unknown. Do not resend the body.`, 2,
       );
       error.sendFailure = steerUnknownFailure(meta, "STEER_STILL_QUEUED", receipt.follow);
       throw error;
@@ -10096,7 +10096,7 @@ async function steerRunningTurn(
     if (residue.residue === true) {
       throw new AitermError(
         `submit_residue=true vendor=${meta.kind} session=${name}\n` +
-          "差し込む文がCursorの入力欄に残っており、実行中のturnへ渡せませんでした。", 2,
+          "The injected text remains in the Cursor input box and could not be passed to the running turn.", 2,
       );
     }
   }
@@ -10127,21 +10127,21 @@ export async function runClaudeOperation({
   if (action === "issue") assertExecutionContext(name);
   assertSessionName(name);
   if (action !== "issue" && action !== "recover") {
-    throw new AitermError('action は "issue" または "recover" を指定してください', 2);
+    throw new AitermError("Specify \"issue\" or \"recover\" for action", 2);
   }
   const operationId = validateOperationId(operationIdInput);
   const meta = loadAgentMetadata(name);
-  if (meta.kind !== "claude") throw new AitermError("claude_turnはaiterm相関付きClaude agent sessionだけで使用できます", 2);
+  if (meta.kind !== "claude") throw new AitermError("claude_turn can only be used with an aiterm-correlated Claude agent session", 2);
 
   let dispatchReceipt: AgentDispatchReceipt | null = null;
   if (action === "issue") {
     if (typeof text !== "string" || text.length === 0) {
-      throw new AitermError("claude_turn issueには空でないtextが必要です", 2);
+      throw new AitermError("claude_turn issue requires a non-empty text", 2);
     }
     // v0.16.0: issue は dispatch-only。完了通知は aiterm-wait --operation、回収は recover が担う。
     dispatchReceipt = await dispatchAgentTurn(name, text, { operation_id: operationId, before_send });
   } else {
-    if (text != null) throw new AitermError("claude_turn recoverにtextは指定できません", 2);
+    if (text != null) throw new AitermError("text cannot be specified for claude_turn recover", 2);
   }
 
   const inspected = inspectClaudeOperation(meta, operationId, action);
@@ -10169,7 +10169,7 @@ function inspectClaudeOperation(
   if (active) {
     if (active.operationId !== operationId) {
       throw new AitermError(
-        `${active.operationId ? `別のoperation ${active.operationId}` : "operation_idなしのClaude turn"} が未解決です`,
+        `${active.operationId ? `Another operation ${active.operationId}` : "A Claude turn without operation_id"} is unresolved`,
         2,
       );
     }
@@ -10208,11 +10208,11 @@ function portableForkPrompt(
 ): string {
   const bin = resolveThroughlineBin();
   if (!bin) {
-    throw new AitermError("Throughline CLIが見つかりません。portable forkのsessionは作成していません", 2);
+    throw new AitermError("Throughline CLI was not found. No portable fork session was created", 2);
   }
   const result = runThroughlineHandoffContext(bin, sourceSessionId, supplementFile);
   if (result.error || result.status !== 0) {
-    throw new AitermError("Throughline handoff-contextの取得に失敗しました。portable forkのsessionは作成していません", 2);
+    throw new AitermError("Failed to get Throughline handoff-context. No portable fork session was created", 2);
   }
 
   let value: unknown;
@@ -10231,7 +10231,7 @@ function portableForkPrompt(
     typeof (value as { context?: unknown }).context !== "string" ||
     !(value as { context: string }).context.trim()
   ) {
-    throw new AitermError("Throughline handoff-contextの応答が不正です。portable forkのsessionは作成していません", 2);
+    throw new AitermError("Invalid response from Throughline handoff-context. No portable fork session was created", 2);
   }
   return composePortableForkPrompt((value as { context: string }).context, mission);
 }
@@ -10333,7 +10333,7 @@ function buildAgentLaunchNote(
 ): string {
   if (kind === "claude") return claudeLaunchNote(model, effort, meta);
   if (kind === "cursor") return cursorLaunchNote(model, effort, meta);
-  if (kind === "antigravity") return `model=${model ?? "CLI既定"} effort=${effort ?? "CLI既定"}。`;
+  if (kind === "antigravity") return `model=${model ?? "CLI default"} effort=${effort ?? "CLI default"}.`;
   if (kind !== "codex") return grokLaunchNote(kind, model, effort, meta);
   return codexLaunchNote(model, effort, meta);
 }
@@ -10366,11 +10366,11 @@ function claudeLaunchRequestDigest({
 function requireMatchingClaudeLaunch(name: string, operationId: string, requestDigest: string): AgentMetadata {
   const meta = loadAgentMetadata(name);
   if (meta.kind !== "claude") {
-    throw new AitermError(`session '${name}' は相関対象のClaude agent sessionではありません`, 2);
+    throw new AitermError(`session '${name}' is not the Claude agent session targeted for correlation`, 2);
   }
   if (meta.launch_operation_id !== operationId || meta.launch_request_digest !== requestDigest) {
     throw new AitermError(
-      `session '${name}' のClaude launch identityが一致しません。既存sessionをcloseするまで再利用できません`,
+      `The Claude launch identity of session '${name}' does not match. The existing session cannot be reused until it is closed`,
       2,
     );
   }
@@ -10385,8 +10385,8 @@ function existingAgentLaunchResult(
 ): [string, string] {
   return [
     sid,
-    `${agentLabel(kind)} の相関済みlaunchを既存session ${sid} から回収した。` +
-      `${buildAgentLaunchNote(kind, model, effort, null)}CLIは再送していません。\n${attachHint(sid)}`,
+    `Recovered the correlated launch of ${agentLabel(kind)} from existing session ${sid}. ` +
+      `${buildAgentLaunchNote(kind, model, effort, null)} The CLI was not resent.\n${attachHint(sid)}`,
   ];
 }
 
@@ -10437,18 +10437,18 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
   let model: string | null = null;
   if (opts.model != null) {
     model = opts.model.trim();
-    if (!model) throw new AitermError("model が空文字です（省略するか有効なモデル名を指定してください）", 2);
+    if (!model) throw new AitermError("model is an empty string (omit it or specify a valid model name)", 2);
   }
   const effort = opts.reasoning_effort ?? null;
   const writeScope = opts.write_scope;
   const envVars = opts.env_vars ?? [];
   for (const name of envVars) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-      throw new AitermError(`env_vars に無効な環境変数名があります: ${JSON.stringify(name)}`, 2);
+      throw new AitermError(`env_vars contains an invalid environment variable name: ${JSON.stringify(name)}`, 2);
     }
   }
   if (effort && kind === "claude" && !CLAUDE_EFFORTS.has(effort)) {
-    throw new AitermError("Claude Code の reasoning_effort は low/medium/high/xhigh/max のいずれかです", 2);
+    throw new AitermError("Claude Code reasoning_effort must be one of low/medium/high/xhigh/max", 2);
   }
   if (kind === "cursor") validateCursorModelEffort(model, effort);
   const agentDone = !!opts.agent_done;
@@ -10457,17 +10457,17 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     : validateOperationId(opts.launch_operation_id);
   if (launchOperationId !== null) {
     if (kind !== "claude") {
-      throw new AitermError("launch_operation_idはClaude agentだけで指定できます", 2);
+      throw new AitermError("launch_operation_id can only be specified for a Claude agent", 2);
     }
     if (!opts.session_name) {
-      throw new AitermError("launch_operation_idには明示session_nameが必要です", 2);
+      throw new AitermError("launch_operation_id requires an explicit session_name", 2);
     }
     assertSessionName(opts.session_name);
     if (!agentDone) {
-      throw new AitermError("launch_operation_idにはagent_done:trueが必要です", 2);
+      throw new AitermError("launch_operation_id requires agent_done:true", 2);
     }
     if (opts.prompt != null) {
-      throw new AitermError("launch_operation_id付きlaunchにpromptは指定できません", 2);
+      throw new AitermError("prompt cannot be specified for a launch with launch_operation_id", 2);
     }
   }
   // 継承lineageの破損はsession作成前にfail loudする。root callerにはhost-root/depth 1を割り当てる。
@@ -10479,7 +10479,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
       : opts.grok_harness === "grok-machine" ? "grok-machine"
       : opts.antigravity_harness === "antigravity-machine" ? "antigravity-machine"
       : agentHarness(kind);
-    throw launchInputRefusal(requestedHarness, "seat_role:\"resident\"はトップレベルのホスト起動（host-root / depth 1）だけで使えます。ネスト委譲された子席には指定できません。");
+    throw launchInputRefusal(requestedHarness, "seat_role:\"resident\" can only be used for a top-level host launch (host-root / depth 1). It cannot be specified for a nested delegated child seat.");
   }
   let bin: string | null;
   try {
@@ -10494,18 +10494,18 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         ? "~/.local/bin/codex"
         : kind === "cursor"
           ? "~/.local/bin/cursor-agent"
-          : kind === "antigravity" ? "~/.local/bin/agy（WindowsはLOCALAPPDATA/agy/bin/agy.exe）" : "~/.grok/bin/grok";
-    ownTelemetryFailure("AITERM.VENDOR_CLI_UNAVAILABLE", new AitermError(`${label} の CLI が見つかりません（${where} か PATH が必要）`, 2), 2);
+          : kind === "antigravity" ? "~/.local/bin/agy (on Windows, LOCALAPPDATA/agy/bin/agy.exe)" : "~/.grok/bin/grok";
+    ownTelemetryFailure("AITERM.VENDOR_CLI_UNAVAILABLE", new AitermError(`The CLI for ${label} was not found (requires ${where} or PATH)`, 2), 2);
   }
   // cwd 検証（session を作る前に。cd 失敗はシェル内で静かに死に「起動した」と偽成功を返すため）。
   let cwd: string | null = null;
   if (opts.cwd != null) {
     if (!opts.cwd.trim()) {
-      throw new AitermError("cwd が空文字です（省略するか有効なディレクトリを指定してください）", 2); // A6
+      throw new AitermError("cwd is an empty string (omit it or specify a valid directory)", 2); // A6
     }
     if (opts.cwd.startsWith("~")) {
       // statSync は ~ を展開しない。「存在しません」でなく展開されない旨を正直に伝える（A6）。
-      throw new AitermError(`cwd の ~ は展開されません。絶対パスで指定してください: ${opts.cwd}`, 2);
+      throw new AitermError(`~ in cwd is not expanded. Specify an absolute path: ${opts.cwd}`, 2);
     }
     let st: fs.Stats | null = null;
     try {
@@ -10514,7 +10514,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
       st = null;
     }
     if (!st || !st.isDirectory()) {
-      throw new AitermError(`CWD_UNAVAILABLE: cwd '${opts.cwd}' がディレクトリとして存在しません`, 2);
+      throw new AitermError(`CWD_UNAVAILABLE: cwd '${opts.cwd}' does not exist as a directory`, 2);
     }
     cwd = opts.cwd;
   }
@@ -10534,7 +10534,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
   }
   const claudeRoot = kind === "claude" ? opts.claude_root : undefined;
   if (claudeRoot && envVars.includes("CLAUDE_CONFIG_DIR"))
-    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: env_varsのCLAUDE_CONFIG_DIRとconfiguration_rootは同時に指定できません。", 2);
+    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: CLAUDE_CONFIG_DIR in env_vars and configuration_root cannot be specified together.", 2);
   const claudeEnv = claudeRoot ? withClaudeConfigRoot(process.env, claudeRoot) : process.env;
   const claudeRootEntries: [string, string | null][] = claudeRoot ? [["CLAUDE_CONFIG_DIR", claudeRoot.selector]] : [];
   // No Claude pre-check (ADR 0020, 2026-11-11): it read this computer's login, not the seat's private-env credential; a logged-out Claude stops at its login screen.
@@ -10547,7 +10547,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     const selected = model ?? catalog.default_model;
     const choice = catalog.models.find(item => item.id === selected);
     if (selected !== null && (!choice || (effort && !choice.efforts.includes(effort)))) {
-      throw new AitermError("Antigravity modelとeffortの組み合わせがcatalogにありません", 2);
+      throw new AitermError("The combination of Antigravity model and effort is not in the catalog", 2);
     }
   }
   if (kind === "antigravity") mergeAntigravityHooks();
@@ -10564,8 +10564,8 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     ownTelemetryFailure(
       "AITERM.VENDOR_CLI_UNAVAILABLE",
       new AitermError(
-        `Windows の ${label} launcher は Windows native の grok.exe だけを起動できます（現在の解決先: ${bin}）。` +
-          "Windows 版 Grok CLI を導入するか、GROK_BIN に grok.exe の絶対パスを指定してください。",
+        `The ${label} launcher on Windows can only start the Windows native grok.exe (currently resolved to: ${bin}). ` +
+          "Install the Windows version of Grok CLI, or set GROK_BIN to the absolute path of grok.exe.",
         2,
       ),
       2,
@@ -10757,27 +10757,27 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
       if (launched) requestAgentIdleClock(sid, launched.launch_id);
       const driveHint =
         agentDone
-          ? (launched && isClaudeMachine(launched) ? "機械の口（claude -p stream-json）の席。出力はデータで、stream_read(" + sid + ") で読み、stream_send で答える（画面は無い）。"
+          ? (launched && isClaudeMachine(launched) ? "A machine-interface (claude -p stream-json) seat. Output is data; read it with stream_read(" + sid + ") and answer with stream_send (there is no screen)."
             : launched && isCodexMachine(launched) ? codexMachineLaunchHint(sid, launched)
-            : launched && isAcpMachineSeat(launched) ? `機械の口（ACP v1: ${agentHarness(launched)}）の席。出力はデータで、stream_read(${sid}) で読み、stream_send で答える（画面は無い）。`
-            : `TUI の描画には数秒かかる。少し置いてから pty_read(${sid}, screen:true) で画面を読み、`) +
-            `turnはpty_send(${sid}, "...")で送る（自動で非ブロックdispatch。${autoDeliveryParent() ? `回答本文は${autoDeliveryParent()}親へ自動配送する` : "完了通知はaiterm-wait"}）。中断はpty_key(${sid}, "C-c")、` +
-            `Stopが来ない場合の解除はpty_close(${sid})を使う。`
-          : `TUI の描画には数秒かかる。少し置いてから pty_read(${sid}, screen:true) で画面を読み、` +
-            `pty_send(${sid}, "...") で入力・pty_key(${sid}, "Enter"/"Up"/"C-c" 等) で操作する（対話）。`;
+            : launched && isAcpMachineSeat(launched) ? `A machine-interface (ACP v1: ${agentHarness(launched)}) seat. Output is data; read it with stream_read(${sid}) and answer with stream_send (there is no screen).`
+            : `The TUI takes a few seconds to draw. Wait a moment, read the screen with pty_read(${sid}, screen:true), and `) +
+            `send turns with pty_send(${sid}, "...") (dispatched non-blocking automatically; ${autoDeliveryParent() ? `the reply body is automatically delivered to the ${autoDeliveryParent()} parent` : "completion notice via aiterm-wait"}). Interrupt with pty_key(${sid}, "C-c"). ` +
+            `If Stop does not arrive, release it with pty_close(${sid}). `
+          : `The TUI takes a few seconds to draw. Wait a moment, read the screen with pty_read(${sid}, screen:true), ` +
+            `then type with pty_send(${sid}, "...") and operate with pty_key(${sid}, "Enter"/"Up"/"C-c" etc.) (interactive).`;
       return [
         sid,
-        `${label} を session ${sid} で起動した。${launchNote}${agentDone ? "agent_done 待機が有効。" : ""}` +
-          `${agentDone ? " 通常のproject／user環境を共有し、aiterm所有の完了相関とsub-agent lineageだけを加算。" : ""}\n${hint}\n` +
+        `Started ${label} in session ${sid}. ${launchNote}${agentDone ? " agent_done waiting is enabled." : ""}` +
+          `${agentDone ? " It shares the normal project/user environment and adds only aiterm-owned completion correlation and sub-agent lineage." : ""}\n${hint}\n` +
           driveHint +
-          `起動直後に増分 pty_read すると空/半描画になり得るので screen:true を使う。`,
+          `Use screen:true, because an incremental pty_read right after launch can be empty or half-drawn.`,
       ];
     };
     if (hasExecutionCreationScope() || !agentDone || (!["claude", "codex"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine" && opts.antigravity_harness !== "antigravity-machine")) return create();
     try {
       return withNativeSessionCreation(opts.session_name ?? null, receipt => {
         const [server, pane] = processStartIdentities([receipt.server_pid, receipt.pane_pid], process.platform);
-        if (!server || !pane) throw new AitermError("AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません。", 2);
+        if (!server || !pane) throw new AitermError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native.", 2);
         initialNative = { ...receipt, server_started_identity: server, pane_started_identity: pane };
         try {
           initialAdmission = { name: receipt.session_id };
@@ -10789,7 +10789,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
           throw error;
         }
       }, () => {
-        if (!initialNative) throw new AitermError("AGENT_RESUME_UNCONFIRMED: native作成結果を確認できません。", 2);
+        if (!initialNative) throw new AitermError("AGENT_RESUME_UNCONFIRMED: Could not confirm the result of native creation.", 2);
         if (initialLaunch && initialProof) verifyAgentResumeNative(initialLaunch, initialProof);
         else verifyCreatedNative(initialNative);
       }, create);
@@ -10814,9 +10814,9 @@ function freshLaunchFailure(error: unknown, harness: string): unknown {
   let absent = error.nativeSessionAbsent !== undefined;
   if (absent) try { assertNoDormantSession(error.nativeSessionAbsent); } catch { absent = false; }
   if (absent) {
-    error.message = `AGENT_LAUNCH_NOT_STARTED: 新しい端末を作成できませんでした。席は作られていません。${cause}`;
+    error.message = `AGENT_LAUNCH_NOT_STARTED: Could not create a new terminal. No seat was created. ${cause}`;
     error.launchNotStarted = { harness };
-  } else if (cause !== error.message) error.message = `AGENT_LAUNCH_UNCONFIRMED: 新規起動の結果を確認できません。${cause}`;
+  } else if (cause !== error.message) error.message = `AGENT_LAUNCH_UNCONFIRMED: Could not confirm the result of the new launch. ${cause}`;
   return error;
 }
 
@@ -10902,20 +10902,20 @@ function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: strin
     : opts.grok_harness === "grok-machine" ? "grok-machine" as const
     : opts.antigravity_harness === "antigravity-machine" ? "antigravity-machine" as const
     : agentHarness(kind);
-  if (opts.claude_harness != null && kind !== "claude") throw launchInputRefusal(harness, "claude-machine harnessはClaude Codeだけです");
-  if (opts.codex_harness != null && kind !== "codex") throw launchInputRefusal(harness, "codex-machine harnessはCodexだけです");
-  if (opts.cursor_harness != null && kind !== "cursor") throw launchInputRefusal(harness, "cursor-machine harnessはCursorだけです");
-  if (opts.grok_harness != null && kind !== "grok") throw launchInputRefusal(harness, "grok-machine harnessはGrokだけです");
-  if (opts.antigravity_harness != null && kind !== "antigravity") throw launchInputRefusal(harness, "antigravity-machine harnessはAntigravityだけです");
+  if (opts.claude_harness != null && kind !== "claude") throw launchInputRefusal(harness, "The claude-machine harness is for Claude Code only");
+  if (opts.codex_harness != null && kind !== "codex") throw launchInputRefusal(harness, "The codex-machine harness is for Codex only");
+  if (opts.cursor_harness != null && kind !== "cursor") throw launchInputRefusal(harness, "The cursor-machine harness is for Cursor only");
+  if (opts.grok_harness != null && kind !== "grok") throw launchInputRefusal(harness, "The grok-machine harness is for Grok only");
+  if (opts.antigravity_harness != null && kind !== "antigravity") throw launchInputRefusal(harness, "The antigravity-machine harness is for Antigravity only");
   if (opts.auto_approve !== undefined && opts.antigravity_harness !== "antigravity-machine")
-    throw launchInputRefusal(harness, "auto_approveはantigravity-machine harnessだけで使えます。");
+    throw launchInputRefusal(harness, "auto_approve can only be used with the antigravity-machine harness.");
   if (opts.auto_approve === true && opts.write_scope === "read-only")
-    throw launchInputRefusal(harness, "読み取り専用席にauto_approve:trueは指定できません。");
+    throw launchInputRefusal(harness, "auto_approve:true cannot be specified for a read-only seat.");
   if (opts.grok_harness === "grok-machine" && opts.write_scope !== undefined) {
     throw launchInputRefusal("grok-machine", GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED);
   }
   if (opts.settings_env != null) {
-    if (kind !== "claude") throw launchInputRefusal(harness, "settings_envはClaude（claude-code・claude-machine）harnessだけで使えます。指定を外してください");
+    if (kind !== "claude") throw launchInputRefusal(harness, "settings_env can only be used with the Claude (claude-code, claude-machine) harnesses. Remove it");
     try { checkSettingsEnv(opts.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
   }
   if (kind === "codex") return refuseCodexCallerInput(opts.append_system_prompt, opts.mcp_config);
@@ -10968,7 +10968,7 @@ export async function openAgentWithInitialPrompt(
   refuseCallerInput(kind, opts);
   const fork = opts.fork_from ? resolveForkSource(kind, opts.fork_from, opts) : null;
   if (opts.configuration_root != null && kind !== "claude")
-    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_rootはclaude-code harnessだけで使えます。", 2);
+    throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_root can only be used with the claude-code harness.", 2);
   const claudeRoot = fork ? fork.root : opts.configuration_root == null ? undefined : resolveClaudeConfigurationRoot(opts.configuration_root);
   if (opts.session_name) await withExecutionNativeAdmission(opts.session_name, () => assertExecutionContext(opts.session_name));
   else assertExecutionContext(opts.session_name);
@@ -10980,25 +10980,25 @@ export async function openAgentWithInitialPrompt(
   const sourceSessionId = opts.throughline_source_session ?? null;
   const supplementFile = opts.throughline_supplement_file ?? null;
   if (sourceSessionId !== null && !sourceSessionId.length) {
-    throw new AitermError("throughline_source_sessionが空文字です", 2);
+    throw new AitermError("throughline_source_session is an empty string", 2);
   }
   if (supplementFile !== null && !supplementFile.length) {
-    throw new AitermError("throughline_supplement_fileが空文字です", 2);
+    throw new AitermError("throughline_supplement_file is an empty string", 2);
   }
   if (supplementFile !== null && sourceSessionId === null) {
-    throw new AitermError("throughline_supplement_file指定時はthroughline_source_sessionが必要です", 2);
+    throw new AitermError("throughline_source_session is required when throughline_supplement_file is specified", 2);
   }
   if (sourceSessionId !== null && (mission === null || !mission.trim())) {
-    throw new AitermError("throughline_source_session指定時はpromptにmissionが必要です", 2);
+    throw new AitermError("prompt must contain the mission when throughline_source_session is specified", 2);
   }
   if (sourceSessionId !== null && opts.launch_operation_id != null) {
-    throw new AitermError("throughline_source_sessionはlaunch_operation_idと併用できません", 2);
+    throw new AitermError("throughline_source_session cannot be used with launch_operation_id", 2);
   }
   const prompt = sourceSessionId === null
     ? mission
     : portableForkPrompt(sourceSessionId, mission as string, supplementFile);
   if (opts.launch_operation_id != null && prompt !== null) {
-    throw new AitermError("launch_operation_idはpromptなしのClaude相関launchだけで指定できます", 2);
+    throw new AitermError("launch_operation_id can only be specified for a Claude correlated launch without a prompt", 2);
   }
   if (opts.session_name) {
     assertSessionName(opts.session_name);
@@ -11013,7 +11013,7 @@ export async function openAgentWithInitialPrompt(
           if (opts.require_existing_resume && !lifecycle && kind === previous.kind && !readAgentResumeAttempt(previous)
             && !failedCodexResumeRecipe(previous)) lifecycle = preparedLifecycle = prepareWorkingAgentResume(previous);
           if ((saved && !isDeepStrictEqual(previous, saved)) || (lifecycle?.state !== "hibernated" && !failedCodexResumeRecipe(previous)) || readAgentResumeAttempt(previous))
-            throw new AitermError("AGENT_RESUME_UNCONFIRMED: 保存した会話席の再開世代を確認できません。", 2);
+            throw new AitermError("AGENT_RESUME_UNCONFIRMED: Could not confirm the resume generation of the saved conversation seat.", 2);
           recipe = lifecycle ? confirmedAgentResumeRecipe(previous, lifecycle) : failedCodexResumeRecipe(previous)!;
         } catch (error) {
           if (opts.require_existing_resume) throw new AgentResumeUnavailableError(name);
@@ -11037,14 +11037,14 @@ export async function openAgentWithInitialPrompt(
           || (opts.cwd != null && !sameProjectFolder(opts.cwd, recipe.cwd))
           || (opts.write_scope !== undefined && opts.write_scope !== previous.write_scope)
           || (opts.env_vars !== undefined && !isDeepStrictEqual(resumeEnvNames(kind, opts.env_vars), resumeEnvNames(kind, expectedEnv))))
-          throw opts.require_existing_resume ? new AgentResumeUnavailableError(name) : new AitermError("AGENT_RESUME_CONFLICT: 同名の休止席は保存したharness・設定・project・明示envで再開します。変更は再開後に行ってください。", 2);
+          throw opts.require_existing_resume ? new AgentResumeUnavailableError(name) : new AitermError("AGENT_RESUME_CONFLICT: A hibernated seat of the same name resumes with its saved harness, settings, project, and explicit env. Make changes after resuming.", 2);
         if (opts.auto_approve === true && previous.write_scope === "read-only")
-          throw launchInputRefusal("antigravity-machine", "読み取り専用席にauto_approve:trueは指定できません。");
+          throw launchInputRefusal("antigravity-machine", "auto_approve:true cannot be specified for a read-only seat.");
         // A Claude root can change when it holds this conversation's transcript.
         const rootChange = claudeRoot && (claudeRoot.root !== recipe.configuration_root
           || (recipe.environment.CLAUDE_CONFIG_DIR ?? null) !== claudeRoot.selector) ? claudeRoot : undefined;
         if (rootChange && !fs.existsSync(path.join(rootChange.root, "projects", claudeProjectSlug(recipe.cwd), `${recipe.vendor_session_id}.jsonl`)))
-          throw opts.require_existing_resume ? new AgentResumeUnavailableError(name) : new AitermError("AGENT_RESUME_CONFLICT: 指定したconfiguration_rootにこの会話の記録がありません。", 2);
+          throw opts.require_existing_resume ? new AgentResumeUnavailableError(name) : new AitermError("AGENT_RESUME_CONFLICT: The specified configuration_root has no record of this conversation.", 2);
         if (opts.launch_operation_id != null) requireMatchingClaudeLaunch(name, validateOperationId(opts.launch_operation_id),
           claudeLaunchRequestDigest({ sessionName: name, model: opts.model ?? null, effort: opts.reasoning_effort ?? null,
             cwd: opts.cwd ?? null, agentDone: true }));
@@ -11065,7 +11065,7 @@ export async function openAgentWithInitialPrompt(
           // The names the launch dropped stay dropped (Caller name precedence): saved + dropped = the caller's names.
           const dropped = new Set(previous.caller_mcp?.dropped ?? []);
           if (!isDeepStrictEqual([...serverNames(JSON.parse(fs.readFileSync(file, "utf8"))), ...dropped].sort(), serverNames(opts.mcp_config)))
-            throw new AitermError("AGENT_RESUME_CONFLICT: 同名の休止席は保存したMCP serverの名前で再開します。", 2);
+            throw new AitermError("AGENT_RESUME_CONFLICT: A hibernated seat of the same name resumes with the saved MCP server names.", 2);
           const kept = { ...opts.mcp_config, mcpServers: Object.fromEntries(Object.entries((opts.mcp_config.mcpServers ?? {}) as Record<string, unknown>)
             .filter(([server]) => !dropped.has(server))) };
           (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, kept);
@@ -11077,15 +11077,15 @@ export async function openAgentWithInitialPrompt(
             agyResume ? { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders } : undefined, opts.seat_role);
         } catch (error) {
           // Not a failure: the seat stays open and finishes the resume itself; the prompt is not sent (docs/architecture/claude-machine-stream.md).
-          if (error instanceof AgentResumePendingError) return [name, `${agentLabel(kind)} の復帰は、Claudeが組織設定を読めるまで保留中です（席は開いたまま、自動で続きます）。本文は送っていません。入力待ちになってから送ってください。\n${attachHint(name)}`,
+          if (error instanceof AgentResumePendingError) return [name, `Resuming ${agentLabel(kind)} is on hold until Claude can read the organization settings (the seat stays open and it continues automatically). The body was not sent. Send it after the seat is waiting for input.\n${attachHint(name)}`,
             null, null, { status: "not_sent", reason: "resume_pending", turn_started: false },
             { status: "pending", reason: "policy_refusal_retrying" }, { fast: false, fast_error: null }];
           throw error;
         }
         return withAgentResumeTarget(resumed, async () => {
-          const hint = `${agentLabel(kind)} を保存した同じ会話へ再開した。\n${attachHint(name)}`;
+          const hint = `Resumed ${agentLabel(kind)} into the same saved conversation.\n${attachHint(name)}`;
           const fastState: AgentFastLaunchResult = { fast: resumed.fast === true, fast_error: recipe.fast && resumed.fast !== true
-            ? { code: "FAST_MODE_UNCONFIRMED", message: "FAST_MODE_UNCONFIRMED: 再開した時に番が動いていたため、fastを戻していません。席が入力待ちになってからagent_configureでfastを切り替えてください。" } : null };
+            ? { code: "FAST_MODE_UNCONFIRMED", message: "FAST_MODE_UNCONFIRMED: A turn was running at resume, so fast was not restored. Switch fast with agent_configure after the seat is waiting for input." } : null };
           // A resumed seat that is already working (Claude's SessionStart hook, Codex's native queue) is a resume that
           // worked: input stays unsent, the turn runs on, and startup says so (a469e).
           if (!prompt) return [name, hint, null, null,
@@ -11100,7 +11100,7 @@ export async function openAgentWithInitialPrompt(
               { status: "ready", reason: "composer_ready" }, fastState];
           } catch (error) {
             const current = loadAgentMetadata(name);
-            throw new AgentLaunchPromptError(`session_id: ${name}\n復帰後の初回promptの受理を確認できません。本文を再送しないでください。\n${error instanceof Error ? error.message : String(error)}`,
+            throw new AgentLaunchPromptError(`session_id: ${name}\nCould not confirm acceptance of the first prompt after resuming. Do not resend the body.\n${error instanceof Error ? error.message : String(error)}`,
               error instanceof AitermError ? error.code : 1, name,
               current.initial_prompt_delivery ?? { status: "not_sent", reason: "startup_failed", turn_started: false },
               current.initial_prompt_cursor ?? null, { status: "blocked", reason: "startup_failed" });
@@ -11198,7 +11198,7 @@ export async function openAgentWithInitialPrompt(
       } else {
         fastResult.fast_error = {
           code: "FAST_MODE_UNCONFIRMED",
-          message: `FAST_MODE_UNCONFIRMED: 席が入力待ちにならず（reason=${ready.reason}）、fastへ切り替えていません。席は通常の速度です。`,
+          message: `FAST_MODE_UNCONFIRMED: The seat did not become ready for input (reason=${ready.reason}), so it was not switched to fast. The seat is at normal speed.`,
         };
       }
     }
@@ -11209,13 +11209,13 @@ export async function openAgentWithInitialPrompt(
         });
       } catch (error) {
         throw new AgentLaunchPromptError(
-          `session_id: ${sid}\n起動準備中に失敗しました。${error instanceof Error ? error.message : String(error)}`,
+          `session_id: ${sid}\nFailed during startup preparation. ${error instanceof Error ? error.message : String(error)}`,
           error instanceof AitermError ? error.code : 1, sid, delivery, null,
           { status: "blocked", reason: "startup_failed" },
         );
       }
       if (startup.status !== "ready") throw startupBlockedRefusal(sid, kind, startup.reason, startupScreens.get(startup)) ?? new AgentLaunchPromptError(
-        `session_id: ${sid}\n起動準備を完了できませんでした。reason=${startup.reason}${startupBlockedHint(startup.reason)}`,
+        `session_id: ${sid}\nCould not complete startup preparation. reason=${startup.reason}${startupBlockedHint(startup.reason)}`,
         2, sid, delivery, null, startup,
       );
       await switchAfterReady(sid, loadAgentMetadata(sid));
@@ -11245,7 +11245,7 @@ export async function openAgentWithInitialPrompt(
     }
     throw new AgentLaunchPromptError(
       `session_id: ${sid}\n` +
-        `起動後の初回 prompt 処理で失敗しました。session は調査/復旧用に残しています。\n${message}`,
+        `Processing of the first prompt after launch failed. The session is kept for investigation/recovery.\n${message}`,
       code, sid, meta.initial_prompt_delivery ?? { status: "not_sent", reason: "startup_failed", turn_started: false },
       meta.initial_prompt_cursor ?? null,
       { status: meta.initial_prompt_delivery?.status === "submitted_unconfirmed" ? "ready" : "blocked",

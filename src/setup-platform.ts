@@ -36,7 +36,7 @@ export function dependencyInstallCommand(platform: NodeJS.Platform, dependency: 
   if (dependency === "tmux" && platform === "linux" && ["ubuntu", "debian"].includes(linuxId)) {
     return ["sudo", ["-n", "apt-get", "install", "--no-remove", "-y", "tmux"]];
   }
-  throw new SetupError("platform_unsupported", `${platform}/${linuxId}の${dependency}自動導入には対応していません`);
+  throw new SetupError("platform_unsupported", `Automatic installation of ${dependency} is not supported on ${platform}/${linuxId}`);
 }
 
 export function prepareBackend(run: SetupRun = runSetupCommand): void {
@@ -45,7 +45,7 @@ export function prepareBackend(run: SetupRun = runSetupCommand): void {
   const ensure = (name: string, probe: () => unknown) => {
     try { probe(); return; } catch (error) {
       // 失敗を隠さず、製品の正規導入で修復してから同じprobeを再実行する。
-      process.stderr.write(`aiterm-setup: ${name}を準備します（${error instanceof Error ? error.message : String(error)}）\n`);
+      process.stderr.write(`aiterm-setup: preparing ${name} (${error instanceof Error ? error.message : String(error)})\n`);
     }
     const [command, args] = dependencyInstallCommand(platform, name, linuxId);
     if (platform === "linux") run("sudo", ["-n", "apt-get", "update"]);
@@ -61,6 +61,6 @@ export function prepareBackend(run: SetupRun = runSetupCommand): void {
     if (process.env.AITERM_TMUX) resolveTmux(false);
     else ensure("tmux", () => resolveTmux(false));
   } else {
-    throw new SetupError("platform_unsupported", `${platform}には対応していません`);
+    throw new SetupError("platform_unsupported", `${platform} is not supported`);
   }
 }

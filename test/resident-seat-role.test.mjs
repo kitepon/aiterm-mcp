@@ -38,15 +38,15 @@ function baseMeta(overrides = {}) {
 test("subagentInstruction keeps standalone delegated default and separates top-level resident from nested children", () => {
   // 1. Standalone default (seat_role omitted or "delegated")
   const defaultText = subagentInstruction(baseMeta());
-  assert.match(defaultText, /あなたはaitermから起動されたsub-agentであり、root agentではありません。/);
-  assert.match(defaultText, /任務の所有権を保ち、結果を親へ返してください。/);
+  assert.match(defaultText, /You are a sub-agent launched by aiterm, not the root agent\./);
+  assert.match(defaultText, /Keep ownership of the task and return the result to the parent\./);
   assert.doesNotMatch(defaultText, /seat_role=resident/);
   assert.equal(subagentInstruction(baseMeta({ seat_role: "delegated" })), defaultText);
 
   // 2. Top-level host-managed resident (host-root / depth 1)
   const residentText = subagentInstruction(baseMeta({ seat_role: "resident" }));
-  assert.doesNotMatch(residentText, /root agentではありません/);
-  assert.doesNotMatch(residentText, /結果を親へ返してください/);
+  assert.doesNotMatch(residentText, /not the root agent/);
+  assert.doesNotMatch(residentText, /return the result to the parent/i);
   assert.match(residentText, /AITERM_AGENT_LAUNCH_ID=0123456789abcdef0123456789abcdef/);
   assert.match(residentText, /role=subagent/);
   assert.match(residentText, /seat_role=resident/);
@@ -54,8 +54,8 @@ test("subagentInstruction keeps standalone delegated default and separates top-l
   assert.match(residentText, /delegation_depth=1/);
   assert.match(residentText, /lineage=host-root>claude:seat-kiro/);
   assert.match(residentText, /delegation_allowed=true/);
-  assert.match(residentText, /呼び手（ホスト）の規範に従ってください/);
-  assert.match(residentText, /自己複製ループを作らないでください/);
+  assert.match(residentText, /Follow the caller's \(host's\) rules/);
+  assert.match(residentText, /create a self-replication loop/);
 
   // 3. Real nested delegated child (depth >= 2) ALWAYS gets full delegated report-to-parent wording
   const nestedText = subagentInstruction(baseMeta({
@@ -64,8 +64,8 @@ test("subagentInstruction keeps standalone delegated default and separates top-l
     delegation_depth: 2,
     lineage: "host-root>claude:seat-kiro>codex:child-1",
   }));
-  assert.match(nestedText, /あなたはaitermから起動されたsub-agentであり、root agentではありません。/);
-  assert.match(nestedText, /任務の所有権を保ち、結果を親へ返してください。/);
+  assert.match(nestedText, /You are a sub-agent launched by aiterm, not the root agent\./);
+  assert.match(nestedText, /Keep ownership of the task and return the result to the parent\./);
   assert.doesNotMatch(nestedText, /seat_role=resident/);
 });
 
@@ -73,8 +73,8 @@ test("resident seat_role applies across Claude, Codex, Grok, Cursor, and Antigra
   const claudeArgv = claudeAgentArgv("claude", null, null, null, baseMeta({ seat_role: "resident" }));
   const claudeSys = claudeArgv[claudeArgv.indexOf("--append-system-prompt") + 1];
   assert.match(claudeSys, /seat_role=resident/);
-  assert.doesNotMatch(claudeSys, /結果を親へ返してください/);
-  assert.match(claudeSys, /貼り付けとして包まれる長い文には/);
+  assert.doesNotMatch(claudeSys, /return the result to the parent/i);
+  assert.match(claudeSys, /For long text that gets wrapped as a paste/);
 
   const codexArgv = codexAgentArgv("codex", null, null, null, baseMeta({
     kind: "codex", hook_route: "shared_codex_home", lineage: "host-root>codex:seat-kiro", seat_role: "resident",
@@ -82,20 +82,20 @@ test("resident seat_role applies across Claude, Codex, Grok, Cursor, and Antigra
   const codexDev = codexArgv.find(a => a.startsWith("developer_instructions="));
   assert.ok(codexDev);
   assert.match(codexDev, /seat_role=resident/);
-  assert.doesNotMatch(codexDev, /結果を親へ返してください/);
+  assert.doesNotMatch(codexDev, /return the result to the parent/i);
 
   const grokArgv = grokAgentArgv("grok", "grok", null, null, null, baseMeta({
     kind: "grok", hook_route: "shared_grok_home", lineage: "host-root>grok:seat-kiro", seat_role: "resident",
   }));
   const grokRules = grokArgv[grokArgv.indexOf("--rules") + 1];
   assert.match(grokRules, /seat_role=resident/);
-  assert.doesNotMatch(grokRules, /結果を親へ返してください/);
+  assert.doesNotMatch(grokRules, /return the result to the parent/i);
 
   const cursorPreface = cursorLineagePreface(baseMeta({
     kind: "cursor", hook_route: "shared_cursor_home", lineage: "host-root>cursor:seat-kiro", seat_role: "resident",
   }));
   assert.match(cursorPreface, /seat_role=resident/);
-  assert.doesNotMatch(cursorPreface, /結果を親へ返してください/);
+  assert.doesNotMatch(cursorPreface, /return the result to the parent/i);
 
   // Official Antigravity SessionStart hook (used by both antigravity-cli and antigravity-machine agy acp)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-resident-agy-"));
@@ -136,7 +136,7 @@ test("resident seat_role applies across Claude, Codex, Grok, Cursor, and Antigra
     const out = JSON.parse(hook.stdout);
     const sysMsg = out?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
     assert.match(sysMsg, /seat_role=resident/);
-    assert.doesNotMatch(sysMsg, /結果を親へ返してください/);
+    assert.doesNotMatch(sysMsg, /return the result to the parent/i);
 
     // Verify loadAgentMetadata preserves seat_role across metadata rewrites (e.g. assertAcpMachineCameUp vendor_session_id bind & resume)
     const reloaded = loadAgentMetadata("seat-agy");

@@ -44,7 +44,7 @@ export async function ensureCodexParentSteer(home: string, options: {
   runtime?: Partial<steer.CodexSteerRuntime>;
 } = {}): Promise<CodexParentSteerResult> {
   try {
-    if (!path.isAbsolute(home)) throw new steer.SetupError("codex_steer_home_invalid", "homeは絶対pathで指定してください");
+    if (!path.isAbsolute(home)) throw new steer.SetupError("codex_steer_home_invalid", "home must be an absolute path");
     const directory = path.join(home, ".config", "aiterm-mcp", "codex-parent-hooks");
     const codexHome = options.codex_home ?? path.join(home, ".codex");
     const hook = fileURLToPath(new URL("./codex-parent-hook.js", import.meta.url));

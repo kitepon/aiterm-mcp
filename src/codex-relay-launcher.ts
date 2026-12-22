@@ -16,7 +16,7 @@ export function codexRelayLauncher(options: { binary: string; node: string; rela
 export function preparePosixRelayLaunch(root: string, binary: string, node: string, relay: string, pid: string, args: string[]): string {
   const serverArgs = codexServerArguments(args);
   if (!serverArgs) return ["exec", binary, ...args].map((arg, i) => i === 0 ? arg : quote(arg)).join(" ");
-  if (!/^[1-9][0-9]*$/.test(pid) || Buffer.byteLength(root + "/9999999999.sock") >= 104) throw new Error("socketのpathまたは親processの指定が不正です");
+  if (!/^[1-9][0-9]*$/.test(pid) || Buffer.byteLength(root + "/9999999999.sock") >= 104) throw new Error("Invalid socket path or parent process specification");
   prepareRelayDirectory(root);
   const socket = root + "/" + pid + ".sock";
   return [

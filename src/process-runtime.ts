@@ -60,7 +60,7 @@ export function processIdentity(process: RuntimeProcess): NativeProcessIdentity 
 
 export function parseCpuTime(value: string): number {
   const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(value);
-  if (!match) throw new AitermError("process CPU時間の形式を認識できません", 2);
+  if (!match) throw new AitermError("Unrecognized process CPU time format", 2);
   return Number(match[1] ?? 0) * 86400 + Number(match[2] ?? 0) * 3600
     + Number(match[3]) * 60 + Number(match[4]);
 }
@@ -71,7 +71,7 @@ export function parsePosixProcessTable(text: string, includeSession = false, pla
     const match = (includeSession
       ? /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(\S+)\s+(.+)$/
       : /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(\S+)\s+(.+)$/).exec(line);
-    if (!match) throw new AitermError("process一覧の形式を認識できません", 2);
+    if (!match) throw new AitermError("Unrecognized process list format", 2);
     const offset = includeSession ? 1 : 0;
     const command = match[7 + offset].trim();
     if (match[4 + offset].includes("s")) leaders.add(Number(match[1]));
@@ -122,7 +122,7 @@ function processReadError(probe: string, result: SpawnSyncReturns<string>): Aite
     ? (code && ["ETIMEDOUT", "ENOBUFS", "EAGAIN", "ENOENT", "EACCES", "ENOMEM", "EMFILE", "ENFILE", "E2BIG", "EPERM"].includes(code) ? code : "UNKNOWN") : null,
     status: result.status ?? null, signal: result.signal ?? null,
     stdout_bytes: Buffer.byteLength(result.stdout ?? ""), stderr_bytes: Buffer.byteLength(result.stderr ?? "") };
-  return new ProcessProbeError(`${isWin ? "Windowsのnative process" : "OSのprocess"}一覧を取得できません ${JSON.stringify(detail)}`,
+  return new ProcessProbeError(`Cannot get the ${isWin ? "Windows native process" : "OS process"} list ${JSON.stringify(detail)}`,
     Object.freeze({ code: detail.code, status: detail.status, signal: detail.signal, probe }));
 }
 
@@ -144,13 +144,13 @@ function parseRuntimeTable(result: SpawnSyncReturns<string>, includeSession: boo
   if (result.error || result.status !== 0) throw processReadError(includeSession ? "session_table" : "table", result);
   if (!isWin) return parsePosixProcessTable(result.stdout, includeSession);
   let rows: unknown;
-  try { rows = JSON.parse(result.stdout); } catch { throw new AitermError("Windows process一覧のJSONを読めません", 2); }
-  if (!Array.isArray(rows)) throw new AitermError("Windows process一覧が配列ではありません", 2);
+  try { rows = JSON.parse(result.stdout); } catch { throw new AitermError("Cannot read the Windows process list JSON", 2); }
+  if (!Array.isArray(rows)) throw new AitermError("Windows process list is not an array", 2);
   return rows.map(row => {
     if (!row || !Number.isSafeInteger(row.pid) || !Number.isSafeInteger(row.parent_pid)
       || typeof row.command !== "string" || !Number.isFinite(row.cpu_seconds)
       || typeof row.started_identity !== "string" || !Number.isFinite(Date.parse(row.started_identity)))
-      throw new AitermError("Windows process一覧のfieldが不正です", 2);
+      throw new AitermError("Invalid fields in the Windows process list", 2);
     const command = row.command.trim();
     return {
       pid: row.pid, parent_pid: row.parent_pid, process_group_id: null, stopped: null,
@@ -227,7 +227,7 @@ function pidExists(pid: number): boolean {
  * 全processのargvを読む一覧取得は、processの多い端末で重い（定期実行から呼ばない）。
  */
 export function readProcessIdentities(pids: number[]): { pid: number; started_identity: string | null }[] {
-  if (pids.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new AitermError("process照会のpidが不正です", 2);
+  if (pids.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new AitermError("Invalid pid in process query", 2);
   // 居ないpidは、OSへ直接聞いて先に除く。全部居なければ、processを起こさない。
   // macOSのpsは、範囲の外のpidが1つ混ざると、居るprocessの分も出さずに誤りで終わる。
   const wanted = [...new Set(pids)].filter(pidExists);
@@ -242,7 +242,7 @@ export function readProcessIdentities(pids: number[]): { pid: number; started_id
     }
     return result.stdout.split("\n").filter(line => line.trim()).map(line => {
       const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s*$/.exec(line);
-      if (!match) throw new AitermError("process一覧の形式を認識できません", 2);
+      if (!match) throw new AitermError("Unrecognized process list format", 2);
       return { pid: Number(match[1]), started_identity: match[2].trim() };
     });
   }
@@ -274,13 +274,13 @@ export function readProcessIdentities(pids: number[]): { pid: number; started_id
   });
   if (result.error || result.status !== 0) throw processReadError("identity", result);
   let rows: unknown;
-  try { rows = JSON.parse(result.stdout); } catch { throw new AitermError("Windows process一覧のJSONを読めません", 2); }
-  if (!Array.isArray(rows)) throw new AitermError("Windows process一覧が配列ではありません", 2);
+  try { rows = JSON.parse(result.stdout); } catch { throw new AitermError("Cannot read the Windows process list JSON", 2); }
+  if (!Array.isArray(rows)) throw new AitermError("Windows process list is not an array", 2);
   return rows.map(row => {
-    if (!row || !Number.isSafeInteger(row.pid)) throw new AitermError("Windows process一覧のfieldが不正です", 2);
+    if (!row || !Number.isSafeInteger(row.pid)) throw new AitermError("Invalid fields in the Windows process list", 2);
     if (row.started_identity === null) return { pid: row.pid, started_identity: null };
     if (typeof row.started_identity !== "string" || !Number.isFinite(Date.parse(row.started_identity)))
-      throw new AitermError("Windows process一覧のfieldが不正です", 2);
+      throw new AitermError("Invalid fields in the Windows process list", 2);
     return { pid: row.pid, started_identity: new Date(row.started_identity).toISOString() };
   });
 }
@@ -291,7 +291,7 @@ export function readProcessIdentities(pids: number[]): { pid: number; started_id
  * other than the existing read-only signal 0 and no process termination.
  */
 export function observeExecutionActor(pid: number): ExecutionActorObservation {
-  if (!Number.isSafeInteger(pid) || pid < 1) throw new AitermError("process照会のpidが不正です", 2);
+  if (!Number.isSafeInteger(pid) || pid < 1) throw new AitermError("Invalid pid in process query", 2);
   const unknown = { state: "unknown" as const, pid };
   try {
     const rows = readProcessIdentities([pid]);
@@ -316,11 +316,11 @@ export function parsePosixElapsed(value: string): number | null {
  * 開始時刻でなく経過で返す。POSIXのpsが出す開始時刻は、time zoneの設定と時計合わせで読みが変わる。
  */
 export function processElapsedSeconds(pid: number): number | null {
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new AitermError("process照会のpidが不正です", 2);
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new AitermError("Invalid pid in process query", 2);
   if (isWin) {
     const row = readProcessIdentities([pid])[0];
     if (!row) return null;
-    if (row.started_identity === null) throw new AitermError("processの開始時刻を取得できません", 2);
+    if (row.started_identity === null) throw new AitermError("Cannot get the process start time", 2);
     return Math.max(0, (Date.now() - Date.parse(row.started_identity)) / 1000);
   }
   const result = spawnSync(POSIX_PS, [...POSIX_ELAPSED_ARGS, String(pid)], {
@@ -331,7 +331,7 @@ export function processElapsedSeconds(pid: number): number | null {
   if (result.error || (result.status !== 0 && !(result.status === 1 && !text))) throw processReadError("elapsed", result);
   if (!text) return null;
   const elapsed = parsePosixElapsed(text);
-  if (elapsed === null) throw new AitermError("processの経過時間の形式を認識できません", 2);
+  if (elapsed === null) throw new AitermError("Unrecognized process elapsed time format", 2);
   return elapsed;
 }
 
@@ -363,10 +363,10 @@ export function processSubtree(rows: RuntimeProcess[], rootPid: number): Runtime
 export function backgroundProcesses(rows: RuntimeProcess[], root: RuntimeProcess): RuntimeProcess[] {
   // 起動時の足場processを除く既存契約。pane開始から60秒以上後に生成された子孫だけを集計する。
   const rootStart = Date.parse(root.started_identity);
-  if (!Number.isFinite(rootStart)) throw new AitermError("pane開始時刻を解釈できません", 2);
+  if (!Number.isFinite(rootStart)) throw new AitermError("Cannot interpret the pane start time", 2);
   return rows.filter(row => {
     const started = Date.parse(row.started_identity);
-    if (!Number.isFinite(started)) throw new AitermError("process開始時刻を解釈できません", 2);
+    if (!Number.isFinite(started)) throw new AitermError("Cannot interpret the process start time", 2);
     return started - rootStart >= 60_000;
   });
 }

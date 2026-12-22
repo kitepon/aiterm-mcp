@@ -19,15 +19,15 @@ export function claudeDefaultConfigRoot(env: NodeJS.ProcessEnv = process.env): s
  * Protects against running a seat or a login on credentials of an unintended directory.
  */
 export function resolveClaudeConfigurationRoot(requested: string, env: NodeJS.ProcessEnv = process.env): ClaudeConfigRoot {
-  if (!path.isAbsolute(requested)) throw rejected("configuration_rootは絶対パスで指定してください。");
+  if (!path.isAbsolute(requested)) throw rejected("Specify configuration_root as an absolute path.");
   const fallback = path.resolve(claudeDefaultConfigRoot(env));
   const actual = real(requested);
   if (path.resolve(requested) === fallback || (actual !== null && actual === real(fallback))) return { root: fallback, selector: null };
-  if (actual === null || !fs.statSync(actual).isDirectory()) throw rejected("configuration_rootのディレクトリがありません。");
+  if (actual === null || !fs.statSync(actual).isDirectory()) throw rejected("The configuration_root directory does not exist.");
   const parents = (env.AITERM_CLAUDE_CONFIG_ROOTS ?? "").split(path.delimiter)
     .filter(parent => path.isAbsolute(parent)).map(real).filter(parent => parent !== null);
   if (!parents.includes(path.dirname(actual)))
-    throw rejected("configuration_rootは既定のroot（~/.claude）か、AITERM_CLAUDE_CONFIG_ROOTSに並べた親の直下のディレクトリだけです。");
+    throw rejected("configuration_root must be the default root (~/.claude) or a direct child directory of a parent listed in AITERM_CLAUDE_CONFIG_ROOTS.");
   return { root: actual, selector: actual };
 }
 
@@ -38,8 +38,8 @@ const LOGIN_TOKEN = /^sk-ant-oat01-[A-Za-z0-9_-]{20,}$/u;
  * `.claude.json`), it is also the root, as for a seat of that slot. Refused rather than read on another account's login.
  */
 export function withClaudeSlotLogin(env: NodeJS.ProcessEnv, slot: string, rootSelected = false): NodeJS.ProcessEnv {
-  const unavailable = () => new AitermError(`CLAUDE_LOGIN_UNAVAILABLE: claude_login '${slot}' のoauth-tokenを` +
-    "AITERM_CLAUDE_CONFIG_ROOTSの下に読めません。一覧は読んでいません。", 2);
+  const unavailable = () => new AitermError(`CLAUDE_LOGIN_UNAVAILABLE: Cannot read the oauth-token of claude_login '${slot}' ` +
+    "under AITERM_CLAUDE_CONFIG_ROOTS. The list was not read.", 2);
   if (!/^[A-Za-z0-9_-]{1,64}$/u.test(slot)) throw unavailable();
   for (const parent of (env.AITERM_CLAUDE_CONFIG_ROOTS ?? "").split(path.delimiter).filter(parent => path.isAbsolute(parent))) {
     let token: string;

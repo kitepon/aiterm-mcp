@@ -64,7 +64,7 @@ test('unknown pause effects never issue configuration or a speculative resume',a
   f.runtime.goal=async(action,expected)=>action==='pause'
     ? {schema:'aiterm.agent-goal-result.v1',availability:'available',readback:'failed',outcome:'outcome_unknown',reason:'lost acknowledgement'}
     : original(action,expected);
-  await assert.rejects(f.run(),/PAUSE_UNCONFIRMED.*goal=unknown.*設定は変えていません/s);
+  await assert.rejects(f.run(),/PAUSE_UNCONFIRMED.*goal=unknown.*Settings were not changed/s);
   assert.deepEqual(f.effects,[]);
 });
 
@@ -73,7 +73,7 @@ test('restoration failures report applied settings and goal state without replay
   f.runtime.goal=async(action,expected)=>action==='resume'
     ? {...await original('inspect'),outcome:'outcome_unknown',readback:'failed',reason:'offline'}
     : original(action,expected);
-  await assert.rejects(f.run(),/RESTORE_UNCONFIRMED.*設定変更は完了.*goal=unknown/s);
+  await assert.rejects(f.run(),/RESTORE_UNCONFIRMED.*Settings change completed.*goal=unknown/s);
   assert.deepEqual(f.effects,['paused','turn-end','configure']);
 });
 
@@ -96,6 +96,6 @@ test('fresh native mutation guard rejects changes between inspection and mutatio
 
 test('pause-unsupported v2 goals give the canonical stop/complete instructions',async()=>{
   const f=fixture();f.runtime.goal=async()=>({schema:'aiterm.agent-goal-result.v2',availability:'available',readback:'confirmed',goal:{kind:'claude-code'}});
-  await assert.rejects(f.run(),/GOAL_CONFIGURE_UNSUPPORTED.*goalを停止または完了/);
+  await assert.rejects(f.run(),/GOAL_CONFIGURE_UNSUPPORTED.*Stop or complete the goal/);
   assert.deepEqual(f.effects,[]);
 });

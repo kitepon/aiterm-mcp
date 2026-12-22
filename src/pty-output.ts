@@ -85,7 +85,7 @@ function elideLongLines(lines: string[]): string[] {
     const headEnd = surrogateSafeEnd(line, LINE_HEAD_CHARS);
     const tailStart = surrogateSafeStart(line, line.length - LINE_TAIL_CHARS);
     const omitted = tailStart - headEnd;
-    return `${line.slice(0, headEnd)}… 〈行内 ${omitted} 文字省略。全文は raw:true か line_range で取得〉 …${line.slice(tailStart)}`;
+    return `${line.slice(0, headEnd)}… <${omitted} chars omitted in line; get the full text with raw:true or line_range> …${line.slice(tailStart)}`;
   });
 }
 
@@ -98,15 +98,15 @@ export function reduceOutput(raw: string, name: string, elide = true): [string, 
   let elided = 0;
   if (elide && lines.length > MAX_LINES_BEFORE_ELIDE) {
     elided = lines.length - HEAD_LINES - TAIL_LINES;
-    const hint = `… 〈${elided} 行省略。全文は full=true、範囲は line_range="A:B"〉 …`;
+    const hint = `… <${elided} lines omitted; full text with full=true, a range with line_range="A:B"> …`;
     lines = [...lines.slice(0, HEAD_LINES), hint, ...lines.slice(lines.length - TAIL_LINES)];
   }
   if (elide) lines = elideLongLines(lines);
   const body = lines.join("\n");
   const meta =
-    `[aiterm ${name}: ${lines.length} 行 / ~${estimateTokens(body)} tok ` +
-    `(raw ${rawLinesN} 行 / ~${estimateTokens(raw)} tok)` +
-    (elided ? `; ${elided} 行 hidden]` : "]");
+    `[aiterm ${name}: ${lines.length} lines / ~${estimateTokens(body)} tok ` +
+    `(raw ${rawLinesN} lines / ~${estimateTokens(raw)} tok)` +
+    (elided ? `; ${elided} lines hidden]` : "]");
   return [body, meta];
 }
 

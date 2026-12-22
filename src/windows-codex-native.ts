@@ -48,7 +48,7 @@ public static class AitermNativeProcess {
       var entry=new ProcessEntry(); entry.size=(uint)Marshal.SizeOf(entry);
       Check(Process32FirstW(snapshot,ref entry)); int current=Process.GetCurrentProcess().Id;
       do { if(entry.pid==current) return (int)entry.parent; } while(Process32NextW(snapshot,ref entry));
-      throw new InvalidOperationException("launcherの親processが見つかりません");
+      throw new InvalidOperationException("The parent process of the launcher was not found");
     } finally { CloseHandle(snapshot); }
   }
   public static string Quote(string text) {
@@ -85,7 +85,7 @@ public static class AitermNativeProcess {
       parent=OpenProcess(0x80|0x40,false,parentId); Check(parent!=IntPtr.Zero);
       var current=GetCurrentProcess();
       if(quiet) { nul=CreateFileW("NUL",0xc0000000,3,IntPtr.Zero,3,0,IntPtr.Zero); Check(nul!=new IntPtr(-1)); }
-      // 指定した親へ必要な3 handleだけを一時複製し、child作成直後に親から閉じる。
+      // Temporarily duplicate only the 3 required handles into the specified parent, and close them from the parent right after creating the child.
       for(int i=0;i<3;i++) Check(DuplicateHandle(current,quiet && i<2 ? nul : GetStdHandle(-10-i),parent,out remote[i],0,true,2));
       IntPtr size=IntPtr.Zero; InitializeProcThreadAttributeList(IntPtr.Zero,2,0,ref size);
       list=Marshal.AllocHGlobal(size); Check(InitializeProcThreadAttributeList(list,2,0,ref size)); initialized=true;

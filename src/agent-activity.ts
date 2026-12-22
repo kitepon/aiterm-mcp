@@ -13,7 +13,7 @@ export interface AgentActivity {
 }
 const activityPath = (launch: Launch) => agentMetadataPath(launch.aiterm_session, launch.launch_id).replace(/\.agent\.json$/, ".activity.jsonl");
 const validTime = (at: unknown): at is string => typeof at === "string" && at.length <= 40 && Number.isFinite(Date.parse(at));
-const unreadable = () => new AitermError("AGENT_ACTIVITY_UNCONFIRMED: 席の最終入力・番終了の記録を確認できません。", 2);
+const unreadable = () => new AitermError("AGENT_ACTIVITY_UNCONFIRMED: Cannot confirm the seat's record of last input and turn end.", 2);
 
 function read(launch: Launch): { activity: AgentActivity; completed: Set<string> } {
   const activity: AgentActivity = { tracked: false, last_input_at: null, last_turn_end_at: null };

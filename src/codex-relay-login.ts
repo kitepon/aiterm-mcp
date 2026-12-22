@@ -14,10 +14,10 @@ type Options = { directory?: string; uid?: number; run?: (args: string[]) => num
 function context(options: Options) {
   const directory = options.directory ?? path.join(process.env.HOME ?? homedir(), "Library", "LaunchAgents");
   const uid = options.uid ?? process.getuid?.();
-  if (uid === undefined) throw new SetupError("codex_steer_platform_unsupported", "LaunchAgentはmacOSだけで使用します");
+  if (uid === undefined) throw new SetupError("codex_steer_platform_unsupported", "LaunchAgent is used only on macOS");
   const run = options.run ?? ((args: string[]) => {
     const result = spawnSync("/bin/launchctl", args, { encoding: "utf8", timeout: 10_000 });
-    if (result.error) throw new SetupError("codex_steer_login_failed", "ログイン時の起動設定を実行できません");
+    if (result.error) throw new SetupError("codex_steer_login_failed", "Cannot run the login startup setup");
     return result.status ?? -1;
   });
   return { directory, file: path.join(directory, `${label}.plist`), domain: `gui/${uid}`, service: `gui/${uid}/${label}`, run };
@@ -26,18 +26,18 @@ export function installRelayLogin(launcher: string, options: Options = {}): void
   const { directory, file, domain, service, run } = context(options);
   const contents = relayLoginPlist(launcher);
   if (fs.existsSync(file) && (fs.lstatSync(file).isSymbolicLink() || fs.readFileSync(file, "utf8") !== contents)) {
-    throw new SetupError("codex_steer_login_conflict", "同名のLaunchAgentが変更されています。所有外の設定は上書きしません");
+    throw new SetupError("codex_steer_login_conflict", "A LaunchAgent with the same name has been modified. Settings not owned by aiterm are not overwritten");
   }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!fs.existsSync(file)) fs.writeFileSync(file, contents, { mode: 0o600, flag: "wx" });
-  if (run(["print", service]) !== 0 && run(["bootstrap", domain, file]) !== 0) throw new SetupError("codex_steer_login_failed", "ログイン時のSteer設定を登録できません");
+  if (run(["print", service]) !== 0 && run(["bootstrap", domain, file]) !== 0) throw new SetupError("codex_steer_login_failed", "Cannot register the login Steer setting");
 }
 export function removeRelayLogin(launcher: string, options: Options = {}): void {
   const { file, service, run } = context(options);
   if (!fs.existsSync(file)) return;
   if (fs.lstatSync(file).isSymbolicLink() || fs.readFileSync(file, "utf8") !== relayLoginPlist(launcher)) {
-    throw new SetupError("codex_steer_login_conflict", "変更されたLaunchAgentは削除しません");
+    throw new SetupError("codex_steer_login_conflict", "A modified LaunchAgent is not deleted");
   }
-  if (run(["print", service]) === 0 && run(["bootout", service]) !== 0) throw new SetupError("codex_steer_login_failed", "ログイン時のSteer設定を解除できません");
+  if (run(["print", service]) === 0 && run(["bootout", service]) !== 0) throw new SetupError("codex_steer_login_failed", "Cannot remove the login Steer setting");
   fs.unlinkSync(file);
 }

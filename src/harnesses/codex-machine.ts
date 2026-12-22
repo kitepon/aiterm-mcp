@@ -23,7 +23,7 @@ export const isCodexMachine = (meta: Pick<AgentMetadata, "kind" | "codex_harness
 /** The seat's data files, one set per launch: app-server's stdout lines unchanged, the lines Aiterm sends to the host, the host's state. */
 export function agentCodexMachineFilePath(name: string, launchId: string, kind: "stream" | "input" | "state"): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.codex-${kind === "state" ? "machine-state.json" : `${kind}.jsonl`}`);
 }
 
@@ -72,10 +72,10 @@ export function codexMachineAgentArgv(bin: string, model: string | null, effort:
     promptFile = ["--first-prompt-file", file];
   }
   const host = fileURLToPath(new URL("../codex-machine-host.js", import.meta.url));
-  if (!fs.existsSync(host)) throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: codex-machine-host が見つかりません。npm run build を実行してください: ${host}`, 2);
+  if (!fs.existsSync(host)) throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: codex-machine-host not found. Run npm run build: ${host}`, 2);
   const server = process.platform === "win32" ? windowsAgentArgv([bin, ...overrides, "app-server"], () => resolveWinPaneShell("bash")) : [bin, ...overrides, "app-server"];
   const thread = mode === "fork" ? meta.fork_of?.vendor_session_id ?? null : mode === "resume" ? meta.vendor_session_id ?? null : null;
-  if (mode !== "new" && !thread) throw new AitermError("AGENT_RESUME_UNSUPPORTED: Codexの保存会話IDを確認できません。", 2);
+  if (mode !== "new" && !thread) throw new AitermError("AGENT_RESUME_UNSUPPORTED: Cannot confirm Codex's saved conversation ID.", 2);
   const files = (["stream", "input"] as const).map(kind => agentCodexMachineFilePath(meta.aiterm_session, meta.launch_id, kind));
   for (const file of files) fs.closeSync(fs.openSync(file, "a", 0o600)); // exist before the host and the first send
   return [hookNodeExecutable(), host, "--stream-file", files[0], "--input-file", files[1],

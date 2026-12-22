@@ -302,7 +302,7 @@ test("順番待ちの送信は、同名で作り直したagentへ移らない", 
     release();
     const results = await settled;
     assert.deepEqual(results.map(result => result.status), ["rejected", "rejected"]);
-    assert.match(results[0].reason.message, /agent_done 管理セッションではありません|state=missing reason=session_missing|AGENT_RESUME_UNCONFIRMED|EXECUTION_STALE_GENERATION/);
+    assert.match(results[0].reason.message, /is not an agent_done managed session|state=missing reason=session_missing|AGENT_RESUME_UNCONFIRMED|EXECUTION_STALE_GENERATION/);
     assert.match(results[1].reason.message, /EXECUTION_STALE_GENERATION/);
     assert.notEqual(readAgentMeta(sid).launch_id, original);
     await markFakeClaudeReady(sid);

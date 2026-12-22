@@ -47,20 +47,20 @@ function option(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
   if (index < 0) return undefined;
   const value = args[index + 1];
-  if (value === undefined) throw new UsageError(`${name} に値がありません。${USAGE}`);
+  if (value === undefined) throw new UsageError(`${name} has no value. ${USAGE}`);
   return value;
 }
 
 function uuid(args: string[], name: string): string {
   const value = option(args, name);
-  if (value === undefined) throw new UsageError(`${name} は必須です。${USAGE}`);
-  if (!UUID_RE.test(value)) throw new UsageError(`${name} はUUIDで指定してください。${USAGE}`);
+  if (value === undefined) throw new UsageError(`${name} is required. ${USAGE}`);
+  if (!UUID_RE.test(value)) throw new UsageError(`Specify ${name} as a UUID. ${USAGE}`);
   return value;
 }
 
 function parent(args: string[]): CodexParent {
   const home = option(args, "--codex-home");
-  if (home !== undefined && !path.isAbsolute(home)) throw new UsageError(`--codex-home は絶対pathで指定してください。${USAGE}`);
+  if (home !== undefined && !path.isAbsolute(home)) throw new UsageError(`Specify --codex-home as an absolute path. ${USAGE}`);
   return { thread_id: uuid(args, "--thread"), codex_home: path.resolve(home ?? realCodexHome()) };
 }
 
@@ -155,7 +155,12 @@ export function providerDescription(): { version: string; node: string; cli: str
 export async function runParentDelivery(argv: string[]): Promise<object> {
   const [kind, command, ...args] = argv;
   if (kind === "provider" && command === undefined) return providerDescription();
-  if (kind !== "codex") throw new UsageError(`対応する親は codex だけです。${USAGE}`);
+  if (kind !== "codex") throw new UsageError(`The only supported parent is codex. ${USAGE}`);
+  const allowed = ({ verify: [], submit: ["--delivery", "--text-file"], state: ["--delivery"] } as Record<string, string[]>)[command ?? ""];
+  if (allowed) {
+    const known = ["--thread", "--codex-home", ...allowed];
+    for (let i = 0; i < args.length; i += 2) if (!known.includes(args[i])) throw new UsageError(`Unsupported argument: ${args[i]}. ${USAGE}`);
+  }
   switch (command) {
     case "verify": {
       const checked = await checkCodexParent(parent(args));
@@ -165,18 +170,18 @@ export async function runParentDelivery(argv: string[]): Promise<object> {
       const target = parent(args);
       const delivery = uuid(args, "--delivery");
       const source = option(args, "--text-file");
-      if (source === undefined) throw new UsageError(`--text-file は必須です。${USAGE}`);
+      if (source === undefined) throw new UsageError(`--text-file is required. ${USAGE}`);
       const text = await readText(source);
-      if (text.length === 0) throw new UsageError("本文が空です。文字列は送っていません。");
+      if (text.length === 0) throw new UsageError("The body is empty. No string was sent.");
       // 配送idは本文ごとに新しいUUID。同じidをもう一度受けると、同じ回答が2回届く。
-      if (deliveryRecorded(target, delivery)) throw new DuplicateError("同じ配送idの本文は、もう受け付けています。文字列は送っていません。");
+      if (deliveryRecorded(target, delivery)) throw new DuplicateError("A body with the same delivery id has already been accepted. No string was sent.");
       return await submitCodexParentAnswer(target, delivery, text);
     }
     case "state": {
       const target = parent(args);
       return await deliveryState(target, uuid(args, "--delivery"));
     }
-    default: throw new UsageError(`未対応のcommandです: ${String(command)}。${USAGE}`);
+    default: throw new UsageError(`Unsupported command: ${String(command)}. ${USAGE}`);
   }
 }
 
@@ -192,7 +197,9 @@ function isDirectExecution(): boolean {
   }
 }
 
-if (isDirectExecution()) {
+if (isDirectExecution() && process.argv.length === 3 && ["--help", "-h"].includes(process.argv[2])) {
+  process.stdout.write(`${USAGE}\n  Results are one JSON line on stdout: ok:true on success, ok:false with a code and exit 1 on failure.\n  -h, --help   show this help (exit 0)\n`);
+} else if (isDirectExecution()) {
   try {
     const found = pathWithNode(process.env);
     process.env[found.key] = found.value;

@@ -279,7 +279,7 @@ test("権利を足せない時も端末は使わせる。投げずに、理由�
   assert.ok(lost.paused <= 5500, String(lost.paused));
   assert.deepEqual(written, [
     "aiterm: PSMUX_SERVER_ACCESS_NOT_GRANTED session=seat OpenProcess 5\n",
-    "aiterm: PSMUX_SERVER_ACCESS_NOT_GRANTED session=seat psmuxの本体のpidを問えません\n",
+    "aiterm: PSMUX_SERVER_ACCESS_NOT_GRANTED session=seat Cannot query the pid of the psmux process\n",
   ]);
 });
 

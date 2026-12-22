@@ -366,7 +366,7 @@ export async function settleAgentDoneScreenImpl(
 
 export function __testSetAgentTuiReadyStableSamples(value: number | null): void {
   if (value !== null && (!Number.isInteger(value) || value < 1 || value > 1000)) {
-    throw new AitermError("test ready stable samplesが不正です", 2);
+    throw new AitermError("Invalid test ready stable samples", 2);
   }
   agentTuiReadyStableSamplesTestOverride = value;
 }

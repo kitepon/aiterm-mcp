@@ -37,10 +37,10 @@ test("effortは既知の並びで重複なく並べ、未知の値は後ろへ�
 
 test("一覧の形式異常は明示的なエラーにする", () => {
   const base = { source: "test", harness_version: null, default_model: null, adapter_efforts: {} };
-  assert.throws(() => checkedCatalog("X", { ...base, models: [] }), /MODEL_CATALOG_INVALID: .*利用可能なmodelがありません/);
-  assert.throws(() => checkedCatalog("X", { ...base, models: [choice("a", []), choice("a", [])] }), /重複/);
-  assert.throws(() => checkedCatalog("X", { ...base, models: [choice("a", ["low"], { default_effort: "high" })] }), /既定effort/);
-  assert.throws(() => checkedCatalog("X", { ...base, default_model: "b", models: [choice("a", [])] }), /既定model/);
+  assert.throws(() => checkedCatalog("X", { ...base, models: [] }), /MODEL_CATALOG_INVALID: .*There are no available models/);
+  assert.throws(() => checkedCatalog("X", { ...base, models: [choice("a", []), choice("a", [])] }), /Duplicate model ID/);
+  assert.throws(() => checkedCatalog("X", { ...base, models: [choice("a", ["low"], { default_effort: "high" })] }), /Default effort/);
+  assert.throws(() => checkedCatalog("X", { ...base, default_model: "b", models: [choice("a", [])] }), /Default model/);
   const result = agentModelsResult("codex-cli", checkedCatalog("X", { ...base, models: [choice("a", ["high", "low"]), choice("b", ["max"])] }));
   assert.equal(result.schema, "aiterm.agent-models.v1");
   assert.deepEqual(result.models[0].efforts, ["low", "high"]);
@@ -99,8 +99,8 @@ else require("node:readline").createInterface({ input: process.stdin }).once("li
   assert.doesNotThrow(() => assertCursorModelAvailable(cursor, dir, "account-native", "high"));
   assert.doesNotThrow(() => assertCursorModelAvailable(cursor, dir, "account-native", null));
   assert.doesNotThrow(() => assertCursorModelAvailable(cursor, dir, "account-native-pro", null));
-  assert.throws(() => assertCursorModelAvailable(cursor, dir, "account", null), /正規IDが存在しない/);
-  assert.throws(() => assertCursorModelAvailable(cursor, dir, "Custom Model Label", null), /正規IDが存在しない/);
+  assert.throws(() => assertCursorModelAvailable(cursor, dir, "account", null), /No canonical ID built from model and reasoning_effort exists/);
+  assert.throws(() => assertCursorModelAvailable(cursor, dir, "Custom Model Label", null), /No canonical ID built from model and reasoning_effort exists/);
 });
 
 test("Grokはinitializeの_meta.modelStateからmodelごとのeffortを読む", () => {
@@ -117,10 +117,10 @@ test("Grokはinitializeの_meta.modelStateからmodelごとのeffortを読む", 
 });
 
 test("Grokの応答が無い・拒否・形の違いは区別したエラーにする", () => {
-  assert.throws(() => grokCatalogFromInitialize("", "exit=0"), /MODEL_CATALOG_INVALID: .*initializeの応答がありません（exit=0）/);
-  assert.throws(() => grokCatalogFromInitialize(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "auth" } })), /MODEL_CATALOG_UNAVAILABLE: .*拒否/);
+  assert.throws(() => grokCatalogFromInitialize("", "exit=0"), /MODEL_CATALOG_INVALID: .*No response to initialize \(exit=0\)/);
+  assert.throws(() => grokCatalogFromInitialize(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "auth" } })), /MODEL_CATALOG_UNAVAILABLE: .*rejected/);
   assert.throws(() => grokCatalogFromInitialize(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { _meta: {} } })), /MODEL_CATALOG_INVALID: .*modelState/);
-  assert.throws(() => grokCatalogFromInitialize(grokInitialize([grokModel("grok-x", ["low"], "high")])), /既定effort/);
+  assert.throws(() => grokCatalogFromInitialize(grokInitialize([grokModel("grok-x", ["low"], "high")])), /Default effort/);
 });
 
 const claudeInitialize = (requestId, models, subtype = "success") => JSON.stringify({
@@ -146,8 +146,8 @@ test("Claudeはinitializeのmodelsを読み、ultracodeをeffort対応modelへ�
     ["claude-opus-4-6", ["low", "medium", "high", "max", "ultracode"]],
   ]);
   assert.deepEqual(Object.keys(catalog.adapter_efforts), ["ultracode"]);
-  assert.throws(() => claudeCatalogFromInitialize(claudeInitialize("other", claudeModels), "req-1"), /MODEL_CATALOG_INVALID: .*initializeの応答がありません/);
-  assert.throws(() => claudeCatalogFromInitialize(claudeInitialize("req-1", [], "error"), "req-1"), /MODEL_CATALOG_UNAVAILABLE: .*拒否/);
+  assert.throws(() => claudeCatalogFromInitialize(claudeInitialize("other", claudeModels), "req-1"), /MODEL_CATALOG_INVALID: .*No response to initialize/);
+  assert.throws(() => claudeCatalogFromInitialize(claudeInitialize("req-1", [], "error"), "req-1"), /MODEL_CATALOG_UNAVAILABLE: .*rejected/);
   assert.throws(() => claudeCatalogFromInitialize(claudeInitialize("req-1", [{ value: "x", supportsEffort: true, supportedEffortLevels: "high" }]), "req-1"),
     /supportedEffortLevels/);
 });
@@ -359,7 +359,7 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
   send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "agent_models", arguments: { harness: "grok-cli", cwd: "relative" } } });
   const bad = (await wait(3)).result;
   assert.equal(bad.isError, true);
-  assert.match(bad.content[0].text, /絶対パス/);
+  assert.match(bad.content[0].text, /absolute path/);
   send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "agent_configure", arguments: { session_id: "absent", model: "invalid\nmodel" } } });
   const configureError = (await wait(4)).result;
   assert.equal(configureError.isError, true);

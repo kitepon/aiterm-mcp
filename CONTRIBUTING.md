@@ -38,11 +38,11 @@ finish. Run `npm test` for the final full check; CI keeps its existing entry.
 
 | File | Responsibility |
 | --- | --- |
-| `src/index.ts` | stdioの17 tools: PTY 7、`agent_launch`、旧launcher 4、`agent_configure`、`agent_approval`、`claude_turn`、`claude_approval`、`diagnostics`。 |
+| `src/index.ts` | The stdio MCP surface: 28 tools (PTY, agent launch and control, approvals, machine-seat streams, images, SSH forwards, `diagnostics`). |
 | `src/setup.ts` / `src/setup-cli.ts` | 一括導入の順序、公開JSON、終了コード。 |
 | `src/setup-platform.ts` / `src/setup-integrations.ts` | OS別の公式依存導入とAI別のMCP登録・確認。 |
 | `src/core.ts` | Harness-neutral orchestration: PTY operations, output reduction, completion dispatch, the destructive-command tripwire, correlation and approval relay, selected `env_vars`, optional Throughline context acquisition, and session-name validation. |
-| `src/harnesses/{claude,codex,grok,cursor}.ts` | Harness-owned launch arguments, readiness, completion/transcript attribution, model configuration, and auth/catalog preflight. Composer is one of Cursor's models (`cursor-cli`), not a harness or a Grok model. |
+| `src/harnesses/` (`claude.ts`, `codex.ts`, `grok.ts`, `cursor.ts`, `antigravity.ts`, `acp-seat.ts` and the `*-machine.ts`, `*-configure.ts`, `*-goal*.ts` files) | Harness-owned launch arguments, readiness, completion/transcript attribution, model configuration, and auth/catalog preflight. Composer is one of Cursor's models (`cursor-cli`), not a harness or a Grok model. |
 | `src/tmux-runtime.ts` / `src/agent-resolver.ts` | All tmux/psmux and OS-specific executable-resolution behavior. Harness adapters must not grow their own platform branches. |
 | `src/agent-shared.ts` | Harness-neutral state, metadata, completion-event, and lineage types/primitives. |
 | `src/runtime-error-store.ts` | Product-owned offline aggregate store and its bounded bakery queue. Queue deadlines measure one head owner's lack of progress; do not reintroduce total-wait timeouts or per-poll external process-identity commands. |
@@ -55,7 +55,7 @@ The current design source of truth is `docs/DESIGN.md` — read it before changi
 
 ## Tests
 
-Tests live in `test/` and use the built-in `node:test` runner (`node --test test/*.test.mjs`). Run the whole suite with `npm test`. Development and diagnosis happen against focused tests locally; run the full suite once only after the relevant targets are green. Factory CI then starts the same `npm test` concurrently on self-hosted macOS native, Linux native, Windows native, and WSL2 runners. No OS receives a reduced substitute suite.
+Tests live in `test/` and use the built-in `node:test` runner (`node --test test/*.test.mjs`). Run the whole suite with `npm test`. Development and diagnosis happen against focused tests locally; run the full suite once only after the relevant targets are green. CI then runs the tests on the macOS, Linux and Windows environments selected for the change (see [docs/RELEASE.md](docs/RELEASE.md)).
 
 The integration tests that touch the real multiplexer **isolate themselves** so they never pollute your live tmux socket or psmux namespace:
 
@@ -68,11 +68,11 @@ Tests skip gracefully when the platform multiplexer is absent (`tmux -V` on POSI
 
 ## Coding conventions
 
-- **TypeScript, ESM** (`"type": "module"`). Use Node built-ins (`node:child_process`, `node:fs`, etc.) and the existing two runtime deps (`@modelcontextprotocol/sdk`, `zod`). Don't add dependencies without a strong reason — leanness is the point.
+- **TypeScript, ESM** (`"type": "module"`). Use Node built-ins (`node:child_process`, `node:fs`, etc.) and the existing runtime deps (`@modelcontextprotocol/sdk`, `aiterm-steer-delivery`, `cross-spawn`, `string-width`, `ws`, `zod`). Don't add dependencies without a strong reason — leanness is the point.
 - **Never pollute stdout.** stdout is the JSON-RPC channel and nothing else. All diagnostics, notes, and warnings go to **stderr** (e.g. the `resolveTmux()` discovery note). A regression test (`smoke.test.mjs`) asserts every stdout line is JSON-RPC — a stray `console.log` will break it.
 - **No silent fallbacks.** When something can't be done, surface a clear error (the macOS work replaced an empty-stderr failure with an explicit "install tmux with brew" diagnostic). Don't paper over failures.
 - **Comments stay bilingual.** The codebase uses Japanese explanatory comments alongside the code (see `src/core.ts`). Match that style — explain the *why* and the non-obvious tradeoffs, in the same voice as the surrounding comments.
-- **PTYの公開面を小さく保つ。** 現行は17 tools。SSH、container、REPLは`pty_send`から入れ子で操作し、専用toolを増やさない。
+- **Keep the PTY surface small.** The server currently exposes 28 tools. SSH, containers and REPLs are driven by nesting them through `pty_send`; do not add dedicated tools for them.
 - **Keep harness and model separate.** Harness-specific behavior belongs in `src/harnesses/`; OS differences belong in `src/tmux-runtime.ts` or `src/agent-resolver.ts`. A Cursor-selected GPT, Claude, or Grok model still uses Cursor completion and transcript semantics.
 - **Keep portable context behind Throughline's CLI boundary.** Do not read `~/.throughline/throughline.db` from aiterm. Canonical `agent_launch` and its compatibility aliases share the same optional `throughline_source_session` path, and an external command failure must occur before PTY creation without falling back to a context-free launch.
 - **Keep `env_vars` narrow.** It accepts variable names only and reads present values from the current MCP process at launch. Do not turn it into an arbitrary name/value map, a whole-environment snapshot, or a tmux-server mutation. Values enter the PTY launch command and `.lastcmd`, so tests and docs must not describe it as secret transport.
@@ -81,7 +81,7 @@ Tests skip gracefully when the platform multiplexer is absent (`tmux -V` on POSI
 
 1. Branch from `main`.
 2. Make sure `npm test` passes locally **with tmux installed**.
-3. Open a PR against `main`. CI (`.github/workflows/ci.yml`) must pass the same full `npm test` on all four self-hosted factory environments: **macOS native, Linux native, Windows native, and WSL2**.
+3. Open a PR against `main`. CI (`.github/workflows/ci.yml`) must pass on the environments it selects for your change: macOS, Linux and/or Windows.
 4. Keep the change scoped. If you're changing design behavior (completion detection, reduction, safety), update `docs/DESIGN.md` to match.
 
 For Codex readiness changes, test both startup screens (with the `OpenAI Codex` header) and
@@ -93,7 +93,7 @@ For runtime error store queue changes, preserve dead-owner/PID-reuse cleanup and
 progressing-queue regression. A healthy predecessor advancing the queue must renew the stall budget;
 the timeout must not become a fixed cap on total backlog wait.
 
-Publishing to npm (`npm publish --provenance --access public`) is automated on `v*` tags only after all four factory environments pass and the tagged commit is verified as an ancestor of `origin/main`. The npm OIDC Trusted Publisher is `kitepon/aiterm-mcp` + `.github/workflows/ci.yml`; contributors don't publish.
+Publishing to npm (`npm publish --provenance --access public`) is automated on `v*` tags after the tagged commit is verified as an ancestor of `origin/main`. The npm OIDC Trusted Publisher is `kitepon/aiterm-mcp` + `.github/workflows/ci.yml`; contributors don't publish.
 
 ## Reporting bugs / requesting features
 

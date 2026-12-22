@@ -69,17 +69,17 @@ test('permanently empty exit status remains unknown at the bounded observation d
  const x=await scenario(['1\t\t']);assert.equal(x.result.status,'failed');assert.match(x.result.message,/exit=unknown/);assert.ok(x.observations>1);assert.equal(x.officialStatusCalls,0);
 });
 test('disappearance while native exit status is pending stays lost',posix,async()=>{
- const x=await scenario(['1\t\t','1\t7\t'],{absentAfter:1});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/失われました/);assert.equal(x.observations,1);assert.equal(x.officialStatusCalls,0);
+ const x=await scenario(['1\t\t','1\t7\t'],{absentAfter:1});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/was lost/);assert.equal(x.observations,1);assert.equal(x.officialStatusCalls,0);
 });
 test('replacement while native exit status is pending never adopts the new generation',posix,async()=>{
- const x=await scenario(['1\t\t','1\t0\t'],{replaceGenerationAt:1});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/世代/);assert.equal(x.observations,1);assert.equal(x.officialStatusCalls,0);
+ const x=await scenario(['1\t\t','1\t0\t'],{replaceGenerationAt:1});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/generation changed/);assert.equal(x.observations,1);assert.equal(x.officialStatusCalls,0);
 });
 test('replacement while terminal status is read never probes authentication on the new generation',posix,async()=>{
- const x=await scenario(['1\t\t','1\t0\t'],{kind:'cursor',replaceGenerationAt:2});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/世代/);assert.equal(x.observations,2);assert.equal(x.officialStatusCalls,0);
+ const x=await scenario(['1\t\t','1\t0\t'],{kind:'cursor',replaceGenerationAt:2});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/generation changed/);assert.equal(x.observations,2);assert.equal(x.officialStatusCalls,0);
 });
 test('replacement during official confirmation after pending EOF stays unconfirmed',posix,async()=>{
- const x=await scenario(['1\t\t','1\t0\t'],{kind:'cursor',replaceDuringOfficial:true});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/世代/);assert.equal(x.observations,2);assert.equal(x.officialStatusCalls,1);
+ const x=await scenario(['1\t\t','1\t0\t'],{kind:'cursor',replaceDuringOfficial:true});assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/generation changed/);assert.equal(x.observations,2);assert.equal(x.officialStatusCalls,1);
 });
 test('a live pane after pending EOF is not the original terminated authentication process',posix,async()=>{
- const x=await scenario(['1\t\t','0\t\t']);assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/交代/);assert.equal(x.observations,2);assert.equal(x.officialStatusCalls,0);
+ const x=await scenario(['1\t\t','0\t\t']);assert.equal(x.result.status,'failed');assert.equal(x.result.session_id,null);assert.match(x.result.message,/process was replaced/);assert.equal(x.observations,2);assert.equal(x.officialStatusCalls,0);
 });

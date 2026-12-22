@@ -69,7 +69,7 @@ test("dispatch: この起動でturnを1つ終えたCodexの席は11回の確か�
     const [sid] = core.openAgent("codex", { agent_done: true });
     // 11回の確かめを、時間内には通らない回数にする。送れたなら、短い道を通っている。
     core.__testSetAgentTuiReadyStableSamples(1000);
-    const refused = /入力受付状態になりません。文字列は送信していません。/;
+    const refused = /does not become ready for input\. The text was not sent\./;
     const turn = (type, id) => ({ type: "event_msg", payload: { type, turn_id: id } });
     try {
       const meta = readAgentMeta(sid);
@@ -188,7 +188,7 @@ test("Claude operation回収: 古いR1を新しいO2へ誤帰属せずO2だけ�
 
     await assert.rejects(
       () => core.readAgentTranscript(sid, { operation_id: operation2 }),
-      /operation.*まだ完了していません|一致する.*operation/i,
+      /operation.*has not completed yet/i,
     );
 
     writeClaudeDone(meta, "new R2", {
@@ -355,14 +355,14 @@ test("runClaudeOperation: 別active operationとmalformed markerをstructured結
         text: "MUST_NOT_INTERLEAVE",
         timeout: 0,
       }),
-      /別のoperation|未解決/,
+      /Another operation|unresolved/,
     );
 
     const marker = path.join(path.dirname(meta.result_file), `${sid}.${meta.launch_id}.claude-operation.json`);
     fs.writeFileSync(marker, "{malformed\n", { mode: 0o600 });
     await assert.rejects(
       () => core.runClaudeOperation({ session_id: sid, action: "recover", operation_id: active }),
-      /marker.*(?:不正|読めません)|JSON/,
+      /(?:Invalid|Cannot read the) Claude operation marker|JSON/,
     );
   } finally {
     core.closeSession(sid);
@@ -384,7 +384,7 @@ test("Claude operation E2E fixture: core dispatch markerを実Stop hookが消費
     assert.match(recovered, new RegExp(`operation_id=${operationId}`));
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "CLAUDE_OPERATION_E2E_REPLAY", { operation_id: operationId }),
-      /既にdispatch済み/,
+      /has already been dispatched/,
     );
   } finally {
     core.closeSession(sid);
@@ -433,22 +433,22 @@ test("Claude operation interrupt: active中の通常入力を拒否しC-c後もS
     fs.writeFileSync(lastcmdFile, "before-rejected-send");
     assert.throws(
       () => core.send(sid, "manual follow-up", { enter: false, force: true, mark: true }),
-      /相関付きClaude|active|未解決/,
+      /correlated Claude|active|unresolved/,
     );
     assert.equal(fs.existsSync(markFile), false, "拒否したmark:trueは偽の完了待ちmarkerを作らない");
     assert.equal(fs.readFileSync(lastcmdFile, "utf8"), "before-rejected-send", "拒否した送信はlastcmdも変えない");
     fs.writeFileSync(markFile, "existing-mark");
     assert.throws(
       () => core.send(sid, "manual follow-up", { enter: false, force: true, mark: false }),
-      /相関付きClaude|active|未解決/,
+      /correlated Claude|active|unresolved/,
     );
     assert.equal(fs.readFileSync(markFile, "utf8"), "existing-mark", "拒否したmark:falseは既存markerを消さない");
-    assert.throws(() => core.sendKey(sid, "Enter"), /C-c|active|未解決/);
+    assert.throws(() => core.sendKey(sid, "Enter"), /C-c|active|unresolved/);
     assert.match(core.sendKey(sid, "C-c"), /sent key C-c/);
     assert.equal(fs.existsSync(marker), true, "C-c直後も遅延Stopを元operationへ相関する");
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "MUST_WAIT_FOR_INTERRUPTED_STOP", { operation_id: operation2 }),
-      /未解決/,
+      /unresolved/,
     );
 
     const hook = invokeClaudeStopHook(meta, "interrupted operation result", meta.vendor_session_id);
@@ -483,7 +483,7 @@ test("claude_approval: active operationと画面digestを結合して単発承�
 
     assert.throws(
       () => core.runClaudeApproval({ action: "inspect", session_id: sid, operation_id: `sha256:${"6".repeat(64)}` }),
-      /active operationが一致しません/,
+      /Active operation does not match/,
     );
     const inspected = core.runClaudeApproval({ action: "inspect", session_id: sid, operation_id: operationId });
     assert.equal(inspected.schema, "aiterm.claude-approval-result.v1");
@@ -501,7 +501,7 @@ test("claude_approval: active operationと画面digestを結合して単発承�
         approval_choice: "approve_once",
         observed_prompt_digest: `sha256:${"0".repeat(64)}`,
       }),
-      /inspect後に変化|再度inspect/,
+      /changed after inspect|Inspect again/,
     );
 
     const submitted = core.runClaudeApproval({
@@ -543,7 +543,7 @@ test("claude_approval: 恒久許可だけの選択肢を拒否する", { skip: s
     await core.readOutput(sid, { wait: true, until: "2. No", timeout: 5, raw: true });
     assert.throws(
       () => core.runClaudeApproval({ action: "inspect", session_id: sid }),
-      /安全な単発Yes\/No選択肢/,
+      /safe one-time Yes\/No choices/,
     );
   } finally {
     core.closeSession(sid);
@@ -573,9 +573,9 @@ test("Claude anonymous turn: timeout中はdurable operationを開始せず遅延
     assert.equal(reservation.transcript.session_id, meta.vendor_session_id);
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "MUST_NOT_OVERWRITE_ANONYMOUS", { operation_id: operationId }),
-      /operation_idなし.*未解決/,
+      /without operation_id.*unresolved/,
     );
-    await assert.rejects(() => core.readAgentTranscript(sid), /operation_idなし.*まだ完了していません/);
+    await assert.rejects(() => core.readAgentTranscript(sid), /without operation_id.*has not completed yet/);
 
     const hook = invokeClaudeStopHook(meta, "anonymous late result", meta.vendor_session_id);
     assert.equal(hook.status, 0, hook.stderr);
@@ -630,11 +630,11 @@ test("Claude operation dispatch: timeout後の同一ID再送と未解決中の�
     const before = fs.readFileSync(sessionLogPath(sid), "utf8");
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "CLAUDE_MUST_NOT_RESEND", { operation_id: operation1 }),
-      /既にdispatch済み|再送しません/,
+      /has already been dispatched|will not be resent/,
     );
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "CLAUDE_MUST_NOT_INTERLEAVE", { operation_id: operation2 }),
-      /未解決|回収または手動中断/,
+      /unresolved|Retrieve the Stop result/,
     );
     const after = fs.readFileSync(sessionLogPath(sid), "utf8");
     assert.equal(after, before, "拒否したpromptはPTYへ一文字も送らない");
@@ -690,7 +690,7 @@ test("dispatch/observe: 起動時 prompt が未完了なら follow-up を送信�
     try {
       await assert.rejects(
         () => core.dispatchAgentTurn(sid, "echo SHOULD_NOT_BE_SENT"),
-        (e) => e.code === 2 && /起動時 prompt の完了待ち/.test(e.message),
+        (e) => e.code === 2 && /waiting for the startup prompt to complete/.test(e.message),
       );
       const out = await core.readOutput(sid, { screen: true, raw: true });
       assert.doesNotMatch(out, /SHOULD_NOT_BE_SENT/);

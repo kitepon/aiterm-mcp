@@ -507,7 +507,7 @@ test("credential-load: key bytes only from stdin into a private agent; launch ch
 test("R18: terminal launch actions are plain Japanese for listed not-started codes only", async () => {
   const { withTerminalLaunchAction, terminalLaunchAction, errorCode } = await import("../dist/terminal-launch-error.js");
   const failed = text => ({ content: [{ type: "text", text }], isError: true });
-  const cwd = withTerminalLaunchAction(failed("aiterm: CWD_UNAVAILABLE: cwd '/Users/kite/secret-project' がディレクトリとして存在しません"));
+  const cwd = withTerminalLaunchAction(failed("aiterm: CWD_UNAVAILABLE: cwd '/Users/kite/secret-project' does not exist as a directory"));
   const meta = result => result._meta["aiterm/launch_error"];
   assert.equal(meta(cwd).code, "CWD_UNAVAILABLE");
   assert.equal(meta(cwd).effect, "not_started");
@@ -530,7 +530,7 @@ test("R18: terminal launch actions are plain Japanese for listed not-started cod
   assert.deepEqual(meta(oldClaude), required("claude-code"));
   assert.equal(oldClaude.structuredContent.code, "CLAUDE_AUTH_NOT_AUTHENTICATED", "the old structured answer is kept");
   // Unlisted or uncoded failures may have started: unchanged.
-  for (const result of [failed("aiterm: MCP error -32001: Request timed out"), failed("aiterm: CONNECTION_LOST: gone"), failed("別端末でagentは起動しましたが")])
+  for (const result of [failed("aiterm: MCP error -32001: Request timed out"), failed("aiterm: CONNECTION_LOST: gone"), failed("The agent was started on the terminal, but")])
     assert.equal(withTerminalLaunchAction(result), result);
   const ok = { content: [], structuredContent: { session_id: "s" } };
   assert.equal(withTerminalLaunchAction(ok), ok);
@@ -548,7 +548,7 @@ test("R18/R19: a rolled-back fresh creation is not started, and every coded refu
   const failed = text => ({ content: [{ type: "text", text }], isError: true });
   // The terminal answers the code as text; the server projects it like its own pre-seat refusals.
   const created = withErrorCode(withTerminalLaunchAction(failed(
-    "aiterm: AGENT_LAUNCH_NOT_STARTED: 新しい端末を作成できませんでした。席は作られていません。native端末の本人性を確認できません。native_reason=creation_command_failed(set-option; rc=1 no server running on /private/x)")));
+    "aiterm: AGENT_LAUNCH_NOT_STARTED: Could not create a new terminal. No seat was created. Cannot confirm the identity of the native terminal.native_reason=creation_command_failed(set-option; rc=1 no server running on /private/x)")));
   const action = terminalLaunchAction("AGENT_LAUNCH_NOT_STARTED");
   assert.deepEqual(created._meta["aiterm/launch_error"], { schema: "aiterm.agent-launch-error.v1", harness: "claude-code",
     code: "AGENT_LAUNCH_NOT_STARTED", phase: "terminal", effect: "not_started", session_created: false, action });
@@ -557,8 +557,8 @@ test("R18/R19: a rolled-back fresh creation is not started, and every coded refu
   assert.deepEqual(launchNotStartedMeta("codex-cli")["aiterm/launch_error"], { schema: "aiterm.agent-launch-error.v1", harness: "codex-cli",
     code: "AGENT_LAUNCH_NOT_STARTED", phase: "native_create", effect: "not_started", session_created: false, action });
   // A possibly remaining native and a live same-name seat are coded but never projected as not started.
-  for (const [text, code] of [["aiterm: AGENT_LAUNCH_UNCONFIRMED: 新規起動の結果を確認できません。", "AGENT_LAUNCH_UNCONFIRMED"],
-    ["aiterm: SESSION_EXISTS: session 'bot-1' は既に存在します（list で確認）", "SESSION_EXISTS"],
+  for (const [text, code] of [["aiterm: AGENT_LAUNCH_UNCONFIRMED: Cannot confirm the result of the fresh launch.", "AGENT_LAUNCH_UNCONFIRMED"],
+    ["aiterm: SESSION_EXISTS: session 'bot-1' already exists (check with list)", "SESSION_EXISTS"],
     ["aiterm: CREDENTIAL_NOT_LOADED: no key is loaded for this terminal", "CREDENTIAL_NOT_LOADED"]]) {
     const result = withErrorCode(withTerminalLaunchAction(failed(text)));
     assert.equal(result._meta["aiterm/error_code"].code, code);

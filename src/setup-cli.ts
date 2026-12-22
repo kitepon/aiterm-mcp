@@ -9,7 +9,7 @@ import { configureCodexSteer, codexSteerSelected, type CodexSteerAction } from "
 const SETUP_USAGE = [
   "Usage: aiterm-setup [--json] [--codex-steer enable|disable|status]",
   "Prepares dependencies, registers Aiterm with AI clients, and checks that MCP and the terminal really work.",
-  "In an interactive run you can choose Aiterm alone or Aiterm with Codex Desktop Steer. Steer supports macOS and Windows and needs a Codex restart the first time.",
+  "In an interactive run you can choose Aiterm alone or Aiterm with Codex Desktop Steer. Codex Steer hooks work on macOS, Windows and Linux and need a Codex restart the first time (this prompt appears on macOS and Windows; on Linux use --codex-steer enable). Only auto-waking a sleeping Codex Desktop thread is limited to macOS and Windows.",
   "--codex-steer disable removes the dedicated hook; status checks the official hook registration, its approval and whether a restart is needed. The old relay is removed after the hook is installed.",
   "--json runs without prompts and keeps the current Steer choice.",
   "",

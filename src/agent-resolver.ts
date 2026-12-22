@@ -58,8 +58,8 @@ export function resolveWindowsCodexShim(kind: AgentKind, candidate: string): str
     /* 下の明示エラーへ */
   }
   throw new AitermError(
-    `CODEX_BIN のnpm shimからWindows native codex.exeを解決できません: ${candidate}。` +
-      "@openai/codexを再インストールするか、CODEX_BINへcodex.exeを指定してください",
+    `Cannot resolve the Windows native codex.exe from the npm shim in CODEX_BIN: ${candidate}. ` +
+      "Reinstall @openai/codex or set CODEX_BIN to codex.exe",
     2,
   );
 }
@@ -95,7 +95,7 @@ export function spawnAgentControlCommand(
 function windowsControlArgs(bin: string, args: string[]): string[] {
   // shell経由ではNodeが引数を引用しないので、空白を含むpathだけ二重引用符でくくる。引用符とshell記号は受け付けない。
   if (args.some(arg => /["%^&|<>!]/.test(arg))) {
-    throw new AitermError(`${path.basename(bin)} のcontrol commandへ渡せない文字を含む引数があります`, 2);
+    throw new AitermError(`An argument contains characters that cannot be passed to the ${path.basename(bin)} control command`, 2);
   }
   return args.map(arg => /\s/.test(arg) ? `"${arg}"` : arg);
 }
@@ -150,7 +150,7 @@ export async function runAgentProtocolCommand(
       child.stdin.destroy();
       child.kill();
     };
-    const timer = setTimeout(() => stop(Object.assign(new Error(`${path.basename(bin)} ${args.join(" ")} が${options.timeout}ms以内に応答しませんでした`), { code: "ETIMEDOUT" })), options.timeout);
+    const timer = setTimeout(() => stop(Object.assign(new Error(`${path.basename(bin)} ${args.join(" ")} did not respond within ${options.timeout}ms`), { code: "ETIMEDOUT" })), options.timeout);
     child.on("error", (reason) => { error ??= reason; finish(null, null); });
     child.on("close", (status, signal) => finish(status, signal));
     child.stdin.on("error", () => { /* 終了済みprocessへの書込みはcloseの結果で扱う */ });
@@ -159,7 +159,7 @@ export async function runAgentProtocolCommand(
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
-      if (stdout.length > options.maxBuffer) return stop(new Error(`${path.basename(bin)} の出力が${options.maxBuffer}bytesを超えました`));
+      if (stdout.length > options.maxBuffer) return stop(new Error(`Output of ${path.basename(bin)} exceeded ${options.maxBuffer}bytes`));
       if (child.stdin.writable && stdout.includes(options.until)) child.stdin.end();
     });
     child.stdin.write(options.input);
@@ -175,7 +175,7 @@ export function resolveWinPaneShell(shell: string): string {
   const fromEnv = process.env.AITERM_BASH;
   if (fromEnv) {
     if (isUsableExecutableFile(fromEnv)) return fromEnv;
-    throw new AitermError(`AITERM_BASH に指定された bash が存在しません: ${fromEnv}`, 2);
+    throw new AitermError(`The bash specified in AITERM_BASH does not exist: ${fromEnv}`, 2);
   }
   const candidates = [
     path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe"),
@@ -189,9 +189,9 @@ export function resolveWinPaneShell(shell: string): string {
     if (isUsableExecutableFile(cand)) return cand;
   }
   throw new AitermError(
-    "Git Bash が見つかりません。Windows ネイティブの pane shell には Git for Windows の bash.exe が必要です" +
-      "（System32 の bash.exe は WSL launcher のため使いません）。Git for Windows を導入するか、" +
-      "AITERM_BASH に bash.exe のパスを指定してください。",
+    "Git Bash not found. The Windows native pane shell requires bash.exe from Git for Windows" +
+      " (System32 bash.exe is the WSL launcher, so it is not used). Install Git for Windows, or " +
+      "set AITERM_BASH to the path of bash.exe.",
     2,
   );
 }
@@ -214,7 +214,7 @@ export function resolveAgentBin(kind: AgentKind): string | null {
     // `'/typo' ...` を送信し bash が command not found を出すだけで openAgent は「起動した」と
     // 偽成功を返す（既定パス/PATH 経路は検証するのに env だけ無検証だった非対称の解消・A3）。
     if (isUsableAgentExecutableFile(fromEnv)) return resolveWindowsCodexShim(kind, fromEnv);
-    throw new AitermError(`${envVar} に指定された ${name} が存在しません: ${fromEnv}`, 2);
+    throw new AitermError(`The ${name} specified in ${envVar} does not exist: ${fromEnv}`, 2);
   }
   const defaultCandidates = [path.join(home, ...(rel as string[]))];
   if (kind === "antigravity" && isWin && process.env.LOCALAPPDATA) {
@@ -301,7 +301,7 @@ export function windowsAgentLaunchLine(cwd: string | null, env: [string, string 
   const parts: string[] = [];
   if (cwd) parts.push(`Set-Location -LiteralPath ${psq(cwd)}`);
   for (const [name, value] of env) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new AitermError("環境変数名が不正です", 2);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new AitermError("Invalid environment variable name", 2);
     parts.push(value === null ? `Remove-Item -LiteralPath 'Env:${name}' -ErrorAction SilentlyContinue` : `$env:${name}=${psq(value)}`);
   }
   parts.push(`& ${argv.map(psq).join(" ")}`);

@@ -14,7 +14,7 @@ test('psmux自身の版数だけで公開最低版を確認する', () => {
 
 test('OS依存の導入は公式package managerへ限定する', () => {
   assert.deepEqual(dependencyInstallCommand('linux', 'tmux', 'ubuntu'), ['sudo', ['-n', 'apt-get', 'install', '--no-remove', '-y', 'tmux']]);
-  assert.throws(() => dependencyInstallCommand('linux', 'tmux', 'unknown'), /対応していません/);
+  assert.throws(() => dependencyInstallCommand('linux', 'tmux', 'unknown'), /is not supported/);
   assert.equal(dependencyInstallCommand('darwin', 'tmux')[1].join(' '), 'install tmux');
   assert.equal(dependencyInstallCommand('win32', 'psmux')[0], 'winget.exe');
   assert.ok(dependencyInstallCommand('win32', 'psmux')[1].includes('marlocarlo.psmux'));

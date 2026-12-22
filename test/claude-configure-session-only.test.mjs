@@ -376,7 +376,7 @@ test("agent_configure: 別名の選ぶ画面では2列目の機種で行を決�
     // catalogのfableはFable 5.2。画面の別名行FableはFable 5.1を指すので選ばない。
     for (const model of ["fable", "claude-fable-5-2"]) {
       await assert.rejects(core.configureAgent(sid, { model }), error => {
-        assert.match(error.message, /CLAUDE_MODEL_NOT_IN_PICKER vendor=claude[\s\S]*Fable \(Fable 5\.1\)[\s\S]*modelとreasoning_effortは変えていません。/u);
+        assert.match(error.message, /CLAUDE_MODEL_NOT_IN_PICKER vendor=claude[\s\S]*Fable \(Fable 5\.1\)[\s\S]*model and reasoning_effort were not changed\./u);
         assert.deepEqual(error.configureRefusal, { code: "CLAUDE_MODEL_NOT_IN_PICKER", relaunch: true, selection_excluded: true });
         assert.equal(error.configurationFailure.outcome, "not_applied");
         return true;
@@ -415,12 +415,12 @@ test("agent_configure: 選べない時は、選ぶ画面をEscで閉じて、何
       assert.equal(resumeTemplate(sid).state,"confirmed","a refusal before the setting changes retains the prior template");
     };
     // 選ぶ画面に無い機種。
-    await refused({ model: "claude-opus-9-9" }, /CLAUDE_MODEL_NOT_IN_PICKER vendor=claude[\s\S]*claude-opus-9-9 がありません（選べる機種: Default \(recommended\), Opus 5\.5,[\s\S]*modelとreasoning_effortは変えていません。/u);
+    await refused({ model: "claude-opus-9-9" }, /CLAUDE_MODEL_NOT_IN_PICKER vendor=claude[\s\S]*claude-opus-9-9 is not on the Claude Code \/model picker screen \(available models: Default \(recommended\), Opus 5\.5,[\s\S]*model and reasoning_effort were not changed\./u);
     // effortに対応しない機種と、その機種に無い段。
-    await refused({ model: "claude-haiku-4-5-20251001", reasoning_effort: "high" }, /CLAUDE_EFFORT_NOT_SELECTABLE[\s\S]*Haiku 4\.5 では reasoning_effort を選べません。modelとreasoning_effortは変えていません。/u);
-    await refused({ model: "claude-opus-4-6", reasoning_effort: "xhigh" }, /CLAUDE_EFFORT_NOT_SELECTABLE[\s\S]*Opus 4\.6 では reasoning_effort=xhigh を選べません/u);
+    await refused({ model: "claude-haiku-4-5-20251001", reasoning_effort: "high" }, /CLAUDE_EFFORT_NOT_SELECTABLE[\s\S]*reasoning_effort cannot be selected for Haiku 4\.5\. model and reasoning_effort were not changed\./u);
+    await refused({ model: "claude-opus-4-6", reasoning_effort: "xhigh" }, /CLAUDE_EFFORT_NOT_SELECTABLE[\s\S]*reasoning_effort=xhigh cannot be selected for Opus 4\.6/u);
     // 知らない値は、画面を開く前に断る。
-    await assert.rejects(core.configureAgent(sid, { reasoning_effort: "impossible" }), /low\/medium\/high\/xhigh\/max\/ultracode のいずれかです。設定は変えていません。/u);
+    await assert.rejects(core.configureAgent(sid, { reasoning_effort: "impossible" }), /must be one of low\/medium\/high\/xhigh\/max\/ultracode\. Settings were not changed\./u);
     assert.equal(/\/effort/u.test(keys()), false);
   });
 });
@@ -429,7 +429,7 @@ test("agent_configure: 「この会話だけ」の選び方が無いClaude Code�
   await withPickerClaude({ noSessionOnly: true }, async ({ sid, keys, saved }) => {
     await assert.rejects(core.configureAgent(sid, { model: "opus", reasoning_effort: "high" }),
       error => {
-        assert.match(error.message, /CLAUDE_MODEL_SESSION_ONLY_UNAVAILABLE vendor=claude[\s\S]*端末の既定を書き換える選び方は使いません。modelとreasoning_effortは変えていません。/u);
+        assert.match(error.message, /CLAUDE_MODEL_SESSION_ONLY_UNAVAILABLE vendor=claude[\s\S]*The choice that rewrites the terminal default is not used\. model and reasoning_effort were not changed\./u);
         assert.deepEqual(error.configurationFailure, { schema: "aiterm.agent-configure-error.v1", session_id: sid, outcome: "not_applied", effect: "not_started" });
         return true;
       });
@@ -446,7 +446,7 @@ test("agent_configure: 選べない行（席のClaude Codeが古い）を通り�
     assert.match(await screen(), /Set model to Opus 5\.5 for this session only with high effort/u);
     assert.equal(keys(), `/model⏎${"↓".repeat(14)}↑↑→s`);
     await assert.rejects(core.configureAgent(sid, { model: "Haiku 6" }),
-      /CLAUDE_MODEL_NOT_SELECTABLE vendor=claude[\s\S]*Haiku 6 は、この席のClaude Codeでは選べません[\s\S]*modelとreasoning_effortは変えていません。/u);
+      /CLAUDE_MODEL_NOT_SELECTABLE vendor=claude[\s\S]*Haiku 6 cannot be selected in this seat's Claude Code[\s\S]*model and reasoning_effort were not changed\./u);
     assert.ok(keys().endsWith("⎋"), keys());
     assert.equal(core.observeSession(sid).state, "idle");
     assert.match(await screen(), /Kept model as Opus 5\.5/u);
@@ -457,7 +457,7 @@ test("agent_configure: 選べない行（席のClaude Codeが古い）を通り�
 test("agent_configure: 選ぶ画面の形が変わって読めない時は、開いた画面をEscで閉じてから断る（席を塞がない）", { skip: ptySkip }, async () => {
   await withPickerClaude({ newLayout: true }, async ({ sid, keys, saved }) => {
     await assert.rejects(core.configureAgent(sid, { model: "opus", reasoning_effort: "high" }),
-      /CLAUDE_MODEL_PICKER_NOT_SHOWN vendor=claude session=\S+ state=idle\/composer_ready\n[\s\S]*modelとreasoning_effortは変えていません。/u);
+      /CLAUDE_MODEL_PICKER_NOT_SHOWN vendor=claude session=\S+ state=idle\/composer_ready\n[\s\S]*model and reasoning_effort were not changed\./u);
     assert.equal(saved(), false);
     assert.equal(keys(), "/model⏎⎋");
     assert.equal(core.observeSession(sid).state, "idle");
@@ -501,7 +501,7 @@ test("agent_configure: 番の最中のClaude席は、Alt+Pで選ぶ画面を開�
 test("agent_configure: 番の最中は、fast・opusplan・ultracode・読めない段の変更を、何も打たずに断る", { skip: ptySkip }, async () => {
   await withPickerClaude({ busy: true }, async ({ sid, keys }) => {
     for (const request of [{ model: "opus", fast: true }, { fast: false }, { model: "opusplan" }, { reasoning_effort: "ultracode" }, { model: "opus", reasoning_effort: "nope" }]) {
-      await assert.rejects(core.configureAgent(sid, request), /入力待ちではありません/u, JSON.stringify(request));
+      await assert.rejects(core.configureAgent(sid, request), /is not waiting for input/u, JSON.stringify(request));
     }
     assert.equal(keys(), "", "席へ何も打っていない");
   });

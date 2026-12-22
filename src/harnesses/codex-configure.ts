@@ -38,7 +38,7 @@ async function chooseCodexModel(name: string, model: string | null, effort: stri
       }
     }
     effort = codexCurrentEffort(currentScreen);
-    if (!effort) throw new AitermError("CODEX_CURRENT_EFFORT_UNKNOWN: 現在のeffortを確認できません。設定は変えていません。", 2);
+    if (!effort) throw new AitermError("CODEX_CURRENT_EFFORT_UNKNOWN: Cannot confirm the current effort. Settings were not changed.", 2);
     if (advanced) {
       ui.key("Escape");
       await ui.waitForText("Select Reasoning Level");
@@ -51,7 +51,7 @@ async function chooseCodexModel(name: string, model: string | null, effort: stri
     if (!choice) {
       const meta = loadAgentMetadata(name);
       const bin = meta.agent_executable ?? resolveAgentBin("codex");
-      if (!bin) throw new AitermError("Codex の CLI が見つかりません", 2);
+      if (!bin) throw new AitermError("Codex CLI not found", 2);
       const catalog = await codexModelChoices(bin, true);
       const target = catalog.models.find(item => item.id.toLowerCase() === model.toLowerCase());
       const displayName = target?.display_name;
@@ -59,7 +59,7 @@ async function chooseCodexModel(name: string, model: string | null, effort: stri
         choice = codexModelChoice(modelScreen, model, displayName);
       }
     }
-    if (!choice) throw new AitermError(`Codexの/modelに ${model} がありません`, 2);
+    if (!choice) throw new AitermError(`${model} is not in Codex /model`, 2);
     ui.key(choice);
   } else {
     ui.key("Enter");
@@ -76,7 +76,7 @@ async function chooseCodexModel(name: string, model: string | null, effort: stri
         choice = codexEffortChoice(effortScreen, effort);
       }
     }
-    if (!choice) throw new AitermError(`Codexの/modelに reasoning_effort=${effort} がありません`, 2);
+    if (!choice) throw new AitermError(`reasoning_effort=${effort} is not in Codex /model`, 2);
     beforeChange();
     ui.key(choice);
   } else {
@@ -88,5 +88,5 @@ async function chooseCodexModel(name: string, model: string | null, effort: stri
     const counts = lineCounts(screen);
     if (codexModelChangeNotices(screen, model, effort).some(line => (counts.get(line) ?? 0) > (beforeCounts.get(line) ?? 0))) return;
   }
-  throw new AitermError("CODEX_MODEL_SWITCH_UNCONFIRMED: 指定したmodel／effortの新しい変更通知を確認できません。設定が変わった可能性があります。再送しないでください。", 2);
+  throw new AitermError("CODEX_MODEL_SWITCH_UNCONFIRMED: Cannot confirm a new change notification for the specified model/effort. The settings may have changed. Do not resend.", 2);
 }

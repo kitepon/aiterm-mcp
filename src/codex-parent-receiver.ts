@@ -24,7 +24,7 @@ function machineParent(parent: CodexParent): AgentMetadata | null {
   const seat = findCodexMachineSeat(parent.thread_id);
   if (!seat) return null;
   const state = readCodexMachineState(seat);
-  if (!state || state.exited) throw new CodexDeliveryError("CODEX_PARENT_UNAVAILABLE", "codex-machine親の席は動いていません（休止中か終了）");
+  if (!state || state.exited) throw new CodexDeliveryError("CODEX_PARENT_UNAVAILABLE", "The codex-machine parent's seat is not running (hibernated or exited)");
   return seat;
 }
 
@@ -88,7 +88,7 @@ export async function submitCodexParentAnswer(
     // cm-aiterm-elegg: a codex-machine parent has no native socket; the answer is one user line for its host (turn/steer when a turn runs, else turn/start).
     const [item] = appendCodexInput(machine, [{ type: "user", message: { role: "user", content: text }, uuid: deliveryId }]);
     if (!(await waitCodexInputConsumed(machine, item.input_cursor)))
-      throw new CodexDeliveryError("CODEX_RECEIVER_TIMEOUT", "codex-machine親のhostが配送を受け取りませんでした", true);
+      throw new CodexDeliveryError("CODEX_RECEIVER_TIMEOUT", "The codex-machine parent's host did not accept the delivery", true);
     return { queued_submission_id: null };
   }
   const socket = relaySocket(runtime);
@@ -99,7 +99,7 @@ export async function submitCodexParentAnswer(
       const result = await request("turn/start", { threadId: parent.thread_id,
         input: [{ type: "text", text, text_elements: [] }], clientUserMessageId: deliveryId });
       if (typeof result?.turn?.id !== "string" || !result.turn.id) {
-        throw new CodexDeliveryError("CODEX_RECEIVER_INVALID_RESPONSE", "配送先turnの受付IDを確認できません", true);
+        throw new CodexDeliveryError("CODEX_RECEIVER_INVALID_RESPONSE", "Cannot confirm the acceptance ID of the destination turn", true);
       }
       return { queued_submission_id: null };
     }, runtime?.timeout_ms);

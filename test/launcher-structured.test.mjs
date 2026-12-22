@@ -101,7 +101,7 @@ test("claude_agent: text contentを維持しClaude managed launch receiptをstru
     const replay = await waitForResponse(child, () => responseFor(stdout, 3), () => stdout, () => stderr);
     assert.equal(replay.result.isError, undefined, JSON.stringify(replay.result));
     assert.deepEqual(replay.result.structuredContent, launch.result.structuredContent, "同じ相関launchを同じreceiptへ回収する");
-    assert.match(replay.result.content?.[0]?.text, /CLIは再送していません/);
+    assert.match(replay.result.content?.[0]?.text, /The CLI was not resent/);
 
     child.stdin.write(`${JSON.stringify({
       jsonrpc: "2.0",
@@ -214,7 +214,7 @@ test("agent_launch: cursor-cli harnessを共通入口からCursor adapterへ振�
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "agent_launch", arguments: { harness: "claude-code", write_scope: "read-only" } } })}\n`);
     const unsupported = await waitForResponse(child, () => responseFor(stdout, 4), () => stdout, () => stderr);
     assert.equal(unsupported.result.isError, true);
-    assert.match(unsupported.result.content?.[0]?.text ?? "", /claude-code harnessはwrite_scopeに対応していません/);
+    assert.match(unsupported.result.content?.[0]?.text ?? "", /claude-code harness does not support write_scope/);
   } catch (error) {
     // A cold observer must use this MCP child's state root before importing core.
     const code = `

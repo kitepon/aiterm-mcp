@@ -245,7 +245,7 @@ test("回答を流している席への設定替えは、命令を打たずに�
   try {
     const append = rollout(launchId, [START]);
     const started = Date.now();
-    await assert.rejects(core.configureAgent(sid, { model: "mock-model", reasoning_effort: "high" }), /入力待ちではありません/);
+    await assert.rejects(core.configureAgent(sid, { model: "mock-model", reasoning_effort: "high" }), /is not waiting for input/);
     assert.ok(Date.now() - started < 10_000, "30秒の見直しをしない");
     assert.equal(arrived("configure", "/model"), false, "番の最中は命令を打たない");
     append(DONE);

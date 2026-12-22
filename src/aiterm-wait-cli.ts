@@ -77,7 +77,7 @@ export function parseArgs(argv: string[]): WaitCommand {
         if (timeout > 86400) throw new Error(`--timeout accepts at most 86400 seconds. ${USAGE}`);
       }
     } else {
-      throw new Error(`Unknown argument: ${a}。${USAGE}`);
+      throw new Error(`Unknown argument: ${a}. ${USAGE}`);
     }
   }
   if (session === null) throw new Error(`--session is required. ${USAGE}`);
@@ -141,7 +141,7 @@ export async function main(argv: string[]): Promise<void> {
     // Grok は利用上限に達すると auth 正本を自壊させることがあり（2026-08-22 実測）、
     // metadata検証が認証不在で止まる。現在のviewportに上限パネルがある場合だけ
     // rate_limitedとして返し、古いlogで現在の認証エラーを置き換えない。
-    if (!cmd.expectedLaunchId && e instanceof AitermError && /Grok 認証正本/.test(e.message)) {
+    if (!cmd.expectedLaunchId && e instanceof AitermError && /Grok auth source of truth/.test(e.message)) {
       const limited = detectAgentRateLimit("grok", cmd.session);
       if (limited) {
         emit({

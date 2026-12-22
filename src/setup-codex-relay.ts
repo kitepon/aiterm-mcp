@@ -21,14 +21,14 @@ type Runtime = RelaySetupRuntime & { platform: string; relay: string; verify: (l
 
 function command(executable: string, args: string[]): string {
   const result = spawnSync(executable, args, { encoding: "utf8", timeout: 15_000 });
-  if (result.error || result.status !== 0) throw new SetupError("codex_steer_setup_failed", `${path.basename(executable)}を実行できません`);
+  if (result.error || result.status !== 0) throw new SetupError("codex_steer_setup_failed", `Cannot run ${path.basename(executable)}`);
   return result.stdout.trim();
 }
 
 function getGui(key: string): string | null {
   const result = spawnSync("/bin/launchctl", ["getenv", key], { encoding: "utf8", timeout: 5_000 });
   if (result.status === 1 && !result.stderr.trim()) return null;
-  if (result.error || result.status !== 0) throw new SetupError("codex_steer_environment_unavailable", "GUIの起動設定を確認できません");
+  if (result.error || result.status !== 0) throw new SetupError("codex_steer_environment_unavailable", "Cannot check the GUI launch settings");
   return result.stdout.trim() || null;
 }
 
@@ -53,13 +53,13 @@ export function findDesktopBinary(): string {
     const result = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print:CFBundleIdentifier", path.join(app, "Contents", "Info.plist")], { encoding: "utf8", timeout: 5_000 });
     return result.status === 0 && result.stdout.trim() === "com.openai.codex" ? [binary] : [];
   });
-  if (found.length !== 1) throw new SetupError("codex_desktop_not_identified", "Codex Desktopのインストール先を一つに特定できません");
+  if (found.length !== 1) throw new SetupError("codex_desktop_not_identified", "Cannot identify a single Codex Desktop install location");
   const binary = found[0];
   command("/usr/bin/codesign", ["--verify", "--strict", binary]);
   const version = command(binary, ["--version"]);
   const match = /codex-cli (\d+)\.(\d+)\.(\d+)/.exec(version);
   if (!match || (Number(match[1]) === 0 && Number(match[2]) < 154)) {
-    throw new SetupError("codex_version_unsupported", "SteerにはCodex CLI 0.154以上を同梱したCodex Desktopが必要です");
+    throw new SetupError("codex_version_unsupported", "Steer requires Codex Desktop bundled with Codex CLI 0.154 or later");
   }
   return binary;
 }
@@ -75,8 +75,8 @@ export async function verifyRelayLauncher(launcher: string): Promise<void> {
   const exited = new Promise<number | null>(resolve => child.once("close", resolve));
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new SetupError("codex_relay_probe_failed", "中継経由の公式受付を確認できません")), 20_000);
-      const fail = () => { clearTimeout(timer); reject(new SetupError("codex_relay_probe_failed", "中継経由の公式起動に失敗しました")); };
+      const timer = setTimeout(() => reject(new SetupError("codex_relay_probe_failed", "Cannot confirm official acceptance through the relay")), 20_000);
+      const fail = () => { clearTimeout(timer); reject(new SetupError("codex_relay_probe_failed", "Official launch through the relay failed")); };
       child.once("error", fail); child.once("close", fail); child.stdin.once("error", fail);
       reader.on("line", line => {
         try {
@@ -93,7 +93,7 @@ export async function verifyRelayLauncher(launcher: string): Promise<void> {
     const timer = setTimeout(() => child.kill("SIGKILL"), 2_000);
     const code = await exited;
     clearTimeout(timer); reader.close(); fs.rmSync(temporary, { recursive: true, force: true });
-    if (code !== 0) throw new SetupError("codex_relay_probe_failed", "中継の終了を確認できません");
+    if (code !== 0) throw new SetupError("codex_relay_probe_failed", "Cannot confirm that the relay exited");
   }
 }
 

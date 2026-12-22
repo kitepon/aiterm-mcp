@@ -28,7 +28,7 @@ test('実動作の確認は呼び手のTMPDIRで端末を開き、失敗した�
     writeFileSync(join(dir, 'claude-tmux-sockets'), ''); // a file where the socket directory belongs: pty_open must fail there
     process.env.TMPDIR = dir;
     await assert.rejects(verifySetupRuntime({ command: process.execPath, args: [fileURLToPath(new URL('../dist/index.js', import.meta.url))] }),
-      (error) => error instanceof SetupError && error.message.startsWith('pty_openが失敗しました: ') && error.message.includes(dir));
+      (error) => error instanceof SetupError && error.message.startsWith('pty_open failed: ') && error.message.includes(dir));
   } finally {
     if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before;
     rmSync(dir, { recursive: true, force: true });
@@ -86,7 +86,7 @@ test('配送を頼む入口の記録は、登録と同じ導入のnodeと命令�
   const node = join(dir, 'bin', 'node');
   const value = { command: node, args: [join(dist, 'index.js')] };
   // 命令が同じ導入の中に無い時は残さない。
-  assert.throws(() => writeDeliveryProvider(home, value), /同じ導入の中にありません/);
+  assert.throws(() => writeDeliveryProvider(home, value), /not inside the same installation/);
   writeFileSync(join(dist, 'parent-delivery-cli.js'), '');
   assert.equal(writeDeliveryProvider(home, value), 'configured');
   const file = deliveryProviderFile(home);
@@ -99,7 +99,7 @@ test('配送を頼む入口の記録は、登録と同じ導入のnodeと命令�
   // nodeの場所が変わったら書き直す。
   assert.equal(writeDeliveryProvider(home, { ...value, command: join(dir, 'other', 'node') }), 'configured');
   for (const bad of [['relative/home', value], [home, { command: 'node', args: value.args }], [home, { command: node, args: ['index.js'] }]]) {
-    assert.throws(() => writeDeliveryProvider(...bad), /絶対path/);
+    assert.throws(() => writeDeliveryProvider(...bad), /absolute paths/);
   }
 });
 

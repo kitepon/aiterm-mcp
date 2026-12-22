@@ -59,7 +59,7 @@ function controlPath(trustedRef?: string): string {
   // 共有/tmpに先に作られた他者の領域やsymlinkを使わず、既存領域の権限も変更しない。
   const stat = fs.lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== currentUid() || (stat.mode & 0o777) !== 0o700) {
-    throw new AitermError("REMOTE_CONTROL_DIR_INVALID: SSH共有ソケットの領域が自分所有の0700ディレクトリではありません", 2);
+    throw new AitermError("REMOTE_CONTROL_DIR_INVALID: The SSH shared socket area is not a 0700 directory owned by the current user", 2);
   }
   // A trusted binding never shares a master opened by an ad-hoc target to the same host.
   return path.join(dir, trustedRef ? `t-${trustedRef.slice(0, 8)}-%C` : "cm-%C");
@@ -78,7 +78,7 @@ function askpassScript(): string {
 function passphraseFor(target: RemoteTarget): string | null {
   if (target.passphrase_env) {
     const value = process.env[target.passphrase_env];
-    if (!value) throw new AitermError(`REMOTE_PASSPHRASE_ENV_MISSING: 環境変数 ${target.passphrase_env} がありません`, 2);
+    if (!value) throw new AitermError(`REMOTE_PASSPHRASE_ENV_MISSING: Environment variable ${target.passphrase_env} is not set`, 2);
     return value;
   }
   return passphrases.get(remoteKey(target)) ?? null;
@@ -101,7 +101,7 @@ export function sshInvocation(target: RemoteTarget, remoteCommand: string, optio
   else if (process.platform !== "win32") args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
   const passphrase = options.passphrase === false ? null : passphraseFor(target);
   if (passphrase) {
-    if (process.platform === "win32") throw new AitermError("REMOTE_PASSPHRASE_UNSUPPORTED: Windowsの呼び出し元ではssh-agentを使ってください", 2);
+    if (process.platform === "win32") throw new AitermError("REMOTE_PASSPHRASE_UNSUPPORTED: Use ssh-agent on a Windows caller", 2);
     env.SSH_ASKPASS = askpassScript();
     env.SSH_ASKPASS_REQUIRE = "force";
     env.AITERM_SSH_PASSPHRASE = passphrase;
@@ -162,7 +162,7 @@ export function remoteShell(target: RemoteTarget, options: { controlMaster?: boo
       if (code === 255) {
         if (target.trusted_ref || target.ssh) { const failure = classifySshFailure(stderr); throw new RemoteTerminalError(failure.code, failure.message, failure.action); }
         const detail = stderr.trim().split("\n").slice(-3).join(" / ") || "exit 255";
-        throw new AitermError(`REMOTE_CONNECT_FAILED: ${remoteLabel(target)} へ接続できません（${detail}）`, 2);
+        throw new AitermError(`REMOTE_CONNECT_FAILED: Cannot connect to ${remoteLabel(target)} (${detail})`, 2);
       }
       return classifyRemoteShell(stdout);
     });
@@ -200,7 +200,7 @@ export function remotePlatform(target: RemoteTarget, options: { controlMaster?: 
       if (code === 255) {
         if (target.trusted_ref || target.ssh) { const failure = classifySshFailure(stderr); throw new RemoteTerminalError(failure.code, failure.message, failure.action); }
         const detail = stderr.trim().split("\n").slice(-3).join(" / ") || "exit 255";
-        throw new AitermError(`REMOTE_CONNECT_FAILED: ${remoteLabel(target)} へ接続できません（${detail}）`, 2);
+        throw new AitermError(`REMOTE_CONNECT_FAILED: Cannot connect to ${remoteLabel(target)} (${detail})`, 2);
       }
       const found = classifyRemotePlatform(stdout);
       // The same run tells which shell sshd starts, so a command build needs no second probe (T4).
@@ -382,7 +382,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
         throw new AitermError(`${failure.code}: ${failure.message}${failure.action ? ` (${failure.action})` : ""}`, 2);
       }
       const detail = stderr.trim().split("\n").slice(-3).join(" / ") || (error instanceof Error ? error.message : String(error));
-      throw new AitermError(`REMOTE_CONNECT_FAILED: ${remoteLabel(target)} のAitermへ接続できません（${detail}）`, 2);
+      throw new AitermError(`REMOTE_CONNECT_FAILED: Cannot connect to Aiterm on ${remoteLabel(target)} (${detail})`, 2);
     }
     requireRemoteVersion(client, minimumVersion);
     const result = await client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true });
@@ -400,8 +400,8 @@ export const followFlagFor = (terminalVersion: string | null | undefined): "--in
   terminalVersion && versionAtLeast(terminalVersion, "0.70.105") ? "--input-ref" : "--steer";
 
 export function remoteWaitCommand(shell: RemoteShell, session: string, cursor: number | null, operationId: string | null, timeout: number, inputId?: string, trusted = false, steerId?: string, followFlag: "--input-ref" | "--steer" = "--input-ref"): string {
-  if (!SESSION_RE.test(session)) throw new AitermError("REMOTE_SESSION_INVALID: session名が不正です", 2);
-  if (operationId !== null && !OPERATION_RE.test(operationId)) throw new AitermError("REMOTE_OPERATION_INVALID: operation_idが不正です", 2);
+  if (!SESSION_RE.test(session)) throw new AitermError("REMOTE_SESSION_INVALID: Invalid session name", 2);
+  if (operationId !== null && !OPERATION_RE.test(operationId)) throw new AitermError("REMOTE_OPERATION_INVALID: Invalid operation_id", 2);
   if (inputId !== undefined && (!/^[a-f0-9]{32}$/.test(inputId) || cursor === null)) throw new AitermError("REMOTE_INPUT_INVALID: input_id requires its original cursor", 2);
   if (steerId !== undefined && (!/^[0-9a-f]{16}$/.test(steerId) || cursor === null || inputId !== undefined || operationId !== null)) throw new AitermError("REMOTE_STEER_INVALID: steer_id requires its cursor alone", 2);
   const parts = ["--session", session, "--timeout", String(timeout)];
@@ -445,11 +445,11 @@ export async function observeRemoteAgentDone(target: RemoteTarget, session: stri
   const infinite = options.timeout === Infinity || options.timeout === undefined;
   const deadline = infinite ? Infinity : Date.now() + (options.timeout ?? 0) * 1000;
   for (;;) {
-    if (options.signal?.aborted) throw new AitermError("REMOTE_OBSERVE_ABORTED: 観測を停止しました", 2);
+    if (options.signal?.aborted) throw new AitermError("REMOTE_OBSERVE_ABORTED: Observation was stopped", 2);
     const remaining = infinite ? 86_400 : Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
     const command = remoteWaitCommand(await remoteShell(target), session, options.cursor ?? null, options.operation_id ?? null, Math.min(remaining, 86_400), options.input_id, runtimeFirst(target));
     const { code, stdout, stderr } = await runSsh(target, command, options.signal);
-    if (options.signal?.aborted) throw new AitermError("REMOTE_OBSERVE_ABORTED: 観測を停止しました", 2);
+    if (options.signal?.aborted) throw new AitermError("REMOTE_OBSERVE_ABORTED: Observation was stopped", 2);
     const line = stdout.trim().split("\n").pop() ?? "";
     let parsed: any = null;
     try { parsed = line ? JSON.parse(line) : null; } catch { parsed = null; }
@@ -459,7 +459,7 @@ export async function observeRemoteAgentDone(target: RemoteTarget, session: stri
       return observation;
     }
     if (parsed && parsed.ok === false) {
-      throw new AitermError(`REMOTE_WAIT_FAILED: ${remoteLabel(target)} の完了観測が失敗しました（${parsed.code}: ${parsed.message}）`, 2);
+      throw new AitermError(`REMOTE_WAIT_FAILED: Completion observation on ${remoteLabel(target)} failed (${parsed.code}: ${parsed.message})`, 2);
     }
     // 255はssh自身の失敗。現地のセッションは生きているので、同じcursorでつなぎ直す。
     if (code === 255 && (infinite || Date.now() < deadline)) {
@@ -467,7 +467,7 @@ export async function observeRemoteAgentDone(target: RemoteTarget, session: stri
       continue;
     }
     const detail = stderr.trim().split("\n").slice(-3).join(" / ") || `exit ${code}`;
-    throw new AitermError(`REMOTE_WAIT_FAILED: ${remoteLabel(target)} の完了観測が失敗しました（${detail}）`, 2);
+    throw new AitermError(`REMOTE_WAIT_FAILED: Completion observation on ${remoteLabel(target)} failed (${detail})`, 2);
   }
 }
 
@@ -480,11 +480,11 @@ export async function readRemoteAgentAnswer(target: RemoteTarget, session: strin
   const structured = result.structuredContent as { text?: unknown; turn_id?: unknown } | undefined;
   if (result.isError || !structured || typeof structured.text !== "string") {
     const message = result.content.map((item) => item.text).join("\n").slice(0, 500);
-    throw new AitermError(`REMOTE_ANSWER_UNAVAILABLE: ${remoteLabel(target)} から回答を取得できません（${message}）`, 2);
+    throw new AitermError(`REMOTE_ANSWER_UNAVAILABLE: Cannot get the answer from ${remoteLabel(target)} (${message})`, 2);
   }
   const expected = options.completion?.turn_id ?? null;
   if (expected && structured.turn_id && structured.turn_id !== expected) {
-    throw new AitermError("REMOTE_ANSWER_REPLACED: 回収対象の完了情報が置換されました。別の回答は配送しません", 2);
+    throw new AitermError("REMOTE_ANSWER_REPLACED: The completion information to be collected was replaced. A different answer is not delivered", 2);
   }
   return { text: structured.text };
 }

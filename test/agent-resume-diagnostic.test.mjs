@@ -78,7 +78,7 @@ for(const storeRefused of [false,true])test(`core preflight keeps its original r
  if(storeRefused){const mock=t.mock.method(fs,'renameSync',(from,to)=>{if(to===path)throw new Error('diagnostic refused');return original(from,to);});
   syncBuiltinESMExports();t.after(()=>{mock.mock.restore();syncBuiltinESMExports();});}
  await assert.rejects(dispatchAgentTurn(name,'SECRET'),error=>{
-  assert.equal(error.code,2);assert.match(error.message,/保存した休止会話の再開情報/);assert.equal(error.resumeFailure,undefined);return true;
+  assert.equal(error.code,2);assert.match(error.message,/resume information of the saved hibernated conversation/);assert.equal(error.resumeFailure,undefined);return true;
  });
  assert.equal(fs.existsSync(path),!storeRefused);assert.equal(readAgentResumeAttempt(meta),null);
  if(!storeRefused){const record=JSON.parse(fs.readFileSync(path,'utf8'));

@@ -55,13 +55,13 @@ export function installedVersion(root = packageRoot()): string {
 
 /** npm registryで版指定（latest等）を具体的な版へ解決する。 */
 export function resolveTargetVersion(spec: string, run: UpdateRun = runUpdateCommand): string {
-  if (!SPEC_RE.test(spec)) throw new UpdateError("version_invalid", `版の指定が不正です: ${spec}`);
+  if (!SPEC_RE.test(spec)) throw new UpdateError("version_invalid", `Invalid version specification: ${spec}`);
   const result = run(npm(), ["view", `aiterm-mcp@${spec}`, "version", "--json"], 120_000);
-  if (result.status !== 0) throw new UpdateError("registry_unreachable", `npm view が失敗しました: ${tail(result.stderr) || result.error || `exit ${result.status}`}`);
+  if (result.status !== 0) throw new UpdateError("registry_unreachable", `npm view failed: ${tail(result.stderr) || result.error || `exit ${result.status}`}`);
   let parsed: unknown;
   try { parsed = JSON.parse(result.stdout); } catch { parsed = null; }
   const version = Array.isArray(parsed) ? parsed.at(-1) : parsed;
-  if (typeof version !== "string" || !VERSION_RE.test(version)) throw new UpdateError("version_not_found", `aiterm-mcp@${spec} がnpm registryにありません`);
+  if (typeof version !== "string" || !VERSION_RE.test(version)) throw new UpdateError("version_not_found", `aiterm-mcp@${spec} is not in the npm registry`);
   return version;
 }
 
@@ -133,7 +133,7 @@ export function updateLocal(options: { version: string; check?: boolean; run?: U
     base.from_version = installedVersion(root);
     const prefix = globalPrefixOf(root);
     if (!prefix) {
-      throw new UpdateError("global_package_required", `npm install -g aiterm-mcp で入れたAitermだけを更新します（現在: ${root}）`);
+      throw new UpdateError("global_package_required", `Only an Aiterm installed with npm install -g aiterm-mcp can be updated (current: ${root})`);
     }
     const installed = root;
     const target = VERSION_RE.test(options.version) ? options.version : resolveTargetVersion(options.version, run);
@@ -149,12 +149,12 @@ export function updateLocal(options: { version: string; check?: boolean; run?: U
         const detail = tail(install.stderr) || install.error || `exit ${install.status}`;
         if (/EACCES|EPERM|permission denied/iu.test(detail)) {
           return { ...base, status: "permission_required", reason_code: "npm_global_not_writable",
-            message: `npmのglobal導入先へ書き込めません。管理者権限で npm install -g aiterm-mcp@${target} を実行してから、もう一度 aiterm-update を実行してください（${detail}）` };
+            message: `Cannot write to the npm global install location. Run npm install -g aiterm-mcp@${target} with administrator privileges, then run aiterm-update again (${detail})` };
         }
-        throw new UpdateError("npm_install_failed", `npm install -g aiterm-mcp@${target} が失敗しました: ${detail}`);
+        throw new UpdateError("npm_install_failed", `npm install -g aiterm-mcp@${target} failed: ${detail}`);
       }
       const now = installedVersion(installed);
-      if (now !== target) throw new UpdateError("npm_install_unverified", `導入後の版が ${now} です（期待: ${target}）`);
+      if (now !== target) throw new UpdateError("npm_install_unverified", `The installed version is ${now} (expected: ${target})`);
       status = "updated";
     }
     // aiterm-setupは`npm root -g`で自分がglobal導入かを確かめる。環境のprefix設定が別を指していても、更新した場所を見せる。
@@ -172,7 +172,7 @@ export function updateLocal(options: { version: string; check?: boolean; run?: U
       base.retire = value?.schema === "aiterm.retire-stale.v1" ? value as unknown as RetireResult : null;
     }
     if (!base.setup_status) {
-      return { ...base, status, reason_code: "setup_failed", message: `aiterm-setup --json が結果を返しません: ${tail(setup.stderr) || setup.error || `exit ${setup.status}`}` };
+      return { ...base, status, reason_code: "setup_failed", message: `aiterm-setup --json returned no result: ${tail(setup.stderr) || setup.error || `exit ${setup.status}`}` };
     }
     return { ...base, status };
   } catch (error) {
@@ -186,7 +186,7 @@ export function updateLocal(options: { version: string; check?: boolean; run?: U
  * 指定の版を入れてから新しい`aiterm-update`へ渡す。versionは検証済みの具体的な版だけを埋め込む。
  */
 export function remoteUpdateCommand(shell: RemoteShell, version: string, check: boolean): string {
-  if (!VERSION_RE.test(version)) throw new UpdateError("version_invalid", `版の指定が不正です: ${version}`);
+  if (!VERSION_RE.test(version)) throw new UpdateError("version_invalid", `Invalid version specification: ${version}`);
   const args = `--json --version ${version}${check ? " --check" : ""}`;
   const install = `npm install -g aiterm-mcp@${version} --no-audit --no-fund`;
   if (shell === "powershell") {
@@ -243,7 +243,7 @@ export async function updateRemote(target: RemoteTarget, version: string, check:
   });
   const result = remoteUpdateResult(outcome.stdout);
   if (!result) {
-    return failed("remote_update_failed", `現地の更新が結果を返しません: ${tail(outcome.stderr) || outcome.error || `exit ${outcome.status}`}`);
+    return failed("remote_update_failed", `The update on the target host returned no result: ${tail(outcome.stderr) || outcome.error || `exit ${outcome.status}`}`);
   }
   return {
     from_version: null, to_version: version, setup_status: null, running_servers: null,

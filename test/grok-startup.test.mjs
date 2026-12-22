@@ -41,7 +41,7 @@ test("GrokとComposerのsandbox起動拒否は待機せず原因付きエラー�
           && /GROK_SANDBOX_STARTUP_FAILED/.test(error.message)
           && /symlink component/.test(error.message)
           && /factory\.json/.test(error.message)
-          && /送信していません/.test(error.message),
+          && /No string was sent/.test(error.message),
       );
     }
   }

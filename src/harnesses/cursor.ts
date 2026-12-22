@@ -120,7 +120,7 @@ export function cursorTranscript(meta: AgentMetadata): string | null {
   }
   const matches = listCursorTranscripts(meta).filter((file) => cursorTranscriptMatchesLaunch(file, meta));
   if (matches.length > 1) {
-    throw new AitermError("共有Cursor homeに同じlaunch markerのtranscriptが複数あります。sessionを閉じて起動し直してください。", 2);
+    throw new AitermError("The shared Cursor home has multiple transcripts with the same launch marker. Close the session and launch again.", 2);
   }
   return matches[0] ?? null;
 }
@@ -154,7 +154,7 @@ export function cursorTurnError(record: any): { message: string; kind: string | 
   const flat = typeof record.error === "string" ? record.error.replace(/\s+/g, " ").trim() : "";
   if (/^user aborted request\b/i.test(flat)) return null;
   const limit = /usage limit/i.test(flat);
-  const text = flat.replace(/https?:\/\/[^\s)\]>"']+/gi, "…") || "Cursorのturnが誤りで終わりました（理由の文は記録にありません）";
+  const text = flat.replace(/https?:\/\/[^\s)\]>"']+/gi, "…") || "The Cursor turn ended in error (the record has no reason text)";
   const max = limit ? CURSOR_LIMIT_LINE_MAX : CURSOR_ERROR_LINE_MAX;
   return {
     message: text.length > max ? `${text.slice(0, max - 1)}…` : text,
@@ -399,9 +399,9 @@ export function createCursorAgentMetadata(
 
 export function validateCursorModelEffort(model: string | null, effort: string | null): void {
   if (!effort) return;
-  if (!model) throw new AitermError("Cursor CLIで reasoning_effort を指定する時は model も指定してください", 2);
+  if (!model) throw new AitermError("When specifying reasoning_effort for Cursor CLI, also specify model", 2);
   if (model.includes("[") || model.includes("]")) {
-    throw new AitermError("Cursor CLIのmodelへ既にparameter overrideがあります。reasoning_effortとの二重指定はできません", 2);
+    throw new AitermError("The Cursor CLI model already has a parameter override. It cannot be specified together with reasoning_effort", 2);
   }
 }
 
@@ -435,17 +435,17 @@ export function cursorModelLines(bin: string, cwd: string): { id: string; label:
   });
   if (result.error || result.status !== 0) {
     const detail = result.error?.message || result.stderr?.trim() || `exit=${result.status ?? "unknown"}`;
-    throw new AitermError(`Cursor model catalog を取得できません: ${detail}`, 2);
+    throw new AitermError(`Cannot get the Cursor model catalog: ${detail}`, 2);
   }
   const text = result.stdout.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   if (!/^Available models\s*$/m.test(text)) {
-    throw new AitermError("Cursor model catalog の出力形式が不正です（Available models がありません）", 2);
+    throw new AitermError("Invalid output format of the Cursor model catalog (no Available models)", 2);
   }
   const models = text.split(/\r?\n/).flatMap((line) => {
     const match = line.match(/^([^\s]+)\s+-\s+(.+)$/);
     return match ? [{ id: match[1], label: match[2].replace(/[\u200b\s]+$/u, "") }] : [];
   });
-  if (models.length === 0) throw new AitermError("Cursor model catalog に利用可能なmodelがありません", 2);
+  if (models.length === 0) throw new AitermError("The Cursor model catalog has no available models", 2);
   return models;
 }
 
@@ -531,13 +531,13 @@ export function assertCursorModelAvailable(bin: string, cwd: string, model: stri
   const models = cursorModelCatalog(bin, cwd);
   if (fast && !models.includes(effective)) {
     throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
-      `Cursor の一覧に ${JSON.stringify(effective)} がありません（model=${model}${effort ? `、reasoning_effort=${effort}` : ""} のfast版）。起動していません。`);
+      `${JSON.stringify(effective)} is not in the Cursor list (fast version of model=${model}${effort ? `, reasoning_effort=${effort}` : ""}). Not launched.`);
   }
   const available = effort || fast ? models.includes(effective) : models.includes(model) || models.some(id => cursorBaseModel(id)?.base === model);
   if (!available) {
     throw new AitermError(
-      `Cursor model catalog に ${JSON.stringify(effective)} がありません。` +
-        "modelとreasoning_effortから作る正規IDが存在しないため、別modelへfallbackせず中止しました",
+      `${JSON.stringify(effective)} is not in the Cursor model catalog. ` +
+        "No canonical ID built from model and reasoning_effort exists, so launch was aborted without falling back to another model",
       2,
     );
   }
@@ -545,7 +545,7 @@ export function assertCursorModelAvailable(bin: string, cwd: string, model: stri
 
 export function cursorEffortNavigation(screen: string, effort: string): { down: number; label: string } {
   const label = CURSOR_EFFORT_LABELS[effort.toLowerCase()];
-  if (!label) throw new AitermError(`Cursorのreasoning_effort ${JSON.stringify(effort)} は未対応です`, 2);
+  if (!label) throw new AitermError(`Cursor reasoning_effort ${JSON.stringify(effort)} is not supported`, 2);
   const choices = cursorParameterLines(screen).flatMap((line) => {
     const match = line.match(/^\s*(→\s*)?[●○◯]\s+(.+?)(?:\s+✓)?\s*$/);
     return match ? [{ selected: !!match[1], label: match[2] }] : [];
@@ -553,7 +553,7 @@ export function cursorEffortNavigation(screen: string, effort: string): { down: 
   const current = choices.findIndex((choice) => choice.selected);
   const target = choices.findIndex((choice) => choice.label === label);
   if (current < 0 || target < 0) {
-    throw new AitermError(`Cursorのmodel parameter画面に reasoning effort ${label} がありません`, 2);
+    throw new AitermError(`The Cursor model parameter screen has no reasoning effort ${label}`, 2);
   }
   return { down: (target - current + choices.length) % choices.length, label };
 }
@@ -567,12 +567,12 @@ export function assertCursorAuthenticationReady(bin: string): void {
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   if (result.error == null && result.status === 0 && !/not logged in|unauthenticated|sign in/i.test(output)) return;
   if (/not logged in|unauthenticated|sign in/i.test(output)) {
-    throw launchAuthRequired("cursor-cli", "Cursor Agent CLIが未認証です。sessionは作成していません。通常端末で公式の `agent login` を一度だけ完了してください。");
+    throw launchAuthRequired("cursor-cli", "Cursor Agent CLI is not authenticated. No session was created. Complete the official `agent login` once in a normal terminal.");
   }
   const timedOut = result.error && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
   throw new AitermError(
-    `Cursor Agent CLIの認証状態を起動前に確認できません${timedOut ? "（5秒でtimeout）" : ""}。sessionは作成していません。` +
-      "通常端末で `agent status` が成功することを確認してください。",
+    `Cannot confirm the Cursor Agent CLI authentication status before launch${timedOut ? " (timed out after 5 seconds)" : ""}. No session was created. ` +
+      "Confirm that `agent status` succeeds in a normal terminal.",
     2,
   );
 }
@@ -676,7 +676,7 @@ export function cursorPromptWithLineage(meta: AgentMetadata, prompt: string): st
 
 export function cursorLaunchNote(model: string | null, effort: string | null, meta: AgentMetadata | null): string {
   const effective = cursorModelArgument(model, effort);
-  const modelNote = effective ? ` model=${JSON.stringify(effective)}（引数）` : " model=Cursor CLI既定";
+  const modelNote = effective ? ` model=${JSON.stringify(effective)} (argument)` : " model=Cursor CLI default";
   return `${modelNote}${writeScopeLaunchNote("cursor", meta?.write_scope)}`;
 }
 
@@ -759,7 +759,7 @@ export function cursorHookBlocked(screen: string): { message: string } | null {
   }
   // hookを動かしたNode自身の警告は拒否の理由ではない。
   const message = lines.filter(line => line && !/ExperimentalWarning|--trace-warnings|^any time$/.test(line)).join(" ");
-  return { message: (message || "(hookは理由を出していません)").slice(0, CURSOR_HOOK_BLOCKED_MESSAGE_LIMIT) };
+  return { message: (message || "(the hook gave no reason)").slice(0, CURSOR_HOOK_BLOCKED_MESSAGE_LIMIT) };
 }
 
 // 送信前hookの実行中、Cursorは入力欄の上に「Working」の回転表示だけを出し、入力欄はまだ「Plan, search, build anything」の
@@ -794,11 +794,11 @@ export function cursorAuthStatus(bin: string, cwd: string, env = process.env): A
   // 無効なtoken（期限切れ等）の時、公式statusは「Logged in (unable to fetch user details)」と終了0で答える（2026-10-05）。
   // 期限切れか、通信できないだけかは、この答えからは分からない。認証済みとは返さない。
   if (!result.error && /unable to fetch user details/i.test(output)) {
-    return { status: "failed", message: "Cursorのログインを確認できません（期限切れか、通信できない状態です）。入り直す時はagent_authのstartにrelogin:trueを付けてください。" };
+    return { status: "failed", message: "Cannot confirm the Cursor login (expired, or communication is unavailable). To log in again, add relogin:true to agent_auth start." };
   }
   // launcherと同じ公式status契約。stderrやアカウント情報はreceiptへ載せない。
   if (!result.error && result.status === 0) return { status: "authenticated", message: null };
-  return { status: "failed", message: "Cursor Agent CLIの公式認証状態を確認できません。" };
+  return { status: "failed", message: "Cannot confirm Cursor Agent CLI's official authentication status." };
 }
 
 export function cursorAuthPane(screen: string): AgentAuthPane {

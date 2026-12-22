@@ -23,10 +23,10 @@ export function deliveryProviderFile(home = process.env.HOME ?? homedir()): stri
 export function writeDeliveryProvider(home: string, registration: Registration): "configured" | "unchanged" {
   const entry = registration.args[0];
   if (!path.isAbsolute(home) || !path.isAbsolute(registration.command) || typeof entry !== "string" || !path.isAbsolute(entry)) {
-    throw new Error("delivery providerの記録には、homeと登録の絶対pathが要ります");
+    throw new Error("A delivery provider record requires absolute paths for home and registration");
   }
   const cli = path.join(path.dirname(entry), "parent-delivery-cli.js");
-  if (!fs.existsSync(cli)) throw new Error("aiterm-parent-deliveryの入口が、登録と同じ導入の中にありません");
+  if (!fs.existsSync(cli)) throw new Error("The aiterm-parent-delivery entry point is not inside the same installation as the registration");
   const next = { schema: DELIVERY_PROVIDER_SCHEMA, version: pkg.version, node: registration.command, cli };
   const file = deliveryProviderFile(home);
   try { if (isDeepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")), next)) return "unchanged"; } catch { /* 無い・読めない時は書く */ }

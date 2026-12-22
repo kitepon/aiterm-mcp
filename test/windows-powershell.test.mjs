@@ -50,11 +50,11 @@ test("一時的なprobe失敗は未導入と分類せず、cacheへ書かない"
   for (const failure of [{ status: null, error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) }, { status: null, signal: "SIGTERM" }]) {
     const cache = memoryCache();
     assert.throws(() => resolveWindowsPowerShell7(() => failure, cache),
-      error => /一時的に失敗/u.test(error.message) && !/PowerShell 7が必要です|winget/u.test(error.message));
+      error => /failed temporarily/u.test(error.message) && !/PowerShell 7 is required|winget/u.test(error.message));
     assert.equal(cache.writes, 0);
   }
   assert.throws(() => resolveWindowsPowerShell7(() => ({ status: null, error: Object.assign(new Error("n"), { code: "ENOENT" }) }), memoryCache()),
-    /PowerShell 7が必要です/u);
+    /PowerShell 7 is required/u);
 });
 
 test("検証済みcacheはexecutable・size・mtimeMs一致で子processを起こさず、変化で再probeする", () => {

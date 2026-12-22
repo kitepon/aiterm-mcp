@@ -20,7 +20,7 @@ export const isClaudeMachine = (meta: Pick<AgentMetadata, "kind" | "claude_harne
 /** The seat's data files, one set per launch: claude's stdout lines unchanged, the lines Aiterm forwards to its stdin, the host's state. */
 export function agentClaudeMachineFilePath(name: string, launchId: string, kind: "stream" | "input" | "state"): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.claude-${kind === "state" ? "machine-state.json" : `${kind}.jsonl`}`);
 }
 
@@ -51,7 +51,7 @@ export function claudeMachineResumeArgv(bin: string, model: string | null, effor
 
 function hostArgv(claudeParts: string[], prompt: string | null, meta: AgentMetadata): string[] {
   const host = fileURLToPath(new URL("../claude-machine-host.js", import.meta.url));
-  if (!fs.existsSync(host)) throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: claude-machine-host が見つかりません。npm run build を実行してください: ${host}`, 2);
+  if (!fs.existsSync(host)) throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: claude-machine-host not found. Run npm run build: ${host}`, 2);
   let promptFile: string[] = [];
   if (prompt) {
     const file = `${meta.claude_settings}.first-prompt`;

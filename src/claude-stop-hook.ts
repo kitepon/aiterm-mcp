@@ -48,7 +48,7 @@ async function readStdin(): Promise<string> {
   for await (const chunk of process.stdin) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     total += bytes.length;
-    if (total > MAX_STDIN_BYTES) fail("payload が大きすぎます");
+    if (total > MAX_STDIN_BYTES) fail("payload is too large");
     chunks.push(bytes);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -56,13 +56,13 @@ async function readStdin(): Promise<string> {
 
 function writeResult(file: string, value: unknown): void {
   const body = JSON.stringify(value) + "\n";
-  if (Buffer.byteLength(body, "utf8") > MAX_STDIN_BYTES) fail("result file が大きすぎます");
+  if (Buffer.byteLength(body, "utf8") > MAX_STDIN_BYTES) fail("result file is too large");
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   const fd = fs.openSync(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
   try {
     const expected = Buffer.byteLength(body, "utf8");
     const written = fs.writeSync(fd, body, undefined, "utf8");
-    if (written !== expected) fail("result file への書込みが途中で終了しました");
+    if (written !== expected) fail("Writing to the result file ended partway");
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
@@ -78,7 +78,7 @@ function writeResult(file: string, value: unknown): void {
 
 function appendEvent(file: string, event: unknown): void {
   const line = JSON.stringify(event) + "\n";
-  if (Buffer.byteLength(line, "utf8") > 64 * 1024) fail("event line が大きすぎます");
+  if (Buffer.byteLength(line, "utf8") > 64 * 1024) fail("event line is too large");
   const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_WRONLY, 0o600);
   try {
     // st は短書き込み時の巻き戻し（ftruncate）に使う。安全性検査としては使わない。
@@ -87,7 +87,7 @@ function appendEvent(file: string, event: unknown): void {
     const written = fs.writeSync(fd, line, undefined, "utf8");
     if (written !== expected) {
       fs.ftruncateSync(fd, st.size);
-      fail(`event file への書込みが途中で終了しました: ${file}`);
+      fail(`Writing to the event file ended partway: ${file}`);
     }
     fs.fsyncSync(fd);
   } finally {
@@ -108,13 +108,13 @@ function readOperationMarker(file: string): OperationMarker | null {
     fd = fs.openSync(file, fs.constants.O_RDONLY);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    fail(`operation markerを安全に開けません: ${file}`);
+    fail(`Cannot safely open the operation marker: ${file}`);
   }
   try {
     const st = fs.fstatSync(fd!);
     // parse する入力の上限だけ残す（owner・link 数・mode の検査は撤去した）。
     if (st.size > 1024) {
-      fail(`operation markerが大きすぎます: ${file}`);
+      fail(`operation marker is too large: ${file}`);
     }
     const body = fs.readFileSync(fd!, "utf8");
     const value = JSON.parse(body) as Record<string, unknown>;
@@ -134,12 +134,12 @@ function consumeOperationMarker(file: string, marker: OperationMarker): void {
   try {
     st = fs.lstatSync(file);
   } catch {
-    fail("operation markerが完了記録中に消失しました");
+    fail("operation marker disappeared while recording completion");
   }
   // dev/ino は「先に stat したのと同じ実体か」という同一性の検査であり、operation 相関の
   // 正しさそのもの。撤去した安全設備（symlink・owner・link 数・mode）とは別物なので残す。
   if (st!.dev !== marker.dev || st!.ino !== marker.ino) {
-    fail("operation markerが完了記録中に置換されました");
+    fail("operation marker was replaced while recording completion");
   }
   fs.unlinkSync(file);
 }
@@ -164,19 +164,19 @@ async function main(): Promise<void> {
   const kind = process.env.AITERM_AGENT_KIND;
   const session = process.env.AITERM_SESSION_ID || process.env.AITERM_AGENT_SESSION_ID || "";
   const launchId = process.env.AITERM_AGENT_LAUNCH_ID || "";
-  if (kind !== "claude") fail(`AITERM_AGENT_KIND が claude ではありません: ${kind ?? ""}`);
-  if (!SESSION_RE.test(session)) fail(`session id が不正です: ${session}`);
-  if (!LAUNCH_ID_RE.test(launchId)) fail(`launch id が不正です: ${launchId}`);
+  if (kind !== "claude") fail(`AITERM_AGENT_KIND is not claude: ${kind ?? ""}`);
+  if (!SESSION_RE.test(session)) fail(`Invalid session id: ${session}`);
+  if (!LAUNCH_ID_RE.test(launchId)) fail(`Invalid launch id: ${launchId}`);
 
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(await readStdin()) as Record<string, unknown>;
   } catch {
-    fail("Stop payload がJSONではありません");
+    fail("Stop payload is not JSON");
   }
-  if (payload.hook_event_name !== "Stop") fail("Stop以外のpayloadをturn完了にできません");
-  if (typeof payload.session_id !== "string" || !payload.session_id) fail("Claude session_id がありません");
-  if (typeof payload.last_assistant_message !== "string") fail("last_assistant_message がありません");
+  if (payload.hook_event_name !== "Stop") fail("A non-Stop payload cannot complete a turn");
+  if (typeof payload.session_id !== "string" || !payload.session_id) fail("Claude session_id is missing");
+  if (typeof payload.last_assistant_message !== "string") fail("last_assistant_message is missing");
 
   // 席の印（環境変数）は、席のprocessが起こした子や、Claude Codeの裏の常駐を通じて、席と関係の無い会話にも継がれる。
   // 席の会話と違う会話のStopは、席の記録（答え・event・番の印）に触らない（ADR 0119）。
@@ -189,7 +189,7 @@ async function main(): Promise<void> {
     ? completedTranscriptOffset(payload.transcript_path) : null;
   const text = payload.last_assistant_message;
   const resultBytes = Buffer.byteLength(text, "utf8");
-  if (resultBytes > MAX_RESULT_BYTES) fail(`assistant result が${MAX_RESULT_BYTES} bytesを超えています`);
+  if (resultBytes > MAX_RESULT_BYTES) fail(`assistant result exceeds ${MAX_RESULT_BYTES} bytes`);
   const resultDigest = createHash("sha256").update(text, "utf8").digest("hex");
   const resultFile = path.join(agents, `${session}.${launchId}.claude-result.json`);
   const eventFile = path.join(agents, `${session}.${launchId}.events.jsonl`);
@@ -226,7 +226,7 @@ async function main(): Promise<void> {
   try {
     recordAgentTurnEnd({ aiterm_session: session, launch_id: launchId }, { vendor: "claude",
       vendor_session_id: payload.session_id, turn_id: null, operation_id: operationId, at: endedAt });
-  } catch { process.stderr.write("aiterm: AGENT_ACTIVITY_UNCONFIRMED: 番の終了時刻を保存できません。Stop結果は保存済みです。\n"); }
+  } catch { process.stderr.write("aiterm: AGENT_ACTIVITY_UNCONFIRMED: Cannot save the turn end time. The Stop result has been saved.\n"); }
   if (operationMarker) consumeOperationMarker(operationFile, operationMarker);
   requestAgentIdleClock(session, launchId);
 }

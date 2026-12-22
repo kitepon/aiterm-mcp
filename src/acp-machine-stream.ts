@@ -26,7 +26,7 @@ export type AcpMachineFileKind = "stream" | "input" | "state";
 
 export function agentAcpMachineFilePath(name: string, launchId: string, kind: AcpMachineFileKind): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.acp-${kind === "state" ? "machine-state.json" : `${kind}.jsonl`}`);
 }
 

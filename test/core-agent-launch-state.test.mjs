@@ -93,7 +93,7 @@ test("openAgent claude agent_done: 通常settingsへStop hookとlineageを追加
   });
   try {
     assert.match(hint, /Claude Code/);
-    assert.match(hint, /agent_done 待機が有効/);
+    assert.match(hint, /agent_done waiting is enabled/);
     const meta = readAgentMeta(sid);
     assert.equal(meta.kind, "claude");
     assert.equal(meta.hook_route, "shared_claude_settings");
@@ -196,7 +196,7 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
       launch_operation_id: operationId,
     });
     assert.equal(replay[0], sid);
-    assert.match(replay[1], /CLIは再送していません/);
+    assert.match(replay[1], /CLI was not resent/);
     assert.equal(fs.readFileSync(sessionLogPath(sid), "utf8"), before, "replayでPTYへ起動commandを再送しない");
 
     assert.throws(
@@ -205,7 +205,7 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
         agent_done: true,
         launch_operation_id: `sha256:${"b".repeat(64)}`,
       }),
-      /launch identityが一致しません/,
+      /launch identity of session .* does not match/,
     );
     assert.throws(
       () => core.openAgent("claude", {
@@ -214,7 +214,7 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
         agent_done: true,
         launch_operation_id: operationId,
       }),
-      /launch identityが一致しません/,
+      /launch identity of session .* does not match/,
     );
   } finally {
     try {
@@ -229,11 +229,11 @@ test("openAgent claude: launch_operation_idのpromptless managed条件を固定�
   const operationId = `sha256:${"c".repeat(64)}`;
   assert.throws(
     () => core.openAgent("claude", { agent_done: true, launch_operation_id: operationId }),
-    /明示session_nameが必要/,
+    /requires an explicit session_name/,
   );
   assert.throws(
     () => core.openAgent("claude", { session_name: "launch_requires_managed", launch_operation_id: operationId }),
-    /agent_done:trueが必要/,
+    /requires agent_done:true/,
   );
   await assert.rejects(
     core.openAgentWithInitialPrompt("claude", {
@@ -242,7 +242,7 @@ test("openAgent claude: launch_operation_idのpromptless managed条件を固定�
       agent_done: true,
       launch_operation_id: operationId,
     }),
-    /launch_operation_idはpromptなしのClaude相関launchだけで指定できます/,
+    /launch_operation_id can only be specified for a Claude correlated launch without a prompt/,
   );
 });
 
@@ -256,8 +256,8 @@ test("openAgent grok agent_done: 通常 GROK_HOME を共有し相関・lineage�
         prompt: "Reply READY.",
       });
       try {
-        assert.match(hint, /agent_done 待機が有効/);
-        assert.match(hint, /project／user環境を共有/);
+        assert.match(hint, /agent_done waiting is enabled/);
+        assert.match(hint, /shares the normal project\/user environment/);
         const dir = agentStateDir();
         const metas = fs.readdirSync(dir).filter((f) => f.startsWith(`${sid}.`) && f.endsWith(".agent.json"));
         assert.equal(metas.length, 1);

@@ -65,8 +65,8 @@ test("Cursor resolver: 曖昧な agent ではなく公式 cursor-agent だけを
 });
 
 test("Cursor adapter: model/effort・無人承認・read-onlyを公式CLI引数へ変換しpluginを要求しない", () => {
-  assert.throws(() => validateCursorModelEffort(null, "high"), /reasoning_effort を指定する時は model も指定/);
-  assert.throws(() => validateCursorModelEffort("gpt-5[effort=high]", "high"), /二重指定/);
+  assert.throws(() => validateCursorModelEffort(null, "high"), /When specifying reasoning_effort for Cursor CLI, also specify model/);
+  assert.throws(() => validateCursorModelEffort("gpt-5[effort=high]", "high"), /cannot be specified together with reasoning_effort/);
   const meta = {
     kind: "cursor",
     launch_id: "0123456789abcdef0123456789abcdef",
@@ -104,7 +104,7 @@ test("Cursor adapter: WindowsのPowerShell pane用の起動行は値をPowerShel
     "Set-Location -LiteralPath 'C:\\work dir\\o''neil'; $env:AITERM_AGENT_KIND='cursor'; $env:AITERM_SESSION_ID='t1'");
   assert.match(line, /; & 'C:\\Users\\kite_\\AppData\\Local\\cursor-agent\\cursor-agent\.cmd' '--model' 'gpt-5\.6-sol' '--force' '--approve-mcps' '--trust' '/);
   assert.match(line, /it''s 初手'$/);
-  assert.throws(() => cursorPwshLaunchLine(null, [["BAD NAME", "x"]], argv), /環境変数名が不正/);
+  assert.throws(() => cursorPwshLaunchLine(null, [["BAD NAME", "x"]], argv), /Invalid environment variable name/);
 });
 
 test("Cursor adapter: WindowsのPowerShell paneは、shebangのscriptをGit Bashを挟んでpaneの中で走らせる", () => {
@@ -145,7 +145,7 @@ test("Cursor adapter: model parameter画面で標準effortの移動量を決め�
   ].join("\n");
   assert.deepEqual(cursorEffortNavigation(screen, "high"), { down: 5, label: "High" });
   assert.deepEqual(cursorEffortNavigation(screen, "xhigh"), { down: 6, label: "Extra High" });
-  assert.throws(() => cursorEffortNavigation(screen, "ultra"), /未対応/);
+  assert.throws(() => cursorEffortNavigation(screen, "ultra"), /is not supported/);
 });
 
 test("Cursor adapter: launch markerで通常Cursor transcriptをbindしturn境界・回答を回収する", async () => {
@@ -379,6 +379,6 @@ test("Cursor adapter: 誤りの文は1行にしてURLを伏せ、長さを切る
   assert.deepEqual(cursorTurnError(ended("request to https://api.example.test/v1/chat?key=abc failed")),
     { message: "request to … failed", kind: null, limit: false });
   assert.equal(cursorTurnError(ended("x".repeat(500))).message.length, 200);
-  assert.equal(cursorTurnError(ended(undefined)).message, "Cursorのturnが誤りで終わりました（理由の文は記録にありません）");
+  assert.equal(cursorTurnError(ended(undefined)).message, "The Cursor turn ended in error (the record has no reason text)");
   assert.equal(cursorTurnError(ended("You've hit your usage limit")).limit, true);
 });

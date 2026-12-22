@@ -277,7 +277,7 @@ test("claude-stop-hook: 不完全payloadと上限超過本文を完了eventへ�
     [
       "oversized-result",
       { session_id: "claude-session-1", hook_event_name: "Stop", last_assistant_message: "x".repeat(4 * 1024 * 1024 + 1) },
-      /bytesを超えています/,
+      /exceeds \d+ bytes/,
     ],
   ]) {
     const { tmp, agents } = makeHookState(`aiterm-claude-${label}-`);

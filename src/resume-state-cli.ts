@@ -23,6 +23,12 @@ function output(stream:NodeJS.WriteStream,bytes:Buffer|string):Promise<void>{
 }
 export async function main(args=process.argv.slice(2)):Promise<number>{
   const quiet=()=>{};process.stdout.on('error',quiet);process.stderr.on('error',quiet);
+  if(args.length===1&&(args[0]==='--help'||args[0]==='-h')){
+    await output(process.stdout,'usage: aiterm-resume-state checkpoint --session S --launch <32hex>\n'
+      +'       aiterm-resume-state restore --session S --launch <32hex> --sha256 <64hex>  (checkpoint on stdin)\n'
+      +'  -h, --help   show this help (exit 0)\n');
+    return 0;
+  }
   try{
     const p=parseResumeStateArgs(args);let bytes:Buffer,outcome:'saved'|'restored'|'already_restored';
     if(p.operation==='checkpoint'){bytes=createOfflineResumeCheckpoint(p.session_id,p.launch_id);outcome='saved';}

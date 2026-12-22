@@ -23,24 +23,24 @@ export function readWindowsProcesses(): WindowsProcess[] {
 function invalid(message: string): never { throw new CodexDeliveryError("CODEX_RELAY_CONNECTION_INVALID", message); }
 
 export function readWindowsRelay(file: string, processes = readWindowsProcesses()): WindowsRelay {
-  if (!isAbsolute(file) || lstatSync(file).isSymbolicLink() || !lstatSync(file).isFile()) invalid("WindowsのSteer接続記録が不正です。");
+  if (!isAbsolute(file) || lstatSync(file).isSymbolicLink() || !lstatSync(file).isFile()) invalid("The Windows Steer connection record is invalid.");
   const root = dirname(file);
-  if (lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) invalid("WindowsのSteer保存先が不正です。");
+  if (lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) invalid("The Windows Steer storage location is invalid.");
   // 接続情報は外部入力。読む前に所有者とACLを検証し、権限を修復して成功扱いしない。
   windowsPowerShellSync(`
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 foreach ($entry in @(${quotePowerShell(root)}, ${quotePowerShell(file)}, ${quotePowerShell(join(root, "token"))})) {
   $acl = Get-Acl -LiteralPath $entry
-  if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin @($sid, 'S-1-5-32-544')) { throw 'Steer保存先の所有者が一致しません' }
+  if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin @($sid, 'S-1-5-32-544')) { throw 'The Steer storage owner does not match' }
   foreach ($rule in $acl.Access) {
     $identity = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
-    if ($rule.AccessControlType -eq 'Allow' -and $identity -notin @($sid, 'S-1-5-18', 'S-1-5-32-544')) { throw 'Steer保存先が他userへ公開されています' }
+    if ($rule.AccessControlType -eq 'Allow' -and $identity -notin @($sid, 'S-1-5-18', 'S-1-5-32-544')) { throw 'The Steer storage is exposed to other users' }
   }
 }`);
   const record = windowsRelaySchema.parse(JSON.parse(readFileSync(file, "utf8")));
   const server = processes.find(row => row.pid === record.serverPid);
   if (!server || Date.parse(server.started) !== Date.parse(record.serverStarted) || server.executable.toLowerCase() !== record.binary.toLowerCase()
-      || !server.command.includes(record.endpoint) || !server.command.includes(join(root, "token"))) invalid("Windowsの親Codex processを照合できません。");
+      || !server.command.includes(record.endpoint) || !server.command.includes(join(root, "token"))) invalid("Cannot verify the parent Codex process on Windows.");
   return record;
 }
 
@@ -58,23 +58,23 @@ export function findWindowsParentSocket(rows = readWindowsProcesses(), callerPid
       const file = join(dirname(tokenFile), "connection.json");
       if (root) {
         const location = relative(root, file);
-        if (isAbsolute(location) || location === ".." || location.startsWith("..\\")) invalid("親CodexはAitermのSteer起動設定を使っていません。Codexを完全再起動してください。");
+        if (isAbsolute(location) || location === ".." || location.startsWith("..\\")) invalid("The parent Codex is not using Aiterm's Steer launch settings. Restart Codex completely.");
       }
       const record = readWindowsRelay(file, rows);
-      if (record.serverPid !== pid) invalid("Steer接続記録と親Codexが一致しません。");
+      if (record.serverPid !== pid) invalid("The Steer connection record does not match the parent Codex.");
       return file;
     }
     seen.add(pid); pid = row?.parent_pid;
   }
-  invalid("親CodexのSteer接続がありません。aiterm-setup --codex-steer enableを実行し、Codexを再起動してください。");
+  invalid("The parent Codex has no Steer connection. Run aiterm-setup --codex-steer enable and restart Codex.");
 }
 
 export function windowsSocketConnection(file: string): { url: string; options: { headers: { Authorization: string } } } {
   const record = readWindowsRelay(file);
   const tokenFile = join(dirname(file), "token");
-  if (lstatSync(tokenFile).isSymbolicLink() || !lstatSync(tokenFile).isFile()) invalid("Steer認証fileが不正です。");
+  if (lstatSync(tokenFile).isSymbolicLink() || !lstatSync(tokenFile).isFile()) invalid("The Steer authentication file is invalid.");
   const token = readFileSync(tokenFile, "utf8");
-  if (!/^[a-f0-9]{64}$/.test(token)) invalid("Steer認証情報が不正です。");
+  if (!/^[a-f0-9]{64}$/.test(token)) invalid("The Steer credentials are invalid.");
   return { url: record.endpoint, options: { headers: { Authorization: `Bearer ${token}` } } };
 }
 
@@ -92,7 +92,7 @@ export function windowsDesktopRelay(launcher: string, rows = readWindowsProcesse
     const file = join(dirname(tokenFile), "connection.json");
     const location = relative(root, file);
     if (isAbsolute(location) || location === ".." || location.startsWith("..\\") || location.startsWith("../")) continue;
-    if (readWindowsRelay(file, rows).serverPid !== server.pid) invalid("Steer接続記録と親Codexが一致しません。");
+    if (readWindowsRelay(file, rows).serverPid !== server.pid) invalid("The Steer connection record does not match the parent Codex.");
     return file;
   }
   return null;

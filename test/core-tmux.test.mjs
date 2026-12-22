@@ -413,7 +413,7 @@ test("send mark: a persistence failure refuses before writing the command", { sk
   core.openSession(session);
   fs.mkdirSync(mark);
   try {
-    assert.throws(() => core.send(session, "echo MUST_NOT_SEND", { mark: true }), /送信IDを保存できません。文字列は送信していません/);
+    assert.throws(() => core.send(session, "echo MUST_NOT_SEND", { mark: true }), /Cannot save the send ID for the completion mark\. The text was not sent/);
   } finally {
     fs.rmSync(mark, { recursive: true });
     core.closeSession(session);
@@ -574,7 +574,7 @@ test("read wait: 不正な until 正規表現は明示エラー(code2)（B13）"
   try {
     await assert.rejects(
       () => core.readOutput(b13, { wait: true, until: "[unclosed", untilRegex: true, timeout: 2 }),
-      (e) => e.code === 2 && /until 正規表現/.test(e.message),
+      (e) => e.code === 2 && /Invalid until regular expression/.test(e.message),
     );
   } finally {
     core.closeSession(b13);

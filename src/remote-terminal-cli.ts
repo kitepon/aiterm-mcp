@@ -9,6 +9,7 @@
 //   authorize-key --ref R [--os macos|linux|windows]   (login password on stdin until EOF; R14)      provision --ref R   (macOS/Linux runtime; R16)
 //   path-status|make-dir --path P | --path-base64 B, list-dirs [--path P | --path-base64 B]   (on the terminal; R15)      runtime-smoke --expect-version V   (on the terminal)
 import { realpathSync } from "node:fs";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { z } from "zod";
@@ -123,11 +124,35 @@ function serve(): void {
   server.connect(new StdioServerTransport()).catch(error => { console.error("aiterm-remote-terminal fatal:", error); process.exit(1); });
 }
 
-export const USAGE = "usage: aiterm-remote-terminal serve|status|register|trust-confirm|credential-load|authorize-key|provision|transcript-read|path-status|make-dir|list-dirs|runtime-smoke|retire-stale|prune-runtimes|export|install-key|install-aiterm|probe|command\n" +
-  "  serve                 stdio MCP server for one bound connection\n" +
-  "  status --ref R | register --host H --user U [--port N] [--key-file F] [--known-hosts F] [--host-key-alias A] | trust-confirm --ref R --fingerprint F\n" +
-  "  Each other command prints one JSON line (exit 0 on success, 2 on error). See the header of this file or remote-terminal.md for flags.\n" +
-  "  -h, --help            show this help (exit 0)\n";
+const PEER = "--host H --user U [--port N] --known-hosts F [--host-key-alias A]";
+const PIN = `${PEER} (--identity-agent S | --identity-file F)`;
+export const usage = (name = "aiterm-remote-terminal") => [
+  `usage: ${name} serve|status|register|trust-confirm|credential-load|authorize-key|provision|transcript-read|path-status|make-dir|list-dirs|runtime-smoke|retire-stale|prune-runtimes|export|install-key|install-aiterm|probe|command`,
+  "  serve                 stdio MCP server for one bound connection",
+  "  status --ref R",
+  "  register --host H --user U [--port N] [--key-file F] [--known-hosts F] [--host-key-alias A]",
+  "  trust-confirm --ref R --fingerprint F",
+  "  credential-load --ref R --terminal-id ID --handle UUID --revision N --purpose ssh-key   (key bytes on stdin)",
+  "  authorize-key --ref R [--os macos|linux|windows]                                        (login password on stdin until EOF)",
+  "  provision --ref R                                                                       (macOS/Linux runtime)",
+  "  export --ref R",
+  `  install-key ${PEER} --public-key-file F [--os macos|linux|windows]   (password on stdin)`,
+  `  install-aiterm ${PIN}`,
+  `  probe ${PIN}`,
+  `  command ${PIN} --op OP [--path P | --path-base64 B] [--harness H]`,
+  `      OP: ${REMOTE_COMMAND_OPS.join(", ")}`,
+  "  transcript-read --session S [--cursor-session ID --offset N] [--max-bytes N]",
+  "  path-status --path P | --path-base64 B",
+  "  make-dir --path P | --path-base64 B",
+  "  list-dirs [--path P | --path-base64 B]",
+  "  runtime-smoke --expect-version V",
+  "  retire-stale [--since EPOCH_SECONDS] [--force]",
+  "  prune-runtimes",
+  "  Every command except serve prints one JSON line (exit 0 on success, 2 on error; no or unknown command: exit 64).",
+  "  -h, --help            show this help (exit 0)",
+  "",
+].join("\n");
+const USAGE = usage(process.argv[1] && /^aiterm-remote(\.[a-z0-9]+)?$/i.test(basename(process.argv[1])) ? "aiterm-remote" : "aiterm-remote-terminal");
 
 export function main(args: string[]): void {
   const [command, ...rest] = args;

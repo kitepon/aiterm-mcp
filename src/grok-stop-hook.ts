@@ -45,7 +45,7 @@ async function readStdin(): Promise<string> {
   for await (const chunk of process.stdin) {
     const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     total += b.length;
-    if (total > MAX_STDIN_BYTES) fail("payload が大きすぎます");
+    if (total > MAX_STDIN_BYTES) fail("payload is too large");
     chunks.push(b);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -53,7 +53,7 @@ async function readStdin(): Promise<string> {
 
 function appendEvent(file: string, event: unknown): void {
   const line = JSON.stringify(event) + "\n";
-  if (Buffer.byteLength(line, "utf8") > 64 * 1024) fail("event line が大きすぎます");
+  if (Buffer.byteLength(line, "utf8") > 64 * 1024) fail("event line is too large");
   const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_WRONLY, 0o600);
   try {
     const st = fs.fstatSync(fd);
@@ -61,7 +61,7 @@ function appendEvent(file: string, event: unknown): void {
     const written = fs.writeSync(fd, line, undefined, "utf8");
     if (written < Buffer.byteLength(line, "utf8")) {
       fs.ftruncateSync(fd, st.size);
-      fail(`event file への書込みが途中で終了しました: ${file}`);
+      fail(`Writing to the event file ended partway: ${file}`);
     }
   } finally {
     fs.closeSync(fd);
@@ -73,9 +73,9 @@ async function main(): Promise<void> {
   const kind = process.env.AITERM_AGENT_KIND;
   const session = process.env.AITERM_SESSION_ID || process.env.AITERM_AGENT_SESSION_ID || "";
   const launchId = process.env.AITERM_AGENT_LAUNCH_ID || "";
-  if (kind !== "grok") fail(`AITERM_AGENT_KIND が grok ではありません: ${kind ?? ""}`);
-  if (!SESSION_RE.test(session)) fail(`session id が不正です: ${session}`);
-  if (!LAUNCH_ID_RE.test(launchId)) fail(`launch id が不正です: ${launchId}`);
+  if (kind !== "grok") fail(`AITERM_AGENT_KIND is not grok: ${kind ?? ""}`);
+  if (!SESSION_RE.test(session)) fail(`Invalid session id: ${session}`);
+  if (!LAUNCH_ID_RE.test(launchId)) fail(`Invalid launch id: ${launchId}`);
 
   let payload: Record<string, unknown> = {};
   const input = await readStdin();

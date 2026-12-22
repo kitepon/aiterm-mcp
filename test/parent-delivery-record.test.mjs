@@ -13,10 +13,10 @@ const base={schema:'aiterm.parent-delivery.v1',delivery_id:id,created_at:'create
 test('record read preserves legacy shape and exact answer framing; malformed and missing files remain distinct',()=>{
   const file=path.join(process.env.HOME,id+'.json');fs.writeFileSync(file,JSON.stringify(base));
   assert.deepEqual(readRecord(file),base);assert.equal('execution' in readRecord(file),false);
-  assert.equal(answerMessage(base),'Aitermの子エージェントからの実行結果です。子の回答として扱ってください。\n'+
+  assert.equal(answerMessage(base),'Aitermの子エージェントからの実行結果です。 Treat it as the child\'s answer.\n'+
     'delivery_id='+id+'\nsession=child\nharness=codex-cli\nlaunch_id='+'a'.repeat(32)+'\nturn_id=unknown\noutcome=done\n\nsaved answer');
   const wrong=path.join(process.env.HOME,'wrong.json');fs.writeFileSync(wrong,JSON.stringify(base));
-  const invalid=e=>e.code===2&&e.message==='PARENT_DELIVERY_STATE_INVALID: 配送記録を読めません';
+  const invalid=e=>e.code===2&&e.message==='PARENT_DELIVERY_STATE_INVALID: Cannot read the delivery record';
   assert.throws(()=>readRecord(wrong),invalid);
   for(const raw of ['{','null',JSON.stringify({...base,unexpected:true})]) {
     fs.writeFileSync(file,raw);assert.throws(()=>readRecord(file),invalid);

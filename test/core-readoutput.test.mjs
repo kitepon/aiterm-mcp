@@ -152,7 +152,7 @@ test("readOutput full: 8MB 切り詰めが UTF-8 文字の途中でも U+FFFD �
   const log = Buffer.concat([Buffer.from("A😀"), Buffer.alloc(maxFullBytes - 3, "x")]); // 切断開始は 😀 の第2バイト
   fab(n, log, 0);
   const out = await core.readOutput(n, { full: true, raw: true });
-  assert.match(out, /^\[… 先頭 2 バイトを省略/); // 既存のサイズ省略メタは raw でも付く
+  assert.match(out, /^\[… first 2 bytes omitted/); // 既存のサイズ省略メタは raw でも付く
   assert.ok(out.includes("…]\nx"));
   assert.ok(!out.includes("\uFFFD"));
 });
@@ -171,7 +171,7 @@ test("readOutput rtk reducer: 直前コマンド別に縮約（git status 例）
   fab(n, log, 0, "git status -sb");
   const out = await core.readOutput(n, { full: true, rtk: true });
   assert.ok(out.startsWith("* main...origin/main"), `git-status 縮約: ${JSON.stringify(out.slice(0, 40))}`);
-  assert.ok(out.includes("rtk:git-status 適用"), "rtk reducer 名をメタに記す");
+  assert.ok(out.includes("rtk:git-status applied"), "rtk reducer 名をメタに記す");
 });
 
 test("readOutput 増分: offset がログ長超過なら先頭から読み直す（WSL 再起動でログ再作成）", async () => {
@@ -193,7 +193,7 @@ test("readOutput full+lines: full でも末尾 N 行に絞る（従来は黙殺�
 });
 
 test("readOutput: 存在しないセッション(ログ無し)はエラー", async () => {
-  await assert.rejects(() => core.readOutput("no_such_session_xyz", {}), /無い/);
+  await assert.rejects(() => core.readOutput("no_such_session_xyz", {}), /does not exist/);
 });
 
 test("closeSession: ログ/offset/lastcmd を削除", () => {

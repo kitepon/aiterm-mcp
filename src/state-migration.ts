@@ -49,6 +49,14 @@ function sameProcess(pid: number, started: unknown): boolean {
   return typeof started !== "string" || !actual || actual === started;
 }
 
+/** `ps` prints start times in the reader's TZ, and the clients sharing the migration lock may differ: both sides use UTC. */
+function inUtc<T>(read: () => T): T {
+  const tz = process.env.TZ;
+  process.env.TZ = "UTC";
+  try { return read(); }
+  finally { if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz; }
+}
+
 const mtimeFresh = (file: string) => { try { return Date.now() - fs.statSync(file).mtimeMs < FRESH_MS; } catch { return false; } };
 
 function lockIsLive(file: string): boolean {
@@ -59,6 +67,10 @@ function lockIsLive(file: string): boolean {
   const pid = typeof value === "object" && value ? Number(value.pid) : Number.parseInt(text, 10);
   // A lock recorded before this boot is held by nobody (remote-terminal forward keepers record the boot time).
   if (typeof value?.boot === "number" && Math.abs(value.boot - (Date.now() / 1000 - os.uptime())) > 60 && !pidExists(pid)) return false;
+  // Only the migration lock records started_identity: a later process given the same pid does not hold it.
+  if (probes && typeof value?.started_identity === "string") {
+    try { return inUtc(() => sameProcess(pid, value.started_identity)); } catch { /* unreadable: the pid decides */ }
+  }
   return pidExists(pid);
 }
 
@@ -180,9 +192,10 @@ let held = false;
  */
 export function acquireMigrationLock(roots: DefaultStateRoots): (() => void) | null {
   const lock = migrationLock(roots), own = `${lock}.${process.pid}`;
+  let started_identity: string | null | undefined;
   try {
     fs.mkdirSync(roots.durableBase, { recursive: true, mode: 0o700 });
-    const started_identity = probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity;
+    started_identity = inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity);
     fs.writeFileSync(own, JSON.stringify({ pid: process.pid, started_identity }), { mode: 0o600 });
     const pause = new Int32Array(new SharedArrayBuffer(4)), deadline = performance.now() + LOCK_WAIT_MS;
     for (;;) {
@@ -202,7 +215,8 @@ export function acquireMigrationLock(roots: DefaultStateRoots): (() => void) | n
   held = true;
   return () => {
     held = false;
-    if (readJson(lock)?.pid === process.pid) fs.rmSync(lock, { force: true });
+    const current = readJson(lock);
+    if (current?.pid === process.pid && (!started_identity || current.started_identity === started_identity)) fs.rmSync(lock, { force: true });
   };
 }
 
@@ -216,8 +230,44 @@ function clearUnmarkedRoot(newRoot: string): void {
   log(`an unmarked ${newRoot} was moved to ${aside}`);
 }
 
+/** What a rollback undoes: a path the merge added, or the earlier bytes of a file it rewrote. */
+type Created = string | { file: string; bytes: Buffer };
+
+function replaceFile(file: string, bytes: string | Buffer): void {
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, bytes, { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+
+/** terminal-seats.json (remote-terminal T2) is one map shared by all seats, so it merges per session; the existing binding wins. */
+function mergeTerminalSeats(source: string, target: string, created: Created[]): number {
+  const parse = (bytes: Buffer): Record<string, unknown> | null => {
+    try {
+      const value = JSON.parse(bytes.toString("utf8"));
+      return value?.schema === "aiterm.terminal-seats.v1" && value.seats && typeof value.seats === "object" && !Array.isArray(value.seats) ? value.seats : null;
+    } catch { return null; }
+  };
+  let before = Buffer.alloc(0), incoming: Record<string, unknown> | null = null, existing: Record<string, unknown> | null = null;
+  try { before = fs.readFileSync(target); incoming = parse(fs.readFileSync(source)); existing = parse(before); }
+  catch { /* unreadable */ }
+  if (!incoming || !existing) { log(`${target} was not merged (not a terminal seat map)`); return 1; }
+  const merged = { ...existing };
+  let added = 0, collisions = 0;
+  for (const [session, ref] of Object.entries(incoming)) {
+    if (typeof ref !== "string") continue;
+    if (!Object.hasOwn(merged, session)) { merged[session] = ref; added++; }
+    else if (merged[session] !== ref) collisions++;
+  }
+  if (added) {
+    replaceFile(target, JSON.stringify({ schema: "aiterm.terminal-seats.v1", seats: merged }));
+    created.push({ file: target, bytes: before });
+  }
+  if (collisions) log(`${target}: ${collisions} session(s) keep their existing terminal`);
+  return collisions;
+}
+
 /** Links the staged tree into an initialized new root without overwriting: the existing file wins. Returns the collisions; fills `created`. */
-function mergeTree(from: string, to: string, created: string[], top = true): number {
+function mergeTree(from: string, to: string, created: Created[], top = true): number {
   let collisions = 0;
   for (const item of entries(from)) {
     if (top && (item.name === ".migrated-from" || item.name === ".migrated")) continue;
@@ -235,16 +285,19 @@ function mergeTree(from: string, to: string, created: string[], top = true): num
       }
     } catch (error) {
       if (codeOf(error) !== "EEXIST") throw error;
-      collisions++;
+      collisions += top && item.name === "terminal-seats.json" ? mergeTerminalSeats(source, target, created) : 1;
     }
   }
   return collisions;
 }
 
-function removeCreated(created: string[]): void {
+function removeCreated(created: Created[]): void {
   for (const target of created.reverse()) {
-    try { if (fs.lstatSync(target).isDirectory()) fs.rmdirSync(target); else fs.unlinkSync(target); }
-    catch { /* a newer writer put something inside */ }
+    try {
+      if (typeof target !== "string") replaceFile(target.file, target.bytes);
+      else if (fs.lstatSync(target).isDirectory()) fs.rmdirSync(target);
+      else fs.unlinkSync(target);
+    } catch { /* a newer writer put something inside */ }
   }
 }
 
@@ -262,7 +315,7 @@ function stamp(newRoot: string, legacyRoot: string): void {
 export function migrateOrStampLocked(roots: DefaultStateRoots): void {
   const { durableBase, newRoot, legacyRoot } = roots;
   let staging: string | null = null;
-  const created: string[] = [];
+  const created: Created[] = [];
   try {
     if (fs.existsSync(migratedFromMarker(newRoot, legacyRoot))) return;
     if (!fs.existsSync(legacyRoot)) { stamp(newRoot, legacyRoot); return; }

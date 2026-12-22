@@ -168,7 +168,7 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 | LegacyActive（印なし、`legacyRoot`あり、静止でない） | 起動 | `legacyRoot`を使い続ける | LegacyActive |
 | LegacyActive | 後の`ensureStateRoot`で静止を確認（probeは8秒に1回まで。調べられない物は「使用中」とし、理由をprocessごとに1回stderrへ出す） | なし | LegacyQuiescent |
 | LegacyQuiescent | 移行（`newRoot`に`.migrated-from`も`.migrated`も無い） | lockの下でstagingへ写し（lock・tmpは写さない）、写した後にもう一度静止を確かめ、印ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す | Durable |
-| LegacyQuiescent | 移行（`newRoot`が初期化済み：別の旧領域を移したか、Freshで使い始めた） | stagingから`newRoot`へhardlinkで足し、上書きしない（claimと所有者の記録は同じinodeのまま）。静止をもう一度確かめてから印を置く。同じ名前があれば`newRoot`の物を残し、`legacyRoot`は消さずに残してstderrに1行出す。途中で動き出していれば、足した分を消してやり直す | Durable |
+| LegacyQuiescent | 移行（`newRoot`が初期化済み：別の旧領域を移したか、Freshで使い始めた） | stagingから`newRoot`へhardlinkで足し、上書きしない（claimと所有者の記録は同じinodeのまま）。静止をもう一度確かめてから印を置く。同じ名前があれば`newRoot`の物を残し（`terminal-seats.json`は席の名前ごとに合わせる）、`legacyRoot`は消さずに残してstderrに1行出す。途中で動き出していれば、足した分を消してやり直す | Durable |
 | LegacyQuiescent | `.migrated-from`も`.migrated`も持たない中身のある`newRoot`がある（公開前の0.70.184 buildの物） | 消さずに`aiterm-mcp-<uid>.pre-migrate-<ms>`へ改名してから移行する | Durable |
 | LegacyQuiescent | 壊れた・読めないfileが1件ある | objectでないJSONの`.agent.json`も含め、そのfileだけを飛ばしてstderrに1行出し、残りを移す。`legacyRoot`は消さずに残す | Durable |
 | LegacyQuiescent | 写している間に席が動き出した | stagingを捨てる | LegacyActive |

@@ -1,7 +1,7 @@
 # Steer release source for prepublication CI
 
-The archive named by `file` in `steer-release-source.json` (now `aiterm-steer-delivery-0.6.0.tgz`) is the
-`npm pack` output of the producer commit in that receipt (tag v0.6.0; its bytes equal the registry tarball).
+The archive named by `file` in `steer-release-source.json` (now `aiterm-steer-delivery-0.6.1.tgz`) is the
+`npm pack` output of the producer commit in that receipt (tag v0.6.1; its bytes equal the registry tarball).
 When Aiterm takes a new Steer version, replace the archive and the receipt together; `npm run ci:dependencies` checks them.
 
 Aiterm's source dependency is `^<receipt version>`; its lockfile points at the normal npm

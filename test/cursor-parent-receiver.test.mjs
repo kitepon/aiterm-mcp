@@ -57,10 +57,10 @@ test("dispatch結果から会話へ束縛し、本文を作られた順に差し
   prepareCursorDelivery(parent, first);
   prepareCursorDelivery(parent, second);
   const text = "回答\n\"引用\"\n" + "あ".repeat(32_000);
-  await handleCursorHook(JSON.stringify({
+  await assert.rejects(handleCursorHook(JSON.stringify({
     hook_event_name: "afterMCPExecution", conversation_id: "conv/evil", tool_name: "agent_launch",
     result_json: JSON.stringify({ structuredContent: { parent_delivery: { delivery_id: first } } }),
-  }), hookRoot);
+  }), hookRoot), { delivery_code: "CURSOR_HOOK_INPUT_INVALID" });
   assert.equal(fs.existsSync(path.join(hookRoot, "deliveries", first, "bind.json")), false);
   await handleCursorHook(JSON.stringify({
     hook_event_name: "postToolUse", conversation_id: "conv-1", tool_name: "Shell", tool_output: "not json",

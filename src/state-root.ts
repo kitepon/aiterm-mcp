@@ -4,6 +4,7 @@
 // 本 module が builtin 依存だけであることで保たれる）。
 import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 
 export function currentUid(): number {
   // Windows(native)は process.getuid を持たない。以前はここで throw していたが、
@@ -39,8 +40,32 @@ export function runtimeStateBase(): string {
     try {
       if (fs.statSync(xdg).isDirectory()) return xdg;
     } catch {
-      /* XDG_RUNTIME_DIR が壊れている CI/非 login 環境では os.tmpdir() に戻す */
+      /* XDG_RUNTIME_DIR が壊れている CI/非 login 環境では次の候補（持ち越せる home 配下）へ進む */
     }
   }
-  return os.tmpdir();
+  // The default is durable: seat records (lifecycle, resume recipes) must outlive the OS's temp cleaning. os.tmpdir() is only the last resort.
+  return durableHomeStateBase({ requireWritable: true }) ?? os.tmpdir();
+}
+
+/**
+ * `<home>/.aiterm/state`. home is HOME when it is a non-empty absolute path (as agent-resolver does, so an isolated test HOME stays isolated),
+ * else os.homedir(). Read-pure: nothing is created. With requireWritable, home must be an existing directory and the deepest existing ancestor
+ * of the state directory must be writable, otherwise null.
+ */
+export function durableHomeStateBase(options: { requireWritable?: boolean } = {}): string | null {
+  let home = process.env.HOME;
+  if (!home || !path.isAbsolute(home)) {
+    try { home = os.homedir(); } catch { return null; }
+  }
+  if (!home) return null;
+  const base = path.join(home, ".aiterm", "state");
+  if (!options.requireWritable) return base;
+  try {
+    if (!fs.statSync(home).isDirectory()) return null;
+    let probe = base;
+    while (!fs.existsSync(probe)) { const parent = path.dirname(probe); if (parent === probe) return null; probe = parent; }
+    if (!fs.statSync(probe).isDirectory()) return null;
+    fs.accessSync(probe, fs.constants.W_OK);
+    return base;
+  } catch { return null; }
 }

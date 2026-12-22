@@ -48,6 +48,10 @@ digraph lifecycle {
   required [label="Not resumable (harness / vendor ID / recipe / proof)\nAGENT_SESSION_REQUIRED, input not_sent, records unchanged\ncaller launches fresh under the same name",fillcolor="#fff0d8"];
   closed [label="pty_close / killAll / same-name fresh launch\ncleanupAgentState: before removing .idle-clock.json\nend its sleep worker (owner PID + birth identity; POSIX: its own process group)\nnever the caller's own clock; failure leaves the finite sleep to its token check",fillcolor="#eaf7ed"];
   active -> closed [label="normal close"];
+  torn [label="Torn hibernated record: all lifecycles hibernated on this socket,\nno agent.json / resume-attempt, active-launch readable, native known absent\nobserve: no seat / send: AGENT_SESSION_REQUIRED\nclose and 3-day retirement: cleanupAgentState under the send lock\nany other shape: AGENT_RESUME_UNCONFIRMED",fillcolor="#eaf7ed"];
+  torn -> closed [label="pty_close / retirement"];
+  statebase [label="Durable state root: AITERM_STATE_BASE > win32 TMPDIR > XDG_RUNTIME_DIR > <home>/.aiterm/state > os.tmpdir()\nfirst use seeds agents/ atomically from the old os.tmpdir() state",fillcolor="#eaf7ed"];
+  statebase -> active [label="records survive OS temp cleaning"];
   asleep -> closed [label="dormant close"];
   active -> vanished [label="native list known, name absent",style=dashed];
   vanished -> resume [label="same send continues"];

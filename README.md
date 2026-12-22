@@ -841,6 +841,7 @@ agent_launch({ "harness": "codex-cli", "remote": { "host": "rabbit" }, "cwd": "/
 - Pass the same `remote` to later `pty_send`, `pty_read`, `pty_close`, `pty_observe`, and so on. Session names belong to the remote machine and never collide with local sessions of the same name.
 - Codex, Claude Code, and Cursor parents receive the answer automatically, as with a local child. Completion is observed with `ssh <host> aiterm-wait`, reconnecting at the same cursor if SSH drops. Other parents get an ssh-based `wait_process`.
 - Calls to the same destination share one SSH connection through ControlMaster. `image` attachments and `claude_turn issue` are not yet supported with `remote`.
+- The default state root is durable: `<home>/.aiterm/state/aiterm-mcp-<uid>` (after `AITERM_STATE_BASE`, a Windows `TMPDIR` and an existing `XDG_RUNTIME_DIR`; `os.tmpdir()` is the last resort when the home is missing or not writable). The first run seeds `agents/` from the previous `os.tmpdir()` state and leaves that state in place. A hibernated seat whose `.agent.json` was removed by OS temp cleaning is no longer a seat: send answers `AGENT_SESSION_REQUIRED`, `pty_close` clears it, and it is retired after three days.
 - POSIX SSH control sockets use a short private directory even with a long TMPDIR. Connections stay isolated by state root; OpenSSH closes idle masters and removes their sockets after 600 seconds.
 
 ### Token reduction

@@ -143,3 +143,32 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 | 整理後 | その名前への`pty_send`は`AGENT_SESSION_REQUIRED`（未送信）で、呼び手は同名で新規起動する（既存の「再開できない席」の出口） |
 
 `pty_list`の1回の費用は、tmux上の席数と、この整理後に残る休止・vanished席数で決まる（履歴の長さでは決まらない）。
+
+## 持ち越せるstate rootと、壊れた休止記録の出口（state-root-torn-hibernated）
+
+席の記録（lifecycle・resume recipe・active-launch）は、OSが一時領域を選んで掃除しても休止席を再開できるよう、持ち越せる場所に置く。
+
+| 項目 | 内容 |
+| --- | --- |
+| 基準の優先順 | `AITERM_STATE_BASE`（存在するdir）→ Windowsの`TMPDIR` → `XDG_RUNTIME_DIR`（存在するdir）→ **`<home>/.aiterm/state`** → `os.tmpdir()`（最後の手段）。state rootは`<基準>/aiterm-mcp-<uid>`、席の記録は`agents/`。所有者は`state-root.runtimeStateBase`（読むだけでdirを作らない。hookと共有する最下層） |
+| 持ち越せる基準の採用条件 | homeは`HOME`が空でない絶対pathならそれ、なければ`os.homedir()`。homeが実在するdirで、`<home>/.aiterm/state`の最も深い既存の祖先に書ける時だけ使う。満たさなければ`os.tmpdir()` |
+| 作成 | `agent-shared.ensureStateRoot`が作る。`windows-powershell`のcacheは書く直前に自分のdirを作る |
+| 旧既定からの引継ぎ | 持ち越せる既定を使い、新しい`agents/`がまだ無く、旧既定（`os.tmpdir()/aiterm-mcp-<uid>/agents`）がある時だけ、`agents.seed-<pid>-<乱数>`へ複製して`rename`で公開する（途中の姿を見せない。競合は先に公開した側が勝つ）。通常fileは0600、席のsubdir（`*.cursor-plugin`、`*.antigravity-caller`、`*.codex-home`、`*.grok-home`、`*.home`、`*.seat-span.d`、`*.resume-restore.d`）も複製し、lock・tmpは複製しない。`*.agent.json`の`agentsDir`所有の12項目だけを新しい場所へ書き換え、`*.resume.json`には触らない（recipe digestをlifecycleが固定している）。`terminal-seats.json`は無い時だけ複製する。旧領域は消さない |
+| 候補 | `stateRootCandidates()`（Cursor GUI hookなど、環境が違う読み手）は持ち越せる基準も数える |
+
+### 壊れた休止記録（torn hibernated record）
+
+OSの選択的な掃除で`.agent.json`だけが消え、`.lifecycle.json`が残った記録。以前は全経路が`AGENT_RESUME_UNCONFIRMED`で止まり続けた。出口は`core.isTornHibernatedRecord`。次の**全部**がそろう時だけ、席ではない記録として扱う:
+
+1. lifecycleが1つ以上あり、**全て**`hibernated`でこのsocket。
+2. `.agent.json`と`.resume-attempt.json`が無い。
+3. `active-launch`が無いか、読める（壊れていれば`readAgentGeneration`が投げ、確かめられない）。
+4. nativeの一覧が`known`で、同名の端末が無い（`nativeKnownAbsent`。unknownは不在ではない）。
+
+| 状態 | 事象 | 次の状態 |
+| --- | --- | --- |
+| 壊れた休止記録 | `pty_observe`/`isAgentSession` | 席なし（false） |
+| 壊れた休止記録 | `pty_send`/dispatch | `AGENT_SESSION_REQUIRED`（未送信。呼び手は同名で新規起動） |
+| 壊れた休止記録 | `pty_close`（send lock下で再確認） | 記録を片付け、`outcome: closed`。次の呼出は`already_closed` |
+| 壊れた休止記録 | 放置3日以上（`SAVED_SESSION_GRACE_DAYS`）、`retireSavedAgentSessions` | lockと再確認の下で`cleanupAgentState`。生きた名前・3日未満は触らない |
+| 上の条件を1つでも欠く記録（resume attempt、`stopping`、他socket、socket無し、読めないlifecycle、壊れたactive-launch、同名のnative生存、native一覧unknown） | 全経路 | `AGENT_RESUME_UNCONFIRMED`のまま。retireも対象外 |

@@ -69,7 +69,7 @@ import { initializeAgentActivity, recordAgentInput, recordAgentTurnEnd, readAgen
 import { checkIdleSeat, decideIdleSeat, idleMinutes, type IdleSeatSnapshot, type IdleCheckResult } from "./agent-idle.js";
 import { AGENT_IDLE_ENABLED, armAgentIdleClock, endAgentIdleClock, idleClockDeadline, isAgentIdleClockOwner, requestAgentIdleClock, requestAgentIdleClocks } from "./agent-idle-clock.js";
 import { stopProcessTree } from "./process-tree-stop.js";
-import { abandonAgentResumeAttempt, readAgentResumeRecoveryOrigin, writeAgentResumeRecoveryOrigin, confirmedAgentResumeRecoveryOrigin, type AgentResumeRecoveryOrigin, readAgentResumeResolution, writeAgentResumeResolution, agentResumeRecordDigest, captureAgentResumeTemplate, readAgentResumeTemplate, writeAgentResumeTemplate, finishAgentResumeConfiguration, refreshAgentResumeRecipe, readAgentIdleClock, retireAgentIdleClock, readAgentResumeRecipe, writeAgentResumeRecipe, agentResumeRecipeDigest, isSecretEnvName, recipeSecretNames, withoutSecretValues, readAgentLifecycle, writeAgentLifecycle, cancelAgentStopping, readAgentResumeAttempt, writeAgentResumeAttempt, readAgentResumeNative, writeAgentResumeNative, type AgentResumeRecipe, type AgentLifecycle, type AgentResumeAttempt, type AgentResumeNative } from "./agent-lifecycle.js";
+import { agentLifecycleSchema, abandonAgentResumeAttempt, readAgentResumeRecoveryOrigin, writeAgentResumeRecoveryOrigin, confirmedAgentResumeRecoveryOrigin, type AgentResumeRecoveryOrigin, readAgentResumeResolution, writeAgentResumeResolution, agentResumeRecordDigest, captureAgentResumeTemplate, readAgentResumeTemplate, writeAgentResumeTemplate, finishAgentResumeConfiguration, refreshAgentResumeRecipe, readAgentIdleClock, retireAgentIdleClock, readAgentResumeRecipe, writeAgentResumeRecipe, agentResumeRecipeDigest, isSecretEnvName, recipeSecretNames, withoutSecretValues, readAgentLifecycle, writeAgentLifecycle, cancelAgentStopping, readAgentResumeAttempt, writeAgentResumeAttempt, readAgentResumeNative, writeAgentResumeNative, type AgentResumeRecipe, type AgentLifecycle, type AgentResumeAttempt, type AgentResumeNative } from "./agent-lifecycle.js";
 import { claudeBannerSettings } from "./started-settings.js";
 import { checkSettingsEnv, wantsCodeMode } from "./settings-env.js";
 import { createCodexGoalObjective, editCodexGoalObjective, submitCodexGoalCommand, type CodexGoalUi } from "./harnesses/codex-goal-editor.js";
@@ -684,6 +684,36 @@ function savedAgentSessionNames(): string[] {
     const match = /^([A-Za-z0-9_-]{1,64})\.[a-f0-9]{32}\.agent\.json$/.exec(file);
     return match ? [match[1]] : [];
   }))] : [];
+}
+
+/**
+ * A hibernated seat whose agent record is gone: the OS cleaned the state directory selectively and only *.lifecycle.json survived. It can never be
+ * resumed, and nothing else tells it from a resume in progress, so every path used to answer AGENT_RESUME_UNCONFIRMED for ever. True only when
+ * there is at least one lifecycle record, ALL of them are hibernated on this socket, no agent record and no resume attempt exist, and an
+ * active-launch record, if present, is readable. Anything else (stopping, foreign socket, unreadable, a resume attempt) stays protected.
+ * Callers must also have seen the native listing as known and without the name.
+ */
+function isTornHibernatedRecord(name: string): boolean {
+  const dir = existingAgentsDir();
+  if (!dir) return false;
+  try {
+    const files = agentFilesOf(dir, name);
+    const lifecycles = files.filter(file => file.endsWith(".lifecycle.json"));
+    if (!lifecycles.length || files.some(file => file.endsWith(".agent.json") || file.endsWith(".resume-attempt.json"))) return false;
+    for (const file of lifecycles) {
+      const full = path.join(dir, file), item = fs.lstatSync(full);
+      if (!item.isFile() || item.isSymbolicLink() || item.size > 4 * 1024 * 1024) return false;
+      const lifecycle = agentLifecycleSchema.parse(JSON.parse(fs.readFileSync(full, "utf8")));
+      if (lifecycle.state !== "hibernated" || lifecycle.socket !== SOCK) return false;
+    }
+    if (files.includes(`${name}.active-launch.json`)) readAgentGeneration(name); // throws when malformed
+    return true;
+  } catch { return false; }
+}
+/** The native listing is known and has no session of this name (an unknown listing is never absence). */
+function nativeKnownAbsent(name: string): boolean {
+  const native = observeExecutionNativeSessions();
+  return native.state === "known" && !native.sessions.some(row => row.session_id === name);
 }
 
 /** Windows: the full PowerShell launch command goes to a private file; only the short reader line is typed (and shown). */
@@ -2708,7 +2738,7 @@ let lastSavedSessionSweepAt = 0;
 /** Dormant saved names (no tmux session; hibernated or vanished) that no one will address again: a newer non-fork seat of the same
  * cwd/harness/parent replaced them, or they are past Claude's own transcript retention. Oldest first. A name that is not clearly
  * dormant and readable is never listed. */
-export function savedSessionRetirees(live: ReadonlySet<string>, now = Date.now()): { name: string; launch_id: string }[] {
+export function savedSessionRetirees(live: ReadonlySet<string>, now = Date.now()): { name: string; launch_id: string; torn?: true }[] {
   const seats: { name: string; launch_id: string; created: number; idle: number; key: string | null; dormant: boolean; fork: boolean }[] = [];
   for (const name of savedAgentSessionNames()) {
     try {
@@ -2728,13 +2758,41 @@ export function savedSessionRetirees(live: ReadonlySet<string>, now = Date.now()
   const day = 86_400_000;
   return seats.filter(s => s.dormant && now - s.idle >= SAVED_SESSION_GRACE_DAYS * day
     && (now - s.idle >= FORK_SOURCE_DAYS * day || (s.key !== null && (newest.get(s.key) ?? 0) > s.created)))
-    .sort((a, b) => a.idle - b.idle).map(s => ({ name: s.name, launch_id: s.launch_id }));
+    .sort((a, b) => a.idle - b.idle).map(s => ({ name: s.name, launch_id: s.launch_id })).concat(tornHibernatedRetirees(live, now));
+}
+
+/** Names that have lifecycle records but no agent record (savedAgentSessionNames() lists agent records only), dormant past the grace period. */
+function tornHibernatedRetirees(live: ReadonlySet<string>, now: number): { name: string; launch_id: string; torn: true }[] {
+  const dir = existingAgentsDir();
+  if (!dir) return [];
+  const found = new Map<string, { launch_id: string; at: number }>();
+  try {
+    for (const file of fs.readdirSync(dir)) {
+      const match = /^([A-Za-z0-9_-]{1,64})\.([a-f0-9]{32})\.lifecycle\.json$/.exec(file);
+      if (!match || live.has(match[1])) continue;
+      let at = 0;
+      try { at = Date.parse(JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")).at) || 0; } catch { continue; }
+      const seen = found.get(match[1]);
+      if (!seen || at > seen.at) found.set(match[1], { launch_id: match[2], at });
+    }
+  } catch { return []; }
+  return [...found].filter(([name, { at }]) => now - at >= SAVED_SESSION_GRACE_DAYS * 86_400_000 && isTornHibernatedRecord(name))
+    .map(([name, { launch_id }]) => ({ name, launch_id, torn: true as const }));
 }
 
 /** Closes the retirees' records the way pty_close does (fork-source kept 30 days, ADR 0140), each under its seat's send lock after a recheck. */
 export async function retireSavedAgentSessions(live: ReadonlySet<string>, o: { now?: number; limit?: number } = {}): Promise<string[]> {
   const retired: string[] = [];
-  for (const { name, launch_id } of savedSessionRetirees(live, o.now).slice(0, o.limit ?? SAVED_SESSION_SWEEP_BATCH)) {
+  for (const { name, launch_id, torn } of savedSessionRetirees(live, o.now).slice(0, o.limit ?? SAVED_SESSION_SWEEP_BATCH)) {
+    if (torn) {
+      // No agent record to pin a generation to: take the seat lock, then re-prove the record is torn and the native seat is known absent.
+      const token = tryCreateOwnedLock(agentSendLockPath(name));
+      if (!token) continue;
+      try {
+        if (!live.has(name) && nativeKnownAbsent(name) && !tryLoadAgentMetadata(name) && isTornHibernatedRecord(name)) { cleanupAgentState(name); retired.push(name); }
+      } catch { /* the next sweep decides again */ } finally { releaseOwnedLock(agentSendLockPath(name), token); }
+      continue;
+    }
     try {
       await withAgentSendLock(name, async () => {
         const meta = tryLoadAgentMetadata(name); // same generation, still dormant: a resume or close that raced us changes one of these
@@ -3025,6 +3083,15 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
     return `closed ${name}`;
   };
   const meta = tryLoadAgentMetadata(name);
+  if (!meta && isTornHibernatedRecord(name) && nativeKnownAbsent(name)) {
+    const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: 休止席のclose対象を確認できません。", 2);
+    const token = tryCreateOwnedLock(agentSendLockPath(name));
+    if (!token) throw unavailable();
+    try {
+      if (!nativeKnownAbsent(name) || tryLoadAgentMetadata(name) || !isTornHibernatedRecord(name)) throw unavailable();
+      return finish(false); // only the record is left: no native session to kill
+    } finally { releaseOwnedLock(agentSendLockPath(name), token); }
+  }
   if (meta) settleInterruptedResume(meta);
   const lifecycle = meta && (settleInterruptedStop(meta) ?? readAgentLifecycle(meta));
   const native = meta && !lifecycle && readAgentResumeNative(meta) ? observeExecutionNativeSessions() : null;
@@ -3068,7 +3135,7 @@ export function closeSessionResult(name: string): PtyCloseResult {
   assertExecutionContext(name);
   assertSessionName(name);
   const meta = tryLoadAgentMetadata(name);
-  const existed = sessionExists(name) || !!(meta && agentDormantState(meta));
+  const existed = sessionExists(name) || !!(meta && agentDormantState(meta)) || (!meta && isTornHibernatedRecord(name) && nativeKnownAbsent(name));
   closeSessionInternal(name, true, { letHarnessExit: true });
   return {
     schema: "aiterm.pty-close-result.v1",
@@ -6087,7 +6154,11 @@ export function isAgentSession(name: string): boolean {
     || files.some(file => file.endsWith(".resume-native.json")) && files.some(file => file.endsWith(".agent.json"));
   if (readAgentGeneration(name) || lifecycle) {
     try { loadAgentMetadata(name); }
-    catch { throw new AitermError("AGENT_RESUME_UNCONFIRMED: 保存した会話席の起動記録を確認できません。", 2); }
+    catch {
+      // A confirmed torn hibernated record is no agent seat: callers see a missing session (observe), AGENT_SESSION_REQUIRED or a failed plain send.
+      if (isTornHibernatedRecord(name) && nativeKnownAbsent(name)) return false;
+      throw new AitermError("AGENT_RESUME_UNCONFIRMED: 保存した会話席の起動記録を確認できません。", 2);
+    }
     return true;
   }
   return tryLoadAgentMetadata(name) !== null;
@@ -9518,6 +9589,17 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   }
 }
 
+/** loadAgentMetadata for a send: a confirmed torn hibernated record is not an agent seat, so it says so instead of AGENT_RESUME_UNCONFIRMED. */
+function loadAgentMetadataForSend(name: string): AgentMetadata {
+  try { return loadAgentMetadata(name); }
+  catch (error) {
+    if (isTornHibernatedRecord(name) && nativeKnownAbsent(name)) {
+      throw new AitermError(`AGENT_SESSION_REQUIRED: session '${name}' の保存した会話席の記録が失われており、再開できません。close で片付けてください。`, 2);
+    }
+    throw error;
+  }
+}
+
 export async function dispatchAgentTurn(
   name: string,
   text: string,
@@ -9525,7 +9607,7 @@ export async function dispatchAgentTurn(
 ): Promise<AgentDispatchReceipt> {
   assertExecutionContext(name);
   assertSessionName(name);
-  loadAgentMetadata(name);
+  loadAgentMetadataForSend(name);
   return withAgentSendLock(name, async () => {
     const meta = await resumeAgentInLock(name, o.ready_timeout);
     return withAgentResumeTarget(meta, () => dispatchAgentTurnInLock(name, text, o));
@@ -9817,7 +9899,7 @@ export async function sendAgentMessage(
 ): Promise<AgentSendReceipt> {
   assertExecutionContext(name);
   assertSessionName(name);
-  loadAgentMetadata(name);
+  loadAgentMetadataForSend(name);
   const images = validateAttachedImages(o.images);
   // 前置きは、順番待ちにも入力受付の待ちにも入る前に確かめる（外れた時に待たせない）。
   if (o.preface != null) assertAgentPreface(o.preface);

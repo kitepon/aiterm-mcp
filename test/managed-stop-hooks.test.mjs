@@ -18,7 +18,8 @@ const isWin = process.platform === "win32";
 function baseHookEnv(tmp) {
   return {
     PATH: process.env.PATH ?? "",
-    HOME: process.env.HOME ?? "",
+    // A missing home keeps the TMPDIR fallback under test; the durable home default is covered by state-root-durable.test.mjs.
+    HOME: path.join(tmp, "no-home"),
     TMPDIR: tmp,
     // Windows の os.tmpdir() は TMPDIR でなく TEMP/TMP を読む。hook 子プロセスを
     // テスト用 state root へ隔離するため両方を渡す（POSIX 側は TMPDIR が効くため無害）。

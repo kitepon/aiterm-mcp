@@ -1,9 +1,9 @@
 {
   "name": "aiterm-steer-delivery",
-  "version": "0.6.0",
-  "commit": "8e3a2a41d96602a75d68cbd62315af295e12a016",
+  "version": "0.6.1",
+  "commit": "61a2904142702c37b7d5c4e97ffc76d9a34ab9ee",
   "repository": "https://github.com/kitepon/aiterm-steer-delivery",
-  "file": "aiterm-steer-delivery-0.6.0.tgz",
-  "integrity": "sha512-ZdB1JwXN7ma+UdBg3dESZVEy2gvWf1mnKcoQ64G3QAoblesrqrw36cIeEW12PPBHBohLsuLvVtvdjRKDps9l9Q==",
+  "file": "aiterm-steer-delivery-0.6.1.tgz",
+  "integrity": "sha512-7FRT9UHD8s0VozeszR0EwGP+/hzRg6sT4+ZBEg+ILckrsgzWn1FEtDr65DstZ6dE0HlmX4TZ491XZy63Pui50A==",
   "purpose": "Prepublication CI only; normal npm consumers use the registry lock entry."
 }

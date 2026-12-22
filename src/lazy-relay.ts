@@ -1,5 +1,5 @@
-// 中継（mcp-lazy）の見分け。取り決めはmcp-lazyのREADMEにある（実行ファイルの名前が`mcp-lazy`で始まる）。
-// process表の読み手（process-runtime）と、登録の読み手（setup-integrations）が同じ決まりを使う。
+// 中継（mcp-lazy）の見分け（実行ファイルの名前が`mcp-lazy`で始まる）。読み手はsetup-integrationsだけで、
+// aiterm-setupが中継で包んだ同じ登録を作り直さないために使う（ADR 0141: process数の数え方は中継の名前に依存しない）。
 // setup-integrationsは連携元のprocessへ直接読み込まれるので、ここはnode:pathだけに依存する。
 import path from "node:path";
 

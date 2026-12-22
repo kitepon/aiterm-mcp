@@ -27,6 +27,10 @@ const nativeTargets = new AsyncLocalStorage<NativeTarget>();
 /** The send-level input record. It exists whether or not a native frame does (no receipt: the send runs frame-less), and every frame shares it. */
 const sendIssuance = new AsyncLocalStorage<{ issued: boolean }>();
 setNativeIssuanceProbe(() => (sendIssuance.getStore() ?? nativeTargets.getStore()?.issuance)?.issued);
+// A second, outer record that only answers "did this tool call reach an input effect"; it never changes the send records above.
+const sendWatch = new AsyncLocalStorage<{ issued: boolean }>();
+export function watchSendIssuance<T>(record: { issued: boolean }, body: () => T): T { return sendWatch.run(record, body); }
+function noteWatchedInput(): void { const watch = sendWatch.getStore(); if (watch) watch.issued = true; }
 /** Runs one send with its input record (reusing the enclosing send's). The record is never cleared. */
 export function withSendIssuance<T>(body: (record: { issued: boolean }) => T): T {
   const record = sendIssuance.getStore();
@@ -35,7 +39,7 @@ export function withSendIssuance<T>(body: (record: { issued: boolean }) => T): T
 /** Call immediately BEFORE an input effect that does not pass through runTmux (machine append): from then on every refusal in this send is `unknown`. */
 /** Whether input may already have been issued by the send this code runs in. */
 export function nativeInputIssued(): boolean { return (sendIssuance.getStore() ?? nativeTargets.getStore()?.issuance)?.issued === true; }
-export function markNativeInputIssued(): void { const record = sendIssuance.getStore() ?? nativeTargets.getStore()?.issuance; if (record) record.issued = true; }
+export function markNativeInputIssued(): void { const record = sendIssuance.getStore() ?? nativeTargets.getStore()?.issuance; if (record) record.issued = true; noteWatchedInput(); }
 function hasInputCommand(args: string[]): boolean { return args.some((word, i) => INPUT_COMMANDS.has(word) && (i === 0 || args[i - 1] === ";")); }
 const nativeReads = new Set(["list-sessions", "list-commands", "list-panes", "list-windows", "has-session", "display-message", "capture-pane", "show-environment", "show-options"]);
 const nativePanes = new Set(["send-keys", "paste-buffer", "pipe-pane", "capture-pane", "display-message", "list-panes", "rename-window", "set-window-option"]);
@@ -554,6 +558,7 @@ function runTmux(
   const frame = nativeTargets.getStore();
   // A frame-less send (no receipt) still records that an input command is about to run.
   if (!frame?.target && hasInputCommand(args)) markNativeInputIssued();
+  else if (hasInputCommand(args)) noteWatchedInput();
   for (let attempt = 1; ; attempt++) {
     const r = spawnOnce();
     const refused = !!frame?.target && args[0] === "if-shell" && (r.stdout ?? "").trim() === NATIVE_REFUSED;

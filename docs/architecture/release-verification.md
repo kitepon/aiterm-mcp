@@ -8,7 +8,7 @@
 
 | 所有者 | 入口 | 維持するもの |
 | --- | --- | --- |
-| Aiterm package | `package.json` / tsconfig / `scripts/clean-build.mjs` | Node>=18、ES2022/NodeNext strict、8bin、root dist/*.js＋harnesses/*.js、現行公開文書。clean-buildはdist直下JSを削除する実挙動 |
+| Aiterm package | `package.json` / tsconfig / `scripts/clean-build.mjs` | Node>=18、ES2022/NodeNext strict、13bin、root dist/*.js＋harnesses/*.js、現行公開文書。clean-buildはdist直下JSを削除する実挙動 |
 | Aiterm MCPB | `scripts/build-mcpb.mjs` / manifest | package version一致後、既buildのruntime JSを再帰copy、stage自己参照を除外。runtime依存をinstallしvalidator/packする。archive構造の妥当性だけでimport完全性を代用しない |
 | Aiterm release | `scripts/release.mjs` / `verify-release-commit.mjs` | main/clean/origin一致、tag未作成、metadata/README/CHANGELOG同期。準備済み同versionは重複commitを省く。npm lifecycleはdefault branch祖先とcleanを照合 |
 | npm / Registry | `ci.yml` tag / `registry.yml` release | tag/version/main祖先、npm provenance。Registryはnpm可視化を待ってからOIDC取得、特定duplicateだけ既存成功扱い。script終了≠npm/Registry完了 |

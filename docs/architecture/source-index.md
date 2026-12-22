@@ -4,6 +4,28 @@
 
 候補source 137 file。解析対象は下表のSHA256で固定。名前付き関数・メソッドを列挙し、匿名callbackを含む全本体と静的callはsource-index.json。静的解析は動作試験/全fixture精読の代用ではない。
 
+## snapshot後に追加したmodule
+
+| source | 責務 | 詳細 |
+| --- | --- | --- |
+| [src/state-migration.ts](../../src/state-migration.ts) | 旧state rootから持ち越せるrootへの移行（静止の確認、lock、staging、rename） | [lifecycle-state-ownership.md](lifecycle-state-ownership.md) |
+| [src/send-effect.ts](../../src/send-effect.ts) | `pty_send`の全失敗へ`aiterm/error_code`と`aiterm/send_effect`を付ける仕上げ | [external-contracts.md](external-contracts.md) |
+| [src/agent-stop.ts](../../src/agent-stop.ts) | 公開tool `agent_stop`（sessionと呼び先へ末端から停止キー） | [lifecycle-state-ownership.md](lifecycle-state-ownership.md) |
+| [src/antigravity-catalog-probe.ts](../../src/antigravity-catalog-probe.ts) | `agy acp`からAntigravityのmodel一覧を読む | [model-configuration.md](model-configuration.md) |
+| [src/background-tasks.ts](../../src/background-tasks.ts) | harnessごとの未完了background taskを会話記録から読む | [observation-results.md](observation-results.md) |
+| [src/claude-machine-settle.ts](../../src/claude-machine-settle.ts) | Stop hookが失敗したclaude-machineのturnを同じhookで確定する | [claude-machine-stream.md](claude-machine-stream.md) |
+| [src/harnesses/antigravity-machine.ts](../../src/harnesses/antigravity-machine.ts) | `agy acp`常駐席の起動・再開argv | [antigravity-machine-adapter.md](antigravity-machine-adapter.md) |
+| [src/private-env.ts](../../src/private-env.ts) | bound terminalが専用stdin行で渡す値を`process.env`の外で持つ | [remote-terminal.md](remote-terminal.md) |
+| [src/remote-path.ts](../../src/remote-path.ts) | terminal側のpath確認・一覧・作成 | [remote-terminal.md](remote-terminal.md) |
+| [src/resume-state-cli.ts](../../src/resume-state-cli.ts) | `aiterm-resume-state`（offlineのcheckpoint／restore） | [resume-checkpoint.md](resume-checkpoint.md) |
+| [src/runtime-path.ts](../../src/runtime-path.ts) | hookが版入りruntime folderを指さないようにし、古いruntimeを整理する | [setup-update.md](setup-update.md) |
+| [src/runtime-retire.ts](../../src/runtime-retire.ts) | runtime更新より前に起動したidleの席を休止させる | [setup-update.md](setup-update.md) |
+| [src/session-alive-cli.ts](../../src/session-alive-cli.ts) | `aiterm-session-alive`（native sessionの生存確認） | [remote-terminal.md](remote-terminal.md) |
+| [src/spawn-collect.ts](../../src/spawn-collect.ts) | event loopを止めない子process実行（`spawnSync`と同じ形の結果） | [native-runtime.md](native-runtime.md) |
+| [src/transcript-offset.ts](../../src/transcript-offset.ts) | 会話記録の最後の完全な行の位置（Stop hookと共有、依存なし） | [remote-terminal.md](remote-terminal.md) |
+| [src/transcript-read-cli.ts](../../src/transcript-read-cli.ts) | `aiterm-transcript-read` | [remote-terminal.md](remote-terminal.md) |
+| [src/transcript-read.ts](../../src/transcript-read.ts) | 完了済みturnまでの会話記録を読む | [remote-terminal.md](remote-terminal.md) |
+
 ## src/agent-activity.ts
 
 責務: 本人性・保存・idle。詳細: [lifecycle-state-ownership.md](lifecycle-state-ownership.md)。source: [src/agent-activity.ts](../../src/agent-activity.ts)。SHA256 `6fd3bca8bfc4966978f7aad06e8a7413c9eef5f3e2c601ea032793964aec0528`。

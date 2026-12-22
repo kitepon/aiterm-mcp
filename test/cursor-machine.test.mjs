@@ -301,8 +301,8 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
     assert.equal(buildAcpMachineUserContent("six", [six])[1].data.length, Math.ceil(6 * 1024 * 1024 / 3) * 4);
     const huge = path.join(dir, "huge.png");
     fs.closeSync(fs.openSync(huge, "w")); fs.truncateSync(huge, 100 * 1024 * 1024 + 1);
-    assert.throws(() => buildAcpMachineUserContent("huge", [huge]), /exceeds the size limit/);
-    assert.throws(() => buildAcpMachineUserContent("total", [png, huge]), /exceeds the size limit/);
+    assert.throws(() => buildAcpMachineUserContent("huge", [huge]), /画像ファイルが上限サイズを超えています/);
+    assert.throws(() => buildAcpMachineUserContent("total", [png, huge]), /画像ファイルが上限サイズを超えています/);
 
     if (process.platform !== "win32") {
       const fifo = path.join(dir, "pipe.png");

@@ -8,6 +8,7 @@ import { z } from "zod";
 import { deliveryChildGone, type readAgentTranscriptResult } from "./core.js";
 import { ensureStateRoot, writeJson0600, type AgentTurnBoundary, type AgentWaitObservation } from "./agent-shared.js";
 import { readProcessIdentities } from "./process-runtime.js";
+import { pinStateBase } from "./state-root.js";
 import { deliveryOwnerPrefix } from "./parent-delivery-owners.js";
 import { CodexDeliveryError, submitCodexParentAnswer, verifyCodexParent, type CodexParent } from "./codex-parent-receiver.js";
 import { ClaudeDeliveryError, bindClaudeParentDelivery, submitClaudeParentAnswer, verifyClaudeParent, type ClaudeParent } from "./claude-parent-receiver.js";
@@ -170,6 +171,7 @@ export class ParentDeliveryManager {
     if (options.state_root !== undefined && !path.isAbsolute(options.state_root))
       throw new AitermError("PARENT_DELIVERY_STATE_INVALID: Cannot confirm the delivery storage location", 2);
     const stateRoot = options.state_root ?? ensureStateRoot();
+    if (options.state_root === undefined) pinStateBase(); // never switch roots under a running delivery owner
     // 別端末の子の記録はremote-で始まる保存場所へ分け、boundary.remoteを知らない旧版のreaderへ渡さない。
     const prefix = options.remote ? "remote-" : "";
     const directory = options.parent_kind === "claude" ? "claude-parent-deliveries"

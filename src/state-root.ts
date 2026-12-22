@@ -17,7 +17,8 @@ export function currentUid(): number {
   return process.getuid();
 }
 
-export function runtimeStateBase(): string {
+/** The choice the environment dictates, or null for the durable default. */
+function configuredStateBase(): string | null {
   // 子のagentとそのhookは、起動したAitermと同じ置き場を使う。起動元（例: Codexが起動したMCP）と子のpaneとで
   // XDG_RUNTIME_DIR の有無が違うと置き場が割れ、子の完了記録が親に見えなくなる（rabbitで再現）。
   // 起動時に AITERM_STATE_BASE を子の環境へ渡し、それがあれば最優先で使う。
@@ -43,8 +44,39 @@ export function runtimeStateBase(): string {
       /* XDG_RUNTIME_DIR が壊れている CI/非 login 環境では次の候補（持ち越せる home 配下）へ進む */
     }
   }
-  // The default is durable: seat records (lifecycle, resume recipes) must outlive the OS's temp cleaning. os.tmpdir() is only the last resort.
-  return durableHomeStateBase({ requireWritable: true }) ?? os.tmpdir();
+  return null;
+}
+
+export interface DefaultStateRoots { durableBase: string; newRoot: string; legacyRoot: string }
+
+export const migratedMarker = (root: string): string => path.join(root, ".migrated");
+
+/** The durable default and the pre-0.70.184 root it replaces; null when the environment chose a base or home is unusable. */
+export function defaultStateRoots(): DefaultStateRoots | null {
+  if (configuredStateBase()) return null;
+  const durableBase = durableHomeStateBase({ requireWritable: true });
+  if (!durableBase) return null;
+  const name = `aiterm-mcp-${currentUid()}`;
+  const roots = { durableBase, newRoot: path.join(durableBase, name), legacyRoot: path.join(os.tmpdir(), name) };
+  return path.resolve(roots.newRoot) === path.resolve(roots.legacyRoot) ? null : roots;
+}
+
+let pinned: string | null = null;
+/** A process that started delivering on a default root keeps it: a later fresh process migrates. */
+export function pinStateBase(): void {
+  if (defaultStateRoots()) pinned = runtimeStateBase();
+}
+export const stateBasePinned = (): boolean => pinned !== null;
+
+export function runtimeStateBase(): string {
+  const configured = configuredStateBase();
+  if (configured) return configured;
+  if (pinned) return pinned;
+  // The default is durable: seat records must outlive the OS's temp cleaning. Read-pure: the old root stays the only source
+  // of truth until a quiescent process has migrated it (state-migration.ts). os.tmpdir() is also the last resort.
+  const roots = defaultStateRoots();
+  if (!roots) return durableHomeStateBase({ requireWritable: true }) ?? os.tmpdir();
+  return fs.existsSync(migratedMarker(roots.newRoot)) || !fs.existsSync(roots.legacyRoot) ? roots.durableBase : os.tmpdir();
 }
 
 /**

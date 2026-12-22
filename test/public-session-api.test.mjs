@@ -44,7 +44,7 @@ test("公開MCPで通常PTYの一覧・環境・活動・消滅を構造化し�
       const text = process.platform === "win32" ? "Write-Output '公開PTY試験'" : "printf '公開PTY試験\\n'";
       const refused = await call("pty_send", { session_id: sid, text: "MUST_NOT_SEND_ORDINARY", require_agent: true });
       assert.equal(refused.isError, true);
-      assert.match(refused.content[0].text, /^aiterm: AGENT_SESSION_REQUIRED:.*No text was sent/);
+      assert.match(refused.content[0].text, /^aiterm: AGENT_SESSION_REQUIRED:.*文字列は送信していません。/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${sid}.log`), "utf8"), /MUST_NOT_SEND_ORDINARY/);
       const forced = await call("pty_send", { session_id: sid, text: "MUST_NOT_SEND_FORCED", require_agent: true, force: true });
       assert.equal(forced.isError, true);
@@ -78,7 +78,7 @@ test("pty_send require_agentは通常PTYと消えたagent登録を打鍵前に�
       const rejected = await call("pty_send", { session_id: ordinary, text: "MUST_NOT_SEND_ORDINARY", require_agent: true });
       assert.equal(rejected.isError, true);
       assert.match(rejected.content[0].text, /^aiterm: AGENT_SESSION_REQUIRED:/);
-      assert.match(rejected.content[0].text, /No text was sent/);
+      assert.match(rejected.content[0].text, /文字列は送信していません。/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${ordinary}.log`), "utf8"), /MUST_NOT_SEND_ORDINARY/);
       const compatible = await call("pty_send", { session_id: ordinary, text: "echo COMPATIBLE_SEND" });
       assert.equal(compatible.structuredContent.mode, "sent");
@@ -92,7 +92,7 @@ test("pty_send require_agentは通常PTYと消えたagent登録を打鍵前に�
       }
       const lost = await call("pty_send", { session_id: agent, text: "MUST_NOT_SEND_LOST", require_agent: true });
       assert.equal(lost.isError, true);
-      assert.match(lost.content[0].text, /AGENT_SESSION_REQUIRED.*No text was sent/);
+      assert.match(lost.content[0].text, /AGENT_SESSION_REQUIRED.*文字列は送信していません。/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${agent}.log`), "utf8"), /MUST_NOT_SEND_LOST/);
       const forced = await call("pty_send", { session_id: ordinary, text: "MUST_NOT_SEND_FORCED", require_agent: true, force: true });
       assert.equal(forced.isError, true);

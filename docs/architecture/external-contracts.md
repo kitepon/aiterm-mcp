@@ -35,6 +35,48 @@ BellTeamはBot/session-slotと配送ジョブ・設定要求を所有する。Ai
 
 isErrorの結果は、そのtoolが宣言したoutputSchemaに合わないstructuredContentを持たない（tool一覧を読んだSDKの呼び手は、isErrorでも成功のschemaで検査し、-32602にしてcodeを落とすため。0.70.43）。型の付いた失敗は`_meta`：`aiterm/resume_unavailable`、`aiterm/resume_secrets`（agent-resume-secrets.v1）、`aiterm/resume_error`（agent-resume-error.v1。`phase`・`readiness`・`vendor_reason`を持つ。claude machineの席は最後のresultのerrors[]まで入る。runtime-errors.md）、`aiterm/send_error`（agent-send-error.v1、wait_process付き）、`aiterm/launch_error`（launcherの失敗は`phase: "vendor_launcher"`で`launch_stage`・`error_name`・`cause_code`などの閉じた語を持つ。値の一覧はremote-terminal.md R18）、`aiterm/configure_error`、そして`aiterm/error_code`（error-code.v1）。`agent_configure`のagent-configure-error.v1はoutputSchemaに宣言済みでstructuredContentのまま。`pty_observe`の休止した席の`reason`は、idle時計・明示休止なら`idle_timeout`、消えたnativeを送信・起動時に採った休止（lifecycle origin `restart`）なら`native_vanished`。
 
+## MCPの失敗`_meta`
+
+| key | 値 | 付く結果 |
+| --- | --- | --- |
+| `aiterm/error_code` | `{schema:"aiterm.error-code.v1", code}` | codeを持つ失敗は全toolのisError結果。`pty_send`のisError結果は必ず持ち、`code`はnullにしない（特定できない時は`PTY_SEND_FAILED`） |
+| `aiterm/send_effect` | `{schema:"aiterm.send-effect.v1", effect:"not_started"\|"possible", session_id}` | `pty_send`の全isError結果 |
+
+`effect`の既定は`possible`（fail-closed）。未送信を確かめられた失敗だけが`not_started`になる。
+
+| effect | code |
+| --- | --- |
+| `not_started` | `AGENT_INPUT_NOT_READY` / `AGENT_INPUT_TARGET_UNAVAILABLE` / `AGENT_SEND_BUSY` / `AGENT_SESSION_REQUIRED` / `CLAUDE_SELECT_MENU_OPEN` / `AGENT_TUI_BACKGROUNDED` / `AGENT_TTY_COOKED` / `REMOTE_IMAGE_UNSUPPORTED` / `IMAGE_TOO_LARGE`。AgentResumeUnavailable／Pending／Secretsも同じ |
+| `possible` | `STEER_NOT_QUEUED` / `STEER_STILL_QUEUED` / その他の未確認の全部 |
+| 入力の状態に従う | `AgentResumeError`: `input: not_sent`は`not_started`、`unknown`は`possible` |
+
+既存の`aiterm/resume_error`と`aiterm/resume_pending`は変えずに併せて返す。
+
+`pty_send`の失敗は、local・terminal-bound・`remote`のどれも1つの仕上げ（`send-effect.ts`の`finalizePtySendError`）を通る。型で決まらない時のeffectは、打鍵・machineへの追記・別端末の`pty_send`呼び出しより前に失敗していれば`not_started`、その後は`possible`。別端末が返した2つのkeyは変えずに通し、0.70.184より前の端末で欠けている分だけを足す（effectは型の付いた`_meta`が未送信を示さなければ`possible`）。
+
+本文から取るcodeは、直後が`:`の語か、`_`を含み直後が空白か末尾の語（`SSH`などの普通の語はcodeにしない）。既に`_meta`にあるcodeは上書きしない。
+
+入力より前の`AGENT_RESUME_UNCONFIRMED`（effectが`not_started`）は、本文に「文字列は送信していません。」を付ける。
+
+## 日本語の拒否文（BellTeamが部分一致で読む）
+
+BellTeamは本文の部分一致で失敗を見分けるため、次の文は0.70.183の日本語のまま返す。
+
+| 対象 | 保つ文 |
+| --- | --- |
+| `AGENT_SESSION_REQUIRED` | 「文字列は送信していません。」 |
+| 画像の上限超過 | 「画像ファイルが上限サイズを超えています」 |
+| `AGENT_INPUT_NOT_READY` / `AGENT_INPUT_TARGET_UNAVAILABLE` | 「TUI が入力受付状態になりません。文字列は送信していません。」 |
+| `CLAUDE_SELECT_MENU_OPEN` | 「Claude Codeの選ぶ画面が開いています」「打った文字は選択の操作として読まれるため、文字列は送信していません。」 |
+| `AGENT_TUI_BACKGROUNDED` / `AGENT_TTY_COOKED` | 「文字列は送信していません。」 |
+| `AgentResumeError` | 「本文は送信していません。再送せず席の状態を確認してください。」 |
+| 結果の分からない送信・steer | 「再送しないでください」（この場合だけに使う） |
+| `AGENT_SEND_BUSY` | 先頭の「AGENT_SEND_BUSY: agent session '<名前>' は」と「文字列は送信していません。」 |
+| 子の回答の前置き（`CHILD_RESULT_PREFACE`） | 「Aitermの子エージェントからの実行結果です。」 |
+| terminalの起動失敗（`terminal-launch-error.ts`） | `action`の日本語文 |
+
+撤去条件: BellTeamが上の`_meta`で判定するようになった時。
+
 ## Bridge回復処理の保存形式への読取依存（追加照合）
 
 リターの精読で、Bridge `recover._queue_absent` はCodex inputsのclaims/pending/settledを前後照合し、`codex_delivery.hook_delivery_state` はinputs有無を前判定し、`channel_recover.channels` はsteer-channelsのUUID directory集合を前後照合すると判明した。これらは直接編集ではないが、SDK内部保存形式への読取依存であり、exportだけの接続と記述しない。`transcriptAge`のvendor会話file mtimeは別の読取依存である。

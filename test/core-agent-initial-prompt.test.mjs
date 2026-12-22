@@ -806,7 +806,7 @@ test("dispatchAgentTurn: agent TUI ready 前は送信前に拒否し文字を流
     try {
       await assert.rejects(
         () => core.dispatchAgentTurn(sid, "echo SHOULD_NOT_BE_SENT", { ready_timeout: 0 }),
-        (e) => e.code === 2 && /does not become ready for input/.test(e.message),
+        (e) => e.code === 2 && /入力受付状態になりません/.test(e.message),
       );
       const out = await core.readOutput(sid, { screen: true, raw: true });
       assert.doesNotMatch(out, /SHOULD_NOT_BE_SENT/);
@@ -821,7 +821,7 @@ test("dispatchAgentTurn: 起動直後のClaudeはcomposer描画前に送信せ�
   try {
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "CLAUDE_COLD_START_PROMPT", { ready_timeout: 0 }),
-      (e) => e.code === 2 && /does not become ready for input/.test(e.message),
+      (e) => e.code === 2 && /入力受付状態になりません/.test(e.message),
     );
     const out = await core.readOutput(sid, { screen: true, raw: true });
     assert.doesNotMatch(out, /CLAUDE_COLD_START_PROMPT/);

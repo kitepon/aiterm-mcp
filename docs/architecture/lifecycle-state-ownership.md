@@ -150,11 +150,31 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 
 | 項目 | 内容 |
 | --- | --- |
-| 基準の優先順 | `AITERM_STATE_BASE`（存在するdir）→ Windowsの`TMPDIR` → `XDG_RUNTIME_DIR`（存在するdir）→ **`<home>/.aiterm/state`** → `os.tmpdir()`（最後の手段）。state rootは`<基準>/aiterm-mcp-<uid>`、席の記録は`agents/`。所有者は`state-root.runtimeStateBase`（読むだけでdirを作らない。hookと共有する最下層） |
+| 基準の優先順 | `AITERM_STATE_BASE`（存在するdir）→ Windowsの`TMPDIR` → `XDG_RUNTIME_DIR`（存在するdir）→ **`<home>/.aiterm/state`**（持ち越せる基準）→ `os.tmpdir()`（最後の手段）。state rootは`<基準>/aiterm-mcp-<uid>`、席の記録は`agents/`。所有者は`state-root.runtimeStateBase`（読むだけでdirを作らない。hookと共有する最下層）。上の3つを指定しない既定だけは、下の移行状態に従い、旧領域`os.tmpdir()/aiterm-mcp-<uid>`か持ち越せるrootかを選ぶ |
 | 持ち越せる基準の採用条件 | homeは`HOME`が空でない絶対pathならそれ、なければ`os.homedir()`。homeが実在するdirで、`<home>/.aiterm/state`の最も深い既存の祖先に書ける時だけ使う。満たさなければ`os.tmpdir()` |
 | 作成 | `agent-shared.ensureStateRoot`が作る。`windows-powershell`のcacheは書く直前に自分のdirを作る |
-| 旧既定からの引継ぎ | 持ち越せる既定を使い、新しい`agents/`がまだ無く、旧既定（`os.tmpdir()/aiterm-mcp-<uid>/agents`）がある時だけ、`agents.seed-<pid>-<乱数>`へ複製して`rename`で公開する（途中の姿を見せない。競合は先に公開した側が勝つ）。通常fileは0600、席のsubdir（`*.cursor-plugin`、`*.antigravity-caller`、`*.codex-home`、`*.grok-home`、`*.home`、`*.seat-span.d`、`*.resume-restore.d`）も複製し、lock・tmpは複製しない。`*.agent.json`の`agentsDir`所有の12項目だけを新しい場所へ書き換え、`*.resume.json`には触らない（recipe digestをlifecycleが固定している）。`terminal-seats.json`は無い時だけ複製する。旧領域は消さない |
+| 旧既定からの引継ぎ | 旧領域のtree全体を、稼働物の無い時に1回だけ移す（`src/state-migration.ts`。下の表） |
 | 候補 | `stateRootCandidates()`（Cursor GUI hookなど、環境が違う読み手）は持ち越せる基準も数える |
+
+### State-Root Migration
+
+対象は、`AITERM_STATE_BASE`・`XDG_RUNTIME_DIR`・Windowsの`TMPDIR`のどれも使わない既定だけ。`legacyRoot`は`os.tmpdir()/aiterm-mcp-<uid>`、`newRoot`は`<home>/.aiterm/state/aiterm-mcp-<uid>`、移行済みの印は`<newRoot>/.migrated`。
+
+静止（quiescent）は、次の全部が無い状態: tmux／psmuxのsession、生きたPIDのlock、生きたforward keeperとlaunch、生きたParentDeliveryManagerの所有者、生きたidle clockのsleeper。調べる手段は`core`が登録する（`setMigrationProbes`）ため、`core`を読み込まないprocessは移行しない。
+
+| 状態 | 事象 | 作用 | 次の状態 |
+| --- | --- | --- | --- |
+| Fresh（印なし、`legacyRoot`なし） | 起動 | `newRoot`を使い、`ensureStateRoot`が`.migrated`を置く（後から旧版が`legacyRoot`を作っても戻らない） | Durable |
+| LegacyActive（印なし、`legacyRoot`あり、静止でない） | 起動 | `legacyRoot`を使い続ける | LegacyActive |
+| LegacyActive | 後の`ensureStateRoot`で静止を確認（probeは8秒に1回まで。調べられない物は「使用中」） | なし | LegacyQuiescent |
+| LegacyQuiescent | 移行 | lockの下でstagingへ写し（lock・tmpは写さない）、写した後にもう一度静止を確かめ、`.migrated`ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す | Durable |
+| LegacyQuiescent | 中身のある印なしの`newRoot`がある（公開前の0.70.184 buildの物） | 消さずに`aiterm-mcp-<uid>.pre-migrate-<ms>`へ改名してから移行する | Durable |
+| LegacyQuiescent | 壊れた・読めないfileが1件ある | そのfileだけを飛ばしてstderrに1行出し、残りを移す。`legacyRoot`は消さずに残す | Durable |
+| LegacyQuiescent | 写している間に席が動き出した | stagingを捨てる | LegacyActive |
+| LegacyQuiescent | 致命的なI/O失敗（`ENOSPC`など） | `legacyRoot`を使い続ける。後の静止した呼び出しでやり直す | LegacyActive |
+| Durable（印あり） | 起動 | `newRoot`を使う。`legacyRoot`が残っていても読まない | Durable |
+
+ParentDeliveryManagerを始めたprocessは、終わるまでrootを切り替えない。
 
 ### 壊れた休止記録（torn hibernated record）
 

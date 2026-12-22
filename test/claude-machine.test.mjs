@@ -644,12 +644,12 @@ test("buildClaudeMachineUserContent encodes validated images as Anthropic base64
 
     const bigSingle = path.join(dir, "too-big.png");
     fs.closeSync(fs.openSync(bigSingle, "w")); fs.truncateSync(bigSingle, CLAUDE_MACHINE_IMAGE_MAX_BYTES + 1);
-    assert.throws(() => buildClaudeMachineUserContent("big", [bigSingle]), /image file exceeds the limit/);
+    assert.throws(() => buildClaudeMachineUserContent("big", [bigSingle]), /^Error: 画像ファイルが上限サイズを超えています/);
 
     // A second image that no longer fits in the total is refused as a total overflow.
     const full = path.join(dir, "full.png");
     fs.closeSync(fs.openSync(full, "w")); fs.truncateSync(full, CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES);
-    assert.throws(() => buildClaudeMachineUserContent("aggregate", [six, full]), /total size of the attached images exceeds/);
+    assert.throws(() => buildClaudeMachineUserContent("aggregate", [six, full]), /画像ファイルが上限サイズを超えています（添付画像の合計/);
 
     // On POSIX, a FIFO replacement must fail immediately via O_NONBLOCK + fstatSync without blocking.
     if (process.platform !== "win32") {

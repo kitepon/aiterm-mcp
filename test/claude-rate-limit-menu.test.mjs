@@ -231,7 +231,7 @@ test("見覚えの無い選ぶ画面が出ている席へは、1byteも打たず
   const sid = await seatWithMenu("stuck", "\n  Pick a theme\n\n  ❯ 1. Dark\n    2. Light\n\n  Enter to confirm · Esc to cancel\n");
   try {
     await assert.rejects(core.sendAgentMessage(sid, "MUST_NOT_ARRIVE"),
-      /CLAUDE_SELECT_MENU_OPEN: vendor=claude session=\S+\n.*heading: Pick a theme.*text was not sent\./u);
+      /CLAUDE_SELECT_MENU_OPEN: vendor=claude session=\S+\n.*見出し: Pick a theme.*文字列は送信していません。/u);
     await sleep(300);
     assert.equal(fs.existsSync(received), false, "席には1byteも届いていない");
   } finally { core.closeSession(sid); }
@@ -244,7 +244,7 @@ test("AskUserQuestionの画面が出ている席へは、差し込みも1byteも
       await assert.rejects(core.sendAgentMessage(sid, "MUST_NOT_ARRIVE", { raw }), (error) => {
         // a415b: the typed code (read as aiterm/error_code by the MCP layer) and a text that starts "CODE: " for a terminal result.
         assert.equal(error.refusalCode, "CLAUDE_SELECT_MENU_OPEN");
-        assert.match(error.message, /^CLAUDE_SELECT_MENU_OPEN: vendor=claude session=\S+\n.*text was not sent\./u);
+        assert.match(error.message, /^CLAUDE_SELECT_MENU_OPEN: vendor=claude session=\S+\n.*文字列は送信していません。/u);
         return true;
       });
     }

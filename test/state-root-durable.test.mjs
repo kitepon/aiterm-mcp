@@ -1,8 +1,8 @@
 import './seat-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -69,7 +69,8 @@ function legacyState(t, names = ['s1']) {
     assert.equal(out.status, 0, out.stderr);
     return { ...JSON.parse(out.stdout), stderr: out.stderr };
   };
-  return { root, home, tmp, legacy, agents, newRoot, file, run };
+  const stamps = () => { try { return readdirSync(join(newRoot, '.migrated-from')).length; } catch { return 0; } };
+  return { root, home, tmp, legacy, agents, newRoot, file, run, stamps };
 }
 
 test('state migration: a live 0.70.183 seat keeps the old root as the only source of truth', { skip }, t => {
@@ -108,7 +109,7 @@ test('state migration: a quiescent root moves whole, with paths, hook_root and c
   const result = s.run();
   assert.equal(result.root, s.newRoot, result.stderr);
   assert.equal(result.again, s.newRoot);
-  assert.ok(existsSync(join(s.newRoot, '.migrated')));
+  assert.equal(s.stamps(), 1);
   assert.equal(existsSync(s.legacy), false, 'the old root is removed');
   const agents = join(s.newRoot, 'agents'), name = 's1.' + LAUNCH;
   const moved = JSON.parse(readFileSync(join(agents, name + '.agent.json'), 'utf8'));
@@ -152,7 +153,7 @@ test('state migration: a fresh durable root is stamped, so a later old-style roo
   const s = legacyState(t);
   rmSync(s.legacy, { recursive: true });
   assert.equal(s.run().root, s.newRoot);
-  assert.ok(existsSync(join(s.newRoot, '.migrated')));
+  assert.equal(s.stamps(), 1);
   mkdirSync(s.agents, { recursive: true });
   assert.equal(s.run().root, s.newRoot);
 });
@@ -164,4 +165,106 @@ test('state migration: another chosen base never migrates', { skip }, t => {
   assert.deepEqual(readdirSync(join(root, 'agents')), []);
   assert.ok(existsSync(s.file('s1', '.agent.json')));
   assert.equal(existsSync(s.newRoot), false);
+});
+
+/** A second client's os.tmpdir() beside the one of legacyState: its own legacy root, the same HOME. */
+function otherTmp(s, dir, seat) {
+  const tmp = join(s.root, dir), legacy = join(tmp, 'aiterm-mcp-' + process.getuid());
+  mkdirSync(tmp, { recursive: true });
+  const run = () => {
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import ${JSON.stringify(dist('core.js'))}; import * as as from ${JSON.stringify(dist('agent-shared.js'))}; console.log(JSON.stringify(as.ensureStateRoot()))`],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: s.home, TMPDIR: tmp } });
+    assert.equal(out.status, 0, out.stderr);
+    return { root: JSON.parse(out.stdout), stderr: out.stderr };
+  };
+  if (seat) {
+    mkdirSync(join(legacy, 'agents'), { recursive: true });
+    writeFileSync(join(legacy, 'agents', seat + '.' + LAUNCH + '.agent.json'), JSON.stringify({ aiterm_session: seat, launch_id: LAUNCH }));
+  }
+  return { tmp, legacy, run };
+}
+function delivery(legacy, id, claim) {
+  const active = join(legacy, 'claude-parent-deliveries', 'active', 'o-' + id), claims = join(legacy, 'parent-deliveries', 'claims');
+  mkdirSync(active, { recursive: true }); mkdirSync(claims, { recursive: true });
+  writeFileSync(join(active, 'owner.json'), JSON.stringify({ pid: 999999999, closed: true }));
+  writeFileSync(join(active, id + '.json'), JSON.stringify({ delivery_id: id }));
+  linkSync(join(active, id + '.json'), join(claims, claim + '.json'));
+}
+const seats = root => readdirSync(join(root, 'agents')).filter(f => f.endsWith('.agent.json')).map(f => f.split('.')[0]).sort();
+
+test('state migration: a fresh TMPDIR does not hide the seats of another; both move in and claim links survive', { skip }, t => {
+  const s = legacyState(t, ['one']), fresh2 = otherTmp(s, 'fresh2');
+  delivery(s.legacy, 'd1', 'one');
+  assert.equal(fresh2.run().root, s.newRoot);
+  const lock = s.file('one', '.wait.lock');
+  writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+  assert.equal(s.run().root, s.legacy, 'the live seat of the first TMPDIR stays visible');
+  rmSync(lock);
+  const two = otherTmp(s, 't2', 'two');
+  delivery(two.legacy, 'd2', 'two');
+  assert.equal(two.run().root, s.newRoot);
+  const result = s.run();
+  assert.equal(result.root, s.newRoot, result.stderr);
+  assert.deepEqual(seats(s.newRoot), ['one', 'two']);
+  for (const [id, claim] of [['d1', 'one'], ['d2', 'two']])
+    assert.equal(statSync(join(s.newRoot, 'parent-deliveries', 'claims', claim + '.json')).ino,
+      statSync(join(s.newRoot, 'claude-parent-deliveries', 'active', 'o-' + id, id + '.json')).ino, id);
+  assert.equal(existsSync(s.legacy), false);
+  assert.equal(existsSync(two.legacy), false);
+  assert.equal(s.stamps(), 3);
+
+  const three = otherTmp(s, 't3', 'one');
+  const mine = join(s.newRoot, 'agents', 'one.' + LAUNCH + '.agent.json'), kept = readFileSync(mine, 'utf8');
+  const collided = three.run();
+  assert.equal(collided.root, s.newRoot, collided.stderr);
+  assert.equal(readFileSync(mine, 'utf8'), kept, 'the existing file wins');
+  assert.match(collided.stderr, /1 already existed; the old state is kept/);
+  assert.ok(existsSync(join(three.legacy, 'agents', 'one.' + LAUNCH + '.agent.json')));
+});
+
+test('state migration: a symlinked TMPDIR stamped while fresh stays stamped after the legacy root appears', { skip }, t => {
+  const s = legacyState(t), real = join(s.root, 'real'), link = join(s.root, 'link');
+  mkdirSync(real); symlinkSync(real, link);
+  const client = otherTmp(s, 'link');
+  assert.equal(client.run().root, s.newRoot);
+  mkdirSync(join(client.legacy, 'agents'), { recursive: true });
+  assert.equal(client.run().root, s.newRoot);
+  assert.equal(otherTmp(s, 'real').run().root, s.newRoot, 'the same root by its real path');
+});
+
+test('state migration: delivery owners starting together all end on one root', { skip }, async t => {
+  for (let round = 0; round < 6; round++) {
+    const s = legacyState(t, Array.from({ length: 120 }, (_, i) => 'seat' + i));
+    const body = `import ${JSON.stringify(dist('core.js'))}; import { ParentDeliveryManager } from ${JSON.stringify(dist('parent-delivery.js'))};
+      import * as as from ${JSON.stringify(dist('agent-shared.js'))};
+      const managers = [new ParentDeliveryManager({ parent_kind: 'claude' }), new ParentDeliveryManager({ parent_kind: 'claude', remote: true })];
+      await new Promise(done => setTimeout(done, 700));
+      console.log(JSON.stringify(as.ensureStateRoot())); process.exit(0);`;
+    const roots = await Promise.all(Array.from({ length: 3 + round % 2 }, async (_, i) => {
+      await new Promise(done => setTimeout(done, i * (round * 8 % 41)));
+      const child = spawn(process.execPath, ['--input-type=module', '-e', body], { env: { PATH: process.env.PATH, HOME: s.home, TMPDIR: s.tmp } });
+      let out = '', err = '';
+      child.stdout.on('data', chunk => out += chunk); child.stderr.on('data', chunk => err += chunk);
+      const code = await new Promise(done => child.on('close', done));
+      assert.equal(code, 0, err);
+      return JSON.parse(out);
+    }));
+    assert.equal(new Set(roots).size, 1, `round ${round}: ${roots.join(' ')}`);
+    assert.equal(seats(roots[0]).length, 120, `round ${round}`);
+    assert.equal(existsSync(roots[0] === s.newRoot ? s.legacy : join(s.newRoot, 'agents')), false, `round ${round}: one root only`);
+  }
+});
+
+test('state migration: records that are not JSON objects are skipped one by one, and a dead holder lock is cleared', { skip }, t => {
+  const s = legacyState(t);
+  writeFileSync(s.file('nul', '.agent.json'), 'null');
+  writeFileSync(s.file('arr', '.agent.json'), '[]');
+  mkdirSync(join(s.newRoot, '..'), { recursive: true });
+  writeFileSync(join(s.newRoot, '..', '.aiterm-mcp-' + process.getuid() + '.migrate.lock'), JSON.stringify({ pid: 999999999 }));
+  const result = s.run();
+  assert.equal(result.root, s.newRoot, result.stderr);
+  assert.deepEqual(seats(s.newRoot), ['s1']);
+  assert.equal(result.stderr.match(/\(not a JSON object\)/g)?.length, 2);
+  assert.deepEqual(readdirSync(join(s.newRoot, '..')), ['aiterm-mcp-' + process.getuid()], 'no staging or lock is left');
 });

@@ -158,23 +158,26 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 
 ### State-Root Migration
 
-対象は、`AITERM_STATE_BASE`・`XDG_RUNTIME_DIR`・Windowsの`TMPDIR`のどれも使わない既定だけ。`legacyRoot`は`os.tmpdir()/aiterm-mcp-<uid>`、`newRoot`は`<home>/.aiterm/state/aiterm-mcp-<uid>`、移行済みの印は`<newRoot>/.migrated`。
+対象は、`AITERM_STATE_BASE`・`XDG_RUNTIME_DIR`・Windowsの`TMPDIR`のどれも使わない既定だけ。`legacyRoot`は`os.tmpdir()/aiterm-mcp-<uid>`、`newRoot`は`<home>/.aiterm/state/aiterm-mcp-<uid>`、移行済みの印は、旧領域ごとの`<newRoot>/.migrated-from/<sha256(正規化したlegacyRoot)>`。`TMPDIR`はclientごとに違うので、`legacyRoot`は1人の利用者に複数ありうる。正規化は、存在する一番深い祖先のrealpathに残りをつないだ物（win32は小文字）で、旧領域が出来る前と後で同じ値になる。印の有無は旧領域ごとに別々に判定する。
 
 静止（quiescent）は、次の全部が無い状態: tmux／psmuxのsession、生きたPIDのlock、生きたforward keeperとlaunch、生きたParentDeliveryManagerの所有者、生きたidle clockのsleeper。調べる手段は`core`が登録する（`setMigrationProbes`）ため、`core`を読み込まないprocessは移行しない。
 
 | 状態 | 事象 | 作用 | 次の状態 |
 | --- | --- | --- | --- |
-| Fresh（印なし、`legacyRoot`なし） | 起動 | `newRoot`を使い、`ensureStateRoot`が`.migrated`を置く（後から旧版が`legacyRoot`を作っても戻らない） | Durable |
+| Fresh（その旧領域の印なし、`legacyRoot`なし） | 起動 | lockの下で、その旧領域の印だけを置く（後から旧版がその場所を作っても戻らない。他の旧領域の印にはならない） | Durable |
 | LegacyActive（印なし、`legacyRoot`あり、静止でない） | 起動 | `legacyRoot`を使い続ける | LegacyActive |
-| LegacyActive | 後の`ensureStateRoot`で静止を確認（probeは8秒に1回まで。調べられない物は「使用中」） | なし | LegacyQuiescent |
-| LegacyQuiescent | 移行 | lockの下でstagingへ写し（lock・tmpは写さない）、写した後にもう一度静止を確かめ、`.migrated`ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す | Durable |
-| LegacyQuiescent | 中身のある印なしの`newRoot`がある（公開前の0.70.184 buildの物） | 消さずに`aiterm-mcp-<uid>.pre-migrate-<ms>`へ改名してから移行する | Durable |
-| LegacyQuiescent | 壊れた・読めないfileが1件ある | そのfileだけを飛ばしてstderrに1行出し、残りを移す。`legacyRoot`は消さずに残す | Durable |
+| LegacyActive | 後の`ensureStateRoot`で静止を確認（probeは8秒に1回まで。調べられない物は「使用中」とし、理由をprocessごとに1回stderrへ出す） | なし | LegacyQuiescent |
+| LegacyQuiescent | 移行（`newRoot`に`.migrated-from`も`.migrated`も無い） | lockの下でstagingへ写し（lock・tmpは写さない）、写した後にもう一度静止を確かめ、印ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す | Durable |
+| LegacyQuiescent | 移行（`newRoot`が初期化済み：別の旧領域を移したか、Freshで使い始めた） | stagingから`newRoot`へhardlinkで足し、上書きしない（claimと所有者の記録は同じinodeのまま）。静止をもう一度確かめてから印を置く。同じ名前があれば`newRoot`の物を残し、`legacyRoot`は消さずに残してstderrに1行出す。途中で動き出していれば、足した分を消してやり直す | Durable |
+| LegacyQuiescent | `.migrated-from`も`.migrated`も持たない中身のある`newRoot`がある（公開前の0.70.184 buildの物） | 消さずに`aiterm-mcp-<uid>.pre-migrate-<ms>`へ改名してから移行する | Durable |
+| LegacyQuiescent | 壊れた・読めないfileが1件ある | objectでないJSONの`.agent.json`も含め、そのfileだけを飛ばしてstderrに1行出し、残りを移す。`legacyRoot`は消さずに残す | Durable |
 | LegacyQuiescent | 写している間に席が動き出した | stagingを捨てる | LegacyActive |
 | LegacyQuiescent | 致命的なI/O失敗（`ENOSPC`など） | `legacyRoot`を使い続ける。後の静止した呼び出しでやり直す | LegacyActive |
-| Durable（印あり） | 起動 | `newRoot`を使う。`legacyRoot`が残っていても読まない | Durable |
+| Durable（その旧領域の印あり） | 起動 | `newRoot`を使う。その`legacyRoot`が残っていても読まない | Durable |
 
-ParentDeliveryManagerを始めたprocessは、終わるまでrootを切り替えない。
+印が付くまでの`ensureStateRoot`は、移行lock（`<durableBase>/.aiterm-mcp-<uid>.migrate.lock`）の下で移行か印付けを行う。生きた持ち主がlockを持っていれば、最長30秒待つ。印が付いた後はlockを取らない。
+
+ParentDeliveryManagerは、rootの選択・固定（`pinStateBase`）・`owner.json`の書き込みを、同じlockの下の1つの操作にする（probeの8秒間隔は使わない）。2つ目のmanagerは固定済みのrootを使い、旧領域へ固定した時だけlockの下で`owner.json`を書く。始めたprocessは、終わるまでrootを切り替えない。
 
 ### 壊れた休止記録（torn hibernated record）
 

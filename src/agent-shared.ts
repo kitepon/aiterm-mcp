@@ -146,7 +146,7 @@ export interface StartupProcessShape {
 
 export const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
-import { currentUid, defaultStateRoots, durableHomeStateBase, migratedMarker, runtimeStateBase, stateBasePinned } from "./state-root.js";
+import { currentUid, defaultStateRoots, durableHomeStateBase, runtimeStateBase, stateBasePinned } from "./state-root.js";
 import { migrateStateRoot } from "./state-migration.js";
 export { currentUid, runtimeStateBase };
 
@@ -335,24 +335,15 @@ export function ensureStateRoot(): string {
   // 作成時の 0o700 は検査ではなく妥当な既定として残す。経路の異常は以降の
   // open/stat が OS エラーとしてそのまま露出させる。
   const defaults = defaultStateRoots();
-  if (defaults && !stateBasePinned() && !fs.existsSync(migratedMarker(defaults.newRoot)) && fs.existsSync(defaults.legacyRoot)) migrateStateRoot(defaults);
+  // Also stamps a fresh durable root, so that an old Aiterm creating this os.tmpdir() root later cannot pull the state back there.
+  if (defaults && !stateBasePinned()) migrateStateRoot(defaults);
   const root = stateRoot(), agents = path.join(root, "agents");
-  // Stamp a fresh durable root, so that an old Aiterm creating the os.tmpdir() root later cannot pull the state back there.
-  if (defaults && root === defaults.newRoot && stamped !== root) {
-    if (!fs.existsSync(migratedMarker(root))) {
-      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(migratedMarker(root), "", { mode: 0o600 });
-    }
-    stamped = root;
-  }
   // Called thousands of times a second by pty_list/observe (mkdir was ~10% of the execution server's main thread, incident
   // runtime-supervisor-cpu): an existing directory needs one stat, not two mkdir calls.
   if (fs.existsSync(agents)) return root;
   fs.mkdirSync(agents, { recursive: true, mode: 0o700 });
   return root;
 }
-
-let stamped: string | null = null;
 
 export function agentsDir(): string {
   return path.join(ensureStateRoot(), "agents");

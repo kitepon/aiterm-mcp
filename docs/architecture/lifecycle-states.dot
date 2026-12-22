@@ -50,7 +50,7 @@ digraph lifecycle {
   active -> closed [label="normal close"];
   torn [label="Torn hibernated record: all lifecycles hibernated on this socket,\nno agent.json / resume-attempt, active-launch readable, native known absent\nobserve: no seat / send: AGENT_SESSION_REQUIRED\nclose and 3-day retirement: cleanupAgentState under the send lock\nany other shape: AGENT_RESUME_UNCONFIRMED",fillcolor="#eaf7ed"];
   torn -> closed [label="pty_close / retirement"];
-  statebase [label="Durable state root: AITERM_STATE_BASE > win32 TMPDIR > XDG_RUNTIME_DIR > <home>/.aiterm/state > os.tmpdir()\ndefault mode: stay on os.tmpdir() root until a quiescent process migrates the whole tree (lock + staging + rename)\nskipped file: legacy kept / fatal I/O: stay legacy, retry later / marker newRoot/.migrated",fillcolor="#eaf7ed"];
+  statebase [label="Durable state root: AITERM_STATE_BASE > win32 TMPDIR > XDG_RUNTIME_DIR > <home>/.aiterm/state > os.tmpdir()\ndefault mode: stay on os.tmpdir() root until a quiescent process migrates the whole tree (lock + staging + rename, or no-overwrite merge)\nskipped file: legacy kept / fatal I/O: stay legacy, retry later / one marker per legacy root: newRoot/.migrated-from/<hash>\nmigration lock covers stamp, move/merge and delivery-owner registration",fillcolor="#eaf7ed"];
   statebase -> active [label="records survive OS temp cleaning"];
   asleep -> closed [label="dormant close"];
   active -> vanished [label="native list known, name absent",style=dashed];

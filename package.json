@@ -101,7 +101,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "aiterm-steer-delivery": "^0.6.0",
+    "aiterm-steer-delivery": "^0.6.1",
     "cross-spawn": "^7.1.2",
     "string-width": "7.2.0",
     "ws": "8.23.1",

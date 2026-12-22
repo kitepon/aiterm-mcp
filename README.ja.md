@@ -554,11 +554,7 @@ native process照会の失敗には、照会種別、OS error code、子process�
 
 Codexは復帰中にnativeの待機入力で番を始める場合がある。通常速度では、保存会話のproof、休止cursor後の新しい`task_started`、同じ生存native起動を確認したbusyだけを復帰完了とする。busy画面だけでは受理しない。この経路では利用者の作業を起動時processへ分類せず、post-startup数は未知、この起動の自動休止は無効のまま保つ。fastの復元には引き続きidleの入力欄が必要。失敗attemptは自動解除しない。復帰失敗は`isError: true`と、schema `aiterm.agent-resume-error.v1`、code `AGENT_RESUME_UNCONFIRMED`又は`AGENT_RESUME_FAILED`、`session_id`、`launch_id`、`input: "not_sent"`、`recovery: "inspect_session"`の`structuredContent`を返す。未送信は今回の本文だけを指し、CLI未起動や他のnative入力の未処理を意味しない。席を確認し、自動再送や再起動をしない。
 
-agent sessionを閉じると失うものは、次の2項目で分かる。`activity.post_startup_process_count`は、`agent_launch`の起動準備が
-完了した時点（初手を送る前）に居なかったprocessの数。起動直後の1分に始めた裏の作業も数える。数えないものは2つ。Codex自身の
-補助process（`codex-code-mode-host`）と、中継`mcp-lazy`の直接の子（初めて使う時に起こすMCPの本体と、先行起動の判定）。
-その下で動くprocessは数える。harnessが立て直した起動時のprocess（終了した起動時のprocessと同じ親の下に、同じargvで立ったもの。
-つなぎ直したMCPなど）も数えない。Aitermがprocessの一覧を引くために起こすprocess（`ps`、WindowsではPowerShellとそのconsole host）も数えない。`pending_child_deliveries`は、そのsessionが親として待っていて、まだ届け終えていない
+agent sessionを閉じると失うものは、次の2項目で分かる。`activity.post_startup_process_count`は、harness自身のコマンド実行シェル（CLIがモデルのコマンドを走らせるために起こすシェル。Claudeの Bash tool（`run_in_background`を含む）、Codexのexec、Grok・Cursor・Antigravityのツールシェル）とその下のprocessの数。MCP、hook、中継、補助process、Aitermがprocess表を引くために起こすprocessは、どれだけ長く動いても数えない（ADR 0141、0.70.44。名前は旧い起動時スナップショットの規則から残している）。`pending_child_deliveries`は、そのsessionが親として待っていて、まだ届け終えていない
 子の結果の数。呼び出した側が誰でも付く。どちらも、分からない時はnull（通常PTY、harnessのprocessを特定できない時。
 processの数は0.48.0以前が起動したagentも）。別端末が旧版の時は項目ごと無い。nullと項目なしは「分からない」で、0ではない。
 
@@ -780,6 +776,7 @@ agent_launch({ "harness": "codex-cli", "remote": { "host": "rabbit" }, "cwd": "/
 - 以後の`pty_send`、`pty_read`、`pty_close`、`pty_observe`などにも同じ`remote`を付ける。session名は現地のもので、この端末の同名sessionとは別に扱う。
 - Codex／Claude Code／Cursor親には、この端末の子と同じく回答本文が自動で届く。完了は`ssh <host> aiterm-wait`で観測し、SSHが切れても同じcursorでつなぎ直す。それ以外の親には、sshを使う`wait_process`を返す。
 - 同じ接続先への呼び出しはControlMasterで1本のSSHに相乗りする。`remote`付きの`image`添付と`claude_turn issue`は未対応。
+- 既定のstate rootは持ち越せる`<home>/.aiterm/state/aiterm-mcp-<uid>`（`AITERM_STATE_BASE`、Windowsの`TMPDIR`、実在する`XDG_RUNTIME_DIR`の次。homeが無い・書けない時だけ最後の手段で`os.tmpdir()`）。初回は旧`os.tmpdir()`の`agents/`を複製して引き継ぎ、旧領域は残す。OSの一時領域掃除で`.agent.json`だけが消えた休止席は席として扱わず、送信は`AGENT_SESSION_REQUIRED`、`pty_close`で片付き、3日放置で整理される。
 - POSIXのSSH共有ソケットは長いTMPDIRでも動く短い専用領域に置く。state rootごとに分離し、無通信600秒後の接続終了とソケット削除はOpenSSHが行う。
 
 ### トークン削減

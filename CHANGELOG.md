@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The default state root is now durable: `<home>/.aiterm/state/aiterm-mcp-<uid>` (after `AITERM_STATE_BASE`, a Windows `TMPDIR` and an existing `XDG_RUNTIME_DIR`; `os.tmpdir()` stays the last resort). The first run copies the previous `os.tmpdir()` seat state atomically and leaves it in place.
+- A hibernated seat whose `.agent.json` was removed by OS temp cleaning is no longer stuck on `AGENT_RESUME_UNCONFIRMED`: observe reports no seat, send answers `AGENT_SESSION_REQUIRED`, `pty_close` clears it, and it is retired after three days. Any record that is not clearly hibernated on this socket stays protected.
+- Steer dependency aligned to `^0.6.1`; stale process-count comments for the `mcp-lazy` relay removed.
+
 ## [0.70.184] - 2026-12-21
 
 - Release candidate. Command-line help and English error text; no change to any programmatic error code or tool result shape.

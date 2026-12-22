@@ -56,6 +56,8 @@ const defaultCache: WindowsPowerShellCache = {
   write: value => {
     const file = path.join(runtimeStateBase(), "aiterm-pwsh7.json");
     const temporary = `${file}.${process.pid}.tmp`;
+    // runtimeStateBase() reads and never creates, and the durable home default may not exist yet.
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(temporary, JSON.stringify(value));
     fs.renameSync(temporary, file);
   },

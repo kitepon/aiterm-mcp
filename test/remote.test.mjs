@@ -117,8 +117,9 @@ for (const long of [false, true]) {
     const root = fs.mkdtempSync("/tmp/aiterm-control-test-");
     const tmp = long ? path.join(root, ...Array(10).fill("長い一時領域")) : root;
     fs.mkdirSync(tmp, { recursive: true });
-    const saved = { TMPDIR: process.env.TMPDIR, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, AITERM_STATE_BASE: process.env.AITERM_STATE_BASE };
+    const saved = { TMPDIR: process.env.TMPDIR, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, AITERM_STATE_BASE: process.env.AITERM_STATE_BASE, HOME: process.env.HOME };
     process.env.TMPDIR = tmp;
+    process.env.HOME = path.join(root, "no-home"); // no durable home: the state root falls back to TMPDIR
     delete process.env.XDG_RUNTIME_DIR;
     delete process.env.AITERM_STATE_BASE;
     let dir;

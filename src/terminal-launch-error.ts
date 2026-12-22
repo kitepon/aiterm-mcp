@@ -37,7 +37,9 @@ const ACTIONS: Record<string, string> = {
 
 /** The code of an Aiterm error text ("CODE: ..." or the terminal's "aiterm: CODE: ..."), or null. */
 export function errorCode(text: string): string | null {
-  return /^(?:aiterm: )?([A-Z][A-Z0-9_]{2,63}):/.exec(text)?.[1] ?? null;
+  // Without ":" the word needs "_", so prose such as "SSH ..." is not read as a code.
+  const found = /^(?:aiterm: )?(?:([A-Z][A-Z0-9_]{2,63}):|([A-Z][A-Z0-9]*_[A-Z0-9_]+)(?=\s|$))/.exec(text);
+  return found?.[1] ?? found?.[2] ?? null;
 }
 
 export function terminalLaunchAction(code: unknown): string | null {
@@ -80,7 +82,7 @@ export function vendorLauncherDetail(harness: string, stage: VendorLauncherStage
 
 /** R19: the leading symbolic code of a refused call, so the caller does not parse text. It claims no effect. */
 export function withErrorCode(result: any): any {
-  if (!result?.isError) return result;
+  if (!result?.isError || result._meta?.[ERROR_CODE_META]) return result;
   const code = errorCode(result.content?.find((item: any) => item.type === "text")?.text ?? "");
   return code ? { ...result, _meta: { ...result._meta, [ERROR_CODE_META]: { schema: "aiterm.error-code.v1", code } } } : result;
 }

@@ -2,7 +2,7 @@
 
 このdirectoryが製品内部図の編集正本。全体図はAitermとSteerの接点を示し、Steer内部の詳細はSteer製品正本へリンクする。keeper基盤とHost権限運用、本体/Bridge内部は範囲外。
 
-[全体図](current-overview.svg) / [全体説明](current-overview.md) → 各機能詳細 → [全137sourceの責務・関数・位置](source-index.md)。編集原本は各SVGと同名のDOT。図のsourceとコードを同じ差分で保守する。
+[全体図](current-overview.svg) / [全体説明](current-overview.md) → 各機能詳細 → 全176source（[source索引](source-index.md)：作成時137 fileの責務・関数・位置と、追加moduleの表）。編集原本は各SVGと同名のDOT。図のsourceとコードを同じ差分で保守する。
 
 - [起動・本人性・入力](launch-identity-input.md) / [状態所有・停止・取消・cleanup](lifecycle-state-ownership.md)
 - [観測・回答](observation-results.md) / [5vendor・完了・差込](harness-contracts.md) / [Claude machine launch mode](claude-machine-host.md) / [machine席のstream（データ）](claude-machine-stream.md) / [Codex machine launch mode](codex-machine-host.md) / [Codex machine席のstream](codex-machine-stream.md)

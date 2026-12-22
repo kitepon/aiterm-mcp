@@ -69,7 +69,7 @@ test("dispatch: この起動でturnを1つ終えたCodexの席は11回の確か�
     const [sid] = core.openAgent("codex", { agent_done: true });
     // 11回の確かめを、時間内には通らない回数にする。送れたなら、短い道を通っている。
     core.__testSetAgentTuiReadyStableSamples(1000);
-    const refused = /does not become ready for input\. The text was not sent\./;
+    const refused = /入力受付状態になりません。文字列は送信していません。/;
     const turn = (type, id) => ({ type: "event_msg", payload: { type, turn_id: id } });
     try {
       const meta = readAgentMeta(sid);

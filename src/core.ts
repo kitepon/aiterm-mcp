@@ -338,6 +338,7 @@ import type { SeatTurn } from "./steer-follow.js";
 import { resolveAgentBin, spawnAgentControlCommand, resolveThroughlineBin, runThroughlineHandoffContext, isUsableExecutableFile, isWindowsNativeExecutable, isUsableAgentExecutableFile, agentBinForPaneShell, resolveWinPaneShell, windowsAgentArgv, windowsAgentLaunchLine, windowsLaunchIndirection } from "./agent-resolver.js";
 export { AitermError } from "./errors.js";
 export { tmuxSpawnEnv } from "./tmux-runtime.js";
+import { setMigrationProbes } from "./state-migration.js";
 export { agentHarness } from "./agent-shared.js";
 
 
@@ -362,6 +363,7 @@ const AGENT_TUI_READY_LINES = 45;
 const CLAUDE_APPROVAL_SCREEN_LINES = 80;
 
 const MAX_FULL_BYTES = 8 * 1024 * 1024; // full/range 読取で一度にメモリへ載せる上限（B7）
+setMigrationProbes({ listSessions: () => tmuxCommand(false, "list-sessions", "-F", "#{session_name}"), identities: readProcessIdentities });
 const MAX_SEND_BYTES = 64 * 1024;
 // PTY入力queueはOSを問わず、tmuxが長文を1回で流すと後半を落とすことがある。
 // UTF-8境界を守って小さいtmux client roundtripに分け、各回にserver event loopがPTYへdrainできる境界を作る。
@@ -582,12 +584,12 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
       state = observe();
       if (state.agentForeground) break;
       if (performance.now() >= deadline) {
-        throw new AitermError(
-          `AGENT_TUI_BACKGROUNDED session=${name} foreground=${state.foregroundShell ?? "unknown"}\n` +
-            "The agent exists on the pane tty but is not in the foreground process group, and fg did not bring it back to the foreground. " +
-            "Nothing was sent because keystrokes would go to the shell. Check the screen with pty_read(screen:true).",
+        throw Object.assign(new AitermError(
+          `AGENT_TUI_BACKGROUNDED session=${name} foreground=${state.foregroundShell ?? "不明"}\n` +
+            "pane tty 上に agent が実在するが前面プロセスグループでなく、fg でも前面へ戻りません。" +
+            "打鍵は shell に落ちるため、文字列は送信していません。pty_read(screen:true) で画面を確認してください。",
           2,
-        );
+        ), { sendEffect: "not_started" as const });
       }
     }
     recovery.push(wasStopped ? "fg_stopped" : "fg");
@@ -607,11 +609,11 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
         return spawnSync("/bin/stty", [ttyFlag, tty, "raw", "-echo"], { encoding: "utf8", timeout: 5000, env: psEnv });
       });
       if (set.status !== 0) {
-        throw new AitermError(
+        throw Object.assign(new AitermError(
           `AGENT_TTY_COOKED session=${name}\n` +
-            `tty is still in icanon/echo mode and cannot be restored to raw: ${(set.stderr ?? "").trim() || `code=${set.status}`}. Nothing was sent.`,
+            `tty が icanon/echo のままで raw へ戻せません: ${(set.stderr ?? "").trim() || `code=${set.status}`}。文字列は送信していません。`,
           2,
-        );
+        ), { sendEffect: "not_started" as const });
       }
       recovery.push("stty_raw");
     }
@@ -4228,11 +4230,11 @@ const AGENT_CONFIGURE_UNCHANGED = "設定は変えていません。少し後で
 // BellTeamのため: 先頭の「AGENT_SEND_BUSY: agent session '<名前>' は」と、文中の「文字列は送信していません。」で
 // 未送信の断りを見分けている（2026-10-05）。この2か所を変える時は、変える前に知らせる。
 function agentSendBusyError(name: string, pid: number | null, waitMs: number, untouched = AGENT_SEND_UNSENT): AitermError {
-  return new AitermError(
+  return Object.assign(new AitermError(
     `AGENT_SEND_BUSY: agent session '${name}' は${pid != null ? `別プロセス（pid ${pid}）` : "先に受け付けた送信"}の処理中です。` +
       `${waitMs}ms待っても順番が来ませんでした。${untouched}`,
     2,
-  );
+  ), { sendEffect: "not_started" as const });
 }
 
 function withAgentNativeOperation<T>(name: string, mutates: boolean, body: () => T): T {
@@ -4298,11 +4300,11 @@ async function withAgentSendLock<T>(name: string, run: () => Promise<T>, untouch
         catch (error) {
           // Kept (protects a live stop's pane from a wrong-target close): "stopping" stays until the table reads again, so not sent, try again.
           if (!(error instanceof ProcessProbeError)) throw error;
-          throw new AitermError(`AGENT_SEND_BUSY: agent session '${name}' は止める処理の記録が残っていて、その片付けを確かめられません（${error.message}）。${untouched}`, 2);
+          throw Object.assign(new AitermError(`AGENT_SEND_BUSY: agent session '${name}' は止める処理の記録が残っていて、その片付けを確かめられません（${error.message}）。${untouched}`, 2), { sendEffect: "not_started" as const });
         }
         const meta = pinResume ? held : null;
         if (meta && !readAgentLifecycle(meta)) {
-          const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Cannot confirm the native to be resumed. The body was not sent.", name, meta.launch_id);
+          const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "復帰対象のnativeを確認できません。本文は送信していません。", name, meta.launch_id);
           let failed: boolean;
           try {
             failed = !!failedCodexResumeRecipe(meta);
@@ -5838,7 +5840,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       return driver.appendInput(machine, [{ type: "user", ...(o.promptUuid ? { uuid: o.promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor;
     });
     if (!(await driver.waitInputConsumed(machine, end)))
-      throw new AitermError(`vendor=${driver.vendor} session=${name}\nThe machine seat's host did not accept the ${o.subject} (the seat's ${driver.vendor} may have exited). Do not resend.`, 2);
+      throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
     o.checkInput?.(true);
     return;
   }
@@ -8742,6 +8744,10 @@ export const CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES = 100 * 1024 * 1024;
 const CLAUDE_MACHINE_USER_LINE_MAX_BYTES = Math.ceil(CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES / 3) * 4 + 1024 * 1024;
 
 /** Read at most `maxBytes` from an already-opened regular file descriptor using non-blocking open on POSIX and one fixed buffer. */
+function imageTooLarge(message: string): AitermError {
+  return Object.assign(new AitermError(message, 2), { refusalCode: "IMAGE_TOO_LARGE", sendEffect: "not_started" as const });
+}
+
 function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage: () => string): Buffer {
   const openFlags = process.platform === "win32"
     ? fs.constants.O_RDONLY
@@ -8755,7 +8761,7 @@ function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage:
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new AitermError(`The image path is not a file: ${imagePath}`, 2);
-    if (st.size > maxBytes) throw new AitermError(errorMessage(), 2);
+    if (st.size > maxBytes) throw imageTooLarge(errorMessage());
     // One buffer sized from the file (never the 100 MiB cap) plus 1 overflow byte; zero Buffer.concat.
     const limit = Math.min(st.size, maxBytes) + 1;
     const out = Buffer.allocUnsafe(limit);
@@ -8764,7 +8770,7 @@ function readBoundedImageFile(imagePath: string, maxBytes: number, errorMessage:
       const n = fs.readSync(fd, out, total, Math.min(64 * 1024, limit - total), null);
       if (n === 0) break;
       total += n;
-      if (total > maxBytes) throw new AitermError(errorMessage(), 2);
+      if (total > maxBytes) throw imageTooLarge(errorMessage());
     }
     return out.subarray(0, total);
   } catch (e) {
@@ -8796,15 +8802,15 @@ export function buildClaudeMachineUserContent(
     const isTotalCap = remainingTotal < CLAUDE_MACHINE_IMAGE_MAX_BYTES;
     const buf = readBoundedImageFile(imagePath, budget, () =>
       isTotalCap
-        ? `The total size of the attached images exceeds the limit (${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes)`
-        : `The image file exceeds the limit (${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes): ${imagePath}`,
+        ? `画像ファイルが上限サイズを超えています（添付画像の合計の上限 ${CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES} bytes）`
+        : `画像ファイルが上限サイズを超えています（上限 ${CLAUDE_MACHINE_IMAGE_MAX_BYTES} bytes）: ${imagePath}`,
     );
     totalRawBytes += buf.length;
     blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data: buf.toString("base64") } });
   }
   const serializedBytes = Buffer.byteLength(JSON.stringify(blocks), "utf8");
   if (serializedBytes > CLAUDE_MACHINE_USER_LINE_MAX_BYTES) {
-    throw new AitermError(`The message size including attached images exceeds the limit (${CLAUDE_MACHINE_USER_LINE_MAX_BYTES} bytes)`, 2);
+    throw imageTooLarge(`画像ファイルが上限サイズを超えています（添付画像を含むメッセージの上限 ${CLAUDE_MACHINE_USER_LINE_MAX_BYTES} bytes）`);
   }
   return blocks.length > 0 ? blocks : text;
 }
@@ -8983,7 +8989,7 @@ function resumeSourceRecord(meta: AgentMetadata): AgentLifecycle | AgentResumeRe
 }
 
 function assertFailedCodexNativeAbsent(meta: AgentMetadata): void {
-  const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm that the original native is absent. The body was not sent.", meta.aiterm_session, meta.launch_id);
+  const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "元のnative不在を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
   const current = observeExecutionNativeSessions(), native = readAgentResumeNative(meta);
   if (!native || current.state !== "known" || current.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   const processes = readRuntimeProcesses();
@@ -8997,7 +9003,7 @@ function assertFailedCodexNativeAbsent(meta: AgentMetadata): void {
 
 function prepareColdCodexRecovery(meta: AgentMetadata): AgentResumeRecoveryOrigin {
   const recipe = failedCodexResumeRecipe(meta), native = readAgentResumeNative(meta);
-  if (!recipe || !native || !meta.resumed_from) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm the resume source. The body was not sent.", meta.aiterm_session, meta.launch_id);
+  if (!recipe || !native || !meta.resumed_from) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "復帰元を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
   assertFailedCodexNativeAbsent(meta);
   const attempt = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: meta.resumed_from })!;
   const proof = captureCodexRecoveryProof(meta);
@@ -9032,7 +9038,7 @@ function failedCodexResumeRecipe(meta: AgentMetadata) {
 async function completeFailedCodexResume(meta: AgentMetadata, readyTimeout: number): Promise<AgentMetadata> {
   const name = meta.aiterm_session;
   const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED",
-    "Could not confirm the preparation to resume the same conversation. The body was not sent.", name, meta.launch_id);
+    "同じ会話の復帰準備を確認できません。本文は送信していません。", name, meta.launch_id);
   const recipe = failedCodexResumeRecipe(meta), native = readAgentResumeNative(meta);
   if (!recipe || !native) throw unavailable();
   const source = previousResumeMetadata(meta);
@@ -9265,8 +9271,10 @@ function adoptVanishedAgentNative(meta: AgentMetadata): void {
   try { commitWorkingAgentResume(meta, prepareWorkingAgentResume(meta)); }
   catch (error) {
     if (error instanceof ExecutionError) throw error;
-    throw new AitermError(`AGENT_SESSION_REQUIRED: session '${meta.aiterm_session}' has no native terminal and cannot be resumed into the saved conversation. ` +
-      "The text was not sent. Launch again with agent_launch.", 2);
+    const refused = new AitermError(`AGENT_SESSION_REQUIRED: session '${meta.aiterm_session}' のnative端末が無く、保存した会話へ再開できません。` +
+      "文字列は送信していません。agent_launchで起動し直してください。", 2);
+    refused.sendEffect = "not_started";
+    throw refused;
   }
 }
 
@@ -9333,14 +9341,14 @@ function saveResumeReady(old: Pick<AgentMetadata, "aiterm_session" | "launch_id"
 async function settlePendingResume(name: string, current: AgentMetadata, attempt: AgentResumeAttempt, readyTimeout: number): Promise<AgentMetadata> {
   const old = { aiterm_session: name, launch_id: attempt.launch_id };
   const saved = readAgentResumeRecipe(current);
-  if (!saved) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm the previous resume. The body was not sent. Do not resend; check the seat's state.", name, current.launch_id);
+  if (!saved) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, current.launch_id);
   let phase: ResumeFailurePhase = "readiness", readiness: AgentResumeFailure["readiness"] = null;
   try {
     const ready = await prepareAgentInput(name, current, { ready_timeout: readyTimeout }, true);
     readiness = safeResumeReadiness(ready);
     if (ready.status !== "ready") {
       if (claudeMachineRestartingOnPolicyRefusal(current)) throw new AgentResumePendingError(name, current.launch_id);
-      throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "Could not confirm the previous resume. The body was not sent. Do not resend; check the seat's state.", name, current.launch_id);
+      throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, current.launch_id);
     }
     if (saved.fast && ready.reason !== "turn_running") {
       phase = "configuration_restore";
@@ -9358,7 +9366,7 @@ async function settlePendingResume(name: string, current: AgentMetadata, attempt
     recordAgentResumeFailure({ session_id: name, launch_id: current.launch_id, previous_launch_id: attempt.launch_id, next_launch_id: current.launch_id,
       phase, readiness, attempted_at: attempt.at, attempt_record: attemptRecord, vendor_reason: vendorReason }, error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
-      `Could not confirm the resume into the same conversation. The body was not sent. Do not resend; check the seat's state.${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
+      `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
       name, current.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }
 }
@@ -9369,7 +9377,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
   const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED",
-    "Could not confirm the previous resume. The body was not sent. Do not resend; check the seat's state.", name, previous.launch_id);
+    "前の復帰処理を確認できません。本文は送信していません。再送せず席の状態を確認してください。", name, previous.launch_id);
   const ownAttempt = readAgentResumeAttempt(previous);
   if (!lifecycle) {
     if (previous.resumed_from) {
@@ -9434,8 +9442,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   if (recipe.kind === "codex") controlEnv.CODEX_HOME = recipe.configuration_root;
   if (recipe.fast) {
     if (recipe.kind === "claude") {
-      if (await assertClaudeFastSupported(recipe.executable, recipe.cwd, recipe.model, "The body was not sent.", controlEnv)) throw uncertain();
-    } else await assertCodexFastSupported(recipe.executable, recipe.configuration_root, recipe.model, "The body was not sent.", controlEnv);
+      if (await assertClaudeFastSupported(recipe.executable, recipe.cwd, recipe.model, "本文は送信していません。", controlEnv)) throw uncertain();
+    } else await assertCodexFastSupported(recipe.executable, recipe.configuration_root, recipe.model, "本文は送信していません。", controlEnv);
   }
   const lineage: AgentLineageContext = { agentRole: "subagent", parentSessionId: previous.parent_session_id!,
     delegationDepth: previous.delegation_depth!, lineage: previous.lineage!, delegationAllowed: true };
@@ -9576,7 +9584,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     vendorReason = readClaudeMachineVendorReason(next);
     recordFailure(error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
-      `Could not confirm the resume into the same conversation. The body was not sent. Do not resend; check the seat's state.${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
+      `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
       name, next?.launch_id ?? previous.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }
   });
@@ -9594,7 +9602,9 @@ function loadAgentMetadataForSend(name: string): AgentMetadata {
   try { return loadAgentMetadata(name); }
   catch (error) {
     if (isTornHibernatedRecord(name) && nativeKnownAbsent(name)) {
-      throw new AitermError(`AGENT_SESSION_REQUIRED: The record of the saved conversation seat for session '${name}' has been lost, so it cannot be resumed. Clean it up with close.`, 2);
+      const refused = new AitermError(`AGENT_SESSION_REQUIRED: session '${name}' の保存した会話席の記録が失われ、再開できません。文字列は送信していません。closeで片付けてください。`, 2);
+      refused.sendEffect = "not_started";
+      throw refused;
     }
     throw error;
   }
@@ -9710,12 +9720,14 @@ async function dispatchAgentTurnInLock(
       }
       // 待たずに断るのは、応答が要る既知の画面（承認・確認のmodal）の時。どの画面で断ったかを残す。
       const state = agentPaneObservation(meta.kind, ready.lastScreen);
-      throw new AitermError(
-        `AGENT_INPUT_NOT_READY: The ${agentLabel(meta.kind)} TUI of agent session '${name}' does not become ready for input. The text was not sent. ` +
-          "Check pty_read(screen:true) a little later, and if the TUI has started, run pty_send again." +
+      const refused = new AitermError(
+        `AGENT_INPUT_NOT_READY: agent session '${name}' の ${agentLabel(meta.kind)} TUI が入力受付状態になりません。文字列は送信していません。` +
+          "少し後で pty_read(screen:true) を確認し、TUI が起動済みなら再度 pty_send してください。" +
           `\nstate=${state.state} reason=${state.reason}`,
         2,
       );
+      refused.sendEffect = "not_started";
+      throw refused;
     }
   }
   if (codexRateLimitModelSwitch) paneInputRecovery.push("codex_rate_limit_model_switch_kept_current");
@@ -9850,6 +9862,7 @@ async function codexTurnRunningBehindIdleScreen(name: string, meta: AgentMetadat
 function refusal(code: string, detail: string): AitermError {
   const error = new AitermError(`${code}: ${detail}`, 2);
   error.refusalCode = code;
+  error.sendEffect = "not_started";
   return error;
 }
 
@@ -9872,8 +9885,8 @@ async function clearClaudeSelectMenuBeforeInput(name: string): Promise<string[]>
   if (menu.kind !== "rate_limit_options") {
     throw refusal("CLAUDE_SELECT_MENU_OPEN",
       `vendor=claude session=${name}\n` +
-        `A Claude Code selection screen is open (heading: ${menu.heading ?? "unknown"}). Typed characters would be read as selection operations, so the text was not sent. ` +
-        "Check the screen with pty_read(screen:true).");
+        `Claude Codeの選ぶ画面が開いています（見出し: ${menu.heading ?? "不明"}）。打った文字は選択の操作として読まれるため、文字列は送信していません。` +
+        "pty_read(screen:true) で画面を確かめてください。");
   }
   sendMenuChoice(name, "Escape");
   for (const deadline = performance.now() + CLAUDE_SELECT_MENU_CLOSE_TIMEOUT_MS; performance.now() < deadline;) {
@@ -9944,11 +9957,13 @@ function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted 
   if (current.exists && current.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const starting = current.reason === "harness_start_unconfirmed";
   if (!current.exists || current.harness_alive === false || (starting && !waiting)) {
-    throw new AitermError(
-      (inputStarted ? `Could not confirm that input to ${agentLabel(meta.kind)} in agent session '${name}' completed. Do not resend the body.`
-        : `AGENT_INPUT_TARGET_UNAVAILABLE: The ${agentLabel(meta.kind)} TUI of agent session '${name}' does not become ready for input. The text was not sent.`) +
+    const refused = new AitermError(
+      (inputStarted ? `agent session '${name}' の ${agentLabel(meta.kind)} への入力完了を確認できません。本文を再送しないでください。`
+        : `AGENT_INPUT_TARGET_UNAVAILABLE: agent session '${name}' の ${agentLabel(meta.kind)} TUI が入力受付状態になりません。文字列は送信していません。`) +
         `\nstate=${current.state} reason=${current.reason}`, 2,
     );
+    if (!inputStarted) refused.sendEffect = "not_started";
+    throw refused;
   }
   return !starting;
 }
@@ -10058,7 +10073,7 @@ async function steerRunningTurn(
         await o.before_send?.(boundary);
         assertAgentSendHarness(name, meta, true);
       } catch (cause) {
-        const error = new AitermError(`STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\nThe body was accepted as a new turn, but registration of completion delivery could not be confirmed. Do not resend the body.`, 2);
+        const error = new AitermError(`STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\n本文は新turnで受理されましたが、完了配送の登録を確認できません。本文を再送しないでください。`, 2);
         error.cause = cause;
         error.sendFailure = steerUnknownFailure(meta, "STEER_NOT_QUEUED", receipt.follow);
         throw error;
@@ -10069,8 +10084,8 @@ async function steerRunningTurn(
     if (!sawQueue) {
       const error = new AitermError(
         `STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\n` +
-          `Could not confirm that the injected text entered ${label}'s queue. If the child's turn had ended just before sending, ` +
-          `the text may have started as a new turn. Acceptance is unknown. Do not resend the body.`, 2,
+          `差し込む文が${label}の待ち行列へ入ったことを確認できません。子のturnが送る直前に終わっていた時は、` +
+          `文が新しいturnとして始まった可能性があります。受理は不明です。本文を再送しないでください。`, 2,
       );
       error.sendFailure = steerUnknownFailure(meta, "STEER_NOT_QUEUED", receipt.follow);
       throw error;
@@ -10082,7 +10097,7 @@ async function steerRunningTurn(
     if (!await waitSteerScreen(name, screen => !queued(screen), stillRunning)) {
       const error = new AitermError(
         `STEER_STILL_QUEUED vendor=${meta.kind} session=${name}\n` +
-          `The injected text remains in ${label}'s queue. Acceptance is unknown. Do not resend the body.`, 2,
+          `差し込む文が${label}の待ち行列に残っています。受理は不明です。本文を再送しないでください。`, 2,
       );
       error.sendFailure = steerUnknownFailure(meta, "STEER_STILL_QUEUED", receipt.follow);
       throw error;
@@ -11100,7 +11115,7 @@ export async function openAgentWithInitialPrompt(
               { status: "ready", reason: "composer_ready" }, fastState];
           } catch (error) {
             const current = loadAgentMetadata(name);
-            throw new AgentLaunchPromptError(`session_id: ${name}\nCould not confirm acceptance of the first prompt after resuming. Do not resend the body.\n${error instanceof Error ? error.message : String(error)}`,
+            throw new AgentLaunchPromptError(`session_id: ${name}\n復帰後の初回promptの受理を確認できません。本文を再送しないでください。\n${error instanceof Error ? error.message : String(error)}`,
               error instanceof AitermError ? error.code : 1, name,
               current.initial_prompt_delivery ?? { status: "not_sent", reason: "startup_failed", turn_started: false },
               current.initial_prompt_cursor ?? null, { status: "blocked", reason: "startup_failed" });

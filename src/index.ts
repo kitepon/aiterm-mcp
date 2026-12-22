@@ -28,6 +28,8 @@ import { readPrivateEnvLine, setPrivateEnv, privateEnvValue } from "./private-en
 import { consumedPrivateNames, postLaunchSchema, runPostLaunch, type PostLaunchResult } from "./post-launch.js";
 import { IMAGE_CHUNK_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
 import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
+import { finalizePtySendError, type SendEffect } from "./send-effect.js";
+import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
 import { readSeatTurnsOffLoop } from "./seat-turns-worker.js";
 import { codexMcpOverrides } from "./harnesses/codex.js";
 import { withoutReplaceKeys } from "./harnesses/caller-mcp.js";
@@ -116,7 +118,10 @@ server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown,
     return await handleTool(handler, request, extra);
   })) as typeof server.server.setRequestHandler;
 async function handleTool(handler: (request: unknown, extra: { _meta?: unknown }) => unknown, request: unknown, extra: { _meta?: unknown }) {
-    const result = await handler(request, extra) as { isError?: boolean } | undefined;
+    let result = await handler(request, extra) as { isError?: boolean; content?: { type: string; text?: string }[] } | undefined;
+    const params = (request as { params?: { name?: string; arguments?: { session_id?: unknown } } } | null)?.params;
+    if (params?.name === "pty_send") result = finalizePtySendError(result, params.arguments?.session_id,
+      result?.content?.[0]?.text?.includes("Input validation error") ? "not_started" : "possible");
     // 片付けの失敗で返りを変えない。残った置き場は、後の依頼のhookが見回って消す。
     if (result?.isError) try { await discardClaudeHookRequest(server.server.getClientVersion()?.name, extra._meta); } catch { /* 見回りへ回す */ }
     return result;
@@ -197,6 +202,9 @@ function ok(s: string): ToolResult {
   return { content: [{ type: "text", text: s }] };
 }
 function fail(e: unknown): ToolResult {
+  return withErrorCode(failResult(e));
+}
+function failResult(e: unknown): ToolResult {
   const msg = e instanceof Error ? e.message : String(e);
   if (e instanceof AgentResumeUnavailableError) return { content: [{ type: "text", text: "aiterm: " + msg }], isError: true,
     _meta: { "aiterm/resume_unavailable": { ...e.resumeUnavailable } } };
@@ -323,14 +331,22 @@ function registerRemoteAwareTool(name: string, config: any, handler: (args: any,
   remoteHandler: RemoteToolHandler = remoteToolHandler(name)): void {
   (server.registerTool as any)(name, { ...config, inputSchema: { ...config.inputSchema, remote: remoteCompactField } },
     async ({ remote, ...args }: any, extra: any) => {
-      try {
-        // A terminal seat is addressed by session alone, like a local one (remote-terminal.md T2).
-        const target = remote ? acceptRemote(parseCompactArgument(remoteInputSchema, remote, "remote")) : boundTerminalTarget(args.session_id);
-        if (!target) return handler(args, extra);
-        const result = await remoteHandler(target, args, extra);
-        if (name === "pty_close" && !remote && closeEndsTerminalSeat(args, result)) unbindTerminalSession(args.session_id);
-        return remote ? result : withErrorCode(result);
-      } catch (e) { return remote ? fail(e) : withErrorCode(fail(e)); }
+      // Whether this call reached an input effect (local keys, machine append, or the remote pty_send).
+      const sending = { issued: false };
+      // Every pty_send error leaves here, so each carries the typed error code and send effect.
+      const answer = (result: any, floor: SendEffect) => name === "pty_send" ? finalizePtySendError(result, args.session_id, floor) : result;
+      return watchSendIssuance(sending, async () => {
+        try {
+          // A terminal seat is addressed by session alone, like a local one (remote-terminal.md T2).
+          const target = remote ? acceptRemote(parseCompactArgument(remoteInputSchema, remote, "remote")) : boundTerminalTarget(args.session_id);
+          if (!target) return await handler(args, extra);
+          const result = await remoteHandler(target, args, extra);
+          if (name === "pty_close" && !remote && closeEndsTerminalSeat(args, result)) unbindTerminalSession(args.session_id);
+          return answer(remote ? result : withErrorCode(result), "possible");
+        } catch (e) {
+          return answer(fail(e), (e as AitermError | null)?.sendEffect ?? (sending.issued ? "possible" : "not_started"));
+        }
+      });
     });
 }
 
@@ -435,7 +451,10 @@ async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<
   const delivery = args.force ? null : await deliveryForRequest(extra, true);
   // 終わった依頼の回答は送る前に保存する。実行中の依頼は残る。現地が差し込みを選べばその依頼が回答を受け取る。
   if (delivery) await remoteParentDelivery!.beforeChange(key);
-  const result = await inRemoteSeatOrder(target, args.session_id, () => callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta));
+  const result = await inRemoteSeatOrder(target, args.session_id, () => {
+    markNativeInputIssued();
+    return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta);
+  });
   const structured = result.structuredContent as any;
   if (structured?.wait_process && (structured.mode === "agent_steer" || result.isError)) return relaySteerWait(target, result);
   if (result.isError || !structured || structured.mode !== "agent_dispatch") return remoteResult(target, result);
@@ -691,7 +710,7 @@ registerRemoteAwareTool(
       assertNoModelInput(session_id, { text: (preface ?? "") + text });
       const agentSession = !force && core.isAgentSession(session_id);
       if (require_agent && !agentSession) {
-        throw new Error(`AGENT_SESSION_REQUIRED: session '${session_id}' has no agent registration. No text was sent.`);
+        throw new Error(`AGENT_SESSION_REQUIRED: session '${session_id}' のagent登録がありません。文字列は送信していません。`);
       }
       if (preface !== undefined) {
         if (!agentSession) {
@@ -781,7 +800,7 @@ registerRemoteAwareTool(
       };
     } catch (e) {
       delivery?.failed(e);
-      return fail(e);
+      throw e; // registerRemoteAwareTool answers every pty_send error in one place
     }
   },
 );

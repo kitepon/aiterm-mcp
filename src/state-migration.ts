@@ -1,0 +1,223 @@
+// One-time whole-root migration of the pre-0.70.184 state root (os.tmpdir()) to the durable default.
+// docs/architecture/lifecycle-state-ownership.md "State-root migration". Until <newRoot>/.migrated exists the old root is the only source of truth.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { randomBytes } from "node:crypto";
+import { migratedMarker, type DefaultStateRoots } from "./state-root.js";
+
+const DELIVERY_DIRECTORIES = ["parent-deliveries", "claude-parent-deliveries", "cursor-parent-deliveries"];
+const PREFIXES = ["", "remote-"];
+// The path fields of *.agent.json that point into the agents directory. *.resume.json is never rewritten: its digest is pinned by *.lifecycle.json.
+const AGENTS_DIR_FIELDS = ["event_file", "claude_settings", "result_file", "claude_caller_prompt_file", "claude_caller_mcp_file", "codex_caller_prompt_file",
+  "codex_caller_mcp_file", "cursor_caller_prompt_file", "cursor_caller_mcp_dir", "grok_caller_prompt_file", "grok_caller_mcp_file", "antigravity_caller_mcp_dir"] as const;
+const PROBE_COOLDOWN_MS = 8_000;
+const FRESH_MS = 60_000;
+
+/** The live reads the quiescence check needs. core installs them: importing tmux-runtime here would fix its socket directory
+ * as soon as agent-shared loads. A process without them never migrates. */
+export interface MigrationProbes {
+  listSessions: () => { code: number; stdout: string; stderr: string };
+  identities: (pids: number[]) => { pid: number; started_identity: string | null }[];
+}
+let probes: MigrationProbes | null = null;
+export function setMigrationProbes(installed: MigrationProbes): void { probes = installed; }
+
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const log = (line: string) => { process.stderr.write(`aiterm: state migration: ${line}\n`); };
+
+function entries(directory: string): fs.Dirent[] {
+  try { return fs.readdirSync(directory, { withFileTypes: true }); }
+  catch (error) { if (codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR") return []; throw error; }
+}
+
+function readJson(file: string): any {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+}
+
+function pidExists(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return codeOf(error) === "EPERM"; }
+}
+
+/** The recorded process itself, not a later one that was given the same pid. A start time that cannot be read counts as alive. */
+function sameProcess(pid: number, started: unknown): boolean {
+  if (!pidExists(pid)) return false;
+  const actual = probes!.identities([pid]).find(row => row.pid === pid)?.started_identity;
+  return typeof started !== "string" || !actual || actual === started;
+}
+
+const mtimeFresh = (file: string) => { try { return Date.now() - fs.statSync(file).mtimeMs < FRESH_MS; } catch { return false; } };
+
+function lockIsLive(file: string): boolean {
+  let text: string;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
+  let value: any = null;
+  try { value = JSON.parse(text); } catch { /* a bare pid */ }
+  const pid = typeof value === "object" && value ? Number(value.pid) : Number.parseInt(text, 10);
+  // A lock recorded before this boot is held by nobody (remote-terminal forward keepers record the boot time).
+  if (typeof value?.boot === "number" && Math.abs(value.boot - (Date.now() / 1000 - process.uptime())) > 60 && !pidExists(pid)) return false;
+  return pidExists(pid);
+}
+
+function ownerIsLive(directory: string): boolean {
+  const file = path.join(directory, "owner.json");
+  const owner = readJson(file);
+  if (!owner) return mtimeFresh(directory); // being set up
+  if (owner.closed !== false) return false;
+  return mtimeFresh(path.join(directory, "alive")) || sameProcess(Number(owner.pid), owner.started_identity);
+}
+
+/** Why the old root is still in use, or null when nothing lives on it. Anything that cannot be read is "in use". */
+export function legacyRootBusy(legacyRoot: string): string | null {
+  try {
+    if (!probes) return "the terminal session list cannot be read";
+    const listed = probes.listSessions();
+    if (listed.code !== 0 && !/no server running|No such file or directory/i.test(listed.stderr)) return "the terminal session list cannot be read";
+    if (listed.code === 0 && listed.stdout.trim() !== "") return "terminal sessions are running";
+    for (const prefix of PREFIXES) for (const directory of DELIVERY_DIRECTORIES) {
+      const active = path.join(legacyRoot, prefix + directory, "active");
+      for (const owner of entries(active)) if (owner.isDirectory() && ownerIsLive(path.join(active, owner.name))) return "a parent delivery owner is running";
+    }
+    const walk = (directory: string): string | null => {
+      for (const item of entries(directory)) {
+        const file = path.join(directory, item.name);
+        if (item.isDirectory()) { const found = walk(file); if (found) return found; continue; }
+        if (item.name.endsWith(".lock") && lockIsLive(file)) return `a lock is held (${item.name})`;
+        if (/^terminal-forward-.+\.launch$/.test(item.name)) {
+          let until = 0;
+          try { until = Number(fs.readFileSync(file, "utf8")); } catch { /* gone */ }
+          if (until > Date.now()) return "a terminal launch is in flight";
+        }
+        if (item.name.endsWith(".idle-clock.json")) {
+          const owner = readJson(file)?.owner;
+          if (owner && sameProcess(Number(owner.pid), owner.started_identity)) return "an idle clock is sleeping";
+        }
+      }
+      return null;
+    };
+    return walk(legacyRoot);
+  } catch (error) {
+    return `the old state cannot be checked (${codeOf(error) ?? (error as Error).message})`;
+  }
+}
+
+/** Copies the tree; one unreadable or corrupt file is skipped and named, every other failure is fatal. Returns the number skipped. */
+function copyTree(from: string, to: string, legacyRoot: string, newRoot: string, top = true): number {
+  let skipped = 0;
+  const skip = (file: string, why: string) => { skipped++; log(`skipped ${file} (${why})`); };
+  fs.mkdirSync(to, { mode: 0o700 });
+  let items: fs.Dirent[];
+  try { items = entries(from); }
+  catch (error) { if (codeOf(error) !== "EACCES" && codeOf(error) !== "EPERM") throw error; skip(from, codeOf(error)!); return skipped; }
+  for (const item of items) {
+    const name = item.name, source = path.join(from, name), target = path.join(to, name);
+    if (name.endsWith(".lock") || name.endsWith(".tmp") || name.startsWith("idle-start-") || (top && name === "remote")) continue;
+    try {
+      if (item.isDirectory()) skipped += copyTree(source, target, legacyRoot, newRoot, false);
+      else if (item.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(source), target);
+      else if (!item.isFile()) continue;
+      else if (name.endsWith(".agent.json")) {
+        const value = JSON.parse(fs.readFileSync(source, "utf8")) as Record<string, unknown>;
+        const before = path.join(legacyRoot, "agents") + path.sep, after = path.join(newRoot, "agents") + path.sep;
+        for (const field of AGENTS_DIR_FIELDS) {
+          const current = value[field];
+          if (typeof current === "string" && current.startsWith(before)) value[field] = after + current.slice(before.length);
+        }
+        fs.writeFileSync(target, JSON.stringify(value), { mode: 0o600 });
+      } else fs.copyFileSync(source, target);
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") continue; // removed while copying
+      if (error instanceof SyntaxError) skip(source, "not valid JSON");
+      else if (codeOf(error) === "EACCES" || codeOf(error) === "EPERM") skip(source, codeOf(error)!);
+      else throw error;
+    }
+  }
+  return skipped;
+}
+
+/** Moves parent.hook_root of every delivery record to the new root and restores the claim hard links the copy split in two. */
+function rewriteDeliveries(staging: string, legacyRoot: string, newRoot: string): void {
+  const jsonFiles = (directory: string) => entries(directory).filter(item => item.isFile() && item.name.endsWith(".json") && item.name !== "owner.json")
+    .map(item => path.join(directory, item.name));
+  for (const prefix of PREFIXES) {
+    const active = new Map<string, string>();
+    const claims = path.join(staging, prefix + "parent-deliveries", "claims");
+    for (const directory of DELIVERY_DIRECTORIES) {
+      const root = path.join(staging, prefix + directory);
+      const owned = entries(path.join(root, "active")).filter(item => item.isDirectory()).flatMap(item => jsonFiles(path.join(root, "active", item.name)));
+      for (const file of [...owned, ...jsonFiles(path.join(root, "results")), ...jsonFiles(path.join(root, "claims"))]) {
+        const record = readJson(file);
+        const hookRoot = record?.parent?.hook_root;
+        if (typeof hookRoot === "string" && hookRoot.startsWith(legacyRoot + path.sep)) {
+          record.parent.hook_root = newRoot + hookRoot.slice(legacyRoot.length);
+          fs.writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
+        }
+        if (owned.includes(file) && typeof record?.delivery_id === "string") active.set(record.delivery_id, file);
+      }
+    }
+    for (const claim of jsonFiles(claims)) {
+      const source = active.get(readJson(claim)?.delivery_id);
+      if (!source) continue;
+      fs.rmSync(claim);
+      fs.linkSync(source, claim);
+    }
+  }
+}
+
+function lockMigration(file: string): boolean {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { fs.writeFileSync(file, String(process.pid), { flag: "wx", mode: 0o600 }); return true; }
+    catch (error) {
+      if (codeOf(error) !== "EEXIST") throw error;
+      if (lockIsLive(file)) return false;
+      fs.rmSync(file, { force: true });
+    }
+  }
+  return false;
+}
+
+/** An unmarked new root is either empty or left by a pre-release build: seat files are never deleted, only set aside. */
+function clearUnmarkedRoot(newRoot: string): void {
+  if (!fs.existsSync(newRoot) || !fs.statSync(newRoot).isDirectory()) return; // something else there: let the rename fail
+  const hasFile = (directory: string): boolean => entries(directory).some(item => !item.isDirectory() || hasFile(path.join(directory, item.name)));
+  if (!hasFile(newRoot)) { fs.rmSync(newRoot, { recursive: true, force: true }); return; }
+  const aside = `${newRoot}.pre-migrate-${Date.now()}`;
+  fs.renameSync(newRoot, aside);
+  log(`an unmarked ${newRoot} was moved to ${aside}`);
+}
+
+let lastProbe = Number.NEGATIVE_INFINITY;
+
+/** Migrates when the old root is quiescent; probes at most every few seconds. Never throws: on failure the old root stays in use. */
+export function migrateStateRoot(roots: DefaultStateRoots): void {
+  if (performance.now() - lastProbe < PROBE_COOLDOWN_MS) return;
+  lastProbe = performance.now();
+  const { durableBase, newRoot, legacyRoot } = roots;
+  if (legacyRootBusy(legacyRoot)) return;
+  const lock = path.join(durableBase, `.${path.basename(newRoot)}.migrate.lock`);
+  let locked = false, staging: string | null = null;
+  try {
+    fs.mkdirSync(durableBase, { recursive: true, mode: 0o700 });
+    if (!(locked = lockMigration(lock))) return;
+    for (const item of entries(durableBase)) if (item.name.startsWith(`${path.basename(newRoot)}.migrate-`)) fs.rmSync(path.join(durableBase, item.name), { recursive: true, force: true });
+    for (const item of entries(newRoot)) if (item.name.startsWith("agents.seed-")) fs.rmSync(path.join(newRoot, item.name), { recursive: true, force: true });
+    if (fs.existsSync(migratedMarker(newRoot)) || !fs.existsSync(legacyRoot) || legacyRootBusy(legacyRoot)) return;
+    staging = `${newRoot}.migrate-${process.pid}-${randomBytes(4).toString("hex")}`;
+    const skipped = copyTree(legacyRoot, staging, legacyRoot, newRoot);
+    rewriteDeliveries(staging, legacyRoot, newRoot);
+    fs.writeFileSync(migratedMarker(staging), "", { mode: 0o600 });
+    // A seat that started while we copied wrote to the old root only: give up and take it next time.
+    if (legacyRootBusy(legacyRoot)) return;
+    clearUnmarkedRoot(newRoot);
+    fs.renameSync(staging, newRoot);
+    staging = null;
+    if (skipped) log(`${skipped} file(s) were not copied; the old state is kept at ${legacyRoot}`);
+    else try { fs.rmSync(legacyRoot, { recursive: true, force: true }); } catch { /* ignored from now on: the marker decides */ }
+  } catch (error) {
+    log(`failed, staying on ${legacyRoot} (retried at a later start): ${(error as Error).message}`);
+  } finally {
+    if (staging) try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next attempt removes it */ }
+    if (locked) fs.rmSync(lock, { force: true });
+  }
+}

@@ -472,7 +472,7 @@ function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new AitermError(`Image path must be a regular file: ${imagePath}`, 2);
-    if (stat.size > maxBytes) throw new AitermError(`Image file exceeds the size limit (max ${maxBytes} bytes): ${imagePath}`, 2);
+    if (stat.size > maxBytes) throw Object.assign(new AitermError(`画像ファイルが上限サイズを超えています（上限 ${maxBytes} bytes）: ${imagePath}`, 2), { refusalCode: "IMAGE_TOO_LARGE", sendEffect: "not_started" as const });
     // Sized from the file, not the cap: a small image must not allocate 100 MiB. The +1 byte detects a file that grew past the cap.
     const buf = Buffer.allocUnsafe(Math.min(stat.size, maxBytes) + 1);
     let total = 0;
@@ -481,7 +481,7 @@ function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
       if (n === 0) break;
       total += n;
     }
-    if (total > maxBytes) throw new AitermError(`Image file exceeds the size limit (max ${maxBytes} bytes): ${imagePath}`, 2);
+    if (total > maxBytes) throw Object.assign(new AitermError(`画像ファイルが上限サイズを超えています（上限 ${maxBytes} bytes）: ${imagePath}`, 2), { refusalCode: "IMAGE_TOO_LARGE", sendEffect: "not_started" as const });
     return buf.subarray(0, total);
   } catch (e) {
     if (e instanceof AitermError) throw e;

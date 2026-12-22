@@ -23,6 +23,8 @@ export class AitermError extends Error {
   nativeSessionAbsent?: string;
   /** A refusal whose code the caller reads from `_meta["aiterm/error_code"]` (a local seat's fail() adds it; the text keeps "CODE: ..."). */
   refusalCode?: string;
+  /** Set at the throw site of a pty_send refusal that proves nothing of the body was typed (send-effect.ts). */
+  sendEffect?: "not_started" | "possible";
   /** remote-terminal.md R18: a fresh launch that left no seat. */
   /** Closed-word cause of a vendor launcher failure, answered as _meta["aiterm/launch_error"] (terminal-launch-error.ts vendorLauncherMeta). */
   vendorLauncher?: VendorLauncherDetail;

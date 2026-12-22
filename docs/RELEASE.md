@@ -28,7 +28,7 @@ Windows試験の失敗時は、同じjob内で`test-failure-snapshots/`をhead/�
 
 Steerの未公開release sourceは` scripts/fixtures/steer-release-source.json `の固定commitと通常npm tgzで指定する。
 事前CIの`npm run ci:dependencies`は、そのarchiveをcheckout専用cacheへ入れてから、書換えない通常lockfileへ
-`npm ci`する。製品sourceの依存は通常の`^0.5.0`、lockのresolvedはregistry URLのまま。
+`npm ci`する。製品sourceの依存は通常の`^0.6.1`、lockのresolvedはregistry URLのまま。
 これは固定producer/consumer sourceの検証であり、registry公開やprovenance成功の証拠ではない。
 公開はSteerを先に行い、registry tarball integrityがlockに一致することを確認してからAitermへ進む。
 違えばlock更新後のgateを取り直す。公開済みartifactへ黙って差し替えない。

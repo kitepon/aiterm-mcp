@@ -146,7 +146,8 @@ export interface StartupProcessShape {
 
 export const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
-import { currentUid, durableHomeStateBase, runtimeStateBase } from "./state-root.js";
+import { currentUid, defaultStateRoots, durableHomeStateBase, migratedMarker, runtimeStateBase, stateBasePinned } from "./state-root.js";
+import { migrateStateRoot } from "./state-migration.js";
 export { currentUid, runtimeStateBase };
 
 export function safeStatSize(p: string): number {
@@ -333,64 +334,25 @@ export function ensureStateRoot(): string {
   // 前提の防御であり、対応 OS の既定配置では成立しない（オーナー裁定 2026-08-19）。
   // 作成時の 0o700 は検査ではなく妥当な既定として残す。経路の異常は以降の
   // open/stat が OS エラーとしてそのまま露出させる。
+  const defaults = defaultStateRoots();
+  if (defaults && !stateBasePinned() && !fs.existsSync(migratedMarker(defaults.newRoot)) && fs.existsSync(defaults.legacyRoot)) migrateStateRoot(defaults);
   const root = stateRoot(), agents = path.join(root, "agents");
+  // Stamp a fresh durable root, so that an old Aiterm creating the os.tmpdir() root later cannot pull the state back there.
+  if (defaults && root === defaults.newRoot && stamped !== root) {
+    if (!fs.existsSync(migratedMarker(root))) {
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(migratedMarker(root), "", { mode: 0o600 });
+    }
+    stamped = root;
+  }
   // Called thousands of times a second by pty_list/observe (mkdir was ~10% of the execution server's main thread, incident
   // runtime-supervisor-cpu): an existing directory needs one stat, not two mkdir calls.
   if (fs.existsSync(agents)) return root;
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  // The first run on the durable home default adopts a seat state the previous default (os.tmpdir()) holds, so an upgrade keeps its seats.
-  if (!(runtimeStateBase() === durableHomeStateBase() && seedFromLegacyStateRoot(root))) fs.mkdirSync(agents, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(agents, { recursive: true, mode: 0o700 });
   return root;
 }
 
-const SEAT_SUBDIRECTORY = /\.(?:cursor-plugin|antigravity-caller|codex-home|grok-home|home|seat-span\.d|resume-restore\.d)$/;
-// The path fields of *.agent.json that point into the agents directory. *.resume.json is never rewritten: its digest is pinned by *.lifecycle.json.
-const AGENTS_DIR_FIELDS = ["event_file", "claude_settings", "result_file", "claude_caller_prompt_file", "claude_caller_mcp_file", "codex_caller_prompt_file",
-  "codex_caller_mcp_file", "cursor_caller_prompt_file", "cursor_caller_mcp_dir", "grok_caller_prompt_file", "grok_caller_mcp_file", "antigravity_caller_mcp_dir"] as const;
-
-/**
- * Copies the old os.tmpdir() state into `root`: atomically (a staging directory renamed to `agents`), regular files at 0600 and the seat
- * subdirectories, without locks and temp files, with the agents-directory paths of every *.agent.json moved to the new directory. The old
- * directory stays, so panes still running from it are undisturbed. Returns false when there is nothing to seed (or it failed): the caller then
- * creates an empty agents directory.
- */
-function seedFromLegacyStateRoot(root: string): boolean {
-  const legacyRoot = path.join(os.tmpdir(), `aiterm-mcp-${currentUid()}`);
-  const legacyAgents = path.join(legacyRoot, "agents"), agents = path.join(root, "agents");
-  if (path.resolve(legacyRoot) === path.resolve(root)) return false;
-  let names: string[];
-  try { if (!fs.statSync(legacyAgents).isDirectory()) return false; names = fs.readdirSync(legacyAgents); } catch { return false; }
-  const staging = path.join(root, `agents.seed-${process.pid}-${randomBytes(4).toString("hex")}`);
-  try {
-    fs.mkdirSync(staging, { mode: 0o700 });
-    const skip = (name: string) => name.endsWith(".lock") || name.endsWith(".tmp");
-    for (const name of names) {
-      if (skip(name)) continue;
-      const from = path.join(legacyAgents, name), to = path.join(staging, name);
-      const item = fs.lstatSync(from);
-      if (item.isFile()) {
-        if (name.endsWith(".agent.json")) {
-          const value = JSON.parse(fs.readFileSync(from, "utf8")) as Record<string, unknown>;
-          for (const field of AGENTS_DIR_FIELDS) {
-            const current = value[field];
-            if (typeof current === "string" && current.startsWith(legacyAgents + path.sep)) value[field] = agents + path.sep + current.slice(legacyAgents.length + 1);
-          }
-          fs.writeFileSync(to, JSON.stringify(value), { mode: 0o600 });
-        } else fs.copyFileSync(from, to);
-        fs.chmodSync(to, 0o600);
-      } else if (item.isDirectory() && SEAT_SUBDIRECTORY.test(name)) {
-        fs.cpSync(from, to, { recursive: true, filter: source => !skip(path.basename(source)) });
-      }
-    }
-    try { fs.copyFileSync(path.join(legacyRoot, "terminal-seats.json"), path.join(root, "terminal-seats.json"), fs.constants.COPYFILE_EXCL); } catch { /* absent, or already there */ }
-    fs.renameSync(staging, agents);
-    return true;
-  } catch (error) {
-    fs.rmSync(staging, { recursive: true, force: true });
-    const code = (error as NodeJS.ErrnoException).code;
-    return (code === "EEXIST" || code === "ENOTEMPTY") && fs.existsSync(agents); // another process seeded first: use its result
-  }
-}
+let stamped: string | null = null;
 
 export function agentsDir(): string {
   return path.join(ensureStateRoot(), "agents");

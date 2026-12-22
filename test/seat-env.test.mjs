@@ -443,7 +443,7 @@ for (const [label, preload] of [['入口（--import）', true], ['最初のimpor
       // Cursor/Antigravityのこの道は、前処理では塞げない。変数を外す試験が、LOCALAPPDATAを自分で立てる。
       if (windows) {
         assert.equal(data.searched[0], 'refuser:claude.cmd');
-        assert.match(data.searched[1], /^error: .*codex\.exeを解決できません/);
+        assert.match(data.searched[1], /^error: Cannot resolve the Windows native codex\.exe/);
         assert.equal(data.searched[2], 'refuser:grok.cmd');
       } else {
         assert.deepEqual(data.searched, data.named);

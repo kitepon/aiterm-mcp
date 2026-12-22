@@ -788,7 +788,7 @@ agent_launch({ "harness": "codex-cli", "remote": { "host": "dev-box.example" }, 
 - 以後の`pty_send`、`pty_read`、`pty_close`、`pty_observe`などにも同じ`remote`を付ける。session名は現地のもので、この端末の同名sessionとは別に扱う。
 - Codex／Claude Code／Cursor親には、この端末の子と同じく回答本文が自動で届く。完了は`ssh <host> aiterm-wait`で観測し、SSHが切れても同じcursorでつなぎ直す。それ以外の親には、sshを使う`wait_process`を返す。
 - 同じ接続先への呼び出しはControlMasterで1本のSSHに相乗りする。`remote`付きの`image`添付と`claude_turn issue`は未対応。
-- 既定のstate rootは持ち越せる`<home>/.aiterm/state/aiterm-mcp-<uid>`（`AITERM_STATE_BASE`、Windowsの`TMPDIR`、実在する`XDG_RUNTIME_DIR`の次。homeが無い・書けない時だけ最後の手段で`os.tmpdir()`）。初回は旧`os.tmpdir()`の`agents/`を複製して引き継ぎ、旧領域は残す。OSの一時領域掃除で`.agent.json`だけが消えた休止席は席として扱わず、送信は`AGENT_SESSION_REQUIRED`、`pty_close`で片付き、3日放置で整理される。
+- 既定のstate rootは持ち越せる`<home>/.aiterm/state/aiterm-mcp-<uid>`（`AITERM_STATE_BASE`、Windowsの`TMPDIR`、実在する`XDG_RUNTIME_DIR`の次。homeが無い・書けない時だけ最後の手段で`os.tmpdir()`）。以前の`os.tmpdir()/aiterm-mcp-<uid>`（`TMPDIR`ごとに1つ）は、席・lock・配送が一つでも動いている間はそのまま使う。すべて止まった後の起動で、中身を丸ごと持ち越せる置き場へ移し、旧領域を消す。読めないファイルがあった時と、同じ名前のファイルが移し先にある時は、旧領域を残す。OSの一時領域掃除で`.agent.json`だけが消えた休止席は席として扱わず、送信は`AGENT_SESSION_REQUIRED`、`pty_close`で片付き、3日放置で整理される。
 - POSIXのSSH共有ソケットは長いTMPDIRでも動く短い専用領域に置く。state rootごとに分離し、無通信600秒後の接続終了とソケット削除はOpenSSHが行う。
 
 ### トークン削減

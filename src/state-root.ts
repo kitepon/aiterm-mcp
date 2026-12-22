@@ -2,6 +2,7 @@
 // 単体実行される stop hook 2本と agent-shared がここだけを共有する（campaign 32 の maintenance queue
 // に積んだ uid()/runtimeStateBase() の三重実装を解消。stop hook の「内部 module へ依存しない」設計は、
 // 本 module が builtin 依存だけであることで保たれる）。
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -49,7 +50,25 @@ function configuredStateBase(): string | null {
 
 export interface DefaultStateRoots { durableBase: string; newRoot: string; legacyRoot: string }
 
-export const migratedMarker = (root: string): string => path.join(root, ".migrated");
+const rootHashes = new Map<string, string>();
+/** One spelling per root before and after it exists: the real path of its deepest existing ancestor (macOS /private/tmp, Windows 8.3 names). */
+function rootHash(root: string): string {
+  let hash = rootHashes.get(root);
+  if (hash) return hash;
+  const resolved = path.resolve(root);
+  let ancestor = resolved;
+  while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+  let real = ancestor;
+  try { real = fs.realpathSync.native(ancestor); }
+  catch { try { real = fs.realpathSync(ancestor); } catch { /* keep the spelling given */ } }
+  const normalized = path.join(real, path.relative(ancestor, resolved));
+  hash = createHash("sha256").update(process.platform === "win32" ? normalized.toLowerCase() : normalized).digest("hex");
+  rootHashes.set(root, hash);
+  return hash;
+}
+
+/** "This legacy root has been moved into newRoot (or never existed when newRoot was first used)". One per legacy root: TMPDIR differs per client. */
+export const migratedFromMarker = (newRoot: string, legacyRoot: string): string => path.join(newRoot, ".migrated-from", rootHash(legacyRoot));
 
 /** The durable default and the pre-0.70.184 root it replaces; null when the environment chose a base or home is unusable. */
 export function defaultStateRoots(): DefaultStateRoots | null {
@@ -76,7 +95,7 @@ export function runtimeStateBase(): string {
   // of truth until a quiescent process has migrated it (state-migration.ts). os.tmpdir() is also the last resort.
   const roots = defaultStateRoots();
   if (!roots) return durableHomeStateBase({ requireWritable: true }) ?? os.tmpdir();
-  return fs.existsSync(migratedMarker(roots.newRoot)) || !fs.existsSync(roots.legacyRoot) ? roots.durableBase : os.tmpdir();
+  return fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot)) || !fs.existsSync(roots.legacyRoot) ? roots.durableBase : os.tmpdir();
 }
 
 /**

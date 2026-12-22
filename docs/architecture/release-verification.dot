@@ -8,7 +8,7 @@ All 130 + 25 implementation files first-read"];
 CI planner: paths → OS set / reverse-import test set
 Selected success is not full success"];
  isolation [label="Runner placement + isolated repository tests
-macos-hosted: GitHub-hosted macos-latest; Linux/Windows: factory runners
+CI tests: factory runners (macOS: macos-native, 2 workers)
 Temporary HOME/state; deny real harness; no wake"];
  results [label="Read exact job and case evidence
 Windows baseline: 846 pass / 73 fail / 569 skip

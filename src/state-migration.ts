@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { migratedFromMarker, type DefaultStateRoots } from "./state-root.js";
 
 const DELIVERY_DIRECTORIES = ["parent-deliveries", "claude-parent-deliveries", "cursor-parent-deliveries"];
@@ -119,22 +119,78 @@ export function legacyRootBusy(legacyRoot: string): string | null {
   }
 }
 
-/** Copies the tree; one unreadable or corrupt file is skipped and named, every other failure is fatal. Returns the number skipped. */
-function copyTree(from: string, to: string, legacyRoot: string, newRoot: string, top = true): number {
+/** A step of the migration or of the lock wait: the yielded number is how long to pause, 0 only lets the event loop run. The same code
+ * runs blocking (CLIs, ensureStateRoot) or without stopping the MCP server's ping and tools/list (startup). */
+type Work<T> = Generator<number, T, void>;
+
+function runSync<T>(work: Work<T>): T {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    const step = work.next();
+    if (step.done) return step.value;
+    if (step.value > 0) Atomics.wait(pause, 0, 0, step.value);
+  }
+}
+
+async function runAsync<T>(work: Work<T>): Promise<T> {
+  for (;;) {
+    const step = work.next();
+    if (step.done) return step.value;
+    await new Promise<void>(resolve => { if (step.value > 0) setTimeout(resolve, step.value); else setImmediate(resolve); });
+  }
+}
+
+const YIELD_EVERY = 100;
+// A filesystem that cannot hard link (or crosses devices) gets a copy instead.
+const LINK_FALLBACK = new Set(["EXDEV", "EMLINK", "EPERM", "ENOTSUP", "ENOSYS", "EINVAL"]);
+
+function lstatOrNull(file: string): fs.Stats | null {
+  try { return fs.lstatSync(file); }
+  catch (error) { if (codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR") return null; throw error; }
+}
+
+/** Stages a file nothing rewrites: a hard link on the same filesystem, else a copy that a resumed migration recognises by size and time. */
+function stageFile(source: string, target: string): void {
+  const from = fs.lstatSync(source), to = lstatOrNull(target);
+  if (to?.isFile()) {
+    if (to.dev === from.dev && to.ino === from.ino) return;
+    if (to.dev !== from.dev && to.size === from.size && Math.abs(to.mtimeMs - from.mtimeMs) < 1) return;
+  }
+  if (to) fs.rmSync(target, { recursive: true, force: true });
+  try { fs.linkSync(source, target); return; }
+  catch (error) { if (!LINK_FALLBACK.has(codeOf(error)!)) throw error; }
+  const temp = `${target}.${process.pid}.tmp`;
+  fs.copyFileSync(source, temp, fs.constants.COPYFILE_FICLONE);
+  fs.utimesSync(temp, from.atime, from.mtime);
+  fs.renameSync(temp, target);
+}
+
+/**
+ * Stages the tree into `to`, which may hold what a killed attempt left: what the old root no longer has is removed, and every
+ * file that is rewritten (seat records, delivery records, the terminal seat map) is written fresh, never linked.
+ * One unreadable or corrupt file is skipped and named, every other failure is fatal. Returns the number skipped.
+ */
+function* copyTree(from: string, to: string, legacyRoot: string, newRoot: string, count: { files: number }, top = true, delivery = false): Work<number> {
   let skipped = 0;
   const skip = (file: string, why: string) => { skipped++; log(`skipped ${file} (${why})`); };
-  fs.mkdirSync(to, { mode: 0o700 });
-  let items: fs.Dirent[];
+  const existing = lstatOrNull(to);
+  if (existing && !existing.isDirectory()) fs.rmSync(to, { force: true });
+  if (!existing?.isDirectory()) fs.mkdirSync(to, { mode: 0o700 });
+  let items: fs.Dirent[] = [];
   try { items = entries(from); }
-  catch (error) { if (codeOf(error) !== "EACCES" && codeOf(error) !== "EPERM") throw error; skip(from, codeOf(error)!); return skipped; }
+  catch (error) { if (codeOf(error) !== "EACCES" && codeOf(error) !== "EPERM") throw error; skip(from, codeOf(error)!); }
+  items = items.filter(({ name }) => !(name.endsWith(".lock") || name.endsWith(".tmp") || name.startsWith("idle-start-") || (top && name === "remote")));
+  const wanted = new Set(items.map(item => item.name));
+  for (const stale of entries(to)) if (!wanted.has(stale.name)) fs.rmSync(path.join(to, stale.name), { recursive: true, force: true });
   for (const item of items) {
     const name = item.name, source = path.join(from, name), target = path.join(to, name);
-    if (name.endsWith(".lock") || name.endsWith(".tmp") || name.startsWith("idle-start-") || (top && name === "remote")) continue;
+    if (++count.files % YIELD_EVERY === 0) yield 0;
     try {
-      if (item.isDirectory()) skipped += copyTree(source, target, legacyRoot, newRoot, false);
-      else if (item.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(source), target);
+      if (item.isDirectory()) skipped += yield* copyTree(source, target, legacyRoot, newRoot, count, false, delivery || (top && name.endsWith("parent-deliveries")));
+      else if (item.isSymbolicLink()) { fs.rmSync(target, { recursive: true, force: true }); fs.symlinkSync(fs.readlinkSync(source), target); }
       else if (!item.isFile()) continue;
       else if (name.endsWith(".agent.json")) {
+        fs.rmSync(target, { recursive: true, force: true });
         const value = JSON.parse(fs.readFileSync(source, "utf8")) as Record<string, unknown>;
         if (!value || typeof value !== "object" || Array.isArray(value)) { skip(source, "not a JSON object"); continue; }
         const before = path.join(legacyRoot, "agents") + path.sep, after = path.join(newRoot, "agents") + path.sep;
@@ -142,10 +198,11 @@ function copyTree(from: string, to: string, legacyRoot: string, newRoot: string,
           const current = value[field];
           if (typeof current === "string" && current.startsWith(before)) value[field] = after + current.slice(before.length);
         }
-        fs.writeFileSync(target, JSON.stringify(value), { mode: 0o600 });
-      } else fs.copyFileSync(source, target);
+        replaceFile(target, JSON.stringify(value));
+      } else if ((delivery && name.endsWith(".json")) || (top && name === "terminal-seats.json")) replaceFile(target, fs.readFileSync(source));
+      else stageFile(source, target);
     } catch (error) {
-      if (codeOf(error) === "ENOENT") continue; // removed while copying
+      if (codeOf(error) === "ENOENT") { fs.rmSync(target, { recursive: true, force: true }); continue; } // removed while copying
       if (error instanceof SyntaxError) skip(source, "not valid JSON");
       else if (codeOf(error) === "EACCES" || codeOf(error) === "EPERM") skip(source, codeOf(error)!);
       else throw error;
@@ -169,7 +226,7 @@ function rewriteDeliveries(staging: string, legacyRoot: string, newRoot: string)
         const hookRoot = record?.parent?.hook_root;
         if (typeof hookRoot === "string" && hookRoot.startsWith(legacyRoot + path.sep)) {
           record.parent.hook_root = newRoot + hookRoot.slice(legacyRoot.length);
-          fs.writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
+          replaceFile(file, JSON.stringify(record));
         }
         if (owned.includes(file) && typeof record?.delivery_id === "string") active.set(record.delivery_id, file);
       }
@@ -185,26 +242,27 @@ function rewriteDeliveries(staging: string, legacyRoot: string, newRoot: string)
 
 const migrationLock = (roots: DefaultStateRoots) => path.join(roots.durableBase, `.${path.basename(roots.newRoot)}.migrate.lock`);
 let held = false;
+let resolving = false; // the startup already tried the migration; the delivery owners it creates must not repeat it
+let lockTimedOutAt = Number.NEGATIVE_INFINITY;
 
-/**
- * The one lock under which a default root is stamped, migrated, or chosen by a delivery owner. Waits while a live process holds it.
- * Returns the release function, or null when it could not be taken (the holder stayed past the limit, or the home is unwritable).
- */
-export function acquireMigrationLock(roots: DefaultStateRoots): (() => void) | null {
+function* lockWork(roots: DefaultStateRoots): Work<(() => void) | null> {
+  if (held) return () => {};
   const lock = migrationLock(roots), own = `${lock}.${process.pid}`;
   let started_identity: string | null | undefined;
   try {
     fs.mkdirSync(roots.durableBase, { recursive: true, mode: 0o700 });
     started_identity = inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity);
     fs.writeFileSync(own, JSON.stringify({ pid: process.pid, started_identity }), { mode: 0o600 });
-    const pause = new Int32Array(new SharedArrayBuffer(4)), deadline = performance.now() + LOCK_WAIT_MS;
+    const deadline = performance.now() + LOCK_WAIT_MS;
     for (;;) {
       // link, not create-then-write: a waiter must never read a half-written lock and take it for a stale one.
       try { fs.linkSync(own, lock); break; }
       catch (error) { if (codeOf(error) !== "EEXIST") throw error; }
       if (!lockIsLive(lock)) { fs.rmSync(lock, { force: true }); continue; }
-      if (performance.now() >= deadline) { log(`${lock} is still held`); return null; }
-      Atomics.wait(pause, 0, 0, 15 + Math.floor(Math.random() * 10));
+      // One full wait that failed is not repeated at once: the caller stays on the root the marker names.
+      if (performance.now() - lockTimedOutAt < PROBE_COOLDOWN_MS) return null;
+      if (performance.now() >= deadline) { lockTimedOutAt = performance.now(); log(`${lock} is still held`); return null; }
+      yield 15 + Math.floor(Math.random() * 10);
     }
   } catch (error) {
     log(`cannot take ${lock}: ${(error as Error).message}`);
@@ -218,6 +276,14 @@ export function acquireMigrationLock(roots: DefaultStateRoots): (() => void) | n
     const current = readJson(lock);
     if (current?.pid === process.pid && (!started_identity || current.started_identity === started_identity)) fs.rmSync(lock, { force: true });
   };
+}
+
+/**
+ * The one lock under which a default root is stamped, migrated, or chosen by a delivery owner. Waits while a live process holds it.
+ * Returns the release function, or null when it could not be taken (the holder stayed past the limit, or the home is unwritable).
+ */
+export function acquireMigrationLock(roots: DefaultStateRoots): (() => void) | null {
+  return runSync(lockWork(roots));
 }
 
 /** An unmarked new root is either empty or left by a pre-release build: seat files are never deleted, only set aside. */
@@ -308,45 +374,63 @@ function stamp(newRoot: string, legacyRoot: string): void {
   fs.renameSync(temp, marker);
 }
 
-/**
- * Caller holds the migration lock. Stamps a legacy root that does not exist, or moves a quiescent one into newRoot.
- * Never throws: on failure that legacy root stays in use.
- */
-export function migrateOrStampLocked(roots: DefaultStateRoots): void {
+function* migrateWork(roots: DefaultStateRoots): Work<void> {
   const { durableBase, newRoot, legacyRoot } = roots;
   let staging: string | null = null;
   const created: Created[] = [];
   try {
     if (fs.existsSync(migratedFromMarker(newRoot, legacyRoot))) return;
     if (!fs.existsSync(legacyRoot)) { stamp(newRoot, legacyRoot); return; }
+    yield 0;
     for (const item of entries(durableBase)) if (item.name.startsWith(`${path.basename(newRoot)}.migrate-`)) fs.rmSync(path.join(durableBase, item.name), { recursive: true, force: true });
     for (const item of entries(newRoot)) if (item.name.startsWith("agents.seed-")) fs.rmSync(path.join(newRoot, item.name), { recursive: true, force: true });
+    // One name per legacy root, so that an attempt that was killed is resumed instead of starting over.
+    staging = path.join(durableBase, `.${path.basename(newRoot)}.migrate-stage-${createHash("sha256").update(legacyRoot).digest("hex")}`);
     if (legacyRootBusy(legacyRoot)) return;
-    staging = `${newRoot}.migrate-${process.pid}-${randomBytes(4).toString("hex")}`;
-    const skipped = copyTree(legacyRoot, staging, legacyRoot, newRoot);
+    const skipped = yield* copyTree(legacyRoot, staging, legacyRoot, newRoot, { files: 0 });
     rewriteDeliveries(staging, legacyRoot, newRoot);
+    // A marked new root holds another legacy root's seats (or fresh ones): merge into it, never set it aside.
+    const merge = fs.existsSync(path.join(newRoot, ".migrated-from")) || fs.existsSync(path.join(newRoot, ".migrated"));
+    // Stamped before the last check: a delivery owner that appears after the check sees the marker as soon as the root moves.
+    if (!merge) { stamp(staging, legacyRoot); clearUnmarkedRoot(newRoot); }
     // A seat that started while we copied wrote to the old root only: give up and take it next time.
     if (legacyRootBusy(legacyRoot)) return;
     let collisions = 0;
-    // A marked new root holds another legacy root's seats (or fresh ones): merge into it, never set it aside.
-    if (fs.existsSync(path.join(newRoot, ".migrated-from")) || fs.existsSync(path.join(newRoot, ".migrated"))) {
+    if (merge) {
       collisions = mergeTree(staging, newRoot, created);
       if (legacyRootBusy(legacyRoot)) { removeCreated(created); return; }
       stamp(newRoot, legacyRoot);
-    } else {
-      stamp(staging, legacyRoot);
-      clearUnmarkedRoot(newRoot);
-      fs.renameSync(staging, newRoot);
-      staging = null;
-    }
+    } else fs.renameSync(staging, newRoot);
     if (skipped || collisions) log(`${skipped} file(s) were not copied and ${collisions} already existed; the old state is kept at ${legacyRoot}`);
     else try { fs.rmSync(legacyRoot, { recursive: true, force: true }); } catch { /* ignored from now on: the marker decides */ }
   } catch (error) {
     removeCreated(created);
     log(`failed, staying on ${legacyRoot} (retried at a later start): ${(error as Error).message}`);
   } finally {
-    if (staging) try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next attempt removes it */ }
+    // A renamed staging is gone already. A killed process never gets here, and the next start resumes it.
+    if (staging) try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next attempt reuses it */ }
   }
+}
+
+/**
+ * Caller holds the migration lock. Stamps a legacy root that does not exist, or moves a quiescent one into newRoot.
+ * Never throws: on failure that legacy root stays in use.
+ */
+export function migrateOrStampLocked(roots: DefaultStateRoots): void {
+  if (!resolving) runSync(migrateWork(roots));
+}
+
+/**
+ * The MCP server's one startup resolution of the default root: waits for the lock and migrates without blocking the event loop, then runs
+ * `use` (which creates the delivery owners) under the same lock. A null roots (another chosen base) only runs `use`.
+ */
+export async function resolveStateRootAtStartup(roots: DefaultStateRoots | null, use: () => void): Promise<void> {
+  const release = roots ? await runAsync(lockWork(roots)) : null;
+  try {
+    if (roots && release) await runAsync(migrateWork(roots));
+    resolving = true;
+    try { use(); } finally { resolving = false; }
+  } finally { release?.(); }
 }
 
 let lastProbe = Number.NEGATIVE_INFINITY;

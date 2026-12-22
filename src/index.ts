@@ -50,6 +50,8 @@ import { acceptRemote, callRemoteTool, followFlagFor, REMOTE_CLIENT_NAME, observ
 import { codexParentFromRequest, type CodexParent } from "./codex-parent-receiver.js";
 import { claudeParentFromRequest, discardClaudeHookRequest, type ClaudeParent } from "./claude-parent-receiver.js";
 import { parentDeliveryDiagnostic } from "./parent-hook-diagnostic.js";
+import { defaultStateRoots, stateBasePinned } from "./state-root.js";
+import { resolveStateRootAtStartup } from "./state-migration.js";
 import { createRuntimeAdoption, RuntimeAdoptionError, type RuntimeAdoptionConfig, type RuntimeAdoption } from "./runtime-adoption.js";
 import { cursorParentFromRequest, isCursorMcpClient, type CursorParent } from "./cursor-parent-receiver.js";
 import { waitProcessCommandLine } from "./cursor-parent-receive.js";
@@ -118,6 +120,8 @@ server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown,
     return await handleTool(handler, request, extra);
   })) as typeof server.server.setRequestHandler;
 async function handleTool(handler: (request: unknown, extra: { _meta?: unknown }) => unknown, request: unknown, extra: { _meta?: unknown }) {
+    // Every tool reads or writes state, so it waits for the startup to settle the state root; initialize, tools/list and ping do not.
+    if (startupReady && (request as { params?: { name?: unknown } })?.params?.name !== RUNTIME_ADOPTION_TOOL) await startupReady;
     let result = await handler(request, extra) as { isError?: boolean; content?: { type: string; text?: string }[] } | undefined;
     const params = (request as { params?: { name?: string; arguments?: { session_id?: unknown } } } | null)?.params;
     if (params?.name === "pty_send") result = finalizePtySendError(result, params.arguments?.session_id,
@@ -126,6 +130,8 @@ async function handleTool(handler: (request: unknown, extra: { _meta?: unknown }
     if (result?.isError) try { await discardClaudeHookRequest(server.server.getClientVersion()?.name, extra._meta); } catch { /* 見回りへ回す */ }
     return result;
 }
+let startupReady: Promise<void> | null = null;
+let closing = false;
 let parentDelivery: ParentDeliveryManager | null = null;
 // 別端末の子の配送。記録の保存場所を分けるため、この端末の子とは別のmanagerにする。
 let remoteParentDelivery: ParentDeliveryManager | null = null;
@@ -378,6 +384,8 @@ function remoteToolHandler(name: string): RemoteToolHandler {
           : undefined;
       return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion));
     };
+    case "pty_read": return async (target, args, extra) => remoteResult(target,
+      await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal));
     case "pty_send": return sendRemote;
     case "image_read": return readRemoteImage;
     case "pty_close": return async (target, args, extra) => {
@@ -872,7 +880,7 @@ registerRemoteAwareTool(
         .describe("With agent_transcript, true only when the answer of the completed turn was empty (text is an empty string). Returns an error if the answer could not be read. null for terminal"),
     },
   },
-  async ({ session_id, wait, until, until_regex, timeout, screen, full, lines, line_range, raw, rtk, agent_transcript, operation_id, input_id, input_ref }) => {
+  async ({ session_id, wait, until, until_regex, timeout, screen, full, lines, line_range, raw, rtk, agent_transcript, operation_id, input_id, input_ref }, extra) => {
     try {
       const steer_id = input_ref;
       if (agent_transcript) {
@@ -931,6 +939,7 @@ registerRemoteAwareTool(
         range,
         raw,
         rtk,
+        signal: extra?.signal,
       });
       return {
         content: [{ type: "text" as const, text: out }],
@@ -1390,7 +1399,7 @@ registerRemoteAwareTool(
       "(assistant, user, system, result, rate_limit_event, control_request (including can_use_tool and AskUserQuestion), etc.). " +
       "cursor is the cursor from the previous response (omit for the start of this launch's stream). With wait_ms, waits until a new line or a state change. " +
       "state.pending holds requests waiting for an answer; stream_offset/stream_end are the positions of that line in the stream (the cursor is `<launch_id>:<stream_end>`). " +
-      "resume and wake are new launches (launch_id); the previous launch's cursor can also be read while that launch's files remain (until the seat is closed). Otherwise STREAM_CURSOR_STALE. vendor and harness are the values of the returned launch.",
+      "resume and wake are new launches (launch_id); the cursor of the immediately preceding launch can also be read. Files of older launches are removed once a newer launch is ready, and all are removed when the seat is closed. Otherwise STREAM_CURSOR_STALE. vendor and harness are the values of the returned launch.",
     inputSchema: {
       session_id: z.string(),
       cursor: z.string().optional().describe("cursor from the previous response. Omit for the start"),
@@ -2219,21 +2228,27 @@ registerAgentTool(
       remoteParentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(name), remote: true });
     }
   };
+  // Once per server: migrate the state root without blocking the event loop, then start the delivery owners and the forward upkeep.
+  const startUp = () => startupReady ??= resolveStateRootAtStartup(stateBasePinned() ? null : defaultStateRoots(), () => { if (!closing) startParentManagers(); })
+    .then(() => { if (!closing) maintainSeatForwards(); })
+    .catch(error => { process.stderr.write(`aiterm: startup failed: ${error instanceof Error ? error.message : String(error)}\n`); });
   server.server.oninitialized = () => {
     core.setParentClient(server.server.getClientVersion()?.name ?? null);
     // Standby must not start recovery/heartbeat timers or claim records; activation starts them.
-    if (!adoption || adoption.state === "active") { startParentManagers(); maintainSeatForwards(); }
+    if (!adoption || adoption.state === "active") void startUp();
   };
   // One close per manager: retire awaits it, a later transport close reuses the same promise.
   let managersClosed: Promise<void> | null = null;
-  const closeParentManagers = () => managersClosed ??= Promise.all([parentDelivery?.close(), remoteParentDelivery?.close()]).then(() => undefined);
+  const closeAll = () => Promise.all([parentDelivery?.close(), remoteParentDelivery?.close()]).then(() => undefined);
+  // A shutdown during the startup waits for it, so that no timer or owner record is left behind.
+  const closeParentManagers = () => { closing = true; return managersClosed ??= startupReady ? startupReady.then(closeAll) : closeAll(); };
   server.server.onclose = () => {
     void closeParentManagers().catch(() => process.stderr.write("aiterm: PARENT_DELIVERY_CLOSE_FAILED\n"));
   };
   if (options.runtimeAdoption) {
     adoption = createRuntimeAdoption(options.runtimeAdoption, {
       declaration: () => pkgRequire("../runtime-overlap.json"),
-      onActivate: () => { if (server.server.getClientVersion()) startParentManagers(); },
+      onActivate: () => { if (server.server.getClientVersion()) void startUp(); },
       onRetire: closeParentManagers,
     });
     registerRuntimeAdoptionTool(server, adoption);

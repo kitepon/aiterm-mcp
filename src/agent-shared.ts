@@ -233,7 +233,20 @@ export function readFileRange(p: string, from: number, to: number): Buffer {
   }
 }
 
+// pty_list reads several record files of every dormant seat on each call; a parsed record is reused while its file is the same one.
+const parsedRecords = new Map<string, { stamp: string; value: unknown }>();
+export function cachedRecord<T>(file: string, stat: fs.Stats, parse: () => T): T {
+  const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  const hit = parsedRecords.get(file);
+  if (hit?.stamp === stamp) return structuredClone(hit.value) as T; // callers may change what they get
+  const value = parse();
+  parsedRecords.set(file, { stamp, value: structuredClone(value) });
+  return value;
+}
+export function forgetRecord(file: string): void { parsedRecords.delete(file); }
+
 export function writeJson0600(p: string, v: unknown): void {
+  forgetRecord(p);
   // truncate-in-place はクラッシュ/ENOSPC の窓で空・途中 JSON を残すので、temp→rename の原子的置換にする
   const tmp = `${p}.${randomBytes(6).toString("hex")}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + "\n", { mode: 0o600, flag: "wx" });

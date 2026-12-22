@@ -2,7 +2,7 @@ import { claudeMachineRestartingOnPolicyRefusal, readClaudeMachineVendorReason, 
 import { configureClaudeForSessionOnly } from "./harnesses/claude-configure.js";
 import { configureCodexModel } from "./harnesses/codex-configure.js";
 import { lineCounts, type AgentModelUi } from "./agent-model-ui.js";
-import { stripControl, reduceOutput, estimateTokens, ANSI_RE, CTRL_RE } from "./pty-output.js";
+import { stripControl, scanWindow, reduceOutput, estimateTokens, ANSI_RE, CTRL_RE } from "./pty-output.js";
 export { stripControl, reduceOutput } from "./pty-output.js";
 import { loadAgentMetadata, tryLoadAgentMetadata } from "./agent-metadata-reader.js";
 import { nativePaneTarget } from "./native-session.js";
@@ -143,6 +143,7 @@ import {
   ensureStateRoot,
   agentsDir,
   agentFilesOf,
+  forgetRecord,
   readAgentGeneration, selectAgentMetadataFile, publishAgentGeneration,
   agentEventPath,
   agentMetadataPath,
@@ -362,7 +363,12 @@ const AGENT_METADATA_NEGATIVE_CACHE_TTL_MS = 2_000;
 const AGENT_TUI_READY_LINES = 45;
 const CLAUDE_APPROVAL_SCREEN_LINES = 80;
 
-const MAX_FULL_BYTES = 8 * 1024 * 1024; // full/range 読取で一度にメモリへ載せる上限（B7）
+const MAX_FULL_BYTES = 8 * 1024 * 1024; // full/range と増分の読取で一度にメモリへ載せる上限（B7）
+// 完了待ちは増えた分だけを調べる。前の分は、境目をまたぐ一致のために末尾を残す。
+const WAIT_SCAN_CHUNK_BYTES = 1024 * 1024;
+const WAIT_SCAN_KEEP_BYTES = 64 * 1024;
+// shortcut: a regular expression match longer than this is missed; widen it if a real wait needs more.
+const WAIT_SCAN_REGEX_KEEP_BYTES = 1024 * 1024;
 setMigrationProbes({ listSessions: () => tmuxCommand(false, "list-sessions", "-F", "#{session_name}"), identities: readProcessIdentities });
 const MAX_SEND_BYTES = 64 * 1024;
 // PTY入力queueはOSを問わず、tmuxが長文を1回で流すと後半を落とすことがある。
@@ -768,6 +774,7 @@ function cleanupAgentState(name: string): void {
     for (const f of fs.readdirSync(dir)) {
       if (!f.startsWith(prefix)) continue;
       const p = path.join(dir, f);
+      forgetRecord(p);
       if (f.endsWith(".idle-clock.json")) try {
         const clock = readAgentIdleClock({ aiterm_session: name, launch_id: f.slice(prefix.length, -".idle-clock.json".length) });
         if (clock) endAgentIdleClock(clock);
@@ -933,6 +940,7 @@ async function waitCompletion(
   untilStr: string | null,
   untilRegex: boolean,
   timeout: number,
+  signal?: AbortSignal,
 ): Promise<[boolean, string]> {
   // 締切は単調時計で測る。Date.now() は NTP 補正やサスペンドで巻き戻り、長時間待ちで誤判定する（Python は time.monotonic）。
   const deadline = performance.now() + timeout * 1000;
@@ -963,25 +971,27 @@ async function waitCompletion(
   // shortcut: legacy "1" lacks correlation; retire the fallback after legacy pending commands are gone.
   const markDone = markId === "1" ? MARK_DONE_RE : /^[0-9a-f]{32}$/.test(markId ?? "")
     ? new RegExp(`${MARK_DONE_RE.source} id=${markId}(?:\\r?\\n|$)`) : null;
+  const keep = untilRegex && untilStr ? WAIT_SCAN_REGEX_KEEP_BYTES : WAIT_SCAN_KEEP_BYTES + Buffer.byteLength(untilStr ?? "");
+  let scanned = start, carry: Buffer = Buffer.alloc(0), cut = false;
   for (;;) {
+    signal?.throwIfAborted(); // a cancelled wait moves neither the read offset nor the mark
     let size = 0;
     try {
       size = fs.statSync(logpath(name)).size;
     } catch {
       size = 0;
     }
-    if ((until || markActive) && size > start) {
-      // 増分 [start, size] だけを fd で読む（毎 poll で全ファイルを読む O(n^2) を避ける・B6）。
-      let neu = "";
+    while ((until || markActive) && size > scanned) {
+      // 前に調べた所から先だけを読む。
+      let chunk: Buffer | null = null;
       let fd: number | undefined;
       try {
         fd = fs.openSync(logpath(name), "r");
-        const len = size - start;
-        const buf = Buffer.alloc(len);
-        const n = fs.readSync(fd, buf, 0, len, start);
-        neu = stripControl(buf.subarray(0, Math.max(0, n)).toString("utf8"));
+        const buf = Buffer.alloc(Math.min(size - scanned, WAIT_SCAN_CHUNK_BYTES));
+        const n = fs.readSync(fd, buf, 0, buf.length, scanned);
+        if (n > 0) chunk = buf.subarray(0, n);
       } catch {
-        neu = ""; // close 等でログが消えた: 次周回の !alive/statSync で決着させる
+        /* close 等でログが消えた: 次周回の !alive/statSync で決着させる */
       } finally {
         if (fd !== undefined) {
           try {
@@ -991,17 +1001,23 @@ async function waitCompletion(
           }
         }
       }
+      if (!chunk) break;
+      scanned += chunk.length;
+      const step = scanWindow(carry, chunk, keep, cut);
+      carry = step.carry; cut = step.cut;
       // mark を until より先に判定（sentinel は確証つき完了。until はユーザ指定でエコー誤爆余地あり）。
-      if (markActive && markDone?.test(neu)) {
+      if (markActive && markDone?.test(step.text)) {
+        await settlePaneLog(logpath(name), POLL);
+        signal?.throwIfAborted();
         try {
           if (fs.readFileSync(markpath(name), "utf8").trim() === markId) fs.unlinkSync(markpath(name));
         } catch {
           /* noop */
         }
-        await settlePaneLog(logpath(name), POLL);
         return [true, "mark"];
       }
-      if (until && until(neu)) return [true, "until"];
+      if (until && until(step.text)) return [true, "until"];
+      if (size > scanned) { await sleep(0); signal?.throwIfAborted(); }
     }
     // 出力が伸びている間は生存確認(tmux has-session の spawn)を省く＝伸長は生存の証（B6）。
     // 静止時のみ has-session を叩いて dead を判定する。dead 検出は最大 1 poll 遅れるだけ。
@@ -1781,6 +1797,7 @@ export interface ReadOpts {
   range?: [number, number | null] | null;
   raw?: boolean;
   rtk?: boolean;
+  signal?: AbortSignal; // 呼び手の中断。待ちをやめ、読み位置も mark も進めない。
 }
 
 // end 以下で最大の UTF-8 文字境界を返す（B3）。末尾が不完全なマルチバイト列なら、その開始位置まで
@@ -1826,8 +1843,9 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
   // 完了検出が黙殺されていた（B11）。先に待ってから最終スクリーンを撮る＝TUI の描画完了後に読める。
   let status: string | null = null;
   if (o.wait) {
-    const [, st] = await waitCompletion(name, o.until ?? null, o.untilRegex ?? false, timeout);
+    const [, st] = await waitCompletion(name, o.until ?? null, o.untilRegex ?? false, timeout, o.signal);
     status = st;
+    o.signal?.throwIfAborted();
   }
 
   if (o.screen) {
@@ -1868,6 +1886,7 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
 
   let text: string;
   let nextOffset = size; // 既定/full は offset を末尾へ
+  let omitted = ""; // 増分が上限を超えた時の知らせ。削減や lines で落ちないよう、返す直前に前へ付ける。
   if (o.full || o.range) {
     // full/range は全体が対象だが、巨大ログは末尾 MAX_FULL_BYTES に制限してメモリを守る（B7）。
     let from = 0;
@@ -1886,6 +1905,11 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
     // psmux server 再起動等でログが作り直されると、残った旧 offset が新ログ長を超え、
     // 空を返して「何も読めない」状態になる。末尾越えは先頭から読み直す（POSIX では no-op）。
     if (off > size) off = 0;
+    // 読んでいない分が大きい時は末尾だけを読み、読み位置は末尾へ進める。
+    if (size - off > MAX_FULL_BYTES) {
+      omitted = `[… first ${size - MAX_FULL_BYTES - off} unread bytes omitted (over the size limit for one read; full:true shows the end of the log) …]\n`;
+      off = size - MAX_FULL_BYTES;
+    }
     const initial = readRange(off, size); // 増分のみをメモリに載せる
     const buf = utf8SafeSliceStart(initial);
     // 先頭の継続バイトは捨て、末尾の不完全マルチバイト列は次回へ持ち越す（B3）。
@@ -1897,7 +1921,7 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
 
   if (!o.range) writeOffset(name, nextOffset);
 
-  if (o.raw) return text.endsWith("\n") ? text : text + "\n";
+  if (o.raw) return omitted + (text.endsWith("\n") ? text : text + "\n");
 
   if (o.rtk) {
     // コマンド別 reducer（自前移植）を観測出力へ適用
@@ -1908,8 +1932,8 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
       if (reduced !== null) {
         const meta = `[aiterm ${name}: rtk:${rname} applied / ~${estimateTokens(reduced)} tok (raw ~${estimateTokens(text)} tok)]`;
         const agentMeta = agentReadMetadataSuffix(name);
-        if (status) return reduced + "\n" + meta + agentMeta + completionSuffix(status);
-        return reduced + "\n" + meta + agentMeta;
+        if (status) return omitted + reduced + "\n" + meta + agentMeta + completionSuffix(status);
+        return omitted + reduced + "\n" + meta + agentMeta;
       }
     }
     // reducer 非該当 → 汎用削減へフォールバック
@@ -1917,8 +1941,8 @@ async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
 
   const [body, meta] = reduceOutput(text, name, !o.range);
   const agentMeta = agentReadMetadataSuffix(name);
-  if (status) return body + "\n" + meta + agentMeta + completionSuffix(status);
-  return body + "\n" + meta + agentMeta;
+  if (status) return omitted + body + "\n" + meta + agentMeta + completionSuffix(status);
+  return omitted + body + "\n" + meta + agentMeta;
 }
 
 export interface ListedSession {
@@ -2806,10 +2830,42 @@ export async function retireSavedAgentSessions(live: ReadonlySet<string>, o: { n
   return retired;
 }
 
+/**
+ * Removes a machine seat's stream, input and state files of launches older than the one before the current one. Anything unsure
+ * (no generation pointer, an unfinished or failed resume, a live waiter) keeps them. The caller owns the seat's send admission.
+ */
+export function pruneMachineGenerations(name: string): void {
+  const dir = existingAgentsDir();
+  const generation = dir ? readAgentGeneration(name) : null;
+  if (!dir || !generation) return;
+  // Before the pointer moves, a resume in flight is recorded on the current launch; after it, on the previous one.
+  for (const launch_id of [generation.launch_id, generation.previous_launch_id]) {
+    const attempt = launch_id ? readAgentResumeAttempt({ aiterm_session: name, launch_id }) : null;
+    if (attempt && attempt.state !== "ready") return;
+  }
+  for (const file of agentFilesOf(dir, name)) {
+    const launch_id = file.slice(name.length + 1, name.length + 33);
+    if (!LAUNCH_ID_RE.test(launch_id) || file[name.length + 33] !== "." || !isMachineSeatArtifact(file)) continue;
+    if (launch_id === generation.launch_id || launch_id === generation.previous_launch_id) continue;
+    const lock = agentWaitLockPath(name, launch_id);
+    if (fs.existsSync(lock) && probeWaitLock(lock).live) continue; // probeWaitLock alone reads a missing lock as a fresh one
+    fs.rmSync(path.join(dir, file), { force: true });
+  }
+}
+
+async function pruneSavedMachineGenerations(): Promise<void> {
+  for (const name of savedAgentSessionNames()) {
+    try {
+      if (isMachineSeat(tryLoadAgentMetadata(name))) await withAgentSendLock(name, async () => pruneMachineGenerations(name), undefined, false);
+    } catch { /* lock busy or unreadable records: the next sweep decides again */ }
+  }
+}
+
 /** pty_list entry: a bounded, rate-limited retirement. An unreadable tmux list retires nothing (the live set is unknown). */
 export async function maintainSavedAgentSessions(): Promise<void> {
   if (!AGENT_IDLE_ENABLED || Date.now() - lastSavedSessionSweepAt < SAVED_SESSION_SWEEP_MIN_INTERVAL_MS) return;
   lastSavedSessionSweepAt = Date.now();
+  await pruneSavedMachineGenerations();
   try {
     const listed = tmux("list-sessions", "-F", "#{session_name}");
     if (listed.code !== 0) return;
@@ -2849,9 +2905,13 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
       width: Number(width), height: Number(height), harness: meta ? agentHarness(meta) : null,
       launch_id: meta?.launch_id ?? null,
       vendor_session_id: meta?.vendor_session_id ?? null, environment, ...claudeListedFields(meta) });
+    listedMeta.set(sessions[sessions.length - 1], meta);
   }
   return { schema: "aiterm.pty-list-result.v1", observed_at: new Date().toISOString(), sessions };
 }
+
+// The record each listed row was built from, so that the listing text does not read it again.
+const listedMeta = new WeakMap<ListedSession, AgentMetadata | null>();
 
 /** `vanished` is the public pty_list's view only: generation existence (observeSessionGeneration) and lineage keep native + dormant. */
 export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux, o: { vanished?: boolean } = {}): ReturnType<typeof listNativeSessionsResult> {
@@ -2880,6 +2940,7 @@ export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux 
     }
     result.sessions.push({ session_id: name, launch_id: meta.launch_id, current_command: command, attached: false, width: 0, height: 0,
       harness: agentHarness(meta), vendor_session_id: meta.vendor_session_id ?? null, environment, ...claudeListedFields(meta) });
+    listedMeta.set(result.sessions[result.sessions.length - 1], meta);
   }
   return result;
 }
@@ -2890,7 +2951,7 @@ export function listSessions(result = listSessionsResult()): string {
       .map((session) => {
         const name = session.session_id;
         const line = `${name}\t${session.current_command}\t${session.attached ? "attached" : "detached"}\t${session.width}x${session.height}`;
-        const meta = tryLoadAgentMetadata(name);
+        const meta = listedMeta.has(session) ? listedMeta.get(session) : tryLoadAgentMetadata(name);
         if (!meta) return line;
         const agent = [
           `agent=${meta.kind}`,
@@ -9335,6 +9396,7 @@ function saveResumeReady(old: Pick<AgentMetadata, "aiterm_session" | "launch_id"
     ...(saved.reasoning_effort_source ? { reasoning_effort_source: saved.reasoning_effort_source } : {}) });
   writeAgentResumeRecipe(resumed, { ...saved, launch_id: resumed.launch_id });
   writeAgentResumeAttempt(old, { ...attempt, state: "ready", at: new Date().toISOString() });
+  try { pruneMachineGenerations(resumed.aiterm_session); } catch { /* the maintenance pass removes them later */ }
 }
 
 /** A published claude-machine resume whose attempt is still `resuming`: finish it when claude is up, keep it pending while the host retries the policy refusal, else fail it. */

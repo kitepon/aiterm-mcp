@@ -60,26 +60,6 @@
     "relevance": "mcp.soの現行必須フィールドと無料・有料掲載条件の実画面資料。"
   },
   {
-    "url": "https://smithery.ai/docs/build/publish",
-    "slug": "smithery-publish-server",
-    "topic": "discoverability",
-    "title": "Publish an MCP server on Smithery",
-    "source_type": "docs",
-    "tags": ["smithery", "mcp-directory", "mcpb", "submission"],
-    "summary": "SmitheryのURL公開とローカルstdio向けMCPB公開手順。",
-    "relevance": "aiterm-mcpをSmitheryへ登録する際の成果物要件の一次資料。"
-  },
-  {
-    "url": "https://smithery.ai/docs/concepts/cli",
-    "slug": "smithery-cli",
-    "topic": "discoverability",
-    "title": "Smithery CLI",
-    "source_type": "docs",
-    "tags": ["smithery", "cli", "mcpb"],
-    "summary": "Smithery CLIの認証・公開コマンドとMCPB関連機能。",
-    "relevance": "Smithery登録の実行経路を確認する一次資料。"
-  },
-  {
     "url": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/MANIFEST.md",
     "slug": "mcpb-manifest-specification",
     "topic": "discoverability",

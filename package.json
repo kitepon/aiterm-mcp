@@ -73,6 +73,8 @@
     "README.md",
     "README.ja.md",
     "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
     "docs/00_overview.md",
     "docs/DESIGN.md",
     "docs/RELEASE.md",

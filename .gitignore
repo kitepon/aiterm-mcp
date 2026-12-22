@@ -30,3 +30,4 @@ test-failure-snapshots/
 # Python prototype（prototype/python/ の参照実装。成果物は Node 版）
 .venv/
 __pycache__/
+.cache/

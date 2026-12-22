@@ -1,7 +1,5 @@
-> **From any MCP client, launch Claude Code, Codex CLI, Grok CLI, Cursor Agent CLI, or Antigravity CLI through one harness API inside a persistent interactive TUI.**
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/og.png" alt="Aiterm — a shared forest observatory where different intelligences work in one persistent execution space" width="100%">
+  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/og.png" width="1280" alt="Aiterm — a shared forest observatory where different intelligences work in one persistent execution space">
   <br>
   <sub><em>This image represents different intelligences sharing one persistent workspace and advancing the same work from their own perspectives.</em></sub>
 </p>
@@ -14,17 +12,14 @@
 [![node](https://img.shields.io/node/v/aiterm-mcp)](https://nodejs.org)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> *(日本語: [README.ja.md](README.ja.md))*
+**English** · [日本語](README.ja.md)
 
-> **Let your AI orchestrate other AIs.** One `agent_launch` call selects the execution harness separately from its model and hands you a persistent session to drive. Cursor can run GPT, Claude, or Grok while Cursor still owns the session, hooks, and transcript.
->
-> **What it is:** one persistent MCP terminal your AI drives — and can launch other coding agents into. `ssh`, `docker exec`, a REPL, or another agent's TUI all nest inside that one terminal as just text you send in. The mechanism is deliberately plain — your MCP client drives the other agent's terminal turn by turn: no hidden protocol, no separate aiterm-owned shared-memory layer, no autonomous negotiation. Launched agents still read the normal project and harness memory/configuration that a direct CLI launch would use.
->
-> **No human at a terminal required.** aiterm is driven programmatically over MCP, so an AI can launch and drive another agent with no one sitting in the terminal — from an orchestration loop, a CI step, or a cron job.
->
-> *MCP = Model Context Protocol — the open standard that lets tools like Claude Code plug capabilities into an AI.*
+[Quick Start](#install-in-your-mcp-client) · [5 Harnesses](#how-it-works) · [Architecture](#how-it-works) · [28 Tools](#tools) · [13 CLIs](#command-line-tools) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [BellTeam](https://bellteam.kitepon.dev/)
 
-Built and maintained by [Quo at kitepon.dev](https://kitepon.dev/en).
+> **Drive persistent interactive terminals and orchestrate 5 native AI harnesses (`Claude Code`, `Codex`, `Grok`, `Cursor`, `Antigravity`) across macOS, Linux, and Windows (`psmux`) through one MCP server.**
+> One `agent_launch` call starts an isolated TUI session with model selection separated from the harness, steers turns programmatically with `~7.1×` token-reduced reads and 5-layer completion detection, and runs headlessly with zero human sitting at the terminal.
+
+Built and maintained by [Quo](https://x.com/QLyun35332) at [kitepon.dev](https://kitepon.dev/en), powering multi-CLI execution in [BellTeam](https://bellteam.kitepon.dev/).
 
 ## Install in your MCP client
 
@@ -34,6 +29,63 @@ Standard entry point, which registers Aiterm in the user settings of the Claude 
 npm install -g aiterm-mcp@latest
 aiterm-setup --json
 ```
+
+Requires **Node.js ≥ 18** and a supported multiplexer backend: **tmux** on POSIX or **psmux 3.3.8+** on native Windows. Driving Codex also requires the Codex CLI to be installed and authenticated.
+
+## First run (≈60 seconds)
+
+Once `aiterm-setup --json` reports `ready`, restart the MCP client you use and confirm the connection. For Claude Code:
+
+```bash
+/mcp        # aiterm should show as connected, exposing 28 tools
+```
+
+Your first session — four calls, one persistent terminal:
+
+```text
+pty_open()                          → { session_id: "t1", attach: "<platform attach command>" }
+pty_send("t1", "echo hello")        → command sent into the PTY
+pty_read("t1", { wait: true })      → "hello"   (token-reduced, completion detected)
+pty_close("t1")                     → terminal released
+```
+
+`pty_close` is idempotent and returns a structured `closed` / `already_closed`
+receipt, so durable callers can retry the same `session_id` after losing the MCP response.
+On Windows, closing a Claude Code session first asks Claude Code to exit on its own (Ctrl-C twice, then a wait of up to 4 seconds)
+so that its `SessionEnd` hooks run; psmux stops a session without the hangup signal that tmux sends on POSIX. The session is stopped
+afterwards either way.
+
+That's it. The terminal in `t1` is real and persistent — `ssh`, `docker exec`, a REPL, or a launched agent's TUI are just things that live inside it. To launch a worker agent instead, one call does it: `agent_launch({ harness: "codex-cli" })` returns a `session_id` you drive with the same `pty_read` / `pty_send`.
+
+| `harness` | Launches | Notes |
+| --- | --- | --- |
+| `claude-code` | Claude Code CLI | Claude model and effort controls; correlated Stop hook |
+| `codex-cli` | Codex CLI | OpenAI model and effort controls; durable rollout completion |
+| `grok-cli` | Grok Build CLI | Grok model selected with `model`; live catalog check |
+| `cursor-cli` | Cursor Agent CLI | GPT, Claude, Grok, or another Cursor catalog model; normal transcript completion |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | Exact IDs from `agy models`; correlated native TUI hooks |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/demo.gif" alt="aiterm-mcp demo: pty_open, a token-reduced grep read, then a nested Python REPL — all in one persistent session" width="100%">
+</p>
+
+## How it works
+
+```mermaid
+flowchart LR
+    AI["AI / MCP client<br/>(the orchestrator)"] -->|"pty_* · agent_launch · agent_wait · agent_stop · agent_models · agent_configure · agent_goal · agent_auth · agent_approval<br/>claude_turn · claude_approval · stream_* · image_* · *_forward · diagnostics · legacy launcher aliases"| S["aiterm-mcp<br/>stdio MCP · 28 tools"]
+    S -->|"pty_read<br/>token-reduced"| AI
+    S -->|"tmux / psmux<br/>send · capture"| P["persistent PTYs<br/>survive restarts"]
+    P -->|"ssh · docker · repl"| R["nested<br/>remote · container · REPL"]
+    P -->|"launches a fresh PTY per agent"| A["another coding-agent harness<br/>Claude Code · Codex CLI · Grok CLI · Cursor CLI · Antigravity CLI"]
+```
+
+One PTY is the only primitive. Everything else — SSH, containers, REPLs, and the launched agent TUIs — is just something interactive running inside a persistent terminal, driven with the same `pty_send` / `pty_read`. Each launcher opens its own fresh PTY. Because the PTYs live in tmux on POSIX or psmux on native Windows, sessions outlive the MCP server and the AI client.
+
+## Setup, client configuration, and migration
+
+<details>
+<summary>What <code>aiterm-setup</code> does, its result JSON, and <code>--hooks-only</code></summary>
 
 `aiterm-setup` prepares the terminal dependencies, verifies terminal execution through MCP, and registers the servers and reads the registration back, all in one run.
 On Windows it installs PowerShell 7, Git for Windows and psmux with winget; on macOS it installs tmux with Homebrew; on Ubuntu/Debian it installs tmux with sudo and apt. The official package manager and the required privileges must already be available.
@@ -52,8 +104,10 @@ When MCP registration is managed by the user or by another product, `aiterm-setu
 It does not touch dependency preparation, the terminal run check, MCP registration or Codex Steer. If the hooks are already registered, the configuration is not rewritten.
 The result has `schema: "aiterm.parent-hooks-result.v1"`, the overall `status` (`ready`, `unsupported` or `failed`), and a per-AI `hooks` entry (`configured`, `unchanged`, `not_detected` or `failed`). The exit code is 0 for `ready` and 2 otherwise.
 
+</details>
 
-### Enable Steer for Codex (macOS, Windows, Linux)
+<details>
+<summary>Enable Steer for Codex (60-second sleep, auto-wake, migration, removal)</summary>
 
 An interactive `aiterm-setup` lets you choose between "Aiterm only" and "with Steer". In unattended installs, state it explicitly.
 
@@ -86,13 +140,16 @@ The CLI bundled with the official Codex Desktop (macOS, Windows, Linux) is used 
 When a Desktop update moves the bundled Codex CLI, Aiterm finds it again at use time and updates its configuration. If it cannot, it returns `CODEX_DESKTOP_BINARY_MOVED`; start Desktop and rerun setup.
 Aiterm's standalone official-queue delivery remains available as before.
 
+</details>
+
+<details>
+<summary>Manual client registration: npx, Claude Code, Claude Desktop, Cursor, global install</summary>
+
 No clone or build is required. Each client launches the published package with:
 
 ```bash
 npx -y aiterm-mcp
 ```
-
-Requires **Node.js ≥ 18** and a supported multiplexer backend: **tmux** on POSIX or **psmux 3.3.8+** on native Windows. Driving Codex also requires the Codex CLI to be installed and authenticated.
 
 ### Claude Code
 
@@ -145,6 +202,20 @@ Save this as `.cursor/mcp.json` for the project, or `~/.cursor/mcp.json` globall
 }
 ```
 
+**Prefer a global install, or a different client?**
+
+```bash
+# install globally, then register the command name
+npm i -g aiterm-mcp
+claude mcp add --scope user --transport stdio aiterm -- aiterm-mcp
+```
+
+This registers it in `~/.claude.json`; you'll get an approval prompt the first time. For client-specific JSON, see the client sections above.
+
+</details>
+
+## What you get
+
 **Ownership boundary:** this repository owns installation, configuration, persistent PTYs,
 agent sessions, state/schema/migrations, diagnostics, recovery, updates, and releases. It can
 be cloned and operated on its own using this README and the [product docs](docs/00_overview.md).
@@ -156,75 +227,6 @@ Aiterm and is not a runtime dependency.
 
 28 tools: seven **PTY tools** (`pty_open` / `pty_send` / `pty_read` / `pty_key` / `pty_close` / `pty_list` / `pty_observe`) to open, drive, read and observe one persistent terminal; one canonical **agent launcher**, `agent_launch`, which selects the execution harness separately from the model: Claude Code, Codex CLI, Grok CLI, Cursor Agent CLI or Antigravity CLI, each as an interactive TUI (`claude-code`, `codex-cli`, `grok-cli`, `cursor-cli`, `antigravity-cli`) or as a machine seat whose protocol lines are passed through as data (`claude-machine`, `codex-machine`, `grok-machine`, `cursor-machine`, `antigravity-machine`); three deprecated launcher aliases kept for migration; `agent_models`, `agent_configure`, `agent_goal`, `agent_auth` and `agent_approval`; `claude_turn` and `claude_approval`; `agent_wait` (wait for one seat's turn to end); `agent_stop` (send the normal stop key to a session and to what it called, leaf first; terminal seats over their SSH; `pause_goals` only with the user's goal origin); `stream_read` / `stream_send` (the data path of machine seats: raw protocol lines, and launch-bound answers when `expected_launch_id` is supplied); `image_read` / `image_put` (read an image from a seat's terminal, and the Aiterm-to-Aiterm image relay); `ensure_forward` / `release_forward` / `forward_status` (keep a reverse SSH forward alive in a detached process and return its port); and `diagnostics`. The backend is **tmux on POSIX and psmux on native Windows**, so sessions survive even if the MCP server or the AI client restarts.
 
-**v0.28.0 separates the execution harness from the model.** The harness owns the agent loop, authentication, hooks, session, and transcript; `model` is what that harness runs. Cursor Agent CLI can therefore select GPT, Claude, or Grok without changing the completion contract from Cursor hooks to another harness's. Composer is one of Cursor's models, not a harness and not a Grok model: use `harness: "cursor-cli", model: "composer-2.5-fast"` (or `composer-2.5`). The old launcher tools are thin compatibility aliases over the same implementation.
-
-**v0.25.2 stabilizes repeated in-place configuration changes, including Grok 4.6.** If Grok Build
-1.0.3 redraws before its `/model` success notice can be observed, aiterm confirms the requested model/effort
-from the persistent footer when that state was absent before the command. Callers do not retry, restart, or
-round a failure into success; explicit `grok-4.6` launch and configuration still pass the live catalog check.
-
-**v0.25.0 gives Grok and Composer the same shared launcher controls.** Their launchers now pass
-`reasoning_effort`, enforce `write_scope: "read-only"` with `--sandbox read-only`, and support
-in-place model/effort changes through `agent_configure`. Before creating a PTY, aiterm checks an
-explicit Grok/Composer model—and Composer's default model—against the live `grok models` catalog.
-An unavailable model fails visibly instead of letting the harness CLI fall back to another model.
-Composer has since left the Grok CLI and is now one of Cursor's models.
-
-**v0.24.3 forwards explicitly selected launcher environment variables from the current MCP process.**
-Pass variable names in `env_vars`; aiterm reads their current values at launch and injects only the
-present ones into that agent. This works even when the persistent multiplexer server predates the MCP
-process, so a stale backend-server environment cannot erase per-seat identity or workflow variables.
-It also recognizes Codex v0.147's optional `fast` token in long-lived model/effort footers, keeping
-`agent_configure` available on an idle `medium fast ·` session without redraw, retry, or restart.
-
-**v0.24.2 keeps in-place configuration working in long-lived Codex sessions.** Once the
-startup header has scrolled out of the captured pane, aiterm recognizes Codex by its persistent
-model/effort footer together with the input prompt. An idle session is therefore configured
-directly; callers do not need to redraw the TUI, retry, or restart the agent.
-
-**v0.24.0 adds in-place agent configuration.** `agent_configure` uses each harness's
-native controls to change the model and/or reasoning effort of a running Codex or Claude
-session while preserving its PTY, harness session, and conversation context.
-
-**v0.23.0 adds a local, cross-harness portable fork.** Pass `throughline_source_session`
-with a mission in `prompt` to any launcher, and aiterm asks the locally installed Throughline
-for that session's read-only handoff context before creating the PTY. The exact returned memory
-is prepended to the mission without moving or copying the source session's database ownership.
-If Throughline is missing or returns an invalid/empty result, launch fails visibly with no clean
-fallback. Omitting the field preserves the ordinary clean launch.
-
-**v0.22.0 makes launched agents full project collaborators.** All four launchers now use the
-same normal `HOME`, working tree, harness home, project/user/local configuration, MCP servers,
-plugins, skills, permissions, trust, memory, and session history as a direct CLI launch. Aiterm
-isolates only its own per-launch completion correlation state. Every child is told that it is a
-sub-agent and receives its parent session, delegation depth, lineage, and
-`delegation_allowed=true`; a child may delegate further, while the lineage makes reflexive
-self-copy loops visible and avoidable. The historical `managed_completion` receipt field remains
-for API compatibility and means “completion correlation enabled,” not environment isolation.
-
-**v0.21.3 removes Codex Stop hooks from the completion path.** Codex completion and
-final-message attribution now come from the root rollout transcript's durable
-`task_complete.turn_id`, observed after the dispatch byte boundary. A broken or stale
-hook executable can no longer strand `aiterm-wait`. v0.21.0 added explicit
-`write_scope` declarations for external-agent launchers; v0.21.3 also fixes their
-structured launch receipts so a supplied scope and its enforcement status are retained.
-v0.20.3 prevents concurrent
-correlated Claude/Fable sessions from turning one broken login into many competing login
-flows. (The pre-launch Claude authentication check added then was removed in 0.70.22.)
-The v0.20 line also distinguishes
-a non-blocking `aiterm-wait --timeout 0` observation (`running`, exit 5) from a real timed-out
-wait. The v0.19 line added the correlated Claude approval relay,
-preserved multiline shell delivery, and extended factory diagnostics on native
-Windows. As of v0.16/0.17 a parent agent never blocks on aiterm:
-A send to an agent session is a non-blocking dispatch, and the answer text is delivered automatically to Codex / Claude Code parents.
-Any other parent runs `aiterm-wait` with the process launch information in the receipt.
-The exit codes mean `0` = done, `3` = timeout, `4` = closed, and, for a query that does not wait, `5` = running.
-Factory diagnostics and the local runtime-error store collect only when
-canonical dotagents config explicitly sets `collection.enabled: true`;
-collection is off by default and performs no network I/O. It ships via
-tag-triggered CI with npm provenance (OIDC Trusted Publishing); the GitHub
-Release re-registers the Official MCP Registry entry.
-
 **Status:** actively maintained · current public release **v0.70.184** · runs on Linux · WSL2 · macOS · native Windows (tmux on POSIX, the tmux-CLI-compatible [psmux](https://github.com/psmux/psmux) on native Windows — no WSL required) · MIT · see the [CHANGELOG](CHANGELOG.md).
 
 ### Update and rollback
@@ -235,7 +237,7 @@ update with `aiterm-update`. It reinstalls the requested version into the same n
 
 ```bash
 aiterm-update                                   # this machine to latest
-aiterm-update --host rabbit --host win-test     # this machine and SSH hosts to the same version
+aiterm-update --host dev-box.example --host win-box.example     # this machine and SSH hosts to the same version
 aiterm-update --version 0.39.0 --check          # report current and target versions without changing anything
 ```
 
@@ -253,26 +255,7 @@ release and artifact rollback are specified in the product-owned [release proced
 
 A lot of 2026's agent tooling is converging on orchestration: a lead model delegating a mechanical refactor to Codex, running Composer on a bulk edit while it reviews the diff, fanning one task across several agents to spare its own context window. All of those agents already live in a terminal. aiterm makes that terminal a first-class, MCP-native tool — so the model doing the orchestrating can **spawn and steer the others without a human wiring up panes.**
 
-## Built with Codex and GPT-5.6 for OpenAI Build Week 2026
-
-aiterm predates Build Week, so the event work is kept visible in dated commits. During the submission window (July 14–16, 2026), I extended it with safe serialized delivery for long PTY input, correlated operation IDs and bounded result recovery, machine-readable launch and idempotent close receipts, and a hardened readiness gate that prevents prompts from disappearing during TUI startup redraws. The public comparison from the pre-event release is [`v0.12.2...main`](https://github.com/kitepon/aiterm-mcp/compare/v0.12.2...main).
-
-I used **Codex with GPT-5.6** as an engineering collaborator: it inspected the implementation, challenged the API and recovery contracts, generated focused regression cases, and helped verify race, security, timeout, and malformed-event paths. I reviewed the diffs and test evidence and retained the final product and architecture decisions. At that Build Week checkpoint, the regression suite contained 262 tests covering normal operation as well as failure and recovery behavior; current release receipts live in the [CHANGELOG](CHANGELOG.md) and release ADRs.
-
-When Claude ends on an API error or a safety refusal, the next `pty_send` is treated as a new turn even if the Stop hook did not fire. Only error records after the start of the current turn are checked, and an error from the past never releases a running turn. An upstream refusal is returned as an error.
-
-When Codex cuts a turn short on a service error or a communication failure, the completion wait returns `error` instead of `done` (`aiterm-wait` exits with 7, and delivery to the parent has `outcome=error`). `error` is a one-line sentence without the response body and URL, and the kind Codex recorded (such as `internal_server_error` or `http_connection_failed`) goes into `error_kind`. A usage limit is still `rate_limited`. After a turn that ended in an error, the seat accepts the next `pty_send` as a new turn.
-The same applies when Cursor ends a turn on an error (the record's `turn_ended` has `status: "error"`): the completion wait returns `error`, and the name in square brackets at the start of the sentence (such as `unavailable`) goes into `error_kind`. A usage-limit sentence is `rate_limited`, and a turn stopped at the seat (`User aborted request`) is still `done`.
-
 ## Two ways to use it
-
-Failed Codex and Claude turns may add `failure` to the existing wait result. Its `category` is `capacity`, `rate_limited`, `transient` or `other`; `execution` reports observed work as `started` or leaves it `unknown`. A provider rejection never proves that earlier tools did not run. `terminal` refers only to the observed turn; `future_effects:"unknown"` preserves uncertainty about queued input, retries and other producers. No input is automatically replayed by Aiterm.
-
-Claude dispatch and prompt-launch receipts include `input_id`. Keep the receipt's `wait_process`, or pass that ID to `aiterm-wait --input <id> --cursor <original cursor>` with the original session and launch. This prevents a later anonymous turn at the same event cursor from becoming the old request's result. Its saved transcript boundary also catches an API error written before the waiter starts. The failure boundary identifies the Aiterm input observation, not native input acceptance. Missing or legacy evidence is not upgraded. Parent receipts and notices preserve the classification. A caller can continue unfinished work from the retained conversation or saved handoff after applying its normal stop and configuration conditions; replaying the original message is a separate decision.
-
-A steer that started its own turn (`aiterm-wait --input-ref` ended with placement `next_turn`) is read with `pty_read(agent_transcript:true, input_ref)`, with the `input_ref` from the `pty_send` result's `_meta` `aiterm/steer`. It is not refused because a later turn is already running. Not finished yet: `AITERM_TRANSCRIPT_INPUT_PENDING`; already replaced by a later turn's result: `AITERM_TRANSCRIPT_INPUT_REPLACED`; taken by the running turn (`same_turn`): `AITERM_TRANSCRIPT_STEER_SAME_TURN`; never entered the conversation: `AITERM_TRANSCRIPT_STEER_NOT_TAKEN`; unknown ID: `STEER_NOT_FOUND`. Not with `operation_id` or `input_id`; Claude and ACP machine sessions only.
-
-Grok can finish its current turn while `pty_send` is submitting input. Aiterm correlates the newly appended full user message with the native turn number and returns `agent_dispatch` for a proven new turn, without sending again. `STEER_NOT_QUEUED` and `STEER_STILL_QUEUED` preserve `isError:true` and their existing text prefix; `structuredContent` adds `aiterm.agent-send-error.v1`, a string `code`, `outcome:"outcome_unknown"`, `effect:"possible"`, and the original session/launch. A Grok observation handle is returned only when its pre-input record was saved; unavailable handles are null. Do not resend unknown input. Its waiter remains pending until the input's native acceptance is proven and cannot use the preceding turn's completion. Cursor errors retain null recovery handles until native acceptance can be proven.
 
 ### 1. Drive SSH, containers, and REPLs in one persistent terminal — the primitive
 
@@ -280,7 +263,7 @@ This is the base, and it works with just the platform backend — tmux on POSIX 
 
 ```
 pty_open()                         → grab one local terminal
-pty_send(id, "ssh 192.168.1.2")    → authenticate once, inside that terminal
+pty_send(id, "ssh user@dev-box.example")    → authenticate once, inside that terminal
 pty_send(id, "uname -a")           → every later command rides the SAME session
 pty_read(id, { wait: true })       → read the token-reduced output, completion detected
 ```
@@ -341,15 +324,7 @@ $ aiterm-wait --session codex1 --cursor <event_cursor>   # never in the parent's
 pty_read("codex1", { agent_transcript: true })           → collect the full answer
 ```
 
-The canonical harness choices are:
-
-| `harness` | Launches | Notes |
-| --- | --- | --- |
-| `claude-code` | Claude Code CLI | Claude model and effort controls; correlated Stop hook |
-| `codex-cli` | Codex CLI | OpenAI model and effort controls; durable rollout completion |
-| `grok-cli` | Grok Build CLI | Grok model selected with `model`; live catalog check |
-| `cursor-cli` | Cursor Agent CLI | GPT, Claude, Grok, or another Cursor catalog model; normal transcript completion |
-| `antigravity-cli` | Google Antigravity CLI (`agy`) | Exact IDs from `agy models`; correlated native TUI hooks |
+The canonical harness choices are listed in the [First run](#first-run-60-seconds) table.
 
 Antigravity CLI 1.4.10 uses its normal user authentication and project configuration. Install and sign in with the official `agy` CLI before launching. Model IDs include their effort; pass the exact catalog ID. Configuration changes keep the same conversation and restore the user default model. Its global MCP file is `~/.gemini/config/mcp_config.json`; Aiterm adds its named completion hooks in `~/.gemini/config/hooks.json`. A session-only `queuedMessages: "send-immediately"` override gives running-turn sends the native immediate-send behavior. An Antigravity parent uses the returned `wait_process` and `pty_read(agent_transcript:true)`. Native `/boost` is a separate multi-agent workflow, not the `fast` speed switch. `agent_goal` currently returns `native_goal_adapter_not_implemented`; this does not mean the CLI lacks `/goal`. On Linux and macOS, `agent_auth(relogin:true)` offers a separate confirmation for the official `/logout`, which clears the shared credentials and cache. If agy first asks for workspace trust, the same auth session offers a bound choice for the displayed folder. Approve it only if you trust the folder. The separate sign-out confirmation appears after the CLI opens its composer. A retained `antigravity-machine` conversation can resume after native terminal loss through ordinary `pty_send` or strict `agent_launch(require_existing_resume:true)`. Use strict launch first when the recipe requires fresh secret environment values.
 
@@ -383,17 +358,13 @@ places its returned context before a fixed separator and the mission. This route
 `throughline >= 0.9.0`; `throughline_supplement_file` requires Throughline 0.10.8 or later. Aiterm appends
 `--supplement-file <path>` without reading or interpreting the file. Throughline owns its project
 binding, validation, and shared context budget. The route reads source memory without changing database session
-ownership. No Throughline dependency is needed when the field is omitted.
+ownership. No Throughline dependency is needed when the field is omitted. If Throughline is missing or returns an invalid or empty result, the launch fails visibly with no clean-launch fallback.
 
 Harness adapters translate `model` and `reasoning_effort` into each CLI's public controls. Explicit Grok models are checked against `grok models`; Cursor combines a base model such as `gpt-5.6-luna` with a separate effort such as `high`, checks the resulting current catalog ID, and uses Cursor's standard model picker for in-session changes. Missing models are errors, with no cache, retry, or fallback. Claude adds only launch-local Stop-hook settings, Codex reads its normal rollout store, Grok reads its normal session event/history, and Cursor binds its normal agent transcript with the launch ID. Pass an absolute `cwd`; `~` is not expanded.
 
 There is no hidden protocol between agents: every launched harness is another user-visible persistent terminal session. The MCP client drives that TUI with ordinary PTY operations, and a human can attach to watch or take over.
 
 ## Demo
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/demo.gif" alt="aiterm-mcp demo: pty_open, a token-reduced grep read, then a nested Python REPL — all in one persistent session" width="100%">
-</p>
 
 Real captured output — each block below was just run through aiterm in this repo; the numbers, the elision marker, and every `is_complete` verdict are the tool's own, not mocked. The bracketed meta line is what `pty_read` appends; its labels are Japanese in the actual output, translated here for readability (the [Japanese README](README.ja.md) shows them verbatim).
 
@@ -440,41 +411,6 @@ Nesting is just text you send in — here a Python REPL *inside* the same PTY (a
 
 The only edits to the captures above are the two `⋮` lines (a long head/tail run abbreviated for the README) and one over-long grep line truncated to fit — the `⟨…⟩` marker, the token counts, and every `is_complete` verdict are exactly what the tool printed. (Use `until: ">>>"` without a trailing space — the captured prompt is trimmed, so `">>> "` would miss and fall through to `timeout`.) While nested, pass `until` (the inner prompt) or `mark: true`, because quiescence cannot fire there by design — see [Completion detection](#completion-detection-5-layers) and [Known constraints](#known-constraints-by-design-not-bugs). A human can `attach` to the same multiplexer backend and watch any of this live (see [A human can watch](#a-human-can-watch)).
 
-## First run (≈60 seconds)
-
-Once `aiterm-setup --json` reports `ready`, restart the MCP client you use and confirm the connection. For Claude Code:
-
-```bash
-/mcp        # aiterm should show as connected, exposing 28 tools
-```
-
-Your first session — four calls, one persistent terminal:
-
-```text
-pty_open()                          → { session_id: "t1", attach: "<platform attach command>" }
-pty_send("t1", "echo hello")        → command sent into the PTY
-pty_read("t1", { wait: true })      → "hello"   (token-reduced, completion detected)
-pty_close("t1")                     → terminal released
-```
-
-`pty_close` is idempotent and returns a structured `closed` / `already_closed`
-receipt, so durable callers can retry the same `session_id` after losing the MCP response.
-On Windows, closing a Claude Code session first asks Claude Code to exit on its own (Ctrl-C twice, then a wait of up to 4 seconds)
-so that its `SessionEnd` hooks run; psmux stops a session without the hangup signal that tmux sends on POSIX. The session is stopped
-afterwards either way.
-
-That's it. The terminal in `t1` is real and persistent — `ssh`, `docker exec`, a REPL, or a launched agent's TUI are just things that live inside it. To launch a worker agent instead, one call does it: `agent_launch({ harness: "codex-cli" })` returns a `session_id` you drive with the same `pty_read` / `pty_send`.
-
-**Prefer a global install, or a different client?**
-
-```bash
-# install globally, then register the command name
-npm i -g aiterm-mcp
-claude mcp add --scope user --transport stdio aiterm -- aiterm-mcp
-```
-
-This registers it in `~/.claude.json`; you'll get an approval prompt the first time. For client-specific JSON, see [Install in your MCP client](#install-in-your-mcp-client).
-
 ## Headless: no human at the terminal
 
 Because an MCP client drives aiterm programmatically over stdio, everything above can run with **nobody sitting at the terminal**. Any MCP-capable orchestrator can call `agent_launch` — including a harness matching itself — then `pty_read` the result and act on it unattended. That makes aiterm a fit for exactly the places a human-driven terminal isn't:
@@ -484,19 +420,6 @@ Because an MCP client drives aiterm programmatically over stdio, everything abov
 - **cron** — a scheduled run can launch an agent and collect its output.
 
 The terminal is real and shared, so a human *can* jump in ([A human can watch](#a-human-can-watch)) — but nothing requires one to.
-
-## How it works
-
-```mermaid
-flowchart LR
-    AI["AI / MCP client<br/>(the orchestrator)"] -->|"pty_* · agent_launch · agent_wait · agent_stop · agent_models · agent_configure · agent_goal · agent_auth · agent_approval<br/>claude_turn · claude_approval · stream_* · image_* · *_forward · diagnostics · legacy launcher aliases"| S["aiterm-mcp<br/>stdio MCP · 28 tools"]
-    S -->|"pty_read<br/>token-reduced"| AI
-    S -->|"tmux / psmux<br/>send · capture"| P["persistent PTYs<br/>survive restarts"]
-    P -->|"ssh · docker · repl"| R["nested<br/>remote · container · REPL"]
-    P -->|"launches a fresh PTY per agent"| A["another coding-agent harness<br/>Claude Code · Codex CLI · Grok CLI · Cursor CLI · Antigravity CLI"]
-```
-
-One PTY is the only primitive. Everything else — SSH, containers, REPLs, and the launched agent TUIs — is just something interactive running inside a persistent terminal, driven with the same `pty_send` / `pty_read`. Each launcher opens its own fresh PTY. Because the PTYs live in tmux on POSIX or psmux on native Windows, sessions outlive the MCP server and the AI client.
 
 ## When to reach for it vs. the built-in shell
 
@@ -646,36 +569,56 @@ then respond with `observed_prompt_digest` and `approval_choice` (`approve_once`
 `status="blocked"` and `isError:true` without sending input. Permanent approval is not exposed. Correlated Claude approvals
 continue to use `claude_approval`.
 
-| Tool | Role | Key args |
+| Tool | Role | Key args | Safety default |
+| --- | --- | --- | --- |
+| `pty_open` | Open one terminal and return a `session_id` | `name?`, `shell?`, `env_vars?` | Creates a terminal; cannot replace a dormant agent seat |
+| `pty_send` | Send text. On an agent session Aiterm picks the route when it sends: if the child's turn is running, it steers the text into that turn (`agent_steer`); otherwise it is a non-blocking **dispatch** returning an `event_cursor` (`agent_dispatch`). Steering fails when Grok does not queue the text or Cursor leaves it in the composer | `session_id`, `text`, `enter=true`, `mark`, `force`, `require_agent=false`, `preface`, `rtk`, `raw` | No command filtering. ESC and paste terminators are stripped unless `raw`; `force` is off |
+| `pty_read` | Read output, token-reduced (incremental by default) | `session_id`, `wait`, `until`, `until_regex`, `timeout`, `screen`, `full`, `lines`, `line_range`, `raw`, `rtk`, `agent_transcript`, `operation_id`, `input_id`, `input_ref` | Read-only; control characters are neutralized unless `raw` |
+| `pty_key` | Send a control key | `session_id`, `key` (`C-c`/`Enter`/`Up`…) | Acts on the terminal (e.g. `C-c` interrupts); Alt+P is refused on a locked seat |
+| `pty_close` | Close idempotently; return `closed` / `already_closed`. With `hibernate:true`, put a Claude or Codex agent seat to sleep instead, keeping the conversation (`hibernated`) | `session_id`, `hibernate?` | **Destructive**: ends the session and discards its log. `hibernate` is off |
+| `pty_list` | Text and structured session list (managed sessions include snapshot `launch_id` and harness conversation ID `vendor_session_id`; `launch_id` is null for ordinary/unmanaged PTYs and may be absent on older remote versions, so callers retain fresh binding checks before operations), with explicitly requested non-secret environment values; `include` adds each agent seat's current turn (`turn`) and unfinished own work (`own_work`) | `env_keys?`, `include?` | Read-only; only registered env values are returned |
+| `pty_observe` | Pane/harness liveness, native process identity, state, and activity | `session_id`, `cursor?` | Read-only |
+| `agent_launch` | Canonical agent launch; harness and model are independent | `harness`, `prompt?`, `model?`, `reasoning_effort?`, `fast?`, `cwd?`, `write_scope?`, `trust_project?`, `env_vars?`, `throughline_source_session?`, `throughline_supplement_file?` | Starts a process with your normal harness permissions; `fast` is off; no `write_scope` restriction unless set |
+| `agent_wait` | Wait for one seat's turn to end over the existing MCP connection (same receipt as `aiterm-wait`); `wait_ms:0` looks once | `session_id`, `cursor?`, `operation_id?`, `input_ref?`, `input_id?`, `expected_launch_id?`, `wait_ms?`, `include_answer?` | Read-only |
+| `agent_stop` | Send the normal stop key to a session and to what it called, leaf first. `sent` reports the key, not termination | `session_id` or `session_ids`, `pause_goals?`, `remote?` | Interrupts turns; `pause_goals` only with the user's goal origin |
+| `agent_goal` | Read or manage the CLI's own goal for an exact session and launch | `session_id`, `launch_id`, `action`, `expected_thread_id?`, `objective?`, `token_budget?` | `inspect` reads; changes need trusted user provenance |
+| `agent_auth` | Start, check, cancel, answer, type into, or log out of the official CLI authentication; returns the official URL, device code and input wait | `harness`, `action`, `session_id?`, `cwd?`, `env_vars?`, `relogin?`, `expected_binding?`, `expected_prompt_digest?`, `response?`, `text?`, `submit?`, `key?` | Changes CLI login state; `logout` deletes the saved login |
+| `agent_models` | List the models and reasoning efforts a harness offers now, read from that harness's own catalog without sending a prompt | `harness`, `cwd?`, `include_hidden?`, `configuration_root?`, `claude_login?` (claude-code) | Read-only; sends no prompt |
+| `agent_approval` | Inspect a Codex approval and submit a one-time approval or denial | `action`, `session_id`, `approval_choice?`, `observed_prompt_digest?` | One-time `approve_once` / `deny` only, bound to the prompt digest |
+| `claude_agent` | Deprecated compatibility alias for `agent_launch` with `claude-code` | legacy launcher arguments | Same as `agent_launch` |
+| `codex_agent` | Deprecated compatibility alias for `agent_launch` with `codex-cli` | legacy launcher arguments | Same as `agent_launch` |
+| `grok_agent` | Deprecated compatibility alias for `agent_launch` with `grok-cli` (`composer_agent` was removed in 0.41.0; run Composer on `cursor-cli`) | legacy launcher arguments | Same as `agent_launch` |
+| `agent_configure` | Change model/effort/fast in a running Claude, Codex, Grok, Cursor, or Antigravity session without restarting it; lock or unlock a seat's model/effort | `session_id`, `model?`, `reasoning_effort?`, `fast?`, `action?`, `request?`, `configuration_lock?`, `configuration_lock_key?` | Changes a running seat; a locked seat needs its key |
+| `claude_turn` | Issue (dispatch-only) or recover one correlated Claude operation | `action`, `session_id`, `operation_id`, `text?` | `issue` sends a turn; `recover` only retrieves it |
+| `claude_approval` | Inspect or answer the current correlated Claude approval prompt | `action`, `session_id`, `operation_id?`, `approval_choice?`, `observed_prompt_digest?` | `approve_once` / `deny` only; needs the screen digest; no permanent approval |
+| `stream_read` | Read a machine seat's protocol lines as data, unchanged | `session_id`, `cursor?`, `max_lines?`, `wait_ms?` | Read-only |
+| `stream_send` | Send user, control and response lines to a machine seat | `session_id`, `lines`, `expected_launch_id?` | Writes to a machine seat; `expected_launch_id` pins the launch |
+| `image_read` | Read one image (png, jpeg, gif, webp; up to 100 MiB) from a seat's terminal, inside its working or temp folder | `session_id`, `path`, `offset?`, `length?` | Read-only; limited to the seat's working and temp folders |
+| `image_put` | Aiterm-to-Aiterm relay of an image into the terminal's temp folder; callers use `image` on `pty_send` | `data_base64`, `upload_id?`, `offset?`, `final?` | Writes an image into the temp folder |
+| `ensure_forward` | Keep a reverse SSH forward alive in a detached process and return the port on the other machine | `id`, `to`, `remote?`, `remote_port?` | Starts a detached SSH process; forwards to `127.0.0.1` only |
+| `release_forward` | Say this forward is no longer needed by you | `id` | Drops your keep-alive only |
+| `forward_status` | Read-only: the forward's port, readiness and `ready_at` | `id` | Read-only |
+| `diagnostics` | Read-only factory readiness as machine-readable JSON | (none) | Read-only; no paths, secrets or PTY output |
+
+### Command-line tools
+
+The package installs 13 commands. `--help` shows the arguments of each (`aiterm-mcp` itself takes `--help` / `--version`).
+
+| Command | Purpose | Modes and safety |
 | --- | --- | --- |
-| `pty_open` | Open one terminal and return a `session_id` | `name?`, `shell?`, `env_vars?` |
-| `pty_send` | Send text. On an agent session Aiterm picks the route when it sends: if the child's turn is running, it steers the text into that turn (`agent_steer`); otherwise it is a non-blocking **dispatch** returning an `event_cursor` (`agent_dispatch`). Steering fails when Grok does not queue the text or Cursor leaves it in the composer | `session_id`, `text`, `enter=true`, `mark`, `force`, `require_agent=false`, `preface`, `rtk`, `raw` |
-| `pty_read` | Read output, token-reduced (incremental by default) | `session_id`, `wait`, `until`, `until_regex`, `timeout`, `screen`, `full`, `lines`, `line_range`, `raw`, `rtk`, `agent_transcript`, `operation_id`, `input_id`, `input_ref` |
-| `pty_key` | Send a control key | `session_id`, `key` (`C-c`/`Enter`/`Up`…) |
-| `pty_close` | Close idempotently; return `closed` / `already_closed`. With `hibernate:true`, put a Claude or Codex agent seat to sleep instead, keeping the conversation (`hibernated`) | `session_id`, `hibernate?` |
-| `pty_list` | Text and structured session list (managed sessions include snapshot `launch_id` and harness conversation ID `vendor_session_id`; `launch_id` is null for ordinary/unmanaged PTYs and may be absent on older remote versions, so callers retain fresh binding checks before operations), with explicitly requested non-secret environment values; `include` adds each agent seat's current turn (`turn`) and unfinished own work (`own_work`) | `env_keys?`, `include?` |
-| `pty_observe` | Pane/harness liveness, native process identity, state, and activity | `session_id`, `cursor?` |
-| `agent_launch` | Canonical agent launch; harness and model are independent | `harness`, `prompt?`, `model?`, `reasoning_effort?`, `fast?`, `cwd?`, `write_scope?`, `trust_project?`, `env_vars?`, `throughline_source_session?`, `throughline_supplement_file?` |
-| `agent_wait` | Wait for one seat's turn to end over the existing MCP connection (same receipt as `aiterm-wait`); `wait_ms:0` looks once | `session_id`, `cursor?`, `operation_id?`, `input_ref?`, `input_id?`, `expected_launch_id?`, `wait_ms?`, `include_answer?` |
-| `agent_stop` | Send the normal stop key to a session and to what it called, leaf first. `sent` reports the key, not termination | `session_id` or `session_ids`, `pause_goals?`, `remote?` |
-| `agent_goal` | Read or manage the CLI's own goal for an exact session and launch | `session_id`, `launch_id`, `action`, `expected_thread_id?`, `objective?`, `token_budget?` |
-| `agent_auth` | Start, check, cancel, answer, type into, or log out of the official CLI authentication; returns the official URL, device code and input wait | `harness`, `action`, `session_id?`, `cwd?`, `env_vars?`, `relogin?`, `expected_binding?`, `expected_prompt_digest?`, `response?`, `text?`, `submit?`, `key?` |
-| `agent_models` | List the models and reasoning efforts a harness offers now, read from that harness's own catalog without sending a prompt | `harness`, `cwd?`, `include_hidden?`, `configuration_root?`, `claude_login?` (claude-code) |
-| `agent_approval` | Inspect a Codex approval and submit a one-time approval or denial | `action`, `session_id`, `approval_choice?`, `observed_prompt_digest?` |
-| `claude_agent` | Deprecated compatibility alias for `agent_launch` with `claude-code` | legacy launcher arguments |
-| `codex_agent` | Deprecated compatibility alias for `agent_launch` with `codex-cli` | legacy launcher arguments |
-| `grok_agent` | Deprecated compatibility alias for `agent_launch` with `grok-cli` (`composer_agent` was removed in 0.41.0; run Composer on `cursor-cli`) | legacy launcher arguments |
-| `agent_configure` | Change model/effort/fast in a running Claude, Codex, Grok, Cursor, or Antigravity session without restarting it; lock or unlock a seat's model/effort | `session_id`, `model?`, `reasoning_effort?`, `fast?`, `action?`, `request?`, `configuration_lock?`, `configuration_lock_key?` |
-| `claude_turn` | Issue (dispatch-only) or recover one correlated Claude operation | `action`, `session_id`, `operation_id`, `text?` |
-| `claude_approval` | Inspect or answer the current correlated Claude approval prompt | `action`, `session_id`, `operation_id?`, `approval_choice?`, `observed_prompt_digest?` |
-| `stream_read` | Read a machine seat's protocol lines as data, unchanged | `session_id`, `cursor?`, `max_lines?`, `wait_ms?` |
-| `stream_send` | Send user, control and response lines to a machine seat | `session_id`, `lines`, `expected_launch_id?` |
-| `image_read` | Read one image (png, jpeg, gif, webp; up to 100 MiB) from a seat's terminal, inside its working or temp folder | `session_id`, `path`, `offset?`, `length?` |
-| `image_put` | Aiterm-to-Aiterm relay of an image into the terminal's temp folder; callers use `image` on `pty_send` | `data_base64`, `upload_id?`, `offset?`, `final?` |
-| `ensure_forward` | Keep a reverse SSH forward alive in a detached process and return the port on the other machine | `id`, `to`, `remote?`, `remote_port?` |
-| `release_forward` | Say this forward is no longer needed by you | `id` |
-| `forward_status` | Read-only: the forward's port, readiness and `ready_at` | `id` |
-| `diagnostics` | Read-only factory readiness as machine-readable JSON | (none) |
+| `aiterm-mcp` | stdio MCP server | Exposes the tools above; effects are per tool |
+| `aiterm-setup` | Dependencies, client registration, hooks | **Changes** packages and user config. `--codex-steer status` and `hook-entries` are for checking / printing |
+| `aiterm-update` | Update this machine and SSH hosts | **Installs** on each target and reruns setup; `--check` is read-only |
+| `aiterm-wait` | Wait for an agent turn to end | Read-only observer |
+| `aiterm-runtime-errors` | Local runtime-error store and reporting | `snapshot`, `reporting status` read; `ack`, `resolve`, `reopen`, `reporting enable\|disable` change state; `report` sends (only when enabled; off by default) |
+| `aiterm-parent-delivery` | Parent-delivery entry for other products (Codex parents) | `provider`, `verify`, `state` check; `submit` **queues** an answer into the parent thread |
+| `aiterm-delivery-wake` | Says whether a sleeping MCP server should be woken | Exit 0 wake / 1 stay asleep; writes only a wake-claim marker |
+| `aiterm-idle-check` | Run the idle-hibernation check once | **May hibernate** the idle seat |
+| `aiterm-resume-state` | Offline resume checkpoint (Linux/Codex) | `checkpoint` exports; `restore` **writes** state |
+| `aiterm-remote-terminal` | Remote terminal bindings, provisioning, `serve` | `status`, `probe`, `path-status`, `list-dirs`, `transcript-read`, `export` read; `register`, `trust-confirm`, `credential-load`, `authorize-key`, `install-key`, `install-aiterm`, `provision`, `make-dir`, `retire-stale`, `prune-runtimes` **change** things; `command` and `serve` depend on the operation |
+| `aiterm-remote` | Same program as `aiterm-remote-terminal` under a neutral name | Same as above |
+| `aiterm-transcript-read` | Read a seat's completed transcript (local or over pinned SSH) | Read-only |
+| `aiterm-session-alive` | Is a session alive? | Read-only; exit 0 exists / 1 absent / 2 unknown |
 
 `diagnostics` never starts a PTY or agent. It reports package version, MCP call readiness, a read-only PTY-list summary, bounded runtime-error-store status, and optional vendor-launcher availability. It deliberately excludes paths, environment values, credentials, command text, PTY output, and raw logs; normal unset optional dependencies are `not_applicable`, while an indeterminate probe is `unverified`.
 
@@ -746,7 +689,6 @@ After a code is entered, the state of the same authentication generation is chec
 
 When the terminal disconnect of the authentication process comes before the exit code is settled, the exit code and signal of the same generation are checked within a 3-second limit. A signal exit or a non-zero code stays a failure, and even 0 is confirmed against the official status. Unknown until the limit, or a lost or replaced session, is not treated as success, and the login is not restarted and the input is not resent.
 
-
 If the official state is already authenticated, `start` does nothing and returns `authenticated` (`session_id:null`). With `relogin:true`, it starts the official login even when it looks authenticated and returns a result with a `session_id`. Use it to log in again as a different account, or when an expired login cannot be told from the state. Aiterm does not delete credentials; the official CLI does the replacing. For Codex logins stored in `auth.json`, Aiterm runs the new login in a staged `CODEX_HOME` and swaps the file only after it is verified, so `cancel` keeps the old login. A Codex login stored in the keyring, and Antigravity, are erased when the new login starts and `cancel` does not bring them back (`relogin_safety: "destructive"`). Claude Code and Cursor keep the original credentials if you `cancel` midway (confirmed with invalid credentials).
 
 `status` (without a session) asks the official CLI for the current state.
@@ -764,6 +706,8 @@ The result is `aiterm.agent-auth-result.v1`. `status` is `waiting` / `authentica
 Because Grok has no official authentication status command, a check with a session treats the official login's exit 0 as the source of truth, a check without a session matches the authentication request of the official `models`, and an unknown answer is not treated as success. The other harnesses are also matched against the official status. For Claude, the official first-run guidance after authentication proceeds in the same session, and a pending choice is returned as `blocked` / `input_required:true`. `authenticated` is the result of authentication; confirm separately that `agent_launch` is ready. `cancel` closes only the specified authentication session and does not delete credentials.
 
 When the PTY is lost, regardless of whether a correlation record exists, `status` returns `failed` and `cancel` returns `blocked`, which indicates it has already ended or been cancelled, and both have `session_id:null`. You can discard the saved session ID and start again with `start`. A live normal PTY, a harness mismatch, and a corrupted or unreadable record return an error.
+
+Claude authentication URL receipts recognize the official claude.com/cai/oauth/authorize PKCE authorization request and its nonsecret code=true display flag. Callback authorization codes and tokens remain excluded; the common URL credential filter is unchanged.
 
 `agent_models({ harness, cwd?, include_hidden?, configuration_root?, claude_login? })` returns the model IDs and reasoning efforts the installed harness offers right now, so a UI can build its choices from the machine that actually runs the agents. It reads each harness's own catalog and never sends a prompt or starts a turn:
 
@@ -804,6 +748,12 @@ export fails before the PTY exists instead of silently launching clean.
 
 When an agent's answer is longer than the on-screen tail (pane height ≈ 24 lines), callers recover it in full with `pty_read({ agent_transcript: true })`. It returns the most recently completed turn's final assistant message in plain text with no re-prompting. The existing human-readable content keeps its diagnostic suffix; machine callers read the answer alone from `structuredContent.text` in `aiterm.pty-read-result.v1`. Claude reads the bounded owner-only result captured by the launch-correlated Stop hook and verifies its digest/byte count; it never reads Claude's private transcript. Durable machine callers should use `claude_turn`: `issue` sends once, `recover` never sends, `pending` is distinct from unsafe or malformed state, and only `completed` carries the exact verified `raw_output`. Codex uses the normal rollout transcript's `task_complete.turn_id`; Grok returns the last non-empty assistant message after the last real user row, excluding tool-use preambles; Cursor uses the normal agent transcript bound to the launch ID and current turn. A turn that completed with an empty answer is not an error: `text` is the empty string and `answer_empty` is `true`, so callers can tell it apart from an answer that could not be read. Missing or ambiguous attribution, including an answer that cannot be located in the record, remains an explicit error.
 
+### Steer results and send errors
+
+A steer that started its own turn (`aiterm-wait --input-ref` ended with placement `next_turn`) is read with `pty_read(agent_transcript:true, input_ref)`, with the `input_ref` from the `pty_send` result's `_meta` `aiterm/steer`. It is not refused because a later turn is already running. Not finished yet: `AITERM_TRANSCRIPT_INPUT_PENDING`; already replaced by a later turn's result: `AITERM_TRANSCRIPT_INPUT_REPLACED`; taken by the running turn (`same_turn`): `AITERM_TRANSCRIPT_STEER_SAME_TURN`; never entered the conversation: `AITERM_TRANSCRIPT_STEER_NOT_TAKEN`; unknown ID: `STEER_NOT_FOUND`. Not with `operation_id` or `input_id`; Claude and ACP machine sessions only.
+
+Grok can finish its current turn while `pty_send` is submitting input. Aiterm correlates the newly appended full user message with the native turn number and returns `agent_dispatch` for a proven new turn, without sending again. `STEER_NOT_QUEUED` and `STEER_STILL_QUEUED` preserve `isError:true` and their existing text prefix; `structuredContent` adds `aiterm.agent-send-error.v1`, a string `code`, `outcome:"outcome_unknown"`, `effect:"possible"`, and the original session/launch. A Grok observation handle is returned only when its pre-input record was saved; unavailable handles are null. Do not resend unknown input. Its waiter remains pending until the input's native acceptance is proven and cannot use the preceding turn's completion. Cursor errors retain null recovery handles until native acceptance can be proven.
+
 ### Completion detection (5 layers)
 
 For PowerShell over SSH, `mark:true` recognizes the current standard `PS ...>` prompt and emits PowerShell syntax even when Aiterm runs on macOS or Linux. A prompt left in earlier output is not used to select the syntax.
@@ -811,6 +761,15 @@ For PowerShell over SSH, `mark:true` recognizes the current standard `PS ...>` p
 On native Windows, a wrapped current Git Bash prompt is reconciled with the measured pane columns before choosing shell syntax. Only full-width continuation rows of the current empty prompt are joined; earlier commands, other prompts and unknown widths do not authorize a correction. Ordinary and marked sends use the same runtime decision.
 
 `pty_read({ wait: true })` decides "is the command done?" via five layers: process exit / a `mark:true` sentinel / an `until` match / output quiescence with shell return / timeout. Quiescence requires new output after the read cursor; an empty stream stays unconfirmed until its deadline. Each new `mark` carries a submission ID, so an older command's late sentinel cannot complete a newer read; legacy pending marks remain readable. If its ID cannot be saved, the command is refused before input. `mark` emits the shell's exit status on POSIX shells and `0` (success) or `1` (failure) on PowerShell; fish/csh/tcsh are rejected before send because they do not share either status syntax. When `mark` or `until` is active, that requested evidence takes precedence and a momentarily quiet shell cannot complete the read as quiescent. Agent sessions add a sixth exact layer: Codex observes normal rollout `task_complete`; Grok observes normal session `turn_ended`; Claude observes its additive launch-correlated Stop event; Cursor observes `turn_ended(status:"success")` in the launch-bound normal agent transcript. `aiterm-wait --cursor` performs that harness-specific observation without the parent blocking or polling. Pre-send readiness failures are MCP errors, and late completion remains recoverable without resending.
+
+Failed Codex and Claude turns may add `failure` to the existing wait result. Its `category` is `capacity`, `rate_limited`, `transient` or `other`; `execution` reports observed work as `started` or leaves it `unknown`. A provider rejection never proves that earlier tools did not run. `terminal` refers only to the observed turn; `future_effects:"unknown"` preserves uncertainty about queued input, retries and other producers. No input is automatically replayed by Aiterm.
+
+Claude dispatch and prompt-launch receipts include `input_id`. Keep the receipt's `wait_process`, or pass that ID to `aiterm-wait --input <id> --cursor <original cursor>` with the original session and launch. This prevents a later anonymous turn at the same event cursor from becoming the old request's result. Its saved transcript boundary also catches an API error written before the waiter starts. The failure boundary identifies the Aiterm input observation, not native input acceptance. Missing or legacy evidence is not upgraded. Parent receipts and notices preserve the classification. A caller can continue unfinished work from the retained conversation or saved handoff after applying its normal stop and configuration conditions; replaying the original message is a separate decision.
+
+When Claude ends on an API error or a safety refusal, the next `pty_send` is treated as a new turn even if the Stop hook did not fire. Only error records after the start of the current turn are checked, and an error from the past never releases a running turn. An upstream refusal is returned as an error.
+
+When Codex cuts a turn short on a service error or a communication failure, the completion wait returns `error` instead of `done` (`aiterm-wait` exits with 7, and delivery to the parent has `outcome=error`). `error` is a one-line sentence without the response body and URL, and the kind Codex recorded (such as `internal_server_error` or `http_connection_failed`) goes into `error_kind`. A usage limit is still `rate_limited`. After a turn that ended in an error, the seat accepts the next `pty_send` as a new turn.
+The same applies when Cursor ends a turn on an error (the record's `turn_ended` has `status: "error"`): the completion wait returns `error`, and the name in square brackets at the start of the sentence (such as `unavailable`) goes into `error_kind`. A usage-limit sentence is `rate_limited`, and a turn stopped at the seat (`User aborted request`) is still `done`.
 
 ### Completion push for parent agents (`aiterm-wait`)
 
@@ -846,7 +805,7 @@ Even when Claude is launched from a `cwd` that goes through a link, the conversa
 Add `remote` to `agent_launch` and the same launch runs in the Aiterm of another machine reached over SSH. Entering the machine and starting its agent become one call, and completion reaches the parent exactly as it does for a local child. The intended use is sending the same task to Linux, macOS, and Windows machines in parallel.
 
 ```jsonc
-agent_launch({ "harness": "codex-cli", "remote": { "host": "rabbit" }, "cwd": "/home/kite/project", "prompt": "..." })
+agent_launch({ "harness": "codex-cli", "remote": { "host": "dev-box.example" }, "cwd": "/path/to/project", "prompt": "..." })
 ```
 
 - `remote` takes `host`, `user`, `port`, `identity_file`, `passphrase` or `passphrase_env`, and `ssh_options` (`Key=Value`; only non-executing OpenSSH option keys, and `ProxyJump`, `User`, `HostName` and `HostKeyAlias` values must be plain host or user names). A bare `host` is used as an `~/.ssh/config` alias. Aiterm does not store or manage destinations; the caller owns where to connect and with which key.
@@ -874,7 +833,6 @@ Ordinary delivery and parent-return hooks do not acquire or wait for the shared 
 Each `pty_send` accepts at most 64 KiB of UTF-8 text. Managed-agent callers must serialize operations for the same seat across independent local MCP and remote clients. Aiterm retains process-local ordering/native ownership, but agent input no longer acquires filesystem send locks or treats the legacy socket/log directory as readiness. Ordinary PTY/shell and standalone auth/approval still use their existing file exclusion. Every OS pastes through its multiplexer in UTF-8-safe 256-byte chunks with a 10 ms drain interval; macOS, Linux, and WSL2 have all demonstrated silent middle/trailing loss when a long input is pushed without that boundary. Sanitized multiline text sent while a POSIX shell or PowerShell is in the foreground is encoded as one newline-free input (`eval` for POSIX shells; a dot-sourced, UTF-8 Base64-decoded scriptblock for PowerShell): the shell receives the complete script before it runs the first line, so a pager or REPL started mid-script cannot consume later lines as interactive keystrokes. Single-line input, `raw:true`, and non-shell frontends remain direct PTY pastes. Agent dispatches additionally wrap the whole text once in `ESC[200~/201~` and stream the wrapped text in the same chunks, so the agent TUI sees one paste (an image path is never split across pastes), hardening prompt injection against mid-word key-interpretation corruption and dropped submits. If a later chunk fails, aiterm reports the partial-send state and does not press Enter automatically. For ordinary PTY/shell input, a lock left by a terminated sender fails closed before sending; use `pty_list` to confirm the affected session, close it with `pty_close`, then recreate the same session ID. There is no public kill-all tool.
 
 ## A human can watch
-
 
 On native Windows, non-raw commands sent to a PowerShell shell use UTF-8 for Console input/output and native pipelines. Runtime additions to the caller PATH are passed to new panes; raw PTY input is unchanged.
 Agent launches use a PowerShell 7 pane and pass the harness argv directly; accepted shebang wrappers use noninteractive Git Bash in that same pane. The owned startup script is sent as one ASCII line, while agent TUI bodies retain their literal text.
@@ -921,6 +879,8 @@ Windows runner needs psmux ≥ 3.3.8 and Git for Windows on its PATH, and must r
 interactive Windows user; `NETWORK SERVICE` lacks the per-user environment the pane shell and
 harness CLIs rely on and is not a valid runner identity.
 
+Releases are published by tag-triggered CI with npm provenance (OIDC Trusted Publishing), and the GitHub Release re-registers the Official MCP Registry entry.
+
 Logic lives in `src/core.ts` (tmux control, reduction, completion detection, safety, agent launch) and `src/rtk.ts` (per-command reducers); `src/index.ts` is the MCP surface. The current architecture is in [`docs/DESIGN.md`](docs/DESIGN.md), the release procedure is in [`docs/RELEASE.md`](docs/RELEASE.md), and `prototype/python/` remains the reducer's historical porting source (the pytest and grep reducers are ported to match upstream rtk 0.50.0, except the deliberate `FAILED`-line difference noted above, and is locked by regression tests).
 
 ## Try it
@@ -937,24 +897,6 @@ If aiterm let your AI hand a task to another agent — or saved you a round-trip
 - **npm:** https://www.npmjs.com/package/aiterm-mcp
 - **Issues / bug reports:** https://github.com/kitepon/aiterm-mcp/issues
 
-## Shared agent environment
-
-All harnesses use the caller's normal project and user environment. Aiterm does not copy,
-symlink, filter, or replace harness configuration, authentication, MCP, plugin, skill, permission,
-trust, memory, or history stores. Cleanup removes only aiterm-owned launch metadata and completion
-correlation files.
-
-The ordinary environment comes from the MCP process that opened the terminal, not from whichever caller
-started the persistent multiplexer server (since 0.50.0). Every harness still accepts
-`env_vars: ["NAME", ...]`; those names are placed on the launch command and registered on the session.
-
-## License
-
-MIT
-
-
-Claude authentication URL receipts recognize the official claude.com/cai/oauth/authorize PKCE authorization request and its nonsecret code=true display flag. Callback authorization codes and tokens remain excluded; the common URL credential filter is unchanged.
-
 ## Native agent goals
 
 `agent_goal` accepts `session_id`, the original 32-character `launch_id`, and `action`: `inspect`, `create`, `edit`, `pause`, `resume`, or `clear`. `expected_thread_id` compares a previously observed native binding; it never selects a different thread. `create` requires `objective`; `edit` requires `objective` or a positive integer `token_budget`. Other actions do not accept those fields.
@@ -969,12 +911,9 @@ Only an authenticated host action may stamp MCP metadata `{"aiterm/goal":{"origi
 
 Claude Code 2.1.310 and later 2.1 releases (measured on 2.1.310 and 2.1.322) support `inspect` and user-authorized `create`, objective-only `edit`, and `clear` on the same live TUI. It opens the native goal dialog from a strictly empty composer, verifies the original TTY owner, combines the fresh dialog with matching native root-session attachments, and dismisses only the recognized dialog. A draft or unknown viewport returns unavailable without clearing it. Wrapped conditions that cannot be matched exactly remain unavailable. Claude replies use `aiterm.agent-goal-result.v2`: `goal` is null or `{kind:"claude-code",phase:"active",native,reported_turns?}`, with an optional separate `native_history` for achieved versus explicitly cleared goals. Missing native accounting stays missing. Codex replies retain v1. Another Claude version returns `availability: "unsupported"` with reason `claude_code_version_unverified:<version>` before any input. Claude pause/resume remain unsupported; whole-app stop must retain an active Claude goal as unconfirmed when native pause is unsupported.
 
-Claude authorization receipts recognize the official `claude.com/cai/oauth/authorize` PKCE request and its nonsecret `code=true` display flag. Callback authorization codes and tokens remain excluded.
-
 Claude clear submits the native `/goal clear` once and requires a fresh empty dialog; a previously active goal must also have matching native cleared history. It leaves an in-flight model request running and removes further goal continuation. Lost ownership, replaced generation, missing readback or another goal's terminal event remains unknown without replay. Refusal proved before submission refreshes status without restoring an older goal.
 
 Claude objective creation and replacement accept literal lines that can be fully observed in both the composer and native goal dialog. Blank/indented/trailing-space inner lines, control text, viewport overflow and the case-insensitive reserved objective `clear` are unsupported before submission. Ordinary `pause`, `resume`, `status` and `--budget` text remain literal objectives. Create refuses an existing goal; edit requires one. Both advertise objective support with `token_budget:false`; combined edits remain false and budget-bearing requests never issue a partial update. Exact newlines and native objective readback are preserved. Native dim queued-input hints are distinguished from an actual draft containing the same text by their styling.
-
 
 Native Claude goal input also verifies the official per-PID current-session registration, including native session ID, process birth ticks and PID namespace before each input boundary. A switched conversation is refused before goal input; ownership loss after input remains unknown. No conversation is switched back automatically. This registration birth format is currently verified on Linux; unverified OS/registry data remains unavailable.
 
@@ -984,9 +923,23 @@ The Linux Grok 1.0.70 inspector binds the native current-session registry to the
 
 `aiterm-resume-state checkpoint --session ID --launch LAUNCH` emits a private bundle on stdout and a safe receipt on stderr. `aiterm-resume-state restore --session ID --launch LAUNCH --sha256 SHA` reads that bundle on stdin and emits its receipt on stdout. This Linux/Codex scope requires the explicit persistent `AITERM_STATE_BASE`, the same UID/absolute paths and retained vendor rollout identity. The caller must stop all source writers and prevent restart before checkpoint; restore runs under startup admission before bootstrap or native startup. It does not recover already-lost legacy tmpfs state or migrate pending deliveries. The bundle is limited to 16 MiB including LF; the safe receipt is at most 512 bytes. Success exits 0; refusal exits 2 with `aiterm: RESUME_STATE_UNCONFIRMED` plus LF (33 bytes). See the [contract and diagram](https://github.com/kitepon/aiterm-mcp/blob/v0.63.3/docs/architecture/resume-checkpoint.md).
 
-
 ### Host-controller clients
 
 `pty_list` `include: ["turn"]` (the `aiterm/seat_turns` metadata it came from was removed in 0.70.119) reports all five harnesses. Codex retains its real turn tracking; the other four use an opaque Aiterm-managed observed parent-work-span ID, first captured live-work time, and explicit null `event_cursor`, `interim_from`, `wait_process`. Each observation reads the original live parent pane; long unchanged waits keep identity when native occupancy remains visible. A positive settled parent terminal is `{state:"idle"}`; missing or ambiguous evidence is `null`. These observation-only rows do not provide non-Codex wait/interim support or certify historical native turn UUIDs.
 
 Any MCP client can opt into the existing host-orchestration routing by declaring `capabilities.experimental["io.github.kitepon/aiterm-mcp/host-controller"] = {}` during initialize. This is routing identity, not authentication; source, generation, native identity and effect guards still apply. Clients without that declaration stay on the ordinary direct path. The exact client name `bellteam` remains a backward-compatible alias. A declared controller requests interim/follow metadata with `_meta["aiterm/caller"]` equal to its initialized client name (blank/missing name: `MCP client`); the old `BellTeam` marker is also preserved for compatibility. See [function map and data flow](https://github.com/kitepon/aiterm-mcp/blob/main/docs/architecture/host-controller.md). BellTeam's own caller can adopt the capability later; that migration is separate from this release.
+
+## Shared agent environment
+
+All harnesses use the caller's normal project and user environment. Aiterm does not copy,
+symlink, filter, or replace harness configuration, authentication, MCP, plugin, skill, permission,
+trust, memory, or history stores. Cleanup removes only aiterm-owned launch metadata and completion
+correlation files.
+
+The ordinary environment comes from the MCP process that opened the terminal, not from whichever caller
+started the persistent multiplexer server (since 0.50.0). Every harness still accepts
+`env_vars: ["NAME", ...]`; those names are placed on the launch command and registered on the session.
+
+## License
+
+MIT

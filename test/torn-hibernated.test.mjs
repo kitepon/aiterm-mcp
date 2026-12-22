@@ -3,11 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { agentsDir } from '../dist/agent-shared.js';
 import { writeAgentLifecycle } from '../dist/agent-lifecycle.js';
-import { SOCK, resolveTmux, paneCommandArgs } from '../dist/tmux-runtime.js';
-import { closeSessionResult, isAgentSession, observeSession, retireSavedAgentSessions, savedSessionRetirees, sendAgentMessage } from '../dist/core.js';
+import { SOCK, resolveTmux } from '../dist/tmux-runtime.js';
+import { closeSession, closeSessionResult, isAgentSession, openSession, observeSession, retireSavedAgentSessions, savedSessionRetirees, sendAgentMessage } from '../dist/core.js';
 
 const DAY = 86_400_000, now = Date.now();
 let n = 0;
@@ -66,11 +65,13 @@ for (const [label, spoil] of Object.entries(protectedCases)) {
   });
 }
 
-test('a record stays protected while a native session of that name is alive', async t => {
-  const name = 'prot_live', native = (...args) => spawnSync(resolveTmux(), ['-S', SOCK, ...args], { encoding: 'utf8' });
+// A multiplexer (tmux, or psmux on Windows) must exist to start the native session; hosts without one cannot observe a live native either.
+const multiplexer = (() => { try { resolveTmux(); return true; } catch { return false; } })();
+test('a record stays protected while a native session of that name is alive', { skip: !multiplexer && 'no tmux/psmux on this host' }, async t => {
+  const name = 'prot_live';
+  openSession(name, process.platform === 'win32' ? 'powershell' : 'bash'); // first: a fresh open clears the name's old records
   torn(name, { days: 10 });
-  assert.equal(native('new-session', '-d', '-s', name, ...paneCommandArgs('bash')).status, 0);
-  t.after(() => native('kill-server'));
+  t.after(() => { try { closeSession(name); } catch { /* the record is removed by the close itself */ } });
   const before = files(name).sort();
   assert.throws(() => isAgentSession(name), unconfirmed);
   assert.ok(!(await retireSavedAgentSessions(new Set(), { now })).includes(name));

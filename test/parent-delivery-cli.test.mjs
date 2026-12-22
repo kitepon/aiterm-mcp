@@ -3,14 +3,14 @@
 // 公式Codexの試験は、実credentialや利用中の設定を使わず、一時HOMEとローカルのモデル応答だけを使う（codex-parent-hooks-official.test.mjsと同じ方式）。
 import './seat-env.mjs'; // 最初のimportに置く（ADR 0121）
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, copyFile, chmod } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { configureCodexSteer } from '../dist/setup-codex-hooks.js';
@@ -27,10 +27,27 @@ const hasClient = typeof client.submitCodexParentAnswerViaAiterm === 'function';
 const THREAD = '11111111-2222-4333-8444-555555555555';
 const DELIVERY = '22222222-3333-4444-8555-666666666666';
 
+/**
+ * Codexの実行ファイルが無い環境を作る。命令は自分のNodeの置き場をPATHの頭へ足す（pathWithNode）ので、npm globalのcodexが
+ * Nodeの隣にある端末（CIの共有runner）では、PATHを空にしても見つかる。Nodeの写しを空のdirへ置いて、その隣に何も無い状態にする。
+ */
+let isolated = null;
+async function isolatedNode() {
+  isolated ??= (async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aiterm-pd-node-'));
+    const file = join(dir, basename(process.execPath));
+    await copyFile(process.execPath, file);
+    await chmod(file, 0o755);
+    return file;
+  })();
+  return isolated;
+}
+after(async () => { if (isolated) await rm(join(await isolated, '..'), { recursive: true, force: true }); });
+
 /** 命令を別processとして起こし、stdoutの1行のJSONと終了コードを返す。 */
-function run(args, { env = process.env, input = null } = {}) {
+function run(args, { env = process.env, input = null, node = process.execPath } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(node, [cli, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let stdout = '', stderr = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
@@ -105,11 +122,12 @@ test('寝ている会話を起こした結果が残っていれば、届き方�
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, `${DELIVERY}.json`), JSON.stringify(wake));
     const env = { HOME: home, USERPROFILE: home, PATH: '' };
-    const { code, result } = await run(['codex', 'state', '--thread', THREAD, '--delivery', DELIVERY, '--codex-home', home], { env });
+    const node = await isolatedNode();
+    const { code, result } = await run(['codex', 'state', '--thread', THREAD, '--delivery', DELIVERY, '--codex-home', home], { env, node });
     assert.equal(code, 0);
     assert.deepEqual(result, { ok: true, schema: 'aiterm.parent-delivery.v1', state: null, hook: null, turn_id: null, queued: null, queue_error: 'CODEX_RECEIVER_UNAVAILABLE', wake });
     // 結果の無い配送は、今までと同じ形（wakeを付けない）。
-    const other = await run(['codex', 'state', '--thread', THREAD, '--delivery', '99999999-9999-4999-8999-999999999999', '--codex-home', home], { env });
+    const other = await run(['codex', 'state', '--thread', THREAD, '--delivery', '99999999-9999-4999-8999-999999999999', '--codex-home', home], { env, node });
     assert.equal('wake' in other.result, false);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
@@ -118,7 +136,7 @@ test('配送の記録が無く、公式キューも読めない時は、分か�
   const home = await mkdtemp(join(tmpdir(), 'aiterm-pd-state-'));
   try {
     // Codexの実行ファイルが無い環境（PATHもCODEX_BINも外す）。
-    const { code, result } = await run(['codex', 'state', '--thread', THREAD, '--delivery', DELIVERY, '--codex-home', home], { env: { HOME: home, PATH: '' } });
+    const { code, result } = await run(['codex', 'state', '--thread', THREAD, '--delivery', DELIVERY, '--codex-home', home], { env: { HOME: home, PATH: '' }, node: await isolatedNode() });
     assert.equal(code, 0);
     assert.deepEqual(result, { ok: true, schema: 'aiterm.parent-delivery.v1', state: null, hook: null, turn_id: null, queued: null, queue_error: 'CODEX_RECEIVER_UNAVAILABLE' });
   } finally { await rm(home, { recursive: true, force: true }); }

@@ -1,6 +1,6 @@
 # Contributing to aiterm-mcp
 
-Thanks for your interest. aiterm-mcp is a small, focused project: a stdio MCP server that gives an AI **one** persistent local terminal, backed by tmux on POSIX and psmux on native Windows. Keeping it small is a feature — please read this before opening a PR.
+Thanks for your interest. aiterm-mcp is a small, focused project: a stdio MCP server that gives an AI persistent terminals and launches five coding-agent harnesses (Claude Code, Codex, Grok, Cursor, Antigravity) on macOS, Linux and Windows, backed by tmux on POSIX and psmux on native Windows. Keeping it small is a feature — please read this before opening a PR.
 
 ## Prerequisites
 
@@ -41,7 +41,7 @@ finish. Run `npm test` for the final full check; CI keeps its existing entry.
 | `src/index.ts` | The stdio MCP surface: 28 tools (PTY, agent launch and control, approvals, machine-seat streams, images, SSH forwards, `diagnostics`). |
 | `src/setup.ts` / `src/setup-cli.ts` | 一括導入の順序、公開JSON、終了コード。 |
 | `src/setup-platform.ts` / `src/setup-integrations.ts` | OS別の公式依存導入とAI別のMCP登録・確認。 |
-| `src/core.ts` | Harness-neutral orchestration: PTY operations, output reduction, completion dispatch, the destructive-command tripwire, correlation and approval relay, selected `env_vars`, optional Throughline context acquisition, and session-name validation. |
+| `src/core.ts` | Harness-neutral orchestration: PTY operations, output reduction, completion dispatch, correlation and approval relay, selected `env_vars`, optional Throughline context acquisition, and session-name validation. |
 | `src/harnesses/` (`claude.ts`, `codex.ts`, `grok.ts`, `cursor.ts`, `antigravity.ts`, `acp-seat.ts` and the `*-machine.ts`, `*-configure.ts`, `*-goal*.ts` files) | Harness-owned launch arguments, readiness, completion/transcript attribution, model configuration, and auth/catalog preflight. Composer is one of Cursor's models (`cursor-cli`), not a harness or a Grok model. |
 | `src/tmux-runtime.ts` / `src/agent-resolver.ts` | All tmux/psmux and OS-specific executable-resolution behavior. Harness adapters must not grow their own platform branches. |
 | `src/agent-shared.ts` | Harness-neutral state, metadata, completion-event, and lineage types/primitives. |
@@ -99,7 +99,7 @@ Publishing to npm (`npm publish --provenance --access public`) is automated on `
 
 Open an issue: <https://github.com/kitepon/aiterm-mcp/issues>.
 
-For bugs, please include your OS, `node -v`, `tmux -V` on POSIX or `psmux -V` on native Windows, how you launched aiterm (client, GUI vs terminal), and the exact tool call and reduced output. For the "known constraints" listed in the README (e.g. quiescence not firing while nested, `is_complete=False` on long commands, the safety gate being a tripwire not a sandbox), those are **by design** — check that section before filing.
+For bugs, please include your OS, `node -v`, `tmux -V` on POSIX or `psmux -V` on native Windows, how you launched aiterm (client, GUI vs terminal), and the exact tool call and reduced output. For the "known constraints" listed in the README (e.g. quiescence not firing while nested, `is_complete=False` on long commands, no command filtering in `pty_send`), those are **by design** — check that section before filing.
 
 ## License
 

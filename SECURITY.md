@@ -9,18 +9,16 @@ aiterm-mcp is published from a single `0.x` line on npm. Security fixes land on 
 | Latest published `0.x` | Yes — fixes released here |
 | Any older `0.x` | No — upgrade to the latest |
 
-古い版を使っている場合は、報告前に`npm install -g aiterm-mcp@latest`で更新し、`aiterm-setup --json`を再実行してMCP clientを再起動する。手動npx設定は`npx -y aiterm-mcp@latest`で確認する。
+If you are on an older version, update first with `npm install -g aiterm-mcp@latest`, re-run `aiterm-setup --json`, and restart your MCP client. For a manual npx configuration, check with `npx -y aiterm-mcp@latest`.
 
 ## Reporting a vulnerability
 
 Please report security issues **privately**, not as a public GitHub issue or pull request.
 
-Use GitHub's private vulnerability reporting on the repository:
+Use either private channel:
 
-1. Go to <https://github.com/kitepon/aiterm-mcp>.
-2. Open the **Security** tab → **Report a vulnerability** (GitHub Security Advisories).
-
-That opens a private advisory thread visible only to you and the maintainer. Please do not email; the maintainer responds through GitHub.
+- **GitHub private vulnerability reporting** (preferred): open <https://github.com/kitepon/aiterm-mcp>, then **Security** → **Report a vulnerability**. This opens a private advisory thread visible only to you and the maintainer.
+- **Email**: <contact@kitepon.dev>.
 
 A useful report includes:
 
@@ -32,11 +30,11 @@ A useful report includes:
 
 ### Response expectations
 
-aiterm-mcp is a **solo, best-effort open-source project**. There is no SLA. The maintainer aims to acknowledge a valid report and assess it as time allows, then fix and release on the latest `0.x` line. Please allow a reasonable window for a fix before any public disclosure, and coordinate timing through the advisory thread. Credit in the advisory/release notes is offered on request.
+aiterm-mcp is a **solo, best-effort open-source project**. There is no SLA. The maintainer aims to acknowledge a valid report and assess it as time allows, then fix and release on the latest `0.x` line. Please allow a reasonable window for a fix before any public disclosure, and coordinate timing through the same private channel. Credit in the advisory/release notes is offered on request.
 
 ## Security model & limitations
 
-Read this before deploying aiterm-mcp anywhere the consequences matter. The design goal is an honest, observable terminal — **not** a sandbox. The guards below are tripwires and input hygiene, not a security boundary.
+Read this before deploying aiterm-mcp anywhere the consequences matter. The design goal is an honest, observable terminal — **not** a sandbox. The measures below are input hygiene, not a security boundary.
 
 ### The server holds a real local PTY — treat it accordingly
 
@@ -82,24 +80,15 @@ This opt-in query is separate from `diagnostics`, which continues to return no e
 `agent_approval` exposes the current Codex approval subject for a caller's decision, but only one-time approval or denial.
 Project startup consent requires `trust_project: true`; it does not grant permanent runtime command or MCP approval.
 
-### The destructive-command gate is a TRIPWIRE, not a sandbox
+### No command filtering
 
-Before sending, `pty_send` matches the text against a small set of regexes for well-known catastrophic forms (e.g. `rm -rf /` and `~`/`$HOME`/glob-root variants, `mkfs`, `dd … of=/dev/…`, redirects to raw block devices, `DROP TABLE`/`DROP DATABASE`/`DROP SCHEMA`/`TRUNCATE TABLE`, `curl … | sh`, the classic fork bomb, `chmod -R 000 /`, `git reset --hard`). A match is **blocked** and the caller must pass `force: true` to proceed.
-
-This is a speed-bump against obvious accidents, **not** a safety boundary. It is a syntactic pattern match on the literal text you send, so it does **not** catch:
-
-- **Relative-path destruction** — e.g. `rm -rf somedir` from a directory that matters; the patterns target absolute/`~`/`$HOME`/glob roots (and a bare trailing `.`/`*`), not arbitrary relative paths.
-- **Danger that only appears after expansion** — anything that becomes destructive once the shell expands a variable, glob, command substitution, or alias (`rm -rf "$DIR"`, `rm -rf $EMPTY/`, etc.). The gate sees the pre-expansion text, not the resolved command.
-- **Commands on the far side of a nested session** — once you've `ssh`'d or `docker exec`'d into another host/container, the destructive text runs **there**, and the gate (which inspects the bytes you send, not what the remote shell ultimately executes) does not meaningfully protect the remote.
-- **Anything not on the list** — it is a denylist of *blocked* forms, not an exhaustive classifier. Novel or obfuscated destructive commands pass through.
-
-Do not rely on the gate as your only protection. Use OS-level isolation (a dedicated user, container, VM, restricted credentials, backups) for anything you actually care about. `force: true` bypasses the gate entirely, and `raw: true` bypasses input sanitization (see below).
+`pty_send` does not interpret, classify or block commands or prompts: it delivers the text you give it to the terminal (see [ADR 0048](https://github.com/kitepon/aiterm-mcp/blob/main/docs/adr/0048-terminal-transport-not-command-policy.md)). Command authorization belongs to the shell, the remote endpoint or the launched harness. Use OS-level isolation (a dedicated user, container, VM, restricted credentials, backups) for anything you care about.
 
 ### Input sanitization on `pty_send` (control / paste markers)
 
 By default `pty_send` strips bracketed-paste terminators (`ESC[200~` / `ESC[201~`), ANSI/CSI/OSC escape sequences, and other control characters from the text before it reaches the pane (tab and newline are preserved). This reduces the chance that pasted/streamed content smuggles in terminal escape sequences or breaks out of a bracketed-paste region into unintended execution.
 
-This sanitization is **opt-out**: `raw: true` sends the bytes verbatim, and `force: true` bypasses the destructive gate. Both exist deliberately for legitimate use; understand that using them removes the corresponding protection.
+This sanitization is **opt-out**: `raw: true` sends the bytes verbatim. It exists deliberately for legitimate use; understand that using it removes this protection.
 
 ### Output neutralization on `pty_read`
 

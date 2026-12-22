@@ -1,30 +1,25 @@
-> **任意のMCPクライアントから、Claude Code・Codex CLI・Grok CLI・Cursor Agent CLI・Antigravity CLIを単一のharness APIで永続対話TUIへ起動する。**
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/og.png" alt="Aiterm — 異なる知性が一つの持続する実行現場を共有する森の観測拠点" width="100%">
+  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/og.png" width="1280" alt="Aiterm — 異なる知性が1つの永続実行空間に集い、それぞれの視点で同じ仕事を進める森の共同観測拠点">
   <br>
-  <sub><em>この画像は、異なる知性がひとつの持続する実行現場を共有し、それぞれの視点から同じ仕事を前へ進める姿を表しています。</em></sub>
+  <sub><em>この画像は、異なる知性が1つの永続的な作業空間を共有し、それぞれの視点から同じ仕事を進める様子を表しています。</em></sub>
 </p>
 
 # Aiterm
 
 [![CI](https://github.com/kitepon/aiterm-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kitepon/aiterm-mcp/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/aiterm-mcp.svg)](https://www.npmjs.com/package/aiterm-mcp)
-[![週間ダウンロード](https://img.shields.io/npm/dw/aiterm-mcp.svg)](https://www.npmjs.com/package/aiterm-mcp)
+[![weekly downloads](https://img.shields.io/npm/dw/aiterm-mcp.svg)](https://www.npmjs.com/package/aiterm-mcp)
 [![node](https://img.shields.io/node/v/aiterm-mcp)](https://nodejs.org)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> *(English: [README.md](README.md))*
+[English](README.md) · **日本語**
 
-> **あなたの AI に、ほかの AI を操らせる。** `agent_launch`の1回の呼び出しで、実行基盤harnessとmodelを別々に選び、永続sessionを受け取る。CursorでGPT／Claude／Grokを選んでも、session・hook・transcriptはCursorが所有する。
->
-> **これは何か:** AI が握る 1 本の永続 MCP 端末——その中に他のコーディングエージェントも起動できる。`ssh`・`docker exec`・REPL・別エージェントの TUI は、すべてその 1 本の端末の中へ「送るだけのテキスト」として入れ子になる。仕組みはあえて素朴——MCP クライアントが相手エージェントの端末を 1 ターンずつ操作するだけ。隠れたプロトコルも・aiterm独自の共有メモリ層も・自律的な交渉も無い。起動したagentは、直接CLIと同じproject／harnessの通常memory・設定を読む。
->
-> **人が端末に張り付く必要はない。** aiterm は MCP 越しにプログラムから駆動されるので、「AI が別のエージェントを起動して操作する」のに端末の前に誰も座らなくていい——オーケストレーションのループ・CI ステップ・cron から動かせる。
->
-> *MCP = Model Context Protocol — Claude Code のようなツールが AI に機能を差し込むためのオープン標準。*
+[クイックスタート](#mcpクライアントへ導入) · [5ハーネス](#仕組み) · [アーキテクチャ](#仕組み) · [28ツール](#ツール) · [13 CLI](#コマンドラインツール) · [セキュリティ](SECURITY.md) · [貢献ガイド](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md) · [BellTeam](https://bellteam.kitepon.dev/)
 
-[kitepon.dev](https://kitepon.dev/)のクオが開発・メンテナンスしています。
+> **1つの MCP サーバーから永続的な対話端末を操作し、5種のネイティブAIハーネス（`Claude Code`・`Codex`・`Grok`・`Cursor`・`Antigravity`）を macOS・Linux・Windows（`psmux`）で横断起動・制御します。**
+> `agent_launch` 1回の呼び出しで実行ハーネスとモデルを分離した隔離TUIセッションを立ち上げ、約7.1倍のトークン削減読取と5層の完了検出を使って、端末の前に人が座らない無人環境からターン単位で駆動できます。
+
+[kitepon.dev](https://kitepon.dev/) を運営する [クオ（@QLyun35332）](https://x.com/QLyun35332) が開発・保守しており、[BellTeam](https://bellteam.kitepon.dev/) のマルチCLI実行エンジンとしても稼働しています。
 
 ## MCPクライアントへ導入
 
@@ -34,6 +29,63 @@
 npm install -g aiterm-mcp@latest
 aiterm-setup --json
 ```
+
+**Node.js ≥ 18** と対応multiplexer backend（POSIXは**tmux**、Windows nativeは**psmux 3.3.8以上**）が必要。Codexを操作する場合は、Codex CLIの導入と認証も必要。
+
+## 最初の実行（約60秒）
+
+`aiterm-setup --json`が`ready`になったら、利用するMCP clientを再起動して接続を確認する。Claude Codeの場合:
+
+```bash
+/mcp        # aiterm が connected・28 ツール公開、と出る
+```
+
+最初のセッション——4 回の呼び出しで、1 個の永続端末:
+
+```text
+pty_open()                          → { session_id: "t1", attach: "<platform attach command>" }
+pty_send("t1", "echo hello")        → PTY にコマンドを送る
+pty_read("t1", { wait: true })      → "hello"   （トークン削減・完了検出つき）
+pty_close("t1")                     → 端末を解放
+```
+
+`pty_close` は冪等で、`closed` / `already_closed` のstructured receiptを返す。
+MCP応答を失ったdurable callerも同じ`session_id`への再試行だけでclose結果を確定できる。
+Windowsでは、Claude Codeの席を閉じる前に、Claude Codeへ自分で終わる機会を与える（C-cを2回送り、最大4秒待つ）。
+psmuxは、POSIXのtmuxが送る切断の合図なしでsessionを止めるので、そのままでは会話終了のhook（SessionEnd）が走らない。
+終わっても終わらなくても、その後にsessionを止める。
+
+これだけ。`t1` の端末は本物で永続——`ssh`・`docker exec`・REPL・起動したエージェントのTUIは、そこに住む「もの」に過ぎない。ワーカー起動も1コールで、`agent_launch({ harness: "codex-cli" })`が返す`session_id`を同じ`pty_read`／`pty_send`で操作する。
+
+| `harness` | 起動するもの | modelの扱い |
+| --- | --- | --- |
+| `claude-code` | Claude Code CLI | Claude model／effort |
+| `codex-cli` | Codex CLI | OpenAI model／effort |
+| `grok-cli` | Grok Build CLI | Grok model、live catalog照合 |
+| `cursor-cli` | Cursor Agent CLI | Cursor catalog上のGPT／Claude／Grok等 |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | `agy models`の完成ID、TUIと公式hookの完了相関 |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/demo.gif" alt="aiterm-mcp デモ: pty_open → トークン削減した grep 読取 → Python REPL へネスト、すべて 1 個の永続セッションで" width="100%">
+</p>
+
+## 仕組み
+
+```mermaid
+flowchart LR
+    AI["AI / MCP client<br/>(the orchestrator)"] -->|"pty_* · agent_launch · agent_wait · agent_stop · agent_models · agent_configure · agent_goal · agent_auth · agent_approval<br/>claude_turn · claude_approval · stream_* · image_* · *_forward · diagnostics · 旧launcher alias"| S["aiterm-mcp<br/>stdio MCP · 28 tools"]
+    S -->|"pty_read<br/>token-reduced"| AI
+    S -->|"tmux / psmux<br/>send · capture"| P["persistent PTYs<br/>再起動を跨ぐ"]
+    P -->|"ssh · docker · repl"| R["nested<br/>remote · container · REPL"]
+    P -->|"launches a fresh PTY per agent"| A["another coding-agent harness<br/>Claude Code · Codex CLI · Grok CLI · Cursor CLI · Antigravity CLI"]
+```
+
+primitive は「PTY を 1 個握る」ことだけ。それ以外——SSH・コンテナ・REPL・起動したエージェント TUI——は、永続端末の中で動く「対話的な何か」に過ぎず、同じ `pty_send` / `pty_read` で操作する。各起動ツールは自分専用の新しい PTY を開く。PTY はPOSIXのtmux／Windows nativeのpsmux上にあるので、MCP サーバや AI クライアントが再起動してもセッションは生き残る。
+
+## セットアップ・client別設定・移行
+
+<details>
+<summary><code>aiterm-setup</code>が行うこと・結果のJSON・<code>--hooks-only</code></summary>
 
 `aiterm-setup`は端末の依存準備、MCP経由の端末実行、登録と読戻しまでを一回で行う。
 WindowsはwingetでPowerShell 7・Git for Windows・psmux、macOSはHomebrewでtmux、
@@ -53,8 +105,10 @@ MCP登録を利用者や他の製品が管理する環境では、`aiterm-setup 
 依存準備、端末の実動作確認、MCP登録、Codex Steerには触れない。登録済みなら設定を書き換えない。
 結果は`schema: "aiterm.parent-hooks-result.v1"`、全体の`status`（`ready`／`unsupported`／`failed`）、AI別の`hooks`（`configured`／`unchanged`／`not_detected`／`failed`）を持つ。終了コードはreadyなら0、それ以外は2となる。
 
+</details>
 
-### CodexへSteerを有効にする（macOS・Windows・Linux）
+<details>
+<summary>CodexへSteerを有効にする（60秒の休眠・自動で起こす・移行・解除）</summary>
 
 対話実行の`aiterm-setup`で「Aiterm単品」と「Steer付き」を選べます。無人導入では明示します。
 
@@ -88,13 +142,16 @@ hookはAiterm自身の配送記録と本文が一致する回答だけを取り�
 Desktopの更新で同梱Codex CLIの場所が変わった時は、Aitermが使う時点で同じ順（Desktop、無ければCodex CLI）で探し直して設定を更新します。探せない時は`CODEX_DESKTOP_BINARY_MOVED`を返すので、Desktopを起動してからsetupを再実行してください。
 Aiterm単品の公式キュー配送は従来どおり利用できます。
 
+</details>
+
+<details>
+<summary>手動でのclient登録: npx・Claude Code・Claude Desktop・Cursor・グローバル導入</summary>
+
 cloneもビルドも不要。どのクライアントでも公開パッケージを次のコマンドで起動する:
 
 ```bash
 npx -y aiterm-mcp
 ```
-
-**Node.js ≥ 18** と対応multiplexer backend（POSIXは**tmux**、Windows nativeは**psmux 3.3.8以上**）が必要。Codexを操作する場合は、Codex CLIの導入と認証も必要。
 
 ### Claude Code
 
@@ -147,6 +204,20 @@ claude mcp add --scope user --transport stdio aiterm -- npx -y aiterm-mcp
 }
 ```
 
+**グローバル導入や別クライアントが良い場合は:**
+
+```bash
+# グローバル導入してコマンド名で登録
+npm i -g aiterm-mcp
+claude mcp add --scope user --transport stdio aiterm -- aiterm-mcp
+```
+
+`~/.claude.json` に登録され、初回に承認プロンプトが出る。クライアント別のJSONは上の各節を参照。
+
+</details>
+
+## できること
+
 **所有境界:** 本repositoryはinstall、設定、永続PTY、agent session、state／schema／migration、
 diagnostics、recovery、update、releaseを所有します。このREADMEと[製品文書](docs/00_overview.md)だけで
 単独cloneから運用できます。[dotagents](https://github.com/kitepon/dotagents)は任意の工場統合、host wire、
@@ -155,64 +226,6 @@ diagnostics、recovery、update、releaseを所有します。このREADMEと[�
 **言葉でなく実測で:** 記録済み203テストのベンチマークでは、`pty_read` はコンテキストに載るトークンを生ログの **約 7.1 分の 1** に減らす。しかも pass/fail の判定は畳んでも残る。→ [組み込みシェルツールとの使い分け](#組み込みシェルツールとの使い分け)
 
 28ツール: 1個の永続端末を開いて操作・観測する7つのPTYツール（`pty_open`／`pty_send`／`pty_read`／`pty_key`／`pty_close`／`pty_list`／`pty_observe`）。正規のagent起動入口`agent_launch`は、実行基盤harnessをmodelと別に選ぶ。対象はClaude Code、Codex CLI、Grok CLI、Cursor Agent CLI、Antigravity CLIで、対話TUI（`claude-code`／`codex-cli`／`grok-cli`／`cursor-cli`／`antigravity-cli`）と、プロトコルの行をデータのまま受け渡すmachine席（`claude-machine`／`codex-machine`／`grok-machine`／`cursor-machine`／`antigravity-machine`）がある。ほかに移行用の旧3alias、`agent_models`、`agent_configure`、`agent_goal`、`agent_auth`、`agent_approval`、`claude_turn`、`claude_approval`、`agent_wait`（1席のターン終了を待つ）、`agent_stop`（指定sessionとその呼出先へ末端から通常の停止キーを送る。端末の席はそのSSHで。`pause_goals`は利用者のgoalの出所がある時だけ）、`stream_read`／`stream_send`（machine席のデータ路。プロトコルの生の行を読み、`expected_launch_id`を指定して回答先の起動を固定できる）、`image_read`／`image_put`（席の端末にある画像を読む／Aiterm同士の画像中継）、`ensure_forward`／`release_forward`／`forward_status`（逆向きSSH転送を切り離したprocessで保ち、相手側のportを返す）、`diagnostics`。backendはPOSIXのtmux／Windows nativeのpsmuxなので、MCPサーバやAIクライアントが再起動してもsessionは生き残る。
-
-**v0.28.0では実行基盤harnessとmodelを分離した。** harnessはagent loop・認証・hook・session・transcriptを所有し、modelはその上で選ぶ。Cursor Agent CLIでGPT／Claude／Grokを選んでも完了契約はCursor方式のまま。ComposerはCursorのmodelの一つで、harnessでもGrokのmodelでもない。`harness:"cursor-cli", model:"composer-2.5-fast"`（または`composer-2.5`）で表す。旧起動ツールは同じ実装へ流れる互換alias。
-
-**v0.25.2ではGrok 4.6を含む同一sessionの連続設定変更を安定化。** Grok Build 1.0.3で
-`/model`の成功通知が再描画により消えても、変更前には無かった要求model／effortが常駐footerへ現れた
-最終状態を確認する。caller側のretry、再起動、失敗の成功丸めは不要で、`grok-4.6`は従来どおり
-明示`model`としてlive catalog照合後に起動・変更できる。
-
-**v0.25.0ではGrok／Composerへ共通launcher制御を同等実装。** 起動時`reasoning_effort`、
-`write_scope:"read-only"`の`--sandbox read-only`強制、`agent_configure`による同一session内の
-model／effort変更に対応した。明示したGrok／Composer modelとComposer既定modelはPTY作成前に
-現在の`grok models` catalogへ照合し、不在時は別modelへ黙ってfallbackせず明示失敗する。
-その後ComposerはGrok CLIから外れ、現在はCursorのmodelの一つである。
-
-**v0.24.3ではlauncherへ渡す環境変数を現在のMCP processから明示選択できる。** `env_vars`へ
-変数名だけを指定すると、aitermは起動時の現在値を読み、存在する値だけをそのagentへ渡す。永続multiplexer
-serverがMCP processより先に起動していても、古いserver環境に席identityやworkflow変数を消されない。
-あわせてCodex v0.147が長寿命footerへ加える任意`fast`を認識し、idleな`medium fast ·` sessionでも
-再描画・再試行・再起動なしに`agent_configure`できる。
-
-**v0.24.2では長寿命Codexでも設定変更を維持。** 起動時headerがcapture範囲外へ流れた後は、
-常駐するmodel／effort footerと入力欄でCodexを識別する。idle sessionをそのまま変更でき、
-caller側の画面再描画、再試行、agent再起動は不要。
-
-**v0.24.0では起動中agentの設定変更を追加。** `agent_configure`はharness標準操作を使って、
-起動中のCodex／Claudeのmodelとreasoning effortを変更する。PTY、harness session、会話contextは維持する。
-
-**v0.23.0では、ローカル完結の別harness向けportable forkを追加した。** どのlauncherでも
-`throughline_source_session`と新しいミッションを`prompt`へ渡すと、PTY作成前にローカルの
-Throughlineから対象sessionの読み取り専用handoff contextを取得する。返された記憶はそのまま
-ミッションの前へ置かれ、元sessionのDB所属は移動もcopyもされない。Throughlineが無い、または
-結果が不正／空ならclean launchへfallbackせず明示失敗する。引数を省略した通常起動は従来どおり。
-
-**v0.22.0では4 launcherを完全なプロジェクト共同作業員へ戻した。** 直接CLIを起動した時と同じ
-`HOME`、作業tree、harness home、project/user/local設定、MCP、plugin、skill、permission、trust、memory、
-session historyをそのまま使う。aitermがlaunchごとに分離するのは完了相関stateだけ。子には
-`role=subagent`、親session、delegation depth、lineage、`delegation_allowed=true`を注入する。
-孫以降への再委譲は禁止せず、孫はdepth 2と伸びたlineageを受け取る。既存receiptの
-`managed_completion`は後方互換fieldとして残るが、意味は「完了相関あり」であり環境隔離ではない。
-
-**v0.21.3ではCodexの完了経路からStop hookを撤去。** Codexの完了通知と最終回答の帰属は、
-root rollout transcriptへ永続化される`task_complete.turn_id`をdispatch byte境界以後から観測する。
-hookの実行ファイルが壊れたり消えたりしても`aiterm-wait`は座礁しない。v0.21.0では外部agent launcherへ
-明示的な`write_scope`能力宣言を追加し、v0.21.3で指定したscopeと実効性がstructured launch receiptへ
-確実に残るよう修正した。v0.20.3では、壊れた認証から複数の相関付きClaude／Fable
-sessionが同時にloginへ流れる問題を修理し、（この時に加えた起動前のClaude認証確認は0.70.22で廃止した。）
-v0.20では、待たずに一度だけ観測する
-`aiterm-wait --timeout 0` の未完了を、実際に待って終わらなかった`timeout`と区別し、
-`running`（exit 5）で返すようにしました。v0.19系では相関済みClaude approval中継を追加し、
-複数行shell配送を維持し、native Windowsのfactory diagnosticsを拡張しました。
-v0.16/0.17以来、親エージェントはaiterm上で一切ブロックしません:
-agent session への send は常に非ブロック dispatch になり、Codex／Claude Code親には回答本文を自動配送し、それ以外の親の完了待ちは `aiterm-wait`
-（exit code が receipt の outcome を映す: 0=done / 3=timeout=未完了 /
-4=closed / 5=running=待たない観測）、初回 prompt 付き
-launch は structured receipt にコピペ可能な `wait_command` を含む。factory diagnostics と local
-runtime-error store は canonical dotagents config の `collection.enabled: true` が明示された
-場合だけ収集し、既定OFF、network送信は行いません。tag起点CIのnpm provenance（OIDC Trusted
-Publishing）で公開し、GitHub Release が Official MCP Registry を再登録します。
 
 **状態:** 開発継続中 · 現行公開版 **v0.70.184** · 動作対象は Linux · WSL2 · macOS · Windows ネイティブ · MIT · [変更履歴](CHANGELOG.md)。
 
@@ -223,7 +236,7 @@ npmで同じ導入先を指定の版へ入れ替え、新しい版の`aiterm-set
 
 ```bash
 aiterm-update                                   # この端末をlatestへ
-aiterm-update --host rabbit --host win-test     # この端末とSSH接続先を同じ版へ
+aiterm-update --host dev-box.example --host win-box.example     # この端末とSSH接続先を同じ版へ
 aiterm-update --version 0.39.0 --check          # 入れ替えずに現在の版と更新先を確かめる
 ```
 
@@ -243,17 +256,13 @@ MCP clientが起動し直すまで旧版のcodeで動き（`running_servers`）�
 
 ## 2 つの使い方
 
-差し込みが自分の番を始めた場合（`aiterm-wait --input-ref`がplacement `next_turn`で終わった場合）は、`pty_send`の返りの`_meta` `aiterm/steer`にある`input_ref`を使い、`pty_read(agent_transcript:true, input_ref)`で回答を読む。後の番がすでに動いていても拒否しない。未完了は`AITERM_TRANSCRIPT_INPUT_PENDING`、後の番の結果で置き換え済みなら`AITERM_TRANSCRIPT_INPUT_REPLACED`、動いていた番が取り込んだ（`same_turn`）なら`AITERM_TRANSCRIPT_STEER_SAME_TURN`、会話へ入らなかったなら`AITERM_TRANSCRIPT_STEER_NOT_TAKEN`、知らないIDは`STEER_NOT_FOUND`。`operation_id`や`input_id`とは併用できず、対象はClaudeとACPのmachine席だけ。
-
-Grokへの`pty_send`中に前のturnが終わった場合、送信後の本文全体とnative turn番号を照合し、新turnでの受理を確認できれば`agent_dispatch`を返す。本文は再送しない。`STEER_NOT_QUEUED`・`STEER_STILL_QUEUED`は既存の`isError:true`と本文prefixを保ち、`structuredContent`に`aiterm.agent-send-error.v1`、文字列の`code`、`outcome:"outcome_unknown"`、`effect:"possible"`、元session/launchを返す。Grokの送信前記録を保存できた場合だけ観測用の手がかりを付け、取得不能はnullとする。不明の本文は再送しない。観測は本文のnative受理を確認するまで未完了を保ち、前のturnの完了を流用しない。Cursorの成否不明エラーでは、native受理を確定する観測経路が未対応のため手がかりはnull。
-
 ### 1. SSH・コンテナ・REPL を 1 本の永続端末で操作する — 土台
 
 これが土台で、platform backend（POSIXのtmux／Windows nativeのpsmux）だけで動く——他の CLI は要らない。`pty_open` がローカル端末を 1 個握り、`ssh host`・`docker exec -it x bash`・REPL は、その中へ `pty_send` で打ち込む「ただのテキスト」——**一度だけ**。以降のコマンドは同じ認証済みセッションを通る。セッション種別をツールで区別しない。
 
 ```
 pty_open()                         → ローカル端末を 1 個握る
-pty_send(id, "ssh 192.168.1.2")    → その端末の中で一度だけ認証して入る
+pty_send(id, "ssh user@dev-box.example")    → その端末の中で一度だけ認証して入る
 pty_send(id, "uname -a")           → 以降のコマンドは同じセッションを通る
 pty_read(id, { wait: true })       → 削減済みの出力を読む（完了検出つき）
 ```
@@ -267,12 +276,6 @@ pty_read(id, { wait: true })       → 削減済みの出力を読む（完了�
 `aiterm.agent-launch-result.v1`は正規`harness`を返し、旧`provider`は互換fieldとして残す。同じ`harness`はagent dispatch、`aiterm-wait`、`agent_configure`、`pty_list`のagent行にも載り、旧vendor／provider／agent fieldは互換用に残る。Codexは通常rollout、Grok CLIは通常session event、Claudeはlaunch固有Stop hook、Cursorは通常agent transcript末尾の`turn_ended`を完了正本に使う。agent sessionへの送信は`pty_send`だけで行い、子の状態はAitermが送る時点の画面で見て振り分ける。Claudeは画面の実行中表示ではなくStopまで残るturnの印で判定する。子のturnが実行中なら各harness標準の操作で現在のturnへ差し込み（`mode=agent_steer`）、完了は差し込み後の作業の終わりに元の依頼へ1回だけ届く。新しい`event_cursor`と配送は作らない。それ以外は非ブロックdispatch（`mode=agent_dispatch`）で、vendor別完了境界を表すopaqueな整数`event_cursor`を返す。Codex親は選択に応じて公式Steerまたは受信キュー、Claude Code親は公式非同期hookで回答本文を自動受信する。それ以外の親は`aiterm-wait`を親のターンを塞がない別processで受ける。Cursorのsubmitキーはadapterが現行CLIのextended keyboard protocolへ変換する。送信textがCursorのcomposerへ残った場合は成功receiptを返さず失敗する。
 
 通常の送信は、本文をまだ発行していない入力待ちの間にbusyへ変わると、同じ呼出しの中で差し込みへ切り替える。確定したharness終了は入力待ちの上限まで待たずに拒否する。貼付後の終了は送信済みの可能性を保持し、同じ入力を再送しない。
-
-ClaudeがAPIエラーや安全判定の拒否で終了した時は、Stop hookが発火しなくても次の`pty_send`を新しいturnとして扱う。現在のturn開始後のエラー記録だけを確認し、過去のエラーで実行中のturnを解除しない。上流の拒否はエラーのまま返す。
-
-Codexがサービスの誤りや通信の失敗でturnを打ち切った時は、完了待ちが`done`ではなく`error`を返す（`aiterm-wait`はexit 7、親への配送は`outcome=error`）。`error`は応答の本文とURLを落とした1行の文で、Codexが記録した種類（`internal_server_error`・`http_connection_failed`など）は`error_kind`に載る。利用上限は今までどおり`rate_limited`。誤りで終わった後の席は、次の`pty_send`を新しいturnとして受ける。
-Cursorが誤りでturnを終えた時（記録の`turn_ended`が`status: "error"`）も同じで、完了待ちは`error`を返し、文の頭の角括弧の名前（`unavailable`など）を`error_kind`に載せる。利用上限の文は`rate_limited`、席で止めたturn（`User aborted request`）は今までどおり`done`。
-現在の`Error:`以降が完全なJSONで、`error.code`が`prepaid_balance_exhausted`なら、新しいuser記録が無くても同じ種類の`error`を返す。説明文中のcode、壊れたJSON、後続の入力欄や実行中表示がある旧エラーでは終端にしない。自動再送や席の閉鎖は行わない。
 
 agent配送だけを期待する連携では、`pty_send`に`require_agent:true`を指定する。agent登録が無ければ、打鍵前に`AGENT_SESSION_REQUIRED`と「文字列は送信していません」を返す。省略時は通常PTY送信を維持する。`force:true`との併用は未送信で拒否する。
 
@@ -317,15 +320,7 @@ $ aiterm-wait --session codex1 --cursor <event_cursor>   # exit 0=done / 3=timeo
                                     → 操舵し、Codex の次の入力境界で返る
 ```
 
-正規のharness選択肢:
-
-| `harness` | 起動するもの | modelの扱い |
-| --- | --- | --- |
-| `claude-code` | Claude Code CLI | Claude model／effort |
-| `codex-cli` | Codex CLI | OpenAI model／effort |
-| `grok-cli` | Grok Build CLI | Grok model、live catalog照合 |
-| `cursor-cli` | Cursor Agent CLI | Cursor catalog上のGPT／Claude／Grok等 |
-| `antigravity-cli` | Google Antigravity CLI (`agy`) | `agy models`の完成ID、TUIと公式hookの完了相関 |
+正規のharness選択肢は[最初の実行](#最初の実行約60秒)の表にあります。
 
 Antigravity CLI 1.4.10は通常ユーザーの認証とproject設定を使う。公式の`agy`を導入・認証してから起動する。modelはeffortを含むcatalogの完成IDを渡す。起動中の設定変更は同じ会話を保ち、端末の既定modelは変更前へ戻す。グローバルMCP設定は`~/.gemini/config/mcp_config.json`、Aitermの完了hookは`~/.gemini/config/hooks.json`の名前付き項目へ加算する。実行中の送信には、その席だけの`queuedMessages: "send-immediately"`設定を使う。Antigravityが親の時は返りの`wait_process`と`pty_read(agent_transcript:true)`で回収する。`/boost`は多エージェント実行であり`fast`切替ではない。`agent_goal`は現在`native_goal_adapter_not_implemented`を返す（CLIの`/goal`自体が無いという意味ではない）。LinuxとmacOSでの再認証は、共有資格とキャッシュを消す公式`/logout`の実行前に個別の確認を求める。作業フォルダーの信頼確認が先に出た場合は、同じ認証セッションで対象フォルダーと公式の選択肢を表示する。フォルダーを信頼できる場合に進むと、入力欄が開いた後に個別のログアウト確認が表示される。端末が消失した`antigravity-machine`席は、有効な保存記録があれば通常の`pty_send`または`agent_launch(require_existing_resume:true)`で元の会話を開く。保存記録が秘密の環境変数を必要とする場合は、先に起動時環境から渡して厳密な再開を行う。
 
@@ -355,15 +350,11 @@ portable forkは任意である。`throughline_source_session`を使う場合、
 `throughline handoff-context --session <id> --json`のcontextを固定区切りとミッションの前へそのまま置く。
 任意の`throughline_supplement_file`はThroughline 0.10.8以降を必要とし、`--supplement-file <path>`として内容を読まずにそのまま渡し、
 project束縛・検証・予算配分はThroughlineだけが所有する。この経路だけ`throughline >= 0.9.0`が必要で、元sessionのDB所属は変わらない。引数省略時には
-Throughline自体が不要である。
+Throughline自体が不要である。Throughlineが無い、または結果が不正／空の場合は、通常起動へfallbackせず明示的に失敗する。
 
 エージェント間の隠れたプロトコルは無い。起動したharnessは利用者がattachできるもう1本の永続sessionであり、MCPクライアントが通常のPTY操作で駆動する。
 
 ## デモ
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/demo.gif" alt="aiterm-mcp デモ: pty_open → トークン削減した grep 読取 → Python REPL へネスト、すべて 1 個の永続セッションで" width="100%">
-</p>
 
 リポジトリ内で今このツールに実際に通した本物の採取——数値も省略マーカーも各 `is_complete` の判定も、すべてツール自身の出力で、モックではない。角括弧のメタ行は `pty_read` が実際に付けるもの（この日本語 README ではメタ行を実出力のまま載せている。英語版は可読性のため訳出している）。
 
@@ -410,41 +401,6 @@ Throughline自体が不要である。
 
 上の採取で私が触ったのは 2 本の `⋮` 行（長い head/tail を README 用に省略）と長すぎる grep 行 1 本の truncate だけ——`〈…〉` マーカー・トークン数・各 `is_complete` はツールが出した通り。（`until` は末尾スペース無しの `">>>"` を使う——採取されるプロンプトは末尾が削られるので `">>> "` だと外れて `timeout` に落ちる。）ネスト中は `until`（内側プロンプト）か `mark: true` を渡すこと——そこでは quiescence が原理的に効かないため（[完了検出](#完了検出5-層) / [既知の制約](#既知の制約バグではなく仕様)）。同じmultiplexer backendに人が `attach` すれば、これらをライブで覗ける（[人が覗く](#人が覗く)）。
 
-## 最初の実行（約60秒）
-
-`aiterm-setup --json`が`ready`になったら、利用するMCP clientを再起動して接続を確認する。Claude Codeの場合:
-
-```bash
-/mcp        # aiterm が connected・28 ツール公開、と出る
-```
-
-最初のセッション——4 回の呼び出しで、1 個の永続端末:
-
-```text
-pty_open()                          → { session_id: "t1", attach: "<platform attach command>" }
-pty_send("t1", "echo hello")        → PTY にコマンドを送る
-pty_read("t1", { wait: true })      → "hello"   （トークン削減・完了検出つき）
-pty_close("t1")                     → 端末を解放
-```
-
-`pty_close` は冪等で、`closed` / `already_closed` のstructured receiptを返す。
-MCP応答を失ったdurable callerも同じ`session_id`への再試行だけでclose結果を確定できる。
-Windowsでは、Claude Codeの席を閉じる前に、Claude Codeへ自分で終わる機会を与える（C-cを2回送り、最大4秒待つ）。
-psmuxは、POSIXのtmuxが送る切断の合図なしでsessionを止めるので、そのままでは会話終了のhook（SessionEnd）が走らない。
-終わっても終わらなくても、その後にsessionを止める。
-
-これだけ。`t1` の端末は本物で永続——`ssh`・`docker exec`・REPL・起動したエージェントのTUIは、そこに住む「もの」に過ぎない。ワーカー起動も1コールで、`agent_launch({ harness: "codex-cli" })`が返す`session_id`を同じ`pty_read`／`pty_send`で操作する。
-
-**グローバル導入や別クライアントが良い場合は:**
-
-```bash
-# グローバル導入してコマンド名で登録
-npm i -g aiterm-mcp
-claude mcp add --scope user --transport stdio aiterm -- aiterm-mcp
-```
-
-`~/.claude.json` に登録され、初回に承認プロンプトが出る。クライアント別のJSONは[MCPクライアントへ導入](#mcpクライアントへ導入)を参照。
-
 ## ヘッドレス: 端末に人が居ない
 
 MCP クライアントが aiterm を stdio 越しにプログラムから駆動するので、上のすべては **端末に誰も座らないまま**動く。任意のMCP対応統括役が、自分と同じharnessを含む`agent_launch`を呼び、`pty_read`で結果を読んで次へ進める——無人で。これは、人が操作する端末が向かない場所にこそ aiterm が合うということ:
@@ -454,22 +410,6 @@ MCP クライアントが aiterm を stdio 越しにプログラムから駆動�
 - **cron** — スケジュール実行がエージェントを起動して出力を回収できる。
 
 端末は本物で共有されているので、人が*割り込むことも*できる（[人が覗く](#人が覗く)）——が、人を必要とはしない。
-
-## 仕組み
-
-Windows nativeのPowerShell shellへの非raw送信は、Console入出力とnative pipelineをUTF-8へ揃えます。実行時に追加した呼出元PATHは新しいpaneへ渡します。raw PTY入力は従来どおりです。
-agentの起動はPowerShell 7のpaneでargvを渡して実行し、受入済みshebang wrapperだけは同じpane内でGit Bashを非対話実行します。Aitermが作る起動scriptはASCIIの1行にし、agent TUIへ渡す本文は文字どおりに保ちます。
-
-```mermaid
-flowchart LR
-    AI["AI / MCP client<br/>(the orchestrator)"] -->|"pty_* · agent_launch · agent_wait · agent_stop · agent_models · agent_configure · agent_goal · agent_auth · agent_approval<br/>claude_turn · claude_approval · stream_* · image_* · *_forward · diagnostics · 旧launcher alias"| S["aiterm-mcp<br/>stdio MCP · 28 tools"]
-    S -->|"pty_read<br/>token-reduced"| AI
-    S -->|"tmux / psmux<br/>send · capture"| P["persistent PTYs<br/>再起動を跨ぐ"]
-    P -->|"ssh · docker · repl"| R["nested<br/>remote · container · REPL"]
-    P -->|"launches a fresh PTY per agent"| A["another coding-agent harness<br/>Claude Code · Codex CLI · Grok CLI · Cursor CLI · Antigravity CLI"]
-```
-
-primitive は「PTY を 1 個握る」ことだけ。それ以外——SSH・コンテナ・REPL・起動したエージェント TUI——は、永続端末の中で動く「対話的な何か」に過ぎず、同じ `pty_send` / `pty_read` で操作する。各起動ツールは自分専用の新しい PTY を開く。PTY はPOSIXのtmux／Windows nativeのpsmux上にあるので、MCP サーバや AI クライアントが再起動してもセッションは生き残る。
 
 ## 組み込みシェルツールとの使い分け
 
@@ -528,7 +468,7 @@ aiterm は同じ核心の洞察——端末を出会いの場にする——を�
 
 1. **ヘッドレスが前提。** aiterm は MCP 越しにプログラムから駆動されるので、「AI が別のエージェントを起動して操作する」のに *tmux に人が座らなくていい*——オーケストレーションのループ・CI ステップ・cron から動く。共有 tmux 系は人がキーボードの前に居ることを主軸にしていて（ドキュメントも対話的なペイン操作が中心）、無人運用は本来の姿ではない——aiterm はそれが本来の姿だ。
 2. **MCP ネイティブ＝採用させるワークフローではない。** aiterm は stdio MCP サーバ: `claude mcp add` 1 行で、stdio を話す任意の MCP クライアントに構造化ツールとして刺さる（実機確認は Claude Code。Cursor / Cline / Claude Desktop も同じプロトコルなので同様に動くはず）。tmux 設定の採用も・ペイン操作の習得も・skills の導入も求めない——クライアントは既にツール呼び出しの仕方を知っている。
-3. **エージェント起動が 1 ツールコール＝オーケストレーションの primitive。** `codex_agent()` が Codex を永続端末に起こし、すぐ操作できるセッションを返す。ペインを手で並べたり貼り付けたりしない——起動も・操舵も・読取も、指揮するモデルが自分で打てるツールコールだ。
+3. **エージェント起動が 1 回のツール呼び出しで完結する。** `agent_launch` が Claude Code・Codex・Grok・Cursor・Antigravity のいずれかを永続端末に起動し、すぐ操作できるセッションを返します。ペインを手動で並べたり貼り付けたりする必要はなく、起動・操作・読取のすべてを指揮元のモデルがツール呼び出しだけで完結できます。
 
 その上に、生の tmux ブリッジには無い製品化レイヤが乗る: **トークン削減読取**と**5 層の完了検出**。これらは人が tmux に居るモデルを否定しない——人がどこに立つかについての、別の・補完的な賭けだ。
 
@@ -608,36 +548,56 @@ Codexの実行中承認は`agent_approval({ action: "inspect", session_id })`の
 未知・変更済みのdialogは`status="blocked"`と`isError:true`で返し、入力しない。恒久許可は扱わない。
 Claudeの相関済み承認は既存の`claude_approval`を使う。
 
-| ツール | 役割 | 主な引数 |
+| ツール | 役割 | 主な引数 | 安全上の既定 |
+| --- | --- | --- | --- |
+| `pty_open` | 端末を1個開き`session_id`を返す | `name?`, `shell?`, `env_vars?` | 端末を作る。休眠中のagent席は置き換えられない |
+| `pty_send` | テキストを送る。agent sessionでは子のturnが実行中なら現在のturnへ差し込み（`agent_steer`）、それ以外は非ブロックdispatchとして`event_cursor`を返す（`agent_dispatch`）。差し込みでGrokが待ち行列へ入れない時とCursorの入力欄に残った時は失敗する | `session_id`, `text`, `enter=true`, `mark`, `force`, `require_agent=false`, `preface`, `rtk`, `raw` | コマンドの内容は審査しない。`raw`でなければESCと貼付終端を除去。`force`は既定OFF |
+| `pty_read` | 出力を削減して読む（既定は増分） | `session_id`, `wait`, `until`, `until_regex`, `timeout`, `screen`, `full`, `lines`, `line_range`, `raw`, `rtk`, `agent_transcript`, `operation_id`, `input_id`, `input_ref` | 読取り。`raw`でなければ制御文字を無害化 |
+| `pty_key` | 制御キーを送る | `session_id`, `key`（`C-c`/`Enter`/`Up`…） | 端末に作用する（`C-c`は中断）。固定中の席のAlt+Pは拒否 |
+| `pty_close` | 冪等に閉じ、`closed` / `already_closed`を返す。`hibernate:true`はClaude・Codexのagent席を閉じずに休止し、会話を残して`hibernated`を返す | `session_id`, `hibernate?` | **破壊的**。sessionを終了しログを破棄。`hibernate`は既定OFF |
+| `pty_list` | textと構造化したsession一覧。管理対象の起動ID `launch_id` は一覧取得時の値で、通常PTYやmetadata不明時はnull、旧remote版は省略。操作前の最新の紐付け確認は引き続き必要。明示した非秘密環境変数も照会できる。`include`で、agent席の今の番（`turn`）と終わっていない自分の仕事（`own_work`）を足せる | `env_keys?`, `include?` | 読取り。環境値は登録分だけを返す |
+| `pty_observe` | pane／harnessの生存、native process identity、状態と活動 | `session_id`, `cursor?` | 読取り |
+| `agent_launch` | harnessとmodelを別軸で選ぶ正規agent起動入口 | `harness`, `prompt?`, `model?`, `reasoning_effort?`, `fast?`, `cwd?`, `write_scope?`, `trust_project?`, `env_vars?`, `throughline_source_session?`, `throughline_supplement_file?` | 通常のharness権限でプロセスを起動。`fast`は既定OFF。`write_scope`は指定時だけ制限 |
+| `agent_wait` | 既存のMCP接続上で1席のターン終了を待つ（返りは`aiterm-wait`と同じ）。`wait_ms:0`は一度だけ観測する | `session_id`, `cursor?`, `operation_id?`, `input_ref?`, `input_id?`, `expected_launch_id?`, `wait_ms?`, `include_answer?` | 読取り |
+| `agent_stop` | 指定sessionとその呼出先へ末端から通常の停止キーを送る。`sent`はキーの送信結果で、終了の証明ではない | `session_id`又は`session_ids`, `pause_goals?`, `remote?` | ターンを中断する。`pause_goals`は利用者のgoalの出所がある時だけ |
+| `agent_goal` | session と起動を指定して、CLI自身のgoalを読取り・操作する | `session_id`, `launch_id`, `action`, `expected_thread_id?`, `objective?`, `token_budget?` | `inspect`は読取り。変更には利用者由来の確認が必要 |
+| `agent_auth` | 公式CLIの認証を開始・確認・取消・応答・キー入力・ログアウトし、公式URL・device code・入力待ちを返す | `harness`, `action`, `session_id?`, `cwd?`, `env_vars?`, `relogin?`, `expected_binding?`, `expected_prompt_digest?`, `response?`, `text?`, `submit?`, `key?` | CLIのログイン状態を変える。`logout`は保存済みloginを削除 |
+| `agent_models` | harnessが今選べるmodelとreasoning effortを、そのharness自身の一覧からpromptを送らずに取得 | `harness`, `cwd?`, `include_hidden?`, `configuration_root?`, `claude_login?`（claude-code） | 読取り。promptは送らない |
+| `agent_approval` | Codexの現在の承認を検査し、単発許可・拒否を送る | `action`, `session_id`, `approval_choice?`, `observed_prompt_digest?` | `approve_once`／`deny`の一回限り。promptのdigestに束縛 |
+| `claude_agent` | `agent_launch`の`claude-code`を呼ぶdeprecated互換alias | 旧launcher引数 | `agent_launch`と同じ |
+| `codex_agent` | `agent_launch`の`codex-cli`を呼ぶdeprecated互換alias | 旧launcher引数 | `agent_launch`と同じ |
+| `grok_agent` | `agent_launch`の`grok-cli`を呼ぶdeprecated互換alias（`composer_agent`は0.41.0で削除。Composerは`cursor-cli`で使う） | 旧launcher引数 | `agent_launch`と同じ |
+| `agent_configure` | 起動中のClaude／Codex／Grok／Cursor／Antigravityを再起動せずmodel／effort／fast変更。席のmodel／effortの固定・解除もする | `session_id`, `model?`, `reasoning_effort?`, `fast?`, `action?`, `request?`, `configuration_lock?`, `configuration_lock_key?` | 稼働中の席を変更する。固定中はkeyが必要 |
+| `claude_turn` | 相関済みClaude operationをdispatch（issue）または回収（recover） | `action`, `session_id`, `operation_id`, `text?` | `issue`はターンを送る。`recover`は回収だけ |
+| `claude_approval` | 現在表示中の相関済みClaude承認UIを検査または応答 | `action`, `session_id`, `operation_id?`, `approval_choice?`, `observed_prompt_digest?` | `approve_once`／`deny`だけ。画面digestが必須で、恒久許可は無い |
+| `stream_read` | machine席のプロトコルの行を、データのまま読む | `session_id`, `cursor?`, `max_lines?`, `wait_ms?` | 読取り |
+| `stream_send` | machine席へuser・control・responseの行を送る | `session_id`, `lines`, `expected_launch_id?` | machine席へ書き込む。`expected_launch_id`で起動を固定 |
+| `image_read` | 席の端末にある画像1枚（png、jpeg、gif、webp。100 MiBまで）を、作業フォルダか一時フォルダの中から読む | `session_id`, `path`, `offset?`, `length?` | 読取り。席の作業・一時フォルダ内に限る |
+| `image_put` | Aiterm同士で画像を端末の一時フォルダへ中継する。呼び手は`pty_send`の`image`を使う | `data_base64`, `upload_id?`, `offset?`, `final?` | 一時フォルダに画像を書き込む |
+| `ensure_forward` | 逆向きSSH転送を切り離したprocessで保ち、相手側のportを返す | `id`, `to`, `remote?`, `remote_port?` | 切り離したSSH processを起動。転送先は`127.0.0.1`だけ |
+| `release_forward` | この転送が自分にはもう要らないと伝える | `id` | 自分のkeep-aliveを外すだけ |
+| `forward_status` | 転送のport、準備状態、`ready_at`を読むだけ | `id` | 読取り |
+| `diagnostics` | 機械可読 JSON による read-only factory readiness | （なし） | 読取り。path・秘密・PTY出力は含まない |
+
+### コマンドラインツール
+
+packageは13個のコマンドを導入します。引数は各コマンドの`--help`で確認できます。
+
+| コマンド | 用途 | モードと安全性 |
 | --- | --- | --- |
-| `pty_open` | 端末を1個開き`session_id`を返す | `name?`, `shell?`, `env_vars?` |
-| `pty_send` | テキストを送る。agent sessionでは子のturnが実行中なら現在のturnへ差し込み（`agent_steer`）、それ以外は非ブロックdispatchとして`event_cursor`を返す（`agent_dispatch`）。差し込みでGrokが待ち行列へ入れない時とCursorの入力欄に残った時は失敗する | `session_id`, `text`, `enter=true`, `mark`, `force`, `require_agent=false`, `preface`, `rtk`, `raw` |
-| `pty_read` | 出力を削減して読む（既定は増分） | `session_id`, `wait`, `until`, `until_regex`, `timeout`, `screen`, `full`, `lines`, `line_range`, `raw`, `rtk`, `agent_transcript`, `operation_id`, `input_id`, `input_ref` |
-| `pty_key` | 制御キーを送る | `session_id`, `key`（`C-c`/`Enter`/`Up`…） |
-| `pty_close` | 冪等に閉じ、`closed` / `already_closed`を返す。`hibernate:true`はClaude・Codexのagent席を閉じずに休止し、会話を残して`hibernated`を返す | `session_id`, `hibernate?` |
-| `pty_list` | textと構造化したsession一覧。管理対象の起動ID `launch_id` は一覧取得時の値で、通常PTYやmetadata不明時はnull、旧remote版は省略。操作前の最新の紐付け確認は引き続き必要。明示した非秘密環境変数も照会できる。`include`で、agent席の今の番（`turn`）と終わっていない自分の仕事（`own_work`）を足せる | `env_keys?`, `include?` |
-| `pty_observe` | pane／harnessの生存、native process identity、状態と活動 | `session_id`, `cursor?` |
-| `agent_launch` | harnessとmodelを別軸で選ぶ正規agent起動入口 | `harness`, `prompt?`, `model?`, `reasoning_effort?`, `fast?`, `cwd?`, `write_scope?`, `trust_project?`, `env_vars?`, `throughline_source_session?`, `throughline_supplement_file?` |
-| `agent_wait` | 既存のMCP接続上で1席のターン終了を待つ（返りは`aiterm-wait`と同じ）。`wait_ms:0`は一度だけ観測する | `session_id`, `cursor?`, `operation_id?`, `input_ref?`, `input_id?`, `expected_launch_id?`, `wait_ms?`, `include_answer?` |
-| `agent_stop` | 指定sessionとその呼出先へ末端から通常の停止キーを送る。`sent`はキーの送信結果で、終了の証明ではない | `session_id`又は`session_ids`, `pause_goals?`, `remote?` |
-| `agent_goal` | session と起動を指定して、CLI自身のgoalを読取り・操作する | `session_id`, `launch_id`, `action`, `expected_thread_id?`, `objective?`, `token_budget?` |
-| `agent_auth` | 公式CLIの認証を開始・確認・取消・応答・キー入力・ログアウトし、公式URL・device code・入力待ちを返す | `harness`, `action`, `session_id?`, `cwd?`, `env_vars?`, `relogin?`, `expected_binding?`, `expected_prompt_digest?`, `response?`, `text?`, `submit?`, `key?` |
-| `agent_models` | harnessが今選べるmodelとreasoning effortを、そのharness自身の一覧からpromptを送らずに取得 | `harness`, `cwd?`, `include_hidden?`, `configuration_root?`, `claude_login?`（claude-code） |
-| `agent_approval` | Codexの現在の承認を検査し、単発許可・拒否を送る | `action`, `session_id`, `approval_choice?`, `observed_prompt_digest?` |
-| `claude_agent` | `agent_launch`の`claude-code`を呼ぶdeprecated互換alias | 旧launcher引数 |
-| `codex_agent` | `agent_launch`の`codex-cli`を呼ぶdeprecated互換alias | 旧launcher引数 |
-| `grok_agent` | `agent_launch`の`grok-cli`を呼ぶdeprecated互換alias（`composer_agent`は0.41.0で削除。Composerは`cursor-cli`で使う） | 旧launcher引数 |
-| `agent_configure` | 起動中のClaude／Codex／Grok／Cursor／Antigravityを再起動せずmodel／effort／fast変更。席のmodel／effortの固定・解除もする | `session_id`, `model?`, `reasoning_effort?`, `fast?`, `action?`, `request?`, `configuration_lock?`, `configuration_lock_key?` |
-| `claude_turn` | 相関済みClaude operationをdispatch（issue）または回収（recover） | `action`, `session_id`, `operation_id`, `text?` |
-| `claude_approval` | 現在表示中の相関済みClaude承認UIを検査または応答 | `action`, `session_id`, `operation_id?`, `approval_choice?`, `observed_prompt_digest?` |
-| `stream_read` | machine席のプロトコルの行を、データのまま読む | `session_id`, `cursor?`, `max_lines?`, `wait_ms?` |
-| `stream_send` | machine席へuser・control・responseの行を送る | `session_id`, `lines`, `expected_launch_id?` |
-| `image_read` | 席の端末にある画像1枚（png、jpeg、gif、webp。100 MiBまで）を、作業フォルダか一時フォルダの中から読む | `session_id`, `path`, `offset?`, `length?` |
-| `image_put` | Aiterm同士で画像を端末の一時フォルダへ中継する。呼び手は`pty_send`の`image`を使う | `data_base64`, `upload_id?`, `offset?`, `final?` |
-| `ensure_forward` | 逆向きSSH転送を切り離したprocessで保ち、相手側のportを返す | `id`, `to`, `remote?`, `remote_port?` |
-| `release_forward` | この転送が自分にはもう要らないと伝える | `id` |
-| `forward_status` | 転送のport、準備状態、`ready_at`を読むだけ | `id` |
-| `diagnostics` | 機械可読 JSON による read-only factory readiness | （なし） |
+| `aiterm-mcp` | stdio MCPサーバ | 上のツールを公開。作用はツールごと |
+| `aiterm-setup` | 依存準備・client登録・hook | packageとユーザー設定を**変更**。`--codex-steer status`は確認、`hook-entries`は出力用 |
+| `aiterm-update` | この端末とSSH接続先の更新 | 各対象へ**インストール**しsetupを再実行。`--check`は読取りのみ |
+| `aiterm-wait` | agentのターン完了を待つ | 読取り専用の観測 |
+| `aiterm-runtime-errors` | ローカルのruntime errorと報告 | `snapshot`と`reporting status`は読取り。`ack`・`resolve`・`reopen`・`reporting enable\|disable`は状態を変更。`report`は送信（有効化時のみ。既定OFF） |
+| `aiterm-parent-delivery` | 他製品向けの親配送の入口（Codex親） | `provider`・`verify`・`state`は確認。`submit`は親threadへ回答を**投入** |
+| `aiterm-delivery-wake` | 休眠中のMCPサーバを起こすべきか判定 | exit 0=起こす／1=そのまま。書くのは起こし役の印だけ |
+| `aiterm-idle-check` | idle休眠の判定を一回実行 | idleの席を**休眠させることがある** |
+| `aiterm-resume-state` | オフライン復帰状態の保存と復元（Linux／Codex） | `checkpoint`は書出し、`restore`は状態を**書込み** |
+| `aiterm-remote-terminal` | リモート端末の接続設定・導入・`serve` | `status`・`probe`・`path-status`・`list-dirs`・`transcript-read`・`export`は読取り。`register`・`trust-confirm`・`credential-load`・`authorize-key`・`install-key`・`install-aiterm`・`provision`・`make-dir`・`retire-stale`・`prune-runtimes`は**変更**。`command`と`serve`は操作内容による |
+| `aiterm-remote` | `aiterm-remote-terminal`と同じprogramの中立名 | 上と同じ |
+| `aiterm-transcript-read` | 席の完了済みtranscriptを読む（ローカル／固定SSH） | 読取り専用 |
+| `aiterm-session-alive` | sessionが生きているか確認 | 読取り専用。exit 0=あり／1=無し／2=不明 |
 
 `diagnostics` は PTY やエージェントを起動しない。パッケージ版、MCP 呼出 readiness、read-only な PTY 一覧要約、bounded runtime-error-store status、任意 vendor launcher の可用性だけを返す。path・環境値・認証情報・コマンド本文・PTY 出力・raw log は意図的に返さない。通常未設定の任意依存は `not_applicable`、安全に確定できない状態は `unverified` と表す。
 
@@ -701,7 +661,6 @@ Claude Codeの席でmodelを替える時は、`/model`の選択画面で`s`（�
 
 認証processの端末切断が終了コード確定に先行した時は、同じ世代の終了コード・signalを3秒の期限付きで確認する。signal終了や非0は失敗を保ち、0でも公式statusを確認する。期限まで不明、session消失・交代は成功にせず、ログインの再起動や入力再送は行わない。
 
-
 `start`は、公式の状態が認証済みなら何も起こさず`authenticated`（`session_id:null`）を返す。`relogin:true`を付けると、認証済みに見えても公式ログインを開始し、`session_id`付きの結果を返す。別のアカウントへ入り直す時と、ログインの期限切れを状態から見抜けない時に使う。Aitermは資格情報を消さず、置き換えは公式CLIが行う。`auth.json`に保存するCodexのログインは、Aitermが一時の`CODEX_HOME`で新しいログインを行い、確認できた時だけfileを差し替えるので、`cancel`しても元のログインが残る。keyringに保存するCodexのログインとAntigravityは、ログインを始めた時点で元のログインが消え、`cancel`しても戻らない（`relogin_safety: "destructive"`）。Claude CodeとCursorは、途中で`cancel`すれば元の資格情報が残る（無効な資格情報で確認）。
 
 `status`（sessionなし）は、公式CLIに今の状態を聞く。
@@ -719,6 +678,8 @@ Claude Codeの席でmodelを替える時は、`/model`の選択画面で`s`（�
 Grokには公式認証status commandが無いため、session付きの確認は公式loginのexit 0を正本にし、session無しの確認は公式`models`の認証要求を照合し、不明なら成功扱いしない。他harnessは公式statusも照合する。Claudeは認証後の公式初回案内を同じsessionで進め、選択待ちは`blocked`／`input_required:true`で返す。`authenticated`は認証結果であり、`agent_launch`の起動準備完了は別途確認する。`cancel`は指定した認証sessionだけを閉じ、資格情報を削除しない。
 
 PTYが消失した場合は、相関記録の有無にかかわらず`status`が`failed`、`cancel`が既に終了・取消済みを示す`blocked`を返し、どちらも`session_id:null`となる。保存したsession IDを解除して`start`で再開始できる。生存中の通常PTYやharness不一致、記録の破損・読取り失敗はエラーを返す。
+
+Claude認証は公式claude.com/cai/oauth/authorizeのPKCE要求と非秘密のcode=true表示flagを認証URLとして返す。callback認可codeやtokenは除外し、共通URL credential filterは変更しない。
 
 `agent_models({ harness, cwd?, include_hidden?, configuration_root?, claude_login? })`は、導入済みのharnessが今選べるmodel IDとreasoning effortを返す。画面の候補を、実際にagentを動かす端末の一覧から作れる。各harness自身の一覧を読むだけで、promptもturnも送らない。
 
@@ -754,6 +715,12 @@ handoff contextを前置きできる。この任意経路は`throughline >= 0.9.
 
 エージェントの回答が画面tailより長ければ、`pty_read({ agent_transcript:true })`で再promptなしに全文回収する。既存の人間向けcontentは診断suffixを維持し、機械呼出し側は`aiterm.pty-read-result.v1`の`structuredContent.text`から回答本文だけを取得する。Claudeはlaunch相関Stop hook、Codexは通常rollout、Grokは最後の実user行以後の最後の空でないassistantメッセージだけ、Cursorはlaunch IDでbindした通常agent transcriptから同じturnを回収する。回答を空で終えたturnは誤りにせず、`text`が空文字列、`answer_empty`が`true`で返すので、回答を読めなかった時と見分けられる。回答の場所を記録から見つけられない時だけ誤りにする。
 
+### 差し込みの結果と送信エラー
+
+差し込みが自分の番を始めた場合（`aiterm-wait --input-ref`がplacement `next_turn`で終わった場合）は、`pty_send`の返りの`_meta` `aiterm/steer`にある`input_ref`を使い、`pty_read(agent_transcript:true, input_ref)`で回答を読む。後の番がすでに動いていても拒否しない。未完了は`AITERM_TRANSCRIPT_INPUT_PENDING`、後の番の結果で置き換え済みなら`AITERM_TRANSCRIPT_INPUT_REPLACED`、動いていた番が取り込んだ（`same_turn`）なら`AITERM_TRANSCRIPT_STEER_SAME_TURN`、会話へ入らなかったなら`AITERM_TRANSCRIPT_STEER_NOT_TAKEN`、知らないIDは`STEER_NOT_FOUND`。`operation_id`や`input_id`とは併用できず、対象はClaudeとACPのmachine席だけ。
+
+Grokへの`pty_send`中に前のturnが終わった場合、送信後の本文全体とnative turn番号を照合し、新turnでの受理を確認できれば`agent_dispatch`を返す。本文は再送しない。`STEER_NOT_QUEUED`・`STEER_STILL_QUEUED`は既存の`isError:true`と本文prefixを保ち、`structuredContent`に`aiterm.agent-send-error.v1`、文字列の`code`、`outcome:"outcome_unknown"`、`effect:"possible"`、元session/launchを返す。Grokの送信前記録を保存できた場合だけ観測用の手がかりを付け、取得不能はnullとする。不明の本文は再送しない。観測は本文のnative受理を確認するまで未完了を保ち、前のturnの完了を流用しない。Cursorの成否不明エラーでは、native受理を確定する観測経路が未対応のため手がかりはnull。
+
 ### 完了検出（5 層）
 
 SSH先がPowerShellの場合、`mark:true`は現在の標準`PS ...>`プロンプトから方言を判定する。Aiterm自身がmacOS・Linux上でもPowerShell構文を送り、過去の出力に残ったプロンプトは判定に使わない。
@@ -767,6 +734,12 @@ Codex・Claudeの失敗した番では、既存の待機結果へ`failure`を追
 Claudeの送信・初手つき起動の返りには`input_id`が付きます。返りの`wait_process`を保持するか、元のsession・launch・cursorと一緒に`aiterm-wait --input <id>`へ渡してください。APIエラー直後は匿名入力のcursorが同じになることがありますが、古い入力を次の番の成功へ結び直しません。送信前の会話記録の位置から読むため、待機開始前のAPIエラーも拾います。この境界はAitermの入力観測との対応であり、nativeによる本文受理の証明ではありません。旧記録や欠測を新しい証拠へ変換しません。
 
 分類は親配送の保存・返りにも残ります。Aitermは元本文を自動再送しません。呼出元は通常の停止・設定の条件を守り、残された会話や保存した引継ぎから未了の仕事を続けられます。
+
+ClaudeがAPIエラーや安全判定の拒否で終了した時は、Stop hookが発火しなくても次の`pty_send`を新しいturnとして扱う。現在のturn開始後のエラー記録だけを確認し、過去のエラーで実行中のturnを解除しない。上流の拒否はエラーのまま返す。
+
+Codexがサービスの誤りや通信の失敗でturnを打ち切った時は、完了待ちが`done`ではなく`error`を返す（`aiterm-wait`はexit 7、親への配送は`outcome=error`）。`error`は応答の本文とURLを落とした1行の文で、Codexが記録した種類（`internal_server_error`・`http_connection_failed`など）は`error_kind`に載る。利用上限は今までどおり`rate_limited`。誤りで終わった後の席は、次の`pty_send`を新しいturnとして受ける。
+Cursorが誤りでturnを終えた時（記録の`turn_ended`が`status: "error"`）も同じで、完了待ちは`error`を返し、文の頭の角括弧の名前（`unavailable`など）を`error_kind`に載せる。利用上限の文は`rate_limited`、席で止めたturn（`User aborted request`）は今までどおり`done`。
+現在の`Error:`以降が完全なJSONで、`error.code`が`prepaid_balance_exhausted`なら、新しいuser記録が無くても同じ種類の`error`を返す。説明文中のcode、壊れたJSON、後続の入力欄や実行中表示がある旧エラーでは終端にしない。自動再送や席の閉鎖は行わない。
 
 ### Codex／Claude Code／Cursor親への回答自動配送
 
@@ -785,7 +758,6 @@ hookを持たない旧版、または0.52.2以前へ戻す時は、install前に
 Cursor親（`clientInfo.name`が`cursor-vscode`）も同じ完了観測と本文保存を使う。`aiterm-setup`が`~/.cursor/hooks.json`へ`afterMCPExecution`と`postToolUse`を追加し、他製品のhookと順序は保持する。hookが無い場合は子への送信前に`CURSOR_PARENT_HOOK_UNAVAILABLE`で止める。作業を続けていれば次のツール返りへ`additional_context`で本文が差し込まれ、ターンを終える前にreceiptの`wait_process`を背景で起動しておけばidle中の完了でも起きられる。`wait_command`はnull。`submitted`はhookまたは受け口が本文を受け取った状態であり、modelの読了ではない。24時間以内に受け取りが無ければ`failed`とし、本文は残して自動再送しない。解除は`aiterm-setup --remove-cursor-parent-hooks`。Cursor Cloud Agent／Background Agentはこの受信契約に含めない。
 
 Claudeをリンク経由の`cwd`から起動した場合も、実体パスに対応する会話記録を参照する。
-
 
 **それ以外の親ホスト**では、dispatchしたうえで、receiptのwaiterを別processで起動する:
 
@@ -807,7 +779,7 @@ Claudeの起動では、起動前の認証確認をしない（0.70.22）。`cla
 `agent_launch`に`remote`を付けると、SSHで入った別端末のAitermで同じ起動を行う。端末へ入る操作と現地のagentを起動する操作が1回で済み、親から見た完了の届き方はこの端末の子と同じになる。Linux・macOS・Windowsの端末へ同じ依頼を並行して投げる用途を想定している。
 
 ```jsonc
-agent_launch({ "harness": "codex-cli", "remote": { "host": "rabbit" }, "cwd": "/home/kite/project", "prompt": "..." })
+agent_launch({ "harness": "codex-cli", "remote": { "host": "dev-box.example" }, "cwd": "/path/to/project", "prompt": "..." })
 ```
 
 - `remote`は`host`、`user`、`port`、`identity_file`、`passphrase`または`passphrase_env`、`ssh_options`（`Key=Value`。コマンドを実行しないOpenSSHのオプションだけで、`ProxyJump`・`User`・`HostName`・`HostKeyAlias`の値は接続先名・ユーザー名の形に限る）を受け取る。`host`だけなら`~/.ssh/config`の接続名として使う。Aitermは接続先を保存・管理しない。どこへどの鍵で入るかは呼び出し側が持つ。
@@ -834,8 +806,10 @@ agent_launch({ "harness": "codex-cli", "remote": { "host": "rabbit" }, "cwd": "/
 
 BellTeamのmodel・effort・fast変更も、既存session世代に結合したnative管理要求で受け付ける。途中で世代・受付枠・停止状態が変われば、それ以降の打鍵を止める。途中まで変更した結果は作用不明のまま保持し、自動でやり直さない。
 
-
 ## 人が覗く
+
+Windows nativeのPowerShell shellへの非raw送信は、Console入出力とnative pipelineをUTF-8へ揃えます。実行時に追加した呼出元PATHは新しいpaneへ渡します。raw PTY入力は従来どおりです。
+agentの起動はPowerShell 7のpaneでargvを渡して実行し、受入済みshebang wrapperだけは同じpane内でGit Bashを非対話実行します。Aitermが作る起動scriptはASCIIの1行にし、agent TUIへ渡す本文は文字どおりに保ちます。
 
 通常の配送と親への返答は、実行追跡用の共有lockを取得も待機もしない。旧native入口も通常配送と末端優先の`agent_stop`を提供し、`agent_execution`登録を要求しない。この入口を使う本体もExecutionBridgeの先行登録を外す。記録の失敗で配送を止めない。
 
@@ -877,6 +851,8 @@ Windows固有だけの変更はLinuxとWindowsを選ぶ。版番号だけの変�
 `npm run release -- <version>`がversion同期・commit・tag・GitHub Releaseを一回で行い、tag起点のnpm公開は
 tagged commitが`origin/main`の祖先であることだけを確認して、他のCI結果を待ちません。
 
+公開はtag起点CIのnpm provenance（OIDC Trusted Publishing）で行い、GitHub ReleaseがOfficial MCP Registryを再登録します。
+
 共通進行は`src/core.ts`、harness固有は`src/harnesses/`、OS差は`src/tmux-runtime.ts`／`src/agent-resolver.ts`、reducerは`src/rtk.ts`、公開面は`src/index.ts`が所有する。現行設計は[`docs/DESIGN.md`](docs/DESIGN.md)、release手順は[`docs/RELEASE.md`](docs/RELEASE.md)を正とする。`prototype/python/`はreducerの歴史的移植元であり、pytestとgrepのreducerは本家rtk 0.50.0と一致する（上記の`FAILED`行の差異だけは意図的・回帰テストで固定）。
 
 ## 試す
@@ -893,19 +869,6 @@ aiterm が、あなたの AI に別のエージェントへ仕事を渡させた
 - **npm:** https://www.npmjs.com/package/aiterm-mcp
 - **Issue / バグ報告:** https://github.com/kitepon/aiterm-mcp/issues
 
-## 共有するagent環境
-
-どのharnessも、呼び出し元の通常のproject／user環境を使う。Aitermは、harnessの設定、認証、MCP、plugin、skill、permission、trust、memory、historyの保存先をcopy、symlink、filter、置換しない。後片付けで消すのは、Aitermが持つ起動metadataと完了相関のfileだけ。
-
-通常の環境は、端末を開いたMCP processから継ぐ。永続multiplexer serverを起動した呼び出し元の値ではない（0.50.0から）。どのharnessも`env_vars: ["NAME", ...]`を受け付け、その名前は起動コマンドに載り、sessionに登録される。
-
-## ライセンス
-
-MIT
-
-
-Claude認証は公式claude.com/cai/oauth/authorizeのPKCE要求と非秘密のcode=true表示flagを認証URLとして返す。callback認可codeやtokenは除外し、共通URL credential filterは変更しない。
-
 ## CLIの実ゴール
 
 `agent_goal` は `session_id`、元の32桁 `launch_id`、`action: inspect|create|edit|pause|resume|clear` を受ける。`expected_thread_id` は既存の結合の照合用で、別threadを選ぶ引数ではない。createはobjective必須、editはobjective又は正の整数token_budgetを指定する。他の操作には目的や予算を付けない。
@@ -920,17 +883,13 @@ Owner認証済みの本体だけが、既存のローカルbellteam MCP接続に
 
 Claude Code 2.1.310以上の2.1系（実測2.1.310・2.1.322）は同じ生存TUIへのinspectと利用者由来create・目的文edit・clearに対応する。空のcomposerと元TTY所有を確認し、新しいnative goal dialogと同native root sessionのattachmentを照合し、確認したdialogだけを閉じる。draftは消さず、未知/切れた表示はunavailable。Claude結果はaiterm.agent-goal-result.v2で、goalはnull又は{kind:claude-code,phase:active,native,reported_turns?}。達成と明示clearは別native_historyへ保持し、欠測会計は作らない。Codexのv1は維持。それ以外の版は入力前に`availability:"unsupported"`、reason `claude_code_version_unverified:<版>`。Claude pause/resumeは未対応で、全体停止でもactive goalのpause未確認を保持する。
 
-Claude公式claude.com/cai/oauth/authorizeのPKCE認証要求と非秘密code=true表示flagを認識する。callbackの認可codeやtokenは公開しない。
-
 Claude clearはnative /goal clearを一回送り、新しい空dialogと、元active goalの条件に一致するnative cleared履歴を確認する。進行中のモデル要求を中断せずgoalの次の継続を解除する。入力所有/世代喪失や読戻し欠測、別goalの終了はunknownで再送しない。未発行が確定した拒否もstatusを新しく取り、古いgoalを復元しない。
 
 Claude作成/目的文編集はcomposerとnative goal dialogの全行を確認できるliteral入力に対応する。空/字下げ/末尾空白の内側行、制御文字、viewportを超える目的、大小を区別しないclear予約語は送信前に未対応として拒否する。pause/resume/status/--budgetは通常の目的文字列。createは既存goalを拒否しeditは存在を必要とする。両field.objective:true/token_budget:false、combined:falseで、予算要求を部分実行しない。nativeの改行と完全な目的を照合する。薄い入力案内と同文の実draftは装飾で区別して保護する。
 
-
 Claudeのgoal入力は公式PID別の現在session記録も確認し、native session ID・process開始tick・PID namespaceを各入力境界で照合する。会話切替はgoal入力前に拒否し、入力後の所有喪失はunknownを保持する。会話を勝手に切り戻さない。この開始形式は現在Linuxで検証済みで、未検証OS/記録はunavailableとする。
 
 Grok 1.0.70のLinux読取は公式active_sessions.jsonのPID・開始tick・cwd・会話を元のTUIへ結ぶ。入力欄がidleなら、同じ会話への新しい公式status応答から「ゴールなし」又は既存goalを確認する。goal.nativeは保存snapshot、goal.current_statusは元workerの新しい状態・phase・token数・経過表示であり、保存phaseや会計を現在値へ代入しない。既にfullscreenのTUIなら、元workerを止めずに公式Goal詳細を開閉して実行中の状態も読む。current_status.sourceはgoal detail、正確なphaseとtokens_usedはnullとし、phase_display/status_display/budget_displayへ丸めを含むUI原文を保持する。画面モードを勝手に替えず、空の入力欄を保つ。minimalのbusy時は命令をキューへ積まず取得不能。ユーザー由来のclearだけは、同じ元workerの公式statusがUserPaused/Idleで空の入力欄で公式local命令を一回送る。新しいdurable clear応答・native state消失に加え、続く新しいstatusのgoalなしを確認する。作用が不明なら再送やGoal復元をせずunknownとする。他の変更操作は未対応。通常launcherからのmetadata結合は手修正なしで確認済み。他OSはnative登録と入力所有が未受入のため取得不能とし、Grok全対応とはしない。
-
 
 ### オフラインでの復帰状態の保存と復元
 
@@ -940,9 +899,18 @@ Grok 1.0.70のLinux読取は公式active_sessions.jsonのPID・開始tick・cwd�
 
 初回更新で既に失われた旧tmpfsの状態と、未配送の回答は復元しない。通常の初期化後に復元入力を再使用しない。復元した保存先を旧版へそのまま戻さず、互換性のある別の保存先と会話の控えを使うか、利用者が明示して状態を初期化する。詳細は[保存・復元の契約と図](https://github.com/kitepon/aiterm-mcp/blob/v0.63.3/docs/architecture/resume-checkpoint.md)と[更新・巻き戻し条件](CHANGELOG.md)を参照する。
 
-
 ### Host-controllerのclient
 
 `pty_list`の`include: ["turn"]`（元になった`aiterm/seat_turns` metadataは0.70.119で削除）は、5つのharnessすべてを返す。Codexは実際のターン追跡を保つ。ほかの4つは、Aitermが管理する中身の読めない作業区間IDと、作業中を最初に捉えた時刻を使い、`event_cursor`、`interim_from`、`wait_process`は明示的にnullになる。毎回の観測は元の生きている親paneを読む。長く変化が無くても、nativeの占有が見えている間は同じIDを保つ。親の終了が確かに落ち着いていれば`{state:"idle"}`、証拠が欠けるか曖昧なら`null`。観測専用の行は、Codex以外の待機やinterimに対応するものではなく、過去のnativeのturn UUIDも証明しない。
 
 MCP clientは、initializeで`capabilities.experimental["io.github.kitepon/aiterm-mcp/host-controller"] = {}`を宣言すると、既存のホスト統括向けの経路を使える。これは経路を選ぶ識別であり、認証ではない。送信元、世代、nativeの本人性、作用の保護はそのまま適用する。宣言しないclientは通常の直接経路のまま。client名`bellteam`は後方互換の別名として残る。宣言したcontrollerは、initializeしたclient名と同じ`_meta["aiterm/caller"]`（名前が無ければ`MCP client`）で、interim／followのmetadataを求める。旧`BellTeam`の印も互換のため残る。[機能図とデータフロー](https://github.com/kitepon/aiterm-mcp/blob/main/docs/architecture/host-controller.md)を参照。BellTeam側の呼び手がこのcapabilityへ移るのは別の作業で、この版には含まない。
+
+## 共有するagent環境
+
+どのharnessも、呼び出し元の通常のproject／user環境を使う。Aitermは、harnessの設定、認証、MCP、plugin、skill、permission、trust、memory、historyの保存先をcopy、symlink、filter、置換しない。後片付けで消すのは、Aitermが持つ起動metadataと完了相関のfileだけ。
+
+通常の環境は、端末を開いたMCP processから継ぐ。永続multiplexer serverを起動した呼び出し元の値ではない（0.50.0から）。どのharnessも`env_vars: ["NAME", ...]`を受け付け、その名前は起動コマンドに載り、sessionに登録される。
+
+## ライセンス
+
+MIT

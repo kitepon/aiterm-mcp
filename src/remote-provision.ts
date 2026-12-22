@@ -69,7 +69,11 @@ if [ "$(cat "$ROOT/active/RUNTIME" 2>/dev/null)" = "$NAME" ] && smoke "$ROOT/act
 fi
 rm -rf "$ROOT"/.stage-*
 mkdir -p "$STAGE/x" || fail RUNTIME_DIR_UNAVAILABLE
-get() { curl -fsSL --retry 2 --connect-timeout 20 -o "$STAGE/$1" "$BASE/v$V/$1"; rc=$?; [ $rc = 0 ] && return 0; [ $rc = 22 ] && fail RUNTIME_ARTIFACT_UNAVAILABLE; fail RUNTIME_DOWNLOAD_FAILED; }
+# Retries are ours, not curl --retry: curl 8.14 (macOS 26) then exits 0 on a failure it does not retry (404, unreadable file).
+get() {
+  for wait in 1 2 0; do curl -fsSL --connect-timeout 20 -o "$STAGE/$1" "$BASE/v$V/$1"; rc=$?; [ $rc = 0 ] && return 0; sleep $wait; done
+  [ $rc = 22 ] && fail RUNTIME_ARTIFACT_UNAVAILABLE; fail RUNTIME_DOWNLOAD_FAILED
+}
 get "aiterm-runtime-$V-SHA256SUMS"
 get "$NAME.tar.gz"
 want=$(awk -v n="$NAME.tar.gz" '$2==n || $2=="*"n {print $1}' "$STAGE/aiterm-runtime-$V-SHA256SUMS")

@@ -115,15 +115,10 @@ jobs:
       - name: macOS Node on PATH
         if: matrix.environment == 'macos-native'
         shell: bash
-        run: echo '${{ steps.macos_runtime.outputs.directory }}/bin' >> "$GITHUB_PATH"
-      - name: TEMPORARY curl probe
-        if: matrix.environment == 'macos-native'
-        shell: bash
+        # The runner account's login shell cannot run commands; tmux starts test sessions with $SHELL, so they would end at once.
         run: |
-          command -v tmux curl; /usr/bin/curl --version | head -2; curl --version | head -2
-          d=$(mktemp -d); mkdir "$d/o"
-          curl -fsSL --retry 2 --connect-timeout 20 -o "$d/o/x" "file://$d/nowhere/v2.0.0/x"; echo "rc=$?"; ls -l "$d/o"
-          rm -rf "$d"
+          echo '${{ steps.macos_runtime.outputs.directory }}/bin' >> "$GITHUB_PATH"
+          echo "runner SHELL was ${SHELL:-unset}"; echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
       - name: logical CPU parallelism
         if: matrix.environment != 'windows-native'
         shell: bash

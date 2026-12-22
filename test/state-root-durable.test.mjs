@@ -223,6 +223,81 @@ test('state migration: a fresh TMPDIR does not hide the seats of another; both m
   assert.ok(existsSync(join(three.legacy, 'agents', 'one.' + LAUNCH + '.agent.json')));
 });
 
+const seatMap = seats_ => JSON.stringify({ schema: 'aiterm.terminal-seats.v1', seats: seats_ });
+/** A new root that already holds another root's state, and one quiescent legacy root to merge into it. */
+async function terminalSeats(t, durable, incoming, probes = {}) {
+  const sm = await import(dist('state-migration.js'));
+  sm.setMigrationProbes({ listSessions: () => ({ code: 0, stdout: '', stderr: '' }), identities: () => [], ...probes });
+  const durableBase = fresh(t), newRoot = join(durableBase, 'new'), legacyRoot = join(durableBase, 'legacy');
+  mkdirSync(join(newRoot, '.migrated-from'), { recursive: true }); mkdirSync(legacyRoot);
+  const target = join(newRoot, 'terminal-seats.json');
+  writeFileSync(target, durable); writeFileSync(join(legacyRoot, 'terminal-seats.json'), incoming);
+  sm.migrateOrStampLocked({ durableBase, newRoot, legacyRoot });
+  return { newRoot, legacyRoot, target, seats: () => JSON.parse(readFileSync(target, 'utf8')).seats };
+}
+
+test('state migration: terminal seats of a second legacy root merge per session into an empty or disjoint map', async t => {
+  const empty = await terminalSeats(t, seatMap({}), seatMap({ a: 'r1' }));
+  assert.deepEqual(empty.seats(), { a: 'r1' });
+  assert.equal(existsSync(empty.legacyRoot), false);
+  const disjoint = await terminalSeats(t, seatMap({ b: 'r2' }), seatMap({ a: 'r1' }));
+  assert.deepEqual(disjoint.seats(), { a: 'r1', b: 'r2' });
+  assert.equal(existsSync(disjoint.legacyRoot), false);
+});
+
+test('state migration: the same terminal binding is no collision; a different one keeps the existing map entry and the old root', async t => {
+  const same = await terminalSeats(t, seatMap({ a: 'r1' }), seatMap({ a: 'r1' }));
+  assert.equal(existsSync(same.legacyRoot), false);
+  const conflict = await terminalSeats(t, seatMap({ a: 'r1' }), seatMap({ a: 'r2', b: 'r3' }));
+  assert.deepEqual(conflict.seats(), { a: 'r1', b: 'r3' });
+  assert.ok(existsSync(conflict.legacyRoot));
+  const broken = await terminalSeats(t, 'broken', seatMap({ a: 'r1' }));
+  assert.equal(readFileSync(broken.target, 'utf8'), 'broken');
+  assert.ok(existsSync(broken.legacyRoot));
+});
+
+test('state migration: a seat starting during the merge restores the exact terminal seat map', async t => {
+  let calls = 0;
+  const before = '{ "schema": "aiterm.terminal-seats.v1", "seats": { "b": "r2" } }\n';
+  // The third session list is the one taken after the merge.
+  const s = await terminalSeats(t, before, seatMap({ a: 'r1' }), { listSessions: () => ({ code: 0, stdout: ++calls > 2 ? 'x\n' : '', stderr: '' }) });
+  assert.equal(calls, 3);
+  assert.equal(readFileSync(s.target, 'utf8'), before);
+  assert.ok(existsSync(s.legacyRoot));
+  assert.deepEqual(readdirSync(s.newRoot).sort(), ['.migrated-from', 'terminal-seats.json']);
+});
+
+const lockOf = s => join(s.home, '.aiterm', 'state', '.aiterm-mcp-' + process.getuid() + '.migrate.lock');
+
+test('state migration: a migration lock whose pid now belongs to another process is cleared at once', { skip }, t => {
+  const s = legacyState(t);
+  mkdirSync(join(lockOf(s), '..'), { recursive: true });
+  writeFileSync(lockOf(s), JSON.stringify({ pid: process.pid, started_identity: 'Thu Jan  1 00:00:00 1970' }));
+  const started = Date.now(), result = s.run();
+  assert.equal(result.root, s.newRoot, result.stderr);
+  assert.ok(Date.now() - started < 20_000, 'no 30 s wait');
+});
+
+test('state migration: a live holder in another TZ keeps its migration lock', { skip }, async t => {
+  const s = legacyState(t);
+  const node = (tz, body) => spawn(process.execPath, ['--input-type=module', '-e',
+    `import ${JSON.stringify(dist('core.js'))}; import * as as from ${JSON.stringify(dist('agent-shared.js'))};
+     import * as sm from ${JSON.stringify(dist('state-migration.js'))}; import { defaultStateRoots } from ${JSON.stringify(dist('state-root.js'))}; ${body}`],
+  { env: { PATH: process.env.PATH, HOME: s.home, TMPDIR: s.tmp, TZ: tz } });
+  const holder = node('UTC', `const release = sm.acquireMigrationLock(defaultStateRoots()); console.log('held');
+    process.stdin.once('data', () => { release(); process.exit(0); });`);
+  t.after(() => holder.kill());
+  await new Promise(done => holder.stdout.once('data', done));
+  const waiter = node('Asia/Tokyo', 'console.log(JSON.stringify(as.ensureStateRoot())); process.exit(0);');
+  let out = '', released = false;
+  waiter.stdout.on('data', chunk => out += chunk);
+  const closed = new Promise(done => waiter.on('close', () => done(released)));
+  await new Promise(done => setTimeout(done, 3000));
+  released = true; holder.stdin.write('go');
+  assert.equal(await closed, true, 'the waiter finished before the holder released');
+  assert.equal(JSON.parse(out), s.newRoot);
+});
+
 test('state migration: a symlinked TMPDIR stamped while fresh stays stamped after the legacy root appears', { skip }, t => {
   const s = legacyState(t), real = join(s.root, 'real'), link = join(s.root, 'link');
   mkdirSync(real); symlinkSync(real, link);

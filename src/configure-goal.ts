@@ -21,12 +21,12 @@ export async function configureWithPausedGoal<T>(runtime: ConfigureGoalRuntime, 
   const before = await runtime.goal("inspect");
   if (!confirmed(before) || before.goal === null) return configure();
   if (before.schema !== "aiterm.agent-goal-result.v1") {
-    throw new AitermError("GOAL_CONFIGURE_UNSUPPORTED: このgoalは一時停止に対応していません。goalを停止または完了にしてから agent_configure してください。設定は変えていません。", 2);
+    throw new AitermError("GOAL_CONFIGURE_UNSUPPORTED: This goal does not support pausing. Stop or complete the goal, then run agent_configure. Settings were not changed.", 2);
   }
   if (before.goal?.status !== "active") return configure();
   const paused = await runtime.goal("pause", before.goal);
   if (!confirmed(paused) || paused.outcome !== "applied" || paused.schema !== "aiterm.agent-goal-result.v1" || paused.goal?.status !== "paused") {
-    throw new AitermError(`GOAL_CONFIGURE_PAUSE_UNCONFIRMED: goal=${goalState(paused)} (${paused.reason})。設定は変えていません。goalの状態を確認してから再実行してください。`, 2);
+    throw new AitermError(`GOAL_CONFIGURE_PAUSE_UNCONFIRMED: goal=${goalState(paused)} (${paused.reason}). Settings were not changed. Check the goal state, then run again.`, 2);
   }
   let value!: T;
   let failure: unknown;
@@ -55,9 +55,9 @@ export async function configureWithPausedGoal<T>(runtime: ConfigureGoalRuntime, 
   if (resumedSuccessfully) {
     if (!failed) return value;
     const error = failure instanceof Error ? failure : new Error(String(failure));
-    error.message += " goal=active（一時停止したgoalは再開済み）。";
+    error.message += " goal=active (the paused goal has been resumed).";
     throw error;
   }
-  throw new AitermError(`GOAL_CONFIGURE_RESTORE_UNCONFIRMED: ${applied ? "設定変更は完了" : "設定変更は未完了"}。goal=${restored}。` +
-    (failed ? ` ${failure instanceof Error ? failure.message : String(failure)}` : "") + " goalの状態を確認してください。", 2);
+  throw new AitermError(`GOAL_CONFIGURE_RESTORE_UNCONFIRMED: ${applied ? "Settings change completed" : "Settings change not completed"}. goal=${restored}.` +
+    (failed ? ` ${failure instanceof Error ? failure.message : String(failure)}` : "") + " Check the goal state.", 2);
 }

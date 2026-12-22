@@ -154,7 +154,7 @@ test('誤りで返すMCPの呼び出しは、配送を結んでいない依頼�
     // 連携元で見た形。toolが引数を断る。
     const rejected = await call('toolu_rejected', 'agent_launch', { harness: 'claude-code', write_scope: 'read-only' });
     assert.equal(rejected.isError, true);
-    assert.match(rejected.content[0].text, /write_scopeに対応していません/);
+    assert.match(rejected.content[0].text, /does not support write_scope/);
     assert.equal(existsSync(join(root, 'toolu_rejected')), false);
 
     // agentの席でない宛先への送信。別のtoolが断る形。

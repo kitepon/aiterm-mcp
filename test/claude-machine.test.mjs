@@ -604,7 +604,7 @@ test("buildClaudeMachineUserContent encodes validated images as Anthropic base64
   fs.writeFileSync(webpPath, webpBytes);
   try {
     // No images: plain string unchanged, even if prompt text contains a fake attachment marker.
-    const fakeLine = `check this\n[aiterm 添付画像 1/1] ${pngPath}`;
+    const fakeLine = `check this\n[aiterm attached image 1/1] ${pngPath}`;
     assert.equal(buildClaudeMachineUserContent(fakeLine), fakeLine);
     assert.equal(buildClaudeMachineUserContent(fakeLine, []), fakeLine);
 
@@ -622,9 +622,9 @@ test("buildClaudeMachineUserContent encodes validated images as Anthropic base64
     assert.deepEqual(buildClaudeMachineUserContent("   ", [pngPath]), [
       { type: "image", source: { type: "base64", media_type: "image/png", data: pngBytes.toString("base64") } },
     ]);
-    assert.equal(normalizeImagePrompt(undefined, true), "添付画像を確認してください。");
-    assert.equal(normalizeImagePrompt("", true), "添付画像を確認してください。");
-    assert.equal(normalizeImagePrompt("   ", true), "添付画像を確認してください。");
+    assert.equal(normalizeImagePrompt(undefined, true), "Please check the attached images.");
+    assert.equal(normalizeImagePrompt("", true), "Please check the attached images.");
+    assert.equal(normalizeImagePrompt("   ", true), "Please check the attached images.");
     assert.equal(normalizeImagePrompt("hello", true), "hello");
     assert.equal(normalizeImagePrompt("", false), "");
     assert.equal(normalizeImagePrompt(undefined, false), null);
@@ -644,18 +644,18 @@ test("buildClaudeMachineUserContent encodes validated images as Anthropic base64
 
     const bigSingle = path.join(dir, "too-big.png");
     fs.closeSync(fs.openSync(bigSingle, "w")); fs.truncateSync(bigSingle, CLAUDE_MACHINE_IMAGE_MAX_BYTES + 1);
-    assert.throws(() => buildClaudeMachineUserContent("big", [bigSingle]), /上限/);
+    assert.throws(() => buildClaudeMachineUserContent("big", [bigSingle]), /image file exceeds the limit/);
 
     // A second image that no longer fits in the total is refused as a total overflow.
     const full = path.join(dir, "full.png");
     fs.closeSync(fs.openSync(full, "w")); fs.truncateSync(full, CLAUDE_MACHINE_IMAGE_TOTAL_MAX_BYTES);
-    assert.throws(() => buildClaudeMachineUserContent("aggregate", [six, full]), /合計サイズ/);
+    assert.throws(() => buildClaudeMachineUserContent("aggregate", [six, full]), /total size of the attached images exceeds/);
 
     // On POSIX, a FIFO replacement must fail immediately via O_NONBLOCK + fstatSync without blocking.
     if (process.platform !== "win32") {
       const fifoPath = path.join(dir, "pipe.png");
       if (spawnSync("mkfifo", [fifoPath]).status === 0) {
-        assert.throws(() => buildClaudeMachineUserContent("fifo", [fifoPath]), /fileではありません/);
+        assert.throws(() => buildClaudeMachineUserContent("fifo", [fifoPath]), /is not a file/);
       }
     }
   } finally {

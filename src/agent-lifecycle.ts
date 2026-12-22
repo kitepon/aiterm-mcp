@@ -43,7 +43,7 @@ export const agentLifecycleSchema = z.union([
 export type AgentLifecycle = z.infer<typeof agentLifecycleSchema>;
 type Launch = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
 const file = (meta: Launch, suffix: string) => agentMetadataPath(meta.aiterm_session, meta.launch_id).replace(/\.agent\.json$/, suffix);
-const unavailable = () => new AitermError("AGENT_LIFECYCLE_UNCONFIRMED: 席の休止・復帰記録を確認できません。", 2);
+const unavailable = () => new AitermError("AGENT_LIFECYCLE_UNCONFIRMED: Cannot confirm the seat's hibernate/resume record.", 2);
 function read<T>(meta: Launch, suffix: string, schema: z.ZodType<T>): T | null {
   let body: string;
   try {

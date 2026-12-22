@@ -32,7 +32,7 @@ public static class AitermLauncher {
       var output=child.StandardOutput.ReadToEndAsync();
       var error=child.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError());
       child.WaitForExit(); System.Threading.Tasks.Task.WaitAll(output,error);
-      if(child.ExitCode!=0) throw new InvalidOperationException("中継の起動準備に失敗しました");
+      if(child.ExitCode!=0) throw new InvalidOperationException("Failed to prepare the relay launch");
       using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(output.Result)))
         return (LaunchPlan)new DataContractJsonSerializer(typeof(LaunchPlan)).ReadObject(stream);
     }
@@ -45,7 +45,7 @@ public static class AitermLauncher {
       using(var lifetime=new AitermNativeProcess.Lifetime())
       using(var server=AitermNativeProcess.Start(AitermNativeProcess.ParentId(),${literal(binary)},plan.arguments,plan.directory!=null,lifetime)) {
         if(plan.directory==null) return server.Wait();
-        // 中継は公式CLIのjobを継承する。launcherは終了監視だけを担い、JSON-RPCを通さない。
+        // The relay inherits the official CLI's job. The launcher only monitors exit and does not pass JSON-RPC through.
         using(var bridge=AitermNativeProcess.Start(server.Pid,${literal(node)},new string[] {
           plan.relay,"--serve",${literal(binary)},plan.directory,plan.endpoint,server.Pid.ToString()
         },false,null)) {
@@ -55,7 +55,7 @@ public static class AitermLauncher {
           return code;
         }
       }
-    } catch(Exception error) { Console.Error.WriteLine("aiterm-mcp: Windows起動失敗: "+error.Message); return 1; }
+    } catch(Exception error) { Console.Error.WriteLine("aiterm-mcp: Windows launch failed: "+error.Message); return 1; }
     finally { if(plan!=null && plan.directory!=null && Directory.Exists(plan.directory)) Directory.Delete(plan.directory,true); }
   }
 }

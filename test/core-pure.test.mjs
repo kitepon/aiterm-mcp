@@ -94,10 +94,10 @@ test("reduceOutput: 60 行超は head30 + ヒント + tail20 に畳む", () => {
   assert.equal(out.length, 31 + 20); // head30 + hint(1) + tail20
   assert.equal(out[0], "line0");
   assert.equal(out[29], "line29");
-  assert.equal(out[30], '… 〈50 行省略。全文は full=true、範囲は line_range="A:B"〉 …');
+  assert.equal(out[30], '… <50 lines omitted; full text with full=true, a range with line_range="A:B"> …');
   assert.equal(out[31], "line80");
   assert.equal(out[50], "line99");
-  assert.match(meta, /\[aiterm sess: 51 行 \/ ~\d+ tok \(raw 100 行 \/ ~\d+ tok\); 50 行 hidden\]/);
+  assert.match(meta, /\[aiterm sess: 51 lines \/ ~\d+ tok \(raw 100 lines \/ ~\d+ tok\); 50 lines hidden\]/);
 });
 
 test("reduceOutput: elide=false なら折りたたまない", () => {
@@ -112,7 +112,7 @@ test("reduceOutput: 少数の巨大行は行数を保ったまま行内を省略
   const out = body.split("\n");
   assert.equal(out.length, 3);
   assert.ok(body.length < 10_000, `出力が有界: ${body.length}`);
-  assert.equal((body.match(/行内 \d+ 文字省略/g) ?? []).length, 3);
+  assert.equal((body.match(/\d+ chars omitted in line/g) ?? []).length, 3);
   assert.ok(out.every((line, i) => line.startsWith(String(i))), "行順序を保つ");
 });
 
@@ -132,7 +132,7 @@ test("reduceOutput: elide=false は巨大行もそのまま返し line_range の
 
 test("reduceOutput: メタは raw 行数/トークン概算を併記", () => {
   const [, meta] = core.reduceOutput("a\nb\nc", "x");
-  assert.match(meta, /^\[aiterm x: 3 行 \/ ~\d+ tok \(raw 3 行 \/ ~\d+ tok\)\]$/);
+  assert.match(meta, /^\[aiterm x: 3 lines \/ ~\d+ tok \(raw 3 lines \/ ~\d+ tok\)\]$/);
 });
 
 // ---------------------------------------------------------------- agent_done screen settle
@@ -336,8 +336,8 @@ test("agent_done ready gate: production既定は11回連続readyを要求する"
 // ---------------------------------------------------------------- 起動コマンドの表示のまま＝TUI未描画（実被弾: 負荷平均300超のmacOSで30秒以内にTUIが出ず unrecognized_screen）
 const LAUNCH_LINE = "cd '/Users/kite/work' && AITERM_AGENT_KIND='claude' AITERM_SESSION_ID='t4' "
   + "AITERM_AGENT_LAUNCH_ID='c3c39e11cd081dea4c4cf08120b0d70f' claude --dangerously-skip-permissions "
-  + "--append-system-prompt '<aiterm_subagent_context>\nあなたはaitermから起動されたsub-agentであり、root agentではありません。\n"
-  + "role=subagent\nlineage=host-root>claude:t4\n任務の所有権を保ち、結果を親へ返してください。\n</aiterm_subagent_context>'";
+  + "--append-system-prompt '<aiterm_subagent_context>\nYou are a sub-agent launched by aiterm, not the root agent.\n"
+  + "role=subagent\nlineage=host-root>claude:t4\nKeep ownership of the task and return the result to the parent.\n</aiterm_subagent_context>'";
 // bashは複数行の引用を継続prompt「> 」付きで表示し、長い行は端末幅で折り返す（実機採取の形）。
 const launchEcho = (line) => {
   const [first, ...rest] = line.split("\n");
@@ -348,7 +348,7 @@ const CLAUDE_READY = " ▐▛███▛█   Claude Code v2.1.288\n▝▜█�
 test("launch echo: 起動コマンドの表示で終わる画面はTUI未描画と判定する", () => {
   assert.equal(core.launchEchoIsLastOnScreen(`${launchEcho(LAUNCH_LINE)}\n\n\n`, LAUNCH_LINE), true);
   // 端末幅の折返しで語の途中に空白や改行が入っても同じ
-  const wrapped = launchEcho(LAUNCH_LINE).replace("自己複製", "自己\n複製").replace("結果を親へ", "結果を 親へ");
+  const wrapped = launchEcho(LAUNCH_LINE).replace("sub-agent", "sub-\nagent").replace("return the result", "return the res ult");
   assert.equal(core.launchEchoIsLastOnScreen(wrapped, LAUNCH_LINE), true);
   // 混んだ端末ではshellの表示自体が途中まで（継続行の途中で止まっている）
   const partial = launchEcho(LAUNCH_LINE).split("\n").slice(0, 3).join("\n");
@@ -783,7 +783,7 @@ test("agentWaitLaunchForm: 未知/未申告の親には汎用の非ブロック�
     core.setParentClient(client);
     const form = core.agentWaitLaunchForm("aiterm-wait --session t1 --cursor 0");
     assert.doesNotMatch(form, /run_in_background/, `ホスト固有形を漏らさない: ${JSON.stringify(client)}`);
-    assert.match(form, /親のターンを塞がない別プロセス/, `非ブロックを要求する: ${JSON.stringify(client)}`);
+    assert.match(form, /separate process that does not block the parent's turn/, `非ブロックを要求する: ${JSON.stringify(client)}`);
   }
   core.setParentClient(null);
 });
@@ -791,10 +791,10 @@ test("agentWaitLaunchForm: 未知/未申告の親には汎用の非ブロック�
 test("agentDispatchGuide: 先頭で待たないことを宣言し、待ちコマンドと禁止事項を含む", () => {
   const guide = core.agentDispatchGuide("t7", 4096);
   const first = guide.split("\n")[0];
-  assert.match(first, /投げっぱなしでよい/, "1行目で投げっぱなしを許諾する");
-  assert.match(first, /ここで待たない/, "1行目で待たないことを宣言する");
+  assert.match(first, /^Fire and forget/, "1行目で投げっぱなしを許諾する");
+  assert.match(first, /do not wait here/, "1行目で待たないことを宣言する");
   assert.match(guide, /aiterm-wait --session t7 --cursor 4096/, "cursorを含む正しい待ちコマンドを出す");
-  assert.match(guide, /foreground 実行は親を最大 600 秒塞ぐ/, "foreground実行の害を明示する");
+  assert.match(guide, /foreground, as that blocks the parent for up to 600 seconds/, "foreground実行の害を明示する");
   assert.match(guide, /pty_read\(agent_transcript:true\)/, "回収経路を示す");
 });
 
@@ -814,16 +814,16 @@ test("開始未確認の返りは、起動が普通に返った形と組で見�
   const note = core.initialPromptUnconfirmedNote("child", "start_unconfirmed");
   assert.ok(note.includes(core.INITIAL_PROMPT_UNCONFIRMED_MARK));
   assert.match(note, /reason=start_unconfirmed/);
-  assert.match(note, /再送もagentの起動し直しもしない/);
+  assert.match(note, /neither resend it nor restart the agent/);
   assert.match(note, /pty_observe\(child\)/);
 });
 
 test("Claude Code親へのdispatchはwaiter起動を要求せず、自動配送を案内する", () => {
   try {
     core.setParentClient("claude-code");
-    assert.match(core.agentDispatchGuide("child", 100), /Claude Code親へ自動配送/);
+    assert.match(core.agentDispatchGuide("child", 100), /delivers the answer body to this Claude Code parent automatically/);
     assert.doesNotMatch(core.agentDispatchGuide("child", 100), /aiterm-wait|Bash\(/);
-    assert.match(core.agentWaitGuide("child"), /自動配送/);
+    assert.match(core.agentWaitGuide("child"), /delivered automatically|delivers the answer body.*automatically/);
   } finally { core.setParentClient(null); }
 });
 
@@ -831,14 +831,14 @@ test("Cursor親へのdispatchは回答の差し込みと背景のwait_processを
   try {
     core.setParentClient("cursor-vscode");
     const guide = core.agentDispatchGuide("child", 100);
-    assert.match(guide, /この会話へ自動で届く/);
+    assert.match(guide, /arrives in this conversation automatically/);
     assert.match(guide, /wait_process/);
     assert.doesNotMatch(guide, /aiterm-wait/);
     assert.match(core.agentWaitGuide("child"), /wait_process/);
     core.setParentClient("cursor-vscode (via mcp-remote 0.1.29)");
-    assert.match(core.agentDispatchGuide("child", 100), /この会話へ自動で届く/);
+    assert.match(core.agentDispatchGuide("child", 100), /arrives in this conversation automatically/);
     core.setParentClient("Cursor");
-    assert.match(core.agentDispatchGuide("child", 100), /この会話へ自動で届く/, "Cursor CLIも同じ案内");
+    assert.match(core.agentDispatchGuide("child", 100), /arrives in this conversation automatically/, "Cursor CLIも同じ案内");
   } finally { core.setParentClient(null); }
 });
 
@@ -846,7 +846,7 @@ test("agentWaitGuide: 復旧案内は取りこぼしゼロの --cursor 0 を維�
   // cursor 省略時の既定は waiter 起動時 EOF＝案内表示〜実行の間に届いた done を読み飛ばす race。
   const guide = core.agentWaitGuide("t9");
   assert.match(guide, /aiterm-wait --session t9 --cursor 0/, "0起点を明示する");
-  assert.match(guide, /親はここで待たない/, "復旧経路でも親を待たせない");
+  assert.match(guide, /the parent does not wait here/, "復旧経路でも親を待たせない");
   assert.match(guide, /outcome=done/, "exit≠完了の判定基準を示す");
 });
 
@@ -914,11 +914,11 @@ test("attachImages: 絶対パスの画像を本文末尾へ添付行として付
   fs.writeFileSync(b, "x");
   assert.equal(
     core.attachImages("これを見て", [a, b]),
-    `これを見て\n\n[aiterm 添付画像 1/2] ${a}\n[aiterm 添付画像 2/2] ${b}\n添付画像は上のファイルを読んで確認する。`,
+    `これを見て\n\n[aiterm attached image 1/2] ${a}\n[aiterm attached image 2/2] ${b}\nCheck the attached images by reading the files above.`,
   );
   assert.equal(
     core.attachImages("", [a]),
-    `添付画像を確認してください。\n\n[aiterm 添付画像 1/1] ${a}\n添付画像は上のファイルを読んで確認する。`,
+    `Please check the attached images.\n\n[aiterm attached image 1/1] ${a}\nCheck the attached images by reading the files above.`,
   );
 });
 
@@ -926,12 +926,12 @@ test("attachImages: 相対パス・未対応拡張子・不在・directoryはtyp
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-image-"));
   const png = path.join(dir, "a.png");
   fs.writeFileSync(png, "x");
-  assert.throws(() => core.attachImages("t", ["a.png"]), /image\[0\] は画像ファイルの絶対パス/u);
-  assert.throws(() => core.attachImages("t", [path.join(dir, "a.txt")]), /image\[0\] の拡張子に対応していません/u);
-  assert.throws(() => core.attachImages("t", [png, path.join(dir, "missing.png")]), /image\[1\] が読めません/u);
-  assert.throws(() => core.attachImages("t", [dir + ".png"]), /image\[0\] が読めません/u);
+  assert.throws(() => core.attachImages("t", ["a.png"]), /Specify image\[0\] as the absolute path of an image file/u);
+  assert.throws(() => core.attachImages("t", [path.join(dir, "a.txt")]), /The extension of image\[0\] is not supported/u);
+  assert.throws(() => core.attachImages("t", [png, path.join(dir, "missing.png")]), /Cannot read image\[1\]/u);
+  assert.throws(() => core.attachImages("t", [dir + ".png"]), /Cannot read image\[0\]/u);
   fs.mkdirSync(path.join(dir, "d.png"));
-  assert.throws(() => core.attachImages("t", [path.join(dir, "d.png")]), /image\[0\] はfileではありません/u);
+  assert.throws(() => core.attachImages("t", [path.join(dir, "d.png")]), /image\[0\] is not a file/u);
 });
 
 // ---------------------------------------------------------------- APIエラー終了の検知
@@ -1040,7 +1040,7 @@ test("pty_list: server片付け中の一覧は短く読み直し、片付けが�
   assert.equal(calls, 3, "片付けが終わった時点で読み直しを止める");
   let stuck = 0;
   assert.throws(() => core.listSessionsResult([], () => { stuck++; return exiting; }),
-    /セッション一覧を取得できません: server exited unexpectedly/u, "読み直しても分からなければ空へ丸めない");
+    /Cannot get the session list: server exited unexpectedly/u, "読み直しても分からなければ空へ丸めない");
   assert.ok(stuck > 1 && stuck <= 30, `上限の中で読み直す: ${stuck}`);
   const other = { code: 1, stdout: "", stderr: "error connecting to /tmp/aiterm-test/default (Permission denied)" };
   let once = 0;

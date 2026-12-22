@@ -41,7 +41,7 @@ const nativeReads = new Set(["list-sessions", "list-commands", "list-panes", "li
 const nativePanes = new Set(["send-keys", "paste-buffer", "pipe-pane", "capture-pane", "display-message", "list-panes", "rename-window", "set-window-option"]);
 // Every site names itself: the same refusal text from fifteen places could not be traced (macbook 2026-11-10).
 // Proven replacement only when tmux itself says the session/server is gone or its identity differs; any other read failure is identity_unknown.
-const nativeTargetUnavailable = (reason: string) => new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: native端末の本人性を確認できません。native_reason=${reason}`,
+const nativeTargetUnavailable = (reason: string) => new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Cannot verify the identity of the native terminal. native_reason=${reason}`,
   /^native_identity_changed|^native_pane_exited|^native_creation_marker_changed|^native_pane_gone\(.*(can't find|no server running|no such session)/is.test(reason) ? "native_replaced" : "identity_unknown");
 const tmuxFailure = (r: { code: number; stderr: string }) => `rc=${r.code} ${r.stderr.trim().split("\n")[0].slice(0, 160)}`.trim();
 function verifyNativeTarget(frame: NativeTarget): void {
@@ -99,7 +99,7 @@ export function withNativeSessionSetupRollback<T>(shell: string, body: () => T):
     // Only a complete listing proves absence; an already absent native (the created callback may have closed it) is a finished rollback.
     if (rows && name !== null && !rows.some(row => row[1] === name)) { if (error instanceof AitermError) error.nativeSessionAbsent = name; }
     else if (created && (!rows || rows.some(row => row[0] === created.native_id)) && error instanceof Error)
-      error.message += "\ncreation_rollback_unconfirmed: 作成した端末の片付けを確認できません。";
+      error.message += "\ncreation_rollback_unconfirmed: Cannot confirm cleanup of the created terminal.";
     throw error;
   } finally { delete frame.setup; }
 }
@@ -297,16 +297,16 @@ export function ensureWinPsmux(observe = true, deadline?: number): void {
     const code = (r.error as NodeJS.ErrnoException).code;
     if (code === "ENOENT")
       ptyDependencyError(
-        "psmux が見つかりません。Windows ネイティブでは psmux が必要です（導入例: winget install marlocarlo.psmux）。既存の psmux を使う場合は AITERM_PSMUX でパスを指定してください。",
+        "psmux was not found. psmux is required on native Windows (to install, for example: winget install marlocarlo.psmux). To use an existing psmux, set its path in AITERM_PSMUX.",
         observe,
       );
-    ptyDependencyError(`psmux を起動できませんでした（${code ?? "unknown"}）。`, observe);
+    ptyDependencyError(`Could not start psmux (${code ?? "unknown"}).`, observe);
   }
   if (r.status !== 0)
-    ptyDependencyError("psmux -V が失敗しました。`psmux -V` が通るか確認してください。", observe);
+    ptyDependencyError("psmux -V failed. Check that `psmux -V` succeeds.", observe);
   if (!psmuxVersionSupported(r.stdout ?? "")) {
     if (deadline !== undefined) throw new PtyDiagnosticError("dependency_unavailable");
-    ptyDependencyError("psmux 3.3.8以上が必要です。winget upgrade --id marlocarlo.psmux --source winget で更新してください。", observe);
+    ptyDependencyError("psmux 3.3.8 or later is required. Update it with winget upgrade --id marlocarlo.psmux --source winget.", observe);
   }
   winPsmuxVersion = /^psmux (\d+\.\d+\.\d+)(?:\s|$)/mu.exec(r.stdout ?? "")?.[1] ?? null;
   winPsmuxOk = true;
@@ -418,7 +418,7 @@ export function openPsmuxServerToDesktop(
     if (serverPid > 0 || waited >= PSMUX_SERVER_PID_WAIT_MS) break;
     pause(PSMUX_DESKTOP_ACCESS_POLL_MS);
   }
-  const result = serverPid > 0 ? (o.grant ?? runPsmuxServerAccessScript)(serverPid) : "psmuxの本体のpidを問えません";
+  const result = serverPid > 0 ? (o.grant ?? runPsmuxServerAccessScript)(serverPid) : "Cannot query the pid of the psmux process";
   if (result === "desktop") {
     // 画面のある側のprocessは、何度立てても同じ答えになる。以後は問わない。
     if (o.wanted === undefined) psmuxOnDesktop = true;
@@ -439,14 +439,14 @@ export function openPsmuxServerToDesktop(
 // tmux が見つからないときの説明。macOS は tmux を同梱せず、Homebrew の bin は GUI 起動時の PATH に
 // 入らないため、原因と対処（導入・自動探索・AITERM_TMUX 上書き）を正直に提示する。
 function tmuxMissingMessage(): string {
-  const head = "tmux が見つかりません（PATH 上に存在しません）。aiterm は実行時に tmux を必要とします。";
+  const head = "tmux was not found (it is not on PATH). aiterm requires tmux at runtime. ";
   const hint =
     process.platform === "darwin"
-      ? "macOS では `brew install tmux` で導入してください。GUI から起動された場合、Homebrew の bin " +
-        "（Apple Silicon: /opt/homebrew/bin、Intel: /usr/local/bin）が PATH に含まれないことがあります" +
-        "（その場合 aiterm が自動で探索します）。"
-      : "（例: Debian/Ubuntu は `sudo apt install tmux`）。";
-  const override = "別の場所にある tmux を使うには AITERM_TMUX=/path/to/tmux を指定してください。";
+      ? "On macOS, install it with `brew install tmux`. When launched from a GUI, Homebrew's bin " +
+        "(Apple Silicon: /opt/homebrew/bin, Intel: /usr/local/bin) may not be on PATH " +
+        "(aiterm searches for it automatically in that case). "
+      : "(For example, on Debian/Ubuntu: `sudo apt install tmux`.) ";
+  const override = "To use a tmux located elsewhere, set AITERM_TMUX=/path/to/tmux.";
   return `${head}${hint}${override}`;
 }
 
@@ -469,7 +469,7 @@ export function resolveTmux(observe = true, deadline?: number): string {
     if (!r.error && r.status === 0) return (tmuxBin = override);
     if (tmuxStartTransient(r)) throw new AitermError(`PTY_START_FAILED: tmux could not be started now (${(r.error as NodeJS.ErrnoException | undefined)?.code ?? r.signal}). Retry later.`, 2);
     ptyDependencyError(
-      `AITERM_TMUX に指定された tmux を起動できません: ${override}（\`${override} -V\` が通りません）`,
+      `Cannot start the tmux specified by AITERM_TMUX: ${override} (\`${override} -V\` does not succeed)`,
       observe,
     );
   }
@@ -485,7 +485,7 @@ export function resolveTmux(observe = true, deadline?: number): string {
   for (const cand of ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"]) {
     try {
       fs.accessSync(cand, fs.constants.X_OK);
-      if (deadline === undefined) console.error(`aiterm: tmux が PATH 上に無いため ${cand} を使用します`);
+      if (deadline === undefined) console.error(`aiterm: tmux is not on PATH, so using ${cand}`);
       return (tmuxBin = cand);
     } catch {
       /* 次の候補へ */
@@ -572,8 +572,8 @@ function runTmux(
       continue;
     }
     if (frame.allowRefusal) return finishTmux(r, args, observe);
-    throw reason === null ? new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: tmuxがnative端末の照合条件を評価しませんでした（server側の書式の時間切れ）。"
-      + "端末の本人性は読み取りで一致しています。操作していません。native_reason=native_condition_unevaluated", "identity_unknown")
+    throw reason === null ? new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: tmux did not evaluate the native terminal match condition (server-side format timed out). "
+      + "The terminal's identity matches on read. No operation was performed. native_reason=native_condition_unevaluated", "identity_unknown")
       : nativeTargetUnavailable(reason);
   }
 }
@@ -607,7 +607,7 @@ function finishTmux(r: SpawnSyncReturns<string>, args: string[], observe: boolea
   // ENOBUFS（出力が 64MiB 超）を「code=1 の失敗」へ握り潰すと部分/空 stdout を正常扱いしてしまう。区別して投げる。
   // EXPECTED-FAILURE: 外部システム境界（tmux 出力過大）
   if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOBUFS") {
-    throw new AitermError(`tmux 出力が 64MiB を超えました（${args[0]}）。範囲を絞って読んでください。`, 2);
+    throw new AitermError(`tmux output exceeded 64MiB (${args[0]}). Narrow the range and read again.`, 2);
   }
   // 解決済み tmux が実行時に消えた（アンインストール等）場合の ENOENT を、空 stderr の code=1 へ握り潰さない。
   // 通常は resolveTmux() が事前に弾くため発火しないが、mid-run 消滅に対する正直な防御。
@@ -677,7 +677,7 @@ export function macGuiTmuxPlist(label: string, dir: string, argv: string[], env:
 }
 
 function startTmuxInMacGui(bin: string, argv: string[], env: NodeJS.ProcessEnv): SpawnSyncReturns<string> | null {
-  return runInMacGui([bin, ...argv], env, process.cwd(), 30_000, "launchd経由のtmux起動が30秒以内に終わりませんでした");
+  return runInMacGui([bin, ...argv], env, process.cwd(), 30_000, "tmux startup via launchd did not finish within 30 seconds");
 }
 
 // 起動前の認証確認（`claude auth status`・`agent status` 等）も keychain を読むので、tmux server と同じく
@@ -686,7 +686,7 @@ export function spawnInMacGuiWhenOutsideAqua(bin: string, args: string[], option
   if (!macOutsideAqua()) return null;
   const timeout = options.timeout ?? 30_000;
   const input = options.input === undefined ? undefined : typeof options.input === "string" ? options.input : Buffer.from(options.input.buffer, options.input.byteOffset, options.input.byteLength);
-  return runInMacGui([bin, ...args], options.env ?? process.env, String(options.cwd ?? process.cwd()), timeout, `launchd経由の ${path.basename(bin)} ${args.join(" ")} が${timeout}ms以内に終わりませんでした`, input, options.until);
+  return runInMacGui([bin, ...args], options.env ?? process.env, String(options.cwd ?? process.cwd()), timeout, `${path.basename(bin)} ${args.join(" ")} via launchd did not finish within ${timeout}ms`, input, options.until);
 }
 
 function runInMacGui(argv: string[], env: NodeJS.ProcessEnv, cwd: string, timeoutMs: number, timeoutMessage: string, input?: string | Buffer, until?: string): SpawnSyncReturns<string> | null {
@@ -809,7 +809,7 @@ export function paneCommandArgs(shell: string): string[] {
 function tmuxHasSessionEnvironmentFlags(version?: string): boolean {
   const observed = version ?? spawnSync(resolveTmux(), ["-V"], { encoding: "utf8", timeout: 5000 }).stdout;
   const match = /^tmux (\d+)\.(\d+)/.exec(observed ?? "");
-  if (!match) throw new AitermError("tmuxの環境変数機能を判定できません", 2);
+  if (!match) throw new AitermError("Cannot determine tmux's environment variable support", 2);
   return Number(match[1]) > 3 || (Number(match[1]) === 3 && Number(match[2]) >= 2);
 }
 
@@ -871,7 +871,7 @@ export function registeredSessionEnvironment(name: string): string[] | null {
 }
 
 export function registerSessionEnvironment(observe: boolean, name: string, keys: string[]): { code: number; stdout: string; stderr: string } {
-  if (keys.some(key => !ENV_NAME.test(key))) throw new AitermError("env_varsの環境変数名が不正です", 2);
+  if (keys.some(key => !ENV_NAME.test(key))) throw new AitermError("Invalid environment variable name in env_vars", 2);
   return runTmux(observe, undefined, ["set-option", "-t", `=${name}:`, REGISTERED_ENV_OPTION, [...new Set(keys)].join(" ")]);
 }
 
@@ -954,7 +954,7 @@ export function tmuxNewSession(
     if (uncovered?.length === 0) return r;
     runTmux(false, undefined, ["kill-session", "-t", `=${name}`]);
     if (guarded || pinned || !uncovered || attempt >= 2) {
-      return { code: 1, stdout: "", stderr: "共通環境の変数をsessionから外せなかったため、sessionを破棄しました" };
+      return { code: 1, stdout: "", stderr: "Destroyed the session because the shared environment variables could not be removed from it" };
     }
     for (const key of uncovered) others.add(key);
   }

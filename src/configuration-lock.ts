@@ -30,7 +30,7 @@ function readLock(file: string): Buffer | null {
 }
 
 const refusal = (reason: string) => {
-  const error = new AitermError(`${CONFIGURATION_LOCKED}: ${reason} 設定は変えていません。`, 2);
+  const error = new AitermError(`${CONFIGURATION_LOCKED}: ${reason} Settings were not changed.`, 2);
   error.configureRefusal = { code: CONFIGURATION_LOCKED, relaunch: false, selection_excluded: false };
   return error;
 };
@@ -40,14 +40,14 @@ export function assertConfigurationKey(name: string, key: string | undefined): v
   const file = lockPath(name), stored = file ? readLock(file) : null;
   if (!stored) return;
   const given = key === undefined ? null : hash(key);
-  if (!given || !crypto.timingSafeEqual(stored, given)) throw refusal("この席のmodel／effortは固定されています。持ち主の鍵なしには変えられません。");
+  if (!given || !crypto.timingSafeEqual(stored, given)) throw refusal("The model/effort of this seat is locked. It cannot be changed without the owner's key.");
 }
 
 /** launcherの固定・解除。固定中の鍵違いは断る。同じ鍵の固定と、固定していない席の解除は何もしない。 */
 export function applyConfigurationLock(name: string, action: "lock" | "unlock", key: string | undefined): "locked" | "unlocked" {
-  if (key === undefined || !KEY_RE.test(key)) throw new AitermError("CONFIGURATION_LOCK_KEY_INVALID: configuration_lock_keyは記号を含む印字可能なASCII 16〜128文字で指定してください。", 2);
+  if (key === undefined || !KEY_RE.test(key)) throw new AitermError("CONFIGURATION_LOCK_KEY_INVALID: configuration_lock_key must be 16 to 128 printable ASCII characters including symbols.", 2);
   const file = lockPath(name);
-  if (!file) throw new AitermError(`session '${name}' は agent session ではありません。`, 2);
+  if (!file) throw new AitermError(`session '${name}' is not an agent session.`, 2);
   assertConfigurationKey(name, key);
   if (action === "unlock") { fs.rmSync(file, { force: true }); return "unlocked"; }
   writeJson0600(file, { schema: "aiterm.configuration-lock.v1", key_sha256: hash(key).toString("hex") });
@@ -65,5 +65,5 @@ export function assertNoModelInput(name: string, input: { text?: string; key?: s
     || (input.key !== undefined && MODEL_PICKER_KEY.test(input.key.toLowerCase().replace(/[-+\s]/g, "")));
   if (!model) return;
   const file = lockPath(name);
-  if (file && readLock(file)) throw refusal("この席のmodel／effortは固定されています。席への入力では変えられません。");
+  if (file && readLock(file)) throw refusal("The model/effort of this seat is locked. It cannot be changed by input to the seat.");
 }

@@ -7,17 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- The default state root is now durable: `<home>/.aiterm/state/aiterm-mcp-<uid>` (after `AITERM_STATE_BASE`, a Windows `TMPDIR` and an existing `XDG_RUNTIME_DIR`; `os.tmpdir()` stays the last resort). The first run copies the previous `os.tmpdir()` seat state atomically and leaves it in place.
-- A hibernated seat whose `.agent.json` was removed by OS temp cleaning is no longer stuck on `AGENT_RESUME_UNCONFIRMED`: observe reports no seat, send answers `AGENT_SESSION_REQUIRED`, `pty_close` clears it, and it is retired after three days. Any record that is not clearly hibernated on this socket stays protected.
-- Steer dependency aligned to `^0.6.1`; stale process-count comments for the `mcp-lazy` relay removed.
-
 ## [0.70.184] - 2026-12-21
 
 - Release candidate. Command-line help and English error text; no change to any programmatic error code or tool result shape.
 - `aiterm-runtime-errors`, `aiterm-wait` and `aiterm-remote-terminal` accept `--help` / `-h` and print English usage on stdout with exit 0 (`aiterm-wait` no longer rejects `--help` as an unknown flag; `aiterm-remote-terminal` no longer exits 64). `aiterm-setup` and `aiterm-update` print English usage. A mistyped `aiterm-runtime-errors` command now prints its usage and `{"ok":false,"code":"AITERM_RUNTIME_ERRORS_USAGE"}` instead of being reported as `AITERM_RUNTIME_ERROR_STORE_OPERATION_FAILED`.
 - The usage, help and error text of `aiterm-setup`, `aiterm-update`, `aiterm-wait` and `aiterm-runtime-errors`, the `agent_wait.include_answer` schema description, and the `AGENT_AUTH_INPUT_INVALID` messages are now English.
 - A malformed compacted `remote` or `terminal` tool argument is reported as one line (`REMOTE_INVALID: remote.host: ...`) instead of a raw ZodError JSON array.
-- `README.ja.md` is now included in the npm package. `aiterm-steer-delivery` stays at `^0.6.0`.
+- `README.ja.md` is now included in the npm package.
+- The default state root is now durable: `<home>/.aiterm/state/aiterm-mcp-<uid>` (after `AITERM_STATE_BASE`, a Windows `TMPDIR` and an existing `XDG_RUNTIME_DIR`; `os.tmpdir()` stays the last resort). The first run copies the previous `os.tmpdir()` seat state atomically and leaves it in place.
+- A hibernated seat whose `.agent.json` was removed by OS temp cleaning is no longer stuck on `AGENT_RESUME_UNCONFIRMED`: observe reports no seat, send answers `AGENT_SESSION_REQUIRED`, `pty_close` clears it, and it is retired after three days. Any record that is not clearly hibernated on this socket stays protected.
+- Steer dependency aligned to `^0.6.1`; stale process-count comments for the `mcp-lazy` relay removed.
+- `aiterm-session-alive` returns exit 2 (not 1) on an unknown flag or a missing or leading-dash session name, and supports `--help`.
+- Every bin CLI supports `--help` and rejects unknown flags.
+- CLI output, MCP tool descriptions and user-facing errors are English; error codes and JSON shapes are unchanged. The `AGENT_SEND_BUSY` message, the child-result preface and the terminal-launch `action` sentences keep their Japanese text, which other products or contracts depend on.
 
 ## [0.70.183] - 2026-12-20
 

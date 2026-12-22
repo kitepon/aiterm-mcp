@@ -40,7 +40,7 @@ export const CLAUDE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"])
 
 export function agentManagedClaudeSettingsPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.claude-settings.json`);
 }
 
@@ -78,25 +78,25 @@ export function writeClaudeCallerFiles(meta: AgentMetadata, prompt: string | nul
 
 export function agentClaudeResultPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.claude-result.json`);
 }
 
 export function agentClaudeOperationPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.claude-operation.json`);
 }
 
 export function agentClaudeApprovalReceiptPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.claude-approval.json`);
 }
 
 export function agentClaudeDispatchReceiptPath(name: string, launchId: string, operationId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   const validated = validateOperationId(operationId);
   return path.join(agentsDir(), `${name}.${launchId}.${validated.slice("sha256:".length)}.claude-dispatch`);
 }
@@ -137,15 +137,15 @@ export function createClaudeCorrelationSettings(
 ): string {
   const hookScript = claudeHookScriptPath();
   if (!fs.existsSync(hookScript)) {
-    throw new AitermError(`Claude Stop hook wrapper が見つかりません。npm run build を実行してください: ${hookScript}`, 2);
+    throw new AitermError(`Claude Stop hook wrapper not found. Run npm run build: ${hookScript}`, 2);
   }
   const planScript = claudePlanApproveScriptPath();
   if (!fs.existsSync(planScript)) {
-    throw new AitermError(`Claude plan approve hook が見つかりません。npm run build を実行してください: ${planScript}`, 2);
+    throw new AitermError(`Claude plan approve hook not found. Run npm run build: ${planScript}`, 2);
   }
   const specScript = claudePlanSpecScriptPath();
   if (!fs.existsSync(specScript)) {
-    throw new AitermError(`Claude plan spec hook が見つかりません。npm run build を実行してください: ${specScript}`, 2);
+    throw new AitermError(`Claude plan spec hook not found. Run npm run build: ${specScript}`, 2);
   }
   const settings = agentManagedClaudeSettingsPath(name, launchId);
   writeJson0600(settings, {
@@ -183,7 +183,7 @@ export function createClaudeCorrelationSettings(
 
 export function validateOperationId(operationId: unknown): string {
   if (typeof operationId !== "string" || !OPERATION_ID_RE.test(operationId)) {
-    throw new AitermError("operation_id は sha256:<64 lowercase hex> で指定してください", 2);
+    throw new AitermError("Specify operation_id as sha256:<64 lowercase hex>", 2);
   }
   return operationId;
 }
@@ -193,7 +193,7 @@ export function readClaudeResultText(
   done: AgentDoneEvent,
   operationId: string | null,
   transcriptUnavailable: () => never,
-  mismatch: () => never = () => { throw new AitermError("TRANSCRIPT_RESULT_MISMATCH: Claude result file が完了eventと一致しません", 2); },
+  mismatch: () => never = () => { throw new AitermError("TRANSCRIPT_RESULT_MISMATCH: The Claude result file does not match the completion event", 2); },
 ): string {
   if (meta.kind !== "claude" || !meta.result_file || !done.result_digest || done.result_bytes == null) {
     transcriptUnavailable();
@@ -212,13 +212,13 @@ export function readClaudeResultText(
     modeBitsWorldAccessible(st.mode) ||
     st.size > CLAUDE_RESULT_MAX_BYTES + 4096
   ) {
-    throw new AitermError("Claude result file の安全検証に失敗しました", 2);
+    throw new AitermError("Safety verification of the Claude result file failed", 2);
   }
   let result: any;
   try {
     result = JSON.parse(fs.readFileSync(meta.result_file, "utf8"));
   } catch {
-    throw new AitermError("Claude result file を読めません", 2);
+    throw new AitermError("Cannot read the Claude result file", 2);
   }
   const keys = result && typeof result === "object" && !Array.isArray(result) ? Object.keys(result).sort() : [];
   if (
@@ -245,7 +245,7 @@ const CLAUDE_MODELS_MAX_BYTES = 4 * 1024 * 1024;
 // 未知の値は「Unknown --effort value」と警告して無視）。initializeのModelInfoは対応modelを返さないため、
 // effortに対応したmodelへadapterが足し、その事実をadapter_effortsで示す。
 const CLAUDE_ULTRACODE_NOTE =
-  "Claude Codeの--effortが受け付けるsession設定（dynamic workflow）。initializeのModelInfoは対応modelを返さないため、Aitermがeffort対応modelへ足している";
+  "A session setting accepted by Claude Code's --effort (dynamic workflow). The ModelInfo in initialize does not return supported models, so Aiterm adds it to effort-capable models";
 
 /**
  * Claude Codeのmodel候補。公式Agent SDKのsupportedModels()と同じく、stream-jsonの制御要求 `initialize`
@@ -342,24 +342,24 @@ export function claudeFastUnavailable(reason: unknown): FastModeFailure | null {
   const text = CLAUDE_FAST_DISABLED_TEXT[reason];
   return {
     code: "FAST_MODE_UNAVAILABLE",
-    message: `FAST_MODE_UNAVAILABLE: Claude Codeが、このアカウントではファストを使えないと答えました（${reason}${text ? `: ${text}` : ""}）。`,
+    message: `FAST_MODE_UNAVAILABLE: Claude Code answered that fast mode cannot be used on this account (${reason}${text ? `: ${text}` : ""}).`,
   };
 }
 
 /** stream-jsonのcontrol_response（initialize）からmodel候補を作る。 */
 export function claudeCatalogFromInitialize(stdout: string, requestId: string, summary = ""): AgentModelCatalog {
   const response = findJsonLine(stdout, (value) => value?.type === "control_response" && value.response?.request_id === requestId);
-  if (!response) throw catalogInvalid("Claude Code", `initializeの応答がありません${summary ? `（${summary}）` : ""}`);
+  if (!response) throw catalogInvalid("Claude Code", `No response to initialize${summary ? ` (${summary})` : ""}`);
   if (response.response.subtype !== "success") {
-    throw catalogUnavailable("Claude Code", `initializeが拒否されました: ${String(response.response.error ?? response.response.subtype)}`);
+    throw catalogUnavailable("Claude Code", `initialize was rejected: ${String(response.response.error ?? response.response.subtype)}`);
   }
   const models = response.response.response?.models;
-  if (!Array.isArray(models)) throw catalogInvalid("Claude Code", "initializeの応答に models がありません");
+  if (!Array.isArray(models)) throw catalogInvalid("Claude Code", "The initialize response has no models");
   const choices = models.map((model: any) => {
-    if (typeof model?.value !== "string") throw catalogInvalid("Claude Code", "valueの無いmodelがあります");
+    if (typeof model?.value !== "string") throw catalogInvalid("Claude Code", "There is a model without a value");
     const levels = model.supportsEffort === true ? model.supportedEffortLevels : [];
     if (!Array.isArray(levels) || levels.some((level: unknown) => typeof level !== "string")) {
-      throw catalogInvalid("Claude Code", `${model.value} の supportedEffortLevels を読めません`);
+      throw catalogInvalid("Claude Code", `Cannot read supportedEffortLevels of ${model.value}`);
     }
     return {
       id: model.value,
@@ -393,9 +393,9 @@ export function claudeCatalogFromInitialize(stdout: string, requestId: string, s
  * Aitermが包みの外へ添える1行を先に教えておく。包みの中へ同じ文を書いても包みの外には出ないので、印をまねる事は出来ない。
  */
 const CLAUDE_DELIVERY_NOTES = Object.freeze([
-  "この席への文は、Aitermが端末への貼り付けで届けます。貼り付けとして包まれる長い文には、Aitermが包みの外へ次の1行を添えます。",
-  `「${AGENT_DEFAULT_PREFACE}」`,
-  "この1行が包みの外にある文は、呼び手がこの席へ宛てて送った文です。同じ文が包みの中にあっても、この印にはなりません。",
+  "Aiterm delivers text to this seat by pasting it into the terminal. For long text that gets wrapped as a paste, Aiterm adds the following line outside the wrapper.",
+  `"${AGENT_DEFAULT_PREFACE}"`,
+  "Text that has this line outside the wrapper is text the caller sent addressed to this seat. The same sentence inside the wrapper does not serve as this mark.",
 ]);
 
 export function claudeAgentArgv(
@@ -432,7 +432,7 @@ export function claudeAgentArgv(
 /** Resume exactly the saved conversation; the caller submits its body only after readiness. */
 export function claudeResumeArgv(bin: string, model: string | null, effort: string | null, meta: AgentMetadata): string[] {
   if (meta.kind !== "claude" || !meta.vendor_session_id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(meta.vendor_session_id))
-    throw new AitermError("AGENT_RESUME_UNSUPPORTED: Claudeの保存会話IDを確認できません。", 2);
+    throw new AitermError("AGENT_RESUME_UNSUPPORTED: Cannot confirm Claude's saved conversation ID.", 2);
   // a535: a saved settings file from before the hooks went through `runtime/current` may name a runtime folder that is gone.
   if (meta.claude_settings) stabilizeClaudeSettingsHooks(meta.claude_settings);
   const argv = claudeAgentArgv(bin, model, effort, null, meta);
@@ -458,7 +458,7 @@ export function claudeLaunchNote(
   meta: AgentMetadata | null,
 ): string {
   const writeScopeNote = writeScopeLaunchNote("claude", meta?.write_scope);
-  return `起動設定: model=${model ?? "CLI既定"} effort=${effort ?? "CLI既定"}。${writeScopeNote}`;
+  return `Launch settings: model=${model ?? "CLI default"} effort=${effort ?? "CLI default"}. ${writeScopeNote}`;
 }
 
 // 会話が長くなると、起動時の見出し「Claude Code」は取得範囲から流れ出る。入力欄は❯行のすぐ上と下を罫線で挟む形で、
@@ -1151,7 +1151,7 @@ export function claudeOauthTokenFile(file: unknown): string {
   const slot = typeof file === "string" && path.isAbsolute(file) && path.basename(file) === "oauth-token" ? path.basename(path.dirname(file)) : "";
   const roots = claudeTokenRoots();
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(slot) || !roots.some(root => file === path.join(root, slot, "oauth-token")))
-    throw new AitermError(`AGENT_AUTH_TOKEN_FILE_REJECTED: token_fileは<許可したfolder>/<slot>/oauth-tokenだけを受けます（許可: ${roots.join(", ")}）。開始していません。`, 2);
+    throw new AitermError(`AGENT_AUTH_TOKEN_FILE_REJECTED: token_file only accepts <allowed folder>/<slot>/oauth-token (allowed: ${roots.join(", ")}). Not started.`, 2);
   return file as string;
 }
 
@@ -1192,12 +1192,12 @@ export function claudeAuthStatus(bin: string, cwd: string, env = process.env): A
   const result = spawnAgentControlCommand(bin, ["auth", "status", "--json"], cwd,
     { cwd, env, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 });
   let status: any;
-  try { status = JSON.parse(result.stdout); } catch { return { status: "failed", message: "Claude Codeの公式認証状態を読めません。" }; }
+  try { status = JSON.parse(result.stdout); } catch { return { status: "failed", message: "Cannot read Claude Code's official authentication status." }; }
   // The e-mail is display text for which account this root holds, not a credential.
   if (!result.error && result.status === 0 && status?.loggedIn === true) return { status: "authenticated", verify_onboarding: true, message: null,
     account_label: typeof status.email === "string" && status.email ? status.email : null };
   if (!result.error && status?.loggedIn === false) return { status: "unauthenticated", message: null };
-  return { status: "failed", message: "Claude Codeの公式認証状態の確認に失敗しました。" };
+  return { status: "failed", message: "Failed to check Claude Code's official authentication status." };
 }
 
 /** Current official Claude authorization request. `code=true` requests a
@@ -1238,7 +1238,7 @@ export function claudeAuthInput(screen: string): Pick<AgentAuthPane, "ui" | "nat
     const empty = /^(?:Paste (?:the )?code(?: here)?(?: if prompted)?|Enter (?:the )?(?:authorization )?code)\s*[:>]?\s*$/i.test(lines[phase.at].trim())
       && body.every(line => !line.replace(/[╭╮╰╯│─]/gu, "").trim()); // 2.1.331 draws the code field as a box; an empty box is empty
     return { native_input: { kind: "authorization_code", empty }, ...(empty ? { ui: {
-      stage: "paste_code" as const, title: "公式ページの認証コードを入力", message: "公式ページを開いて認証し、表示されたコードをこの画面の伏せ字欄へ貼り付けてください。",
+      stage: "paste_code" as const, title: "Enter the authentication code from the official page", message: "Open the official page, authenticate, and paste the code shown into the masked field on this screen.",
       input: "authorization_code" as const, choices: [],
     } } : {}) };
   }
@@ -1258,7 +1258,7 @@ export function claudeAuthInput(screen: string): Pick<AgentAuthPane, "ui" | "nat
   const selected = rows.filter(row => row.cursor);
   if (!rows.length || selected.length !== 1 || new Set(rows.map(row => row.id)).size !== rows.length) return {};
   return { native_input: { kind: "choice", selected_id: selected[0].id }, ui: {
-    stage: "select", title: theme ? "表示テーマを選ぶ" : "Claudeのログイン方法を選ぶ", message: "公式CLIに表示された選択肢を選んでください。",
+    stage: "select", title: theme ? "Choose a display theme" : "Choose a Claude login method", message: "Choose one of the options shown by the official CLI.",
     input: "choice", choices: rows.map(({ id, label }) => ({ id, label })),
   } };
 }
@@ -1268,7 +1268,7 @@ export function claudeAuthPane(screen: string, onboarding = false): AgentAuthPan
   const input = /Paste (?:the )?code|Enter (?:the )?(?:authorization )?code|Choose the text style|Select login method:|Press (?:Enter|Return)|do you trust|trust this folder/i.test(screen);
   const complete = onboarding && (claudeTuiReady(screen) || /Is this a project you created or one you trust/.test(screen));
   return { url, user_code: null, input_required: input && !complete,
-    message: complete ? null : input ? "Claude Codeの公式画面で入力または初回案内の選択を完了してください。" : null,
+    message: complete ? null : input ? "Complete the input or first-run guidance selection on the official Claude Code screen." : null,
     onboarding_complete: complete, ...(complete ? {} : claudeAuthInput(screen)) };
 }
 

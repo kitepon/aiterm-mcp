@@ -120,7 +120,7 @@ const EMPTY_STATE = (): StoreState => ({ schema_version: STORE_SCHEMA, cursor: 0
 // readLock と queue scan の内部だけで使う。entry 本文など外部入力の Error message で
 // disappearance を判定しないため、公開せず型そのものを識別子にする。
 class LockDisappearedOrReplacedError extends Error {
-  constructor() { super("runtime error store lock が消滅または置換されました"); }
+  constructor() { super("runtime error store lock disappeared or was replaced"); }
 }
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -134,10 +134,10 @@ function validUtc(value: unknown): value is string {
 }
 
 export function validateRuntimeObservation(value: unknown): RuntimeObservation {
-  if (!isObject(value)) throw new Error("runtime observation は object 必須です");
-  if (!exactKeys(value, ["code"])) throw new Error("runtime observation に allowlist 外 field があります");
+  if (!isObject(value)) throw new Error("runtime observation must be an object");
+  if (!exactKeys(value, ["code"])) throw new Error("runtime observation has a field outside the allowlist");
   if (typeof value.code !== "string" || !(value.code in RUNTIME_ERROR_DEFINITIONS)) {
-    throw new Error("runtime observation code は allowlist 外です");
+    throw new Error("runtime observation code is outside the allowlist");
   }
   return { code: value.code as RuntimeErrorCode };
 }
@@ -250,14 +250,14 @@ export class RuntimeErrorStore {
       : options.configPath !== undefined || options.storePath !== undefined ? null
       : defaultRuntimeErrorReportPaths(options).reportingConfigPath;
     this.platform = options.platform ?? process.platform;
-    if (!ARCHES.has(options.arch ?? process.arch)) throw new Error("arch が不正です");
+    if (!ARCHES.has(options.arch ?? process.arch)) throw new Error("Invalid arch");
     this.arch = (options.arch ?? process.arch) as RuntimeErrorRecord["arch"];
     this.productVersion = options.productVersion ?? pkg.version;
     this.now = options.now ?? (() => new Date());
     this.stderr = options.stderr ?? ((line) => process.stderr.write(line));
     this.maxRecords = options.maxRecords ?? 256;
     this.windowsAclTimeoutMs = options.windowsAclTimeoutMs ?? 5000;
-    if (!Number.isInteger(this.maxRecords) || this.maxRecords < 1 || this.maxRecords > 256) throw new Error("maxRecords は 1..256 必須です");
+    if (!Number.isInteger(this.maxRecords) || this.maxRecords < 1 || this.maxRecords > 256) throw new Error("maxRecords must be 1..256");
   }
 
   // 報告を有効にした端末は、記録も有効。工場の収集設定が無くても、製品が自分の記録を持てる。
@@ -268,10 +268,10 @@ export class RuntimeErrorStore {
 
   private assertPrivateDirectory(dir: string): void {
     const info = fs.lstatSync(dir);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("runtime error store directory が安全ではありません");
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("runtime error store directory is not safe");
     if (this.platform !== "win32") {
       if (typeof process.getuid !== "function" || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700) {
-        throw new Error("runtime error store directory owner/mode が不正です");
+        throw new Error("Invalid runtime error store directory owner/mode");
       }
     }
   }
@@ -290,7 +290,7 @@ export class RuntimeErrorStore {
     const value: unknown = JSON.parse(text);
     const legacy = isObject(value) && value.schema_version === "aiterm-mcp.runtime-errors.v1";
     const state = validateState(legacy ? { ...value, schema_version: STORE_SCHEMA } : value, this.maxRecords);
-    if (!state) throw new Error("runtime error store schema が不正です");
+    if (!state) throw new Error("Invalid runtime error store schema");
     // 旧集約は初回版だけを保持した。複数回発生した記録の最終発生版は復元できない。
     if (legacy) for (const record of state.records) {
       if (record.occurrence_count > 1) record.product_version = "unknown";
@@ -303,7 +303,7 @@ export class RuntimeErrorStore {
     const result = spawnSync(command.command, command.args, {
       encoding: "utf8", windowsHide: true, timeout: this.windowsAclTimeoutMs, maxBuffer: 16 * 1024, env: command.env,
     });
-    if (result.error || result.status !== 0) throw new Error("Windows private DACL の適用/readback に失敗しました");
+    if (result.error || result.status !== 0) throw new Error("Applying/reading back the Windows private DACL failed");
   }
 
   private ensurePrivateDirectory(): void {
@@ -316,7 +316,7 @@ export class RuntimeErrorStore {
 
   private atomicWrite(state: StoreState): void {
     const validated = validateState(state, this.maxRecords);
-    if (!validated) throw new Error("書込 state が不正です");
+    if (!validated) throw new Error("Invalid state to write");
     this.ensurePrivateDirectory();
     const dir = path.dirname(this.storePath);
     const temp = path.join(dir, `.${path.basename(this.storePath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
@@ -346,13 +346,13 @@ export class RuntimeErrorStore {
       if (before.nlink === 0) throw new LockDisappearedOrReplacedError();
       if (!before.isFile() || before.isSymbolicLink() || before.nlink < 1 || before.nlink > 2
         || before.uid !== process.getuid!() || (before.mode & 0o777) !== 0o600 || before.size > 4096) {
-        throw new Error("runtime error store lock が不正です");
+        throw new Error("Invalid runtime error store lock");
       }
       const fd = fs.openSync(lock, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0));
       try {
         const after = fs.fstatSync(fd);
         if (before.dev !== after.dev || before.ino !== after.ino || after.nlink === 0) throw new LockDisappearedOrReplacedError();
-        if (after.nlink < 1 || after.nlink > 2) throw new Error("runtime error store lock が不正です");
+        if (after.nlink < 1 || after.nlink > 2) throw new Error("Invalid runtime error store lock");
         text = fs.readFileSync(fd, "utf8");
       } finally { fs.closeSync(fd); }
     }
@@ -360,7 +360,7 @@ export class RuntimeErrorStore {
     if (!isObject(parsed) || !exactKeys(parsed, ["pid", "start_id", "token"])
       || !Number.isInteger(parsed.pid) || Number(parsed.pid) < 1
       || typeof parsed.start_id !== "string" || parsed.start_id.length > 256
-      || typeof parsed.token !== "string" || !/^[0-9a-f]{32}$/.test(parsed.token)) throw new Error("runtime error store lock が不正です");
+      || typeof parsed.token !== "string" || !/^[0-9a-f]{32}$/.test(parsed.token)) throw new Error("Invalid runtime error store lock");
     return { pid: Number(parsed.pid), start_id: parsed.start_id, token: parsed.token };
   }
 
@@ -388,11 +388,11 @@ export class RuntimeErrorStore {
     else {
       const info = fs.lstatSync(queue);
       if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid!()
-        || (info.mode & 0o777) !== 0o700) throw new Error("runtime error lock queue のowner/modeが不正です");
+        || (info.mode & 0o777) !== 0o700) throw new Error("Invalid owner/mode of the runtime error lock queue");
     }
     const identityTimeoutMs = this.platform === "win32" ? this.windowsAclTimeoutMs : 1000;
     const startId = processStartIdentity(process.pid, this.platform, identityTimeoutMs);
-    if (!startId) throw new Error("process start identity を取得できません");
+    if (!startId) throw new Error("Cannot get the process start identity");
     const owner = { pid: process.pid, start_id: startId, token: randomBytes(16).toString("hex") };
     const ticketPattern = /^(\d{16})-([0-9a-f]{32})\.ticket$/;
     const choosingPattern = /^choosing-([0-9a-f]{32})\.json$/;
@@ -405,12 +405,12 @@ export class RuntimeErrorStore {
         const match = ticketPattern.exec(name);
         if (!match) {
           if (choosingPattern.test(name)) continue;
-          throw new Error("runtime error lock queue に不正なentryがあります");
+          throw new Error("Invalid entry in the runtime error lock queue");
         }
         maximum = Math.max(maximum, Number(match[1]));
       }
       if (!Number.isSafeInteger(maximum) || maximum >= 9_999_999_999_999_999) {
-        throw new Error("runtime error lock ticket が上限に達しました");
+        throw new Error("runtime error lock ticket reached the limit");
       }
       const ticketNumber = maximum + 1;
       const ticketName = `${String(ticketNumber).padStart(16, "0")}-${owner.token}.ticket`;
@@ -434,7 +434,7 @@ export class RuntimeErrorStore {
             if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof LockDisappearedOrReplacedError) continue;
             throw error;
           }
-          if (name !== `choosing-${current.token}.json`) throw new Error("runtime error choosing entry が不正です");
+          if (name !== `choosing-${current.token}.json`) throw new Error("runtime error choosing entry is invalid");
           // 通常待機ではkill(0)だけを使う。macOSのprocess start identityは外部psを起動するため、
           // 全waiterが全pollで呼ぶとqueue自身が進めなくなる。PID再利用の照合はstall時だけ行う。
           let live = processExists(current.pid);
@@ -470,7 +470,7 @@ export class RuntimeErrorStore {
             if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof LockDisappearedOrReplacedError) continue;
             throw error;
           }
-          if (!name.endsWith(`-${current.token}.ticket`)) throw new Error("runtime error lock ticket が不正です");
+          if (!name.endsWith(`-${current.token}.ticket`)) throw new Error("runtime error lock ticket is invalid");
           let live = processExists(current.pid);
           if (live && name === blockingTicket && Date.now() >= deadline) {
             const identity = processStartIdentity(current.pid, this.platform, identityTimeoutMs);
@@ -561,7 +561,7 @@ export class RuntimeErrorStore {
   }
 
   private changeStatus(fingerprint: string, status: RuntimeStatus): boolean {
-    if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error("fingerprint が不正です");
+    if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error("fingerprint is invalid");
     if (this.collectionStatus() !== "enabled") return false;
     return this.withLock(() => {
       const state = this.readState(); const record = state.records.find((item) => item.fingerprint === fingerprint);
@@ -576,7 +576,7 @@ export class RuntimeErrorStore {
   reopen(fingerprint: string): boolean { return this.changeStatus(fingerprint, "open"); }
 
   acknowledge(cursor: number): RuntimeErrorSnapshot {
-    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error("ack cursor が不正です");
+    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error("ack cursor is invalid");
     if (this.collectionStatus() !== "enabled") return this.snapshot();
     this.withLock(() => {
       const state = this.readState();

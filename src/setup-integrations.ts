@@ -64,13 +64,13 @@ export function mergeJsonMcp(file: string, registration: Registration): "configu
       const text = readFileSync(target, "utf8");
       current = text.trim() ? JSON.parse(text) : {};
     }
-    catch { throw new SetupError("config_invalid", "既存設定のJSONを読めません"); }
+    catch { throw new SetupError("config_invalid", "Cannot read the JSON of the existing config"); }
     if (!record(current) || (current.mcpServers !== undefined && !record(current.mcpServers))) {
-      throw new SetupError("config_invalid", "既存設定とmcpServersはobjectである必要があります");
+      throw new SetupError("config_invalid", "The existing config and mcpServers must be objects");
     }
   } else {
     try {
-      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "設定symlinkの参照先がありません");
+      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "The target of the config symlink does not exist");
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
   const servers = (current.mcpServers ?? {}) as Record<string, unknown>;
@@ -90,7 +90,7 @@ export function mergeJsonMcp(file: string, registration: Registration): "configu
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
   const observed = JSON.parse(readFileSync(target, "utf8"));
   if (!isDeepStrictEqual(observed.mcpServers?.aiterm, updated)) {
-    throw new SetupError("config_readback_failed", "aiterm登録の読戻しが一致しません");
+    throw new SetupError("config_readback_failed", "Read-back of the aiterm registration does not match");
   }
   return "configured";
 }
@@ -128,7 +128,7 @@ export function removeCursorParentHooks(file: string): "removed" | "unchanged" {
 function registerClaudeParentHooks(home: string, registration: Registration, run: SetupRun, executable: string): "configured" | "unchanged" {
   const version = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(run(executable, ["--version"]));
   if (!version || Number(version[1]) < 2 || (Number(version[1]) === 2 && (Number(version[2]) < 1 || (Number(version[2]) === 1 && Number(version[3]) < 259)))) {
-    throw new SetupError("claude_parent_delivery_unavailable", "自動配送にはClaude Code 2.1.259以上が必要です。公式CLIを更新してください");
+    throw new SetupError("claude_parent_delivery_unavailable", "Automatic delivery requires Claude Code 2.1.259 or later. Update the official CLI");
   }
   return mergeClaudeParentHooks(join(process.env.CLAUDE_CONFIG_DIR ?? join(home, ".claude"), "settings.json"), registration);
 }
@@ -180,12 +180,12 @@ export function configureIntegrations(home: string, registration: Registration, 
         // 親threadがないsetupでは公式queue入口まで確認し、宛先は各dispatchで検証する。
         let queueHelp: string;
         try { queueHelp = run(executable!, ["queue", "--help"]); }
-        catch { throw new SetupError("codex_parent_delivery_unavailable", "Codexの公式受信キューを使えません。公式CLIを更新してください"); }
+        catch { throw new SetupError("codex_parent_delivery_unavailable", "Cannot use Codex's official receive queue. Update the official CLI"); }
         if (!queueHelp.includes("--thread") || !queueHelp.includes("--message")) {
-          throw new SetupError("codex_parent_delivery_unavailable", "Codexの公式受信キューを確認できません。公式CLIを更新してください");
+          throw new SetupError("codex_parent_delivery_unavailable", "Cannot confirm Codex's official receive queue. Update the official CLI");
         }
         const servers = JSON.parse(run(executable!, ["mcp", "list", "--json"]));
-        if (!Array.isArray(servers)) throw new SetupError("config_readback_failed", "CodexのMCP一覧形式を確認できません");
+        if (!Array.isArray(servers)) throw new SetupError("config_readback_failed", "Cannot verify the format of the Codex MCP list");
         const existing = servers.find((entry: Record<string, unknown>) => entry.name === "aiterm");
         // 公式CLIの追加は登録を作り直し、利用者が足した項目（待ち時間など）を落とす。同じ登録（中継で包んだ物を含む）なら書き直さない。
         if (!sameRegistration(existing?.transport?.command, existing?.transport?.args, registration)) {
@@ -193,12 +193,12 @@ export function configureIntegrations(home: string, registration: Registration, 
           run(executable!, ["mcp", "add", "aiterm", ...envArgs, "--", registration.command, ...registration.args]);
           const value = JSON.parse(run(executable!, ["mcp", "get", "aiterm", "--json"]));
           if (value.transport?.command !== registration.command || !isDeepStrictEqual(value.transport?.args, registration.args)) {
-            throw new SetupError("config_readback_failed", "Codexのaiterm登録が一致しません");
+            throw new SetupError("config_readback_failed", "The Codex aiterm registration does not match");
           }
         }
       } else {
         const servers = JSON.parse(run(executable!, ["mcp", "list", "--json"]));
-        if (!Array.isArray(servers)) throw new SetupError("config_readback_failed", "GrokのMCP一覧形式を確認できません");
+        if (!Array.isArray(servers)) throw new SetupError("config_readback_failed", "Cannot verify the format of the Grok MCP list");
         const existing = servers.find((entry: Record<string, unknown>) => entry.name === "aiterm" && entry.scope === "user");
         // Codexと同じく、同じ登録なら書き直さない。
         if (!sameRegistration(existing?.command, existing?.args, registration)) {
@@ -208,7 +208,7 @@ export function configureIntegrations(home: string, registration: Registration, 
           // 公開CLIのJSON応答を照合する。未知schemaを成功へ丸めない。
           const item = Array.isArray(value) ? value.find((entry: Record<string, unknown>) => entry.name === "aiterm") : null;
           if (!item || item.command !== registration.command || !isDeepStrictEqual(item.args, registration.args)) {
-            throw new SetupError("config_readback_failed", "Grokのaiterm登録が一致しません");
+            throw new SetupError("config_readback_failed", "The Grok aiterm registration does not match");
           }
         }
       }

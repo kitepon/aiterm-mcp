@@ -304,7 +304,7 @@ test("lock queue の nlink>2・owner・mode 不正は公開注入点なしでも
       fs.writeFileSync(target, JSON.stringify({ pid: 99999999, start_id: "dead:start", token: "d".repeat(32) }) + "\n", { mode: 0o600 });
       const result = runLockLstatSubprocess(f, target, patch);
       assert.equal(result.calls, 1, name);
-      assert.match(result.error, /lock が不正/, name);
+      assert.match(result.error, /Invalid runtime error store lock/, name);
     } finally { f.cleanup(); }
   }
 });

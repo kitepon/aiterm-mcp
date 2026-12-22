@@ -212,10 +212,10 @@ test('created-native read failures are distinct from known replacements and clea
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
  for(const part of ['server','pane']){
   unreadable=native[part+'_pid'];
-  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),/AGENT_RESUME_UNCONFIRMED: 作成したnative本人性を取得できません/);
+  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),/AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native/);
   unreadable=null;
   fs.writeFileSync(file,JSON.stringify({...native,[part+'_started_identity']:'known-other-birth'}));
-  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),/作成したnative端末が置き換わっています/);
+  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),/created native terminal has been replaced/);
   fs.writeFileSync(file,saved);
  }
  assert.equal(fs.existsSync(f.keys),false,'unproven targets receive no input');
@@ -737,10 +737,10 @@ for(const phase of ['created','before-body','native-paste','server-restart','lat
   assert.throws(()=>core.sendKeyResult(f.name,'Enter'),/AGENT_RESUME_UNCONFIRMED/);
   await assert.rejects(core.readOutput(f.name,{screen:true,raw:true}),/AGENT_RESUME_UNCONFIRMED/);
   assert.throws(()=>core.runAgentApproval({action:'inspect',session_id:f.name}),/AGENT_RESUME_UNCONFIRMED/);
-  await assert.rejects(core.sendAgentMessage(f.name,'never-on-replacement',{raw:true}),/AGENT_RESUME_|世代|native/);
+  await assert.rejects(core.sendAgentMessage(f.name,'never-on-replacement',{raw:true}),/AGENT_RESUME_|generation|native/);
  }else await assert.rejects(core.sendAgentMessage(f.name,'never-on-replacement',{raw:true,before_send:async()=>{
   if(phase==='before-body')replace();else armed=true;
- }}),/AGENT_RESUME_|世代|native|入力/);
+ }}),/AGENT_RESUME_|generation|native|input/);
  assert.equal(replaced,true);
  assert.equal(original(bin,[...prefix,'has-session','-t',f.name],{encoding:'utf8'}).status,0,'replacement is never cleaned up as our failed resume');
  const screen=original(bin,[...prefix,'capture-pane','-p','-t',f.name],{encoding:'utf8'}).stdout;

@@ -74,7 +74,7 @@ export function resolveWindowsPowerShell7(
       && path.win32.basename(entry).toLowerCase() === WINDOWS_POWERSHELL_7_COMMAND)
     ?? programFilesPwsh();
   const fail = (): never => { throw new AitermError(
-    `PowerShell 7が必要です。Microsoft公式経路で導入してください: ${WINDOWS_POWERSHELL_7_INSTALL}`,
+    `PowerShell 7 is required. Install it through the official Microsoft route: ${WINDOWS_POWERSHELL_7_INSTALL}`,
     2,
   ); };
   const executable = resolved as string;
@@ -89,7 +89,7 @@ export function resolveWindowsPowerShell7(
     '[ordered]@{ edition = $PSVersionTable.PSEdition; major = $PSVersionTable.PSVersion.Major } | ConvertTo-Json -Compress']);
   const transient = version.signal ? version.signal : TRANSIENT_CODES.has(version.error?.code ?? "") ? version.error?.code : null;
   if (transient) throw new AitermError(
-    `PowerShell 7の確認が一時的に失敗しました(${transient})。未導入とは判定していません。負荷が下がってから再実行してください`,
+    `The PowerShell 7 check failed temporarily (${transient}). It has not been judged as not installed. Run again after the load drops`,
     2,
   );
   let identity: { edition?: unknown; major?: unknown } | null = null;

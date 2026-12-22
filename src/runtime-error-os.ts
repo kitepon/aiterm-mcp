@@ -118,27 +118,27 @@ export function expectedHostProfiles(
 }
 
 function assertPrivatePosixStat(info: fs.Stats, expectedMode: number, label: string): void {
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error(`${label} が安全な regular file ではありません`);
-  if (typeof process.getuid !== "function" || info.uid !== process.getuid()) throw new Error(`${label} owner が不正です`);
-  if ((info.mode & 0o777) !== expectedMode) throw new Error(`${label} mode が不正です`);
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error(`${label} is not a safe regular file`);
+  if (typeof process.getuid !== "function" || info.uid !== process.getuid()) throw new Error(`${label} has an invalid owner`);
+  if ((info.mode & 0o777) !== expectedMode) throw new Error(`${label} has an invalid mode`);
 }
 
 export function readBoundedFile(file: string, maxBytes: number, platform: NodeJS.Platform, requirePrivate: boolean): string {
   if (platform === "win32") {
     const before = fs.lstatSync(file);
-    if (!before.isFile() || before.isSymbolicLink() || before.size > maxBytes) throw new Error("file shape/size が不正です");
-    if (requirePrivate) { const command = windowsPrivateDaclVerifyCommand(file); const verified = spawnSync(command.command, command.args, { encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 16 * 1024, env: command.env }); if (verified.error || verified.status !== 0) throw new Error("file DACL が不正です"); }
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); try { const after = fs.fstatSync(fd); if (before.dev !== after.dev || before.ino !== after.ino || after.size > maxBytes) throw new Error("file が read 中に置換されました"); return fs.readFileSync(fd, "utf8"); } finally { fs.closeSync(fd); }
+    if (!before.isFile() || before.isSymbolicLink() || before.size > maxBytes) throw new Error("Invalid file shape/size");
+    if (requirePrivate) { const command = windowsPrivateDaclVerifyCommand(file); const verified = spawnSync(command.command, command.args, { encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 16 * 1024, env: command.env }); if (verified.error || verified.status !== 0) throw new Error("Invalid file DACL"); }
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); try { const after = fs.fstatSync(fd); if (before.dev !== after.dev || before.ino !== after.ino || after.size > maxBytes) throw new Error("file was replaced during read"); return fs.readFileSync(fd, "utf8"); } finally { fs.closeSync(fd); }
   }
   const before = fs.lstatSync(file);
   if (requirePrivate) assertPrivatePosixStat(before, 0o600, "runtime store/config");
-  else if (!before.isFile() || before.isSymbolicLink()) throw new Error("file が regular ではありません");
-  if (before.size > maxBytes) throw new Error("file が大きすぎます");
+  else if (!before.isFile() || before.isSymbolicLink()) throw new Error("file is not regular");
+  if (before.size > maxBytes) throw new Error("file is too large");
   const noFollow = fs.constants.O_NOFOLLOW ?? 0;
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | noFollow);
   try {
     const after = fs.fstatSync(fd);
-    if (before.dev !== after.dev || before.ino !== after.ino) throw new Error("file が read 中に置換されました");
+    if (before.dev !== after.dev || before.ino !== after.ino) throw new Error("file was replaced during read");
     if (requirePrivate) assertPrivatePosixStat(after, 0o600, "runtime store/config");
     return fs.readFileSync(fd, "utf8");
   } finally { fs.closeSync(fd); }

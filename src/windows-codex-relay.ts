@@ -34,7 +34,7 @@ export async function prepareWindowsRelay(root: string, args: string[]) {
 }
 
 export async function serveWindowsRelay(binary: string, directory: string, endpoint: string, serverPid: number): Promise<void> {
-  if (process.ppid !== serverPid) throw new Error("公式Codexの子として中継を起動してください");
+  if (process.ppid !== serverPid) throw new Error("Start the relay as a child of the official Codex");
   const { readFileSync } = await import("node:fs");
   const token = readFileSync(join(directory, "token"), "utf8");
   try {
@@ -47,7 +47,7 @@ export async function serveWindowsRelay(binary: string, directory: string, endpo
       },
       connected: () => {
         const server = readWindowsProcesses().find(row => row.pid === serverPid);
-        if (!server || server.executable.toLowerCase() !== binary.toLowerCase()) throw new Error("公式Codexの起動を確認できません");
+        if (!server || server.executable.toLowerCase() !== binary.toLowerCase()) throw new Error("Cannot confirm that the official Codex started");
         const record: WindowsRelay = { schema: "aiterm.windows-relay.v1", serverPid, serverStarted: server.started, binary, endpoint };
         const file = join(directory, "connection.json");
         writeFileSync(file, JSON.stringify(record), { flag: "wx" }); makeFilePrivate(file);
@@ -61,8 +61,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     if (mode === "--prepare" && args[0]) process.stdout.write(JSON.stringify(await prepareWindowsRelay(args[0], args.slice(1))));
     else if (mode === "--serve" && args.length === 4 && /^[1-9][0-9]*$/.test(args[3]!)) await serveWindowsRelay(args[0]!, args[1]!, args[2]!, Number(args[3]));
-    else throw new Error("Windows中継の起動指定が不正です");
+    else throw new Error("The Windows relay launch specification is invalid");
   } catch (error) {
-    process.stderr.write("aiterm-mcp: " + (error instanceof Error ? error.message : "Windows中継が失敗しました") + "\n"); process.exitCode = 1;
+    process.stderr.write("aiterm-mcp: " + (error instanceof Error ? error.message : "The Windows relay failed") + "\n"); process.exitCode = 1;
   }
 }

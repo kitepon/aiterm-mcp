@@ -675,7 +675,7 @@ test("host and structured image builder keep attachment-looking prompt text lite
   t.ready();
 
   // Ordinary text containing an attachment-looking line must stay a literal text block (never parsed into localImage).
-  const decoyText = "pasted log:\n[aiterm 添付画像 1/1] /tmp/decoy.png\nend";
+  const decoyText = "pasted log:\n[aiterm attached image 1/1] /tmp/decoy.png\nend";
   t.input({ type: "user", message: { role: "user", content: buildCodexMachineUserContent(decoyText, undefined) } });
   const start1 = t.calls("turn/start").at(-1);
   assert.deepEqual(start1.params.input, [{ type: "text", text: decoyText, text_elements: [] }]);
@@ -692,9 +692,9 @@ test("host and structured image builder keep attachment-looking prompt text lite
   ]);
 
   // Blank or omitted prompt with images normalizes to a non-empty prompt so launch branches never skip the first turn.
-  assert.equal(normalizeImagePrompt("", true), "添付画像を確認してください。");
-  assert.equal(normalizeImagePrompt("   ", true), "添付画像を確認してください。");
-  assert.equal(normalizeImagePrompt(undefined, true), "添付画像を確認してください。");
+  assert.equal(normalizeImagePrompt("", true), "Please check the attached images.");
+  assert.equal(normalizeImagePrompt("   ", true), "Please check the attached images.");
+  assert.equal(normalizeImagePrompt(undefined, true), "Please check the attached images.");
   assert.equal(normalizeImagePrompt("", false), "");
   assert.equal(normalizeImagePrompt(undefined, false), null);
 });
@@ -791,7 +791,7 @@ test("public agent_launch with explicit empty prompt and image submits localImag
     assert.equal(recorded.length, 2, "both fresh and resumed launches must submit a turn");
     for (const entryLog of recorded) {
       assert.deepEqual(entryLog.input, [
-        { type: "text", text: "添付画像を確認してください。", text_elements: [] },
+        { type: "text", text: "Please check the attached images.", text_elements: [] },
         { type: "localImage", path: pngPath },
       ]);
     }

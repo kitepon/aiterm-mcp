@@ -48,28 +48,28 @@ export function sortEfforts(efforts: Iterable<string>): string[] {
 }
 
 export function catalogUnavailable(label: string, detail: string): AitermError {
-  return new AitermError(`MODEL_CATALOG_UNAVAILABLE: ${label} のmodel一覧を取得できません: ${detail}`, 2);
+  return new AitermError(`MODEL_CATALOG_UNAVAILABLE: Cannot get the model list of ${label}: ${detail}`, 2);
 }
 
 export function catalogInvalid(label: string, detail: string): AitermError {
-  return new AitermError(`MODEL_CATALOG_INVALID: ${label} のmodel一覧の形式が不正です: ${detail}`, 2);
+  return new AitermError(`MODEL_CATALOG_INVALID: Invalid format of the model list of ${label}: ${detail}`, 2);
 }
 
 /** adapterが作った一覧を検証する。空の一覧、重複ID、空の値は形式異常として止める。 */
 export function checkedCatalog(label: string, catalog: AgentModelCatalog): AgentModelCatalog {
-  if (catalog.models.length === 0) throw catalogInvalid(label, "利用可能なmodelがありません");
+  if (catalog.models.length === 0) throw catalogInvalid(label, "There are no available models");
   const seen = new Set<string>();
   for (const model of catalog.models) {
-    if (!model.id.trim()) throw catalogInvalid(label, "空のmodel IDがあります");
-    if (seen.has(model.id)) throw catalogInvalid(label, `model ID ${JSON.stringify(model.id)} が重複しています`);
+    if (!model.id.trim()) throw catalogInvalid(label, "There is an empty model ID");
+    if (seen.has(model.id)) throw catalogInvalid(label, `Duplicate model ID ${JSON.stringify(model.id)}`);
     seen.add(model.id);
-    if (model.efforts.some(effort => !effort.trim())) throw catalogInvalid(label, `${model.id} に空のeffortがあります`);
+    if (model.efforts.some(effort => !effort.trim())) throw catalogInvalid(label, `${model.id} has an empty effort`);
     if (model.default_effort !== null && !model.efforts.includes(model.default_effort)) {
-      throw catalogInvalid(label, `${model.id} の既定effort ${JSON.stringify(model.default_effort)} が候補にありません`);
+      throw catalogInvalid(label, `Default effort ${JSON.stringify(model.default_effort)} of ${model.id} is not among the candidates`);
     }
   }
   if (catalog.default_model !== null && !seen.has(catalog.default_model)) {
-    throw catalogInvalid(label, `既定model ${JSON.stringify(catalog.default_model)} が一覧にありません`);
+    throw catalogInvalid(label, `Default model ${JSON.stringify(catalog.default_model)} is not in the list`);
   }
   return { ...catalog, models: catalog.models.map(model => ({ ...model, efforts: sortEfforts(model.efforts) })) };
 }

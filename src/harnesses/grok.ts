@@ -103,11 +103,11 @@ export function realGrokHome(): string {
 export function resolveAndValidateGrokAuth(srcHome: string): string | null {
   const inheritedSet = Object.prototype.hasOwnProperty.call(process.env, "GROK_AUTH_PATH");
   const inherited = process.env.GROK_AUTH_PATH;
-  if (inheritedSet && (!inherited || !path.isAbsolute(inherited))) throw new AitermError("GROK_AUTH_PATH は空でない絶対パスで指定してください", 2);
+  if (inheritedSet && (!inherited || !path.isAbsolute(inherited))) throw new AitermError("Specify GROK_AUTH_PATH as a non-empty absolute path", 2);
   const authPath = inherited ?? path.join(srcHome, "auth.json");
   if (fs.existsSync(authPath)) return authPath;
   if (!inheritedSet && process.env.XAI_API_KEY) return null;
-  throw new AitermError("Grok 認証正本が見つかりません。先に grok login が必要です", 2);
+  throw new AitermError("Grok auth source of truth not found. Run grok login first", 2);
 }
 
 export function grokModelCatalog(bin: string, cwd: string): string[] {
@@ -121,18 +121,18 @@ export function grokModelCatalog(bin: string, cwd: string): string[] {
   });
   if (result.error || result.status !== 0) {
     const detail = result.error?.message || result.stderr?.trim() || `exit=${result.status ?? "unknown"}`;
-    throw new AitermError(`Grok model catalog を取得できません: ${detail}`, 2);
+    throw new AitermError(`Cannot get the Grok model catalog: ${detail}`, 2);
   }
   const text = result.stdout.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   const marker = "Available models:";
   const start = text.indexOf(marker);
-  if (start < 0) throw new AitermError("Grok model catalog の出力形式が不正です（Available models がありません）", 2);
+  if (start < 0) throw new AitermError("Invalid output format of the Grok model catalog (no Available models)", 2);
   const models: string[] = [];
   for (const line of text.slice(start + marker.length).split(/\r?\n/)) {
     const match = line.match(/^\s{2}[-*]\s+(.+?)(?:\s+\(default\))?\s*$/);
     if (match?.[1]) models.push(match[1]);
   }
-  if (models.length === 0) throw new AitermError("Grok model catalog に利用可能なmodelがありません", 2);
+  if (models.length === 0) throw new AitermError("The Grok model catalog has no available models", 2);
   return models;
 }
 
@@ -163,19 +163,19 @@ export async function grokModelChoices(bin: string, cwd: string): Promise<AgentM
 /** `grok agent stdio` のinitialize応答（JSON Lines）からmodel候補を作る。 */
 export function grokCatalogFromInitialize(stdout: string, summary = ""): AgentModelCatalog {
   const response = findJsonLine(stdout, (value) => value?.id === 1 && ("result" in value || "error" in value));
-  if (!response) throw catalogInvalid("Grok", `initializeの応答がありません${summary ? `（${summary}）` : ""}`);
-  if (response.error) throw catalogUnavailable("Grok", `initializeが拒否されました: ${JSON.stringify(response.error)}`);
+  if (!response) throw catalogInvalid("Grok", `No response to initialize${summary ? ` (${summary})` : ""}`);
+  if (response.error) throw catalogUnavailable("Grok", `initialize was rejected: ${JSON.stringify(response.error)}`);
   const meta = response.result?._meta;
   const state = meta?.modelState;
-  if (!state || !Array.isArray(state.availableModels)) throw catalogInvalid("Grok", "initializeの応答に _meta.modelState.availableModels がありません");
+  if (!state || !Array.isArray(state.availableModels)) throw catalogInvalid("Grok", "The initialize response has no _meta.modelState.availableModels");
   const models = state.availableModels.map((model: any) => {
-    if (typeof model?.modelId !== "string") throw catalogInvalid("Grok", "modelIdの無いmodelがあります");
+    if (typeof model?.modelId !== "string") throw catalogInvalid("Grok", "There is a model without a modelId");
     const info = model._meta ?? {};
     const levels = info.supportsReasoningEffort === false ? [] : info.reasoningEfforts;
-    if (!Array.isArray(levels)) throw catalogInvalid("Grok", `${model.modelId} に reasoningEfforts がありません`);
+    if (!Array.isArray(levels)) throw catalogInvalid("Grok", `${model.modelId} has no reasoningEfforts`);
     const efforts = levels.map((level: any) => {
       const value = level?.value ?? level?.id;
-      if (typeof value !== "string") throw catalogInvalid("Grok", `${model.modelId} のreasoning effortを読めません`);
+      if (typeof value !== "string") throw catalogInvalid("Grok", `Cannot read the reasoning effort of ${model.modelId}`);
       return value;
     });
     const marked = levels.find((level: any) => level?.default === true);
@@ -228,9 +228,9 @@ export function assertGrokModelAvailable(bin: string, cwd: string, model: string
   const models = grokModelCatalog(bin, cwd);
   if (!models.includes(model)) {
     throw new AitermError(
-      `Grok model catalog に ${JSON.stringify(model)} がありません。利用可能: ${models.join(", ")}。` +
-        "別modelへfallbackせず起動を中止しました" +
-        (/composer/i.test(model) ? "。ComposerはCursorのmodelです: harness=cursor-cli, model=composer-2.5-fast" : ""),
+      `${JSON.stringify(model)} is not in the Grok model catalog. Available: ${models.join(", ")}. ` +
+        "Launch was aborted without falling back to another model" +
+        (/composer/i.test(model) ? ". Composer is a Cursor model: harness=cursor-cli, model=composer-2.5-fast" : ""),
       2,
     );
   }
@@ -346,7 +346,7 @@ export async function observeGrokDone(
 ): Promise<AgentWaitObservation> {
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   const transcript = grokEventsTranscript(meta);
-  if (!transcript) throw new AitermError("Grok transcriptのsession相関情報がありません", 2);
+  if (!transcript) throw new AitermError("No session correlation information in the Grok transcript", 2);
   const startOffset = requestedCursor ?? safeStatSize(transcript);
   let cursor = startOffset;
   let carry = "";
@@ -393,10 +393,10 @@ export async function observeGrokDone(
       }
       const size = safeStatSize(transcript);
       if (size < cursor) {
-        throw new AitermError("Grok transcript が完了待機中に短くなりました。該当セッションを閉じて起動し直してください。", 2);
+        throw new AitermError("The Grok transcript got shorter while waiting for completion. Close that session and launch again.", 2);
       }
       if (size - startOffset > GROK_TRANSCRIPT_INCREMENT_MAX_BYTES) {
-        throw new AitermError("Grok transcript のturn増分が大きすぎます。該当セッションを閉じて起動し直してください。", 2);
+        throw new AitermError("The turn increment of the Grok transcript is too large. Close that session and launch again.", 2);
       }
       if (size > cursor) {
         carry += readFileRange(transcript, cursor, size).toString("utf8");
@@ -505,8 +505,8 @@ export function grokLaunchNote(
 ): string {
   const writeScopeNote = writeScopeLaunchNote(kind, meta?.write_scope);
   return (
-    `起動設定: model=${model ?? GROK_MODEL_DEFAULTS[kind]}（${model ? "引数" : "ツール既定"}）。` +
-    `effort=${effort ?? "CLI／model既定"}。` + writeScopeNote
+    `Launch settings: model=${model ?? GROK_MODEL_DEFAULTS[kind]} (${model ? "argument" : "tool default"}). ` +
+    `effort=${effort ?? "CLI/model default"}.` + writeScopeNote
   );
 }
 
@@ -531,9 +531,9 @@ export function assertGrokSandboxNotRejected(screen: string): void {
   if (!failure) return;
   const warning = screen.match(/^[ \t]*warning: sandbox could not be applied:[\s\S]*?(?=\n[ \t]*error:)/m);
   throw new AitermError(
-    "GROK_SANDBOX_STARTUP_FAILED: Grok CLIがread-only sandboxを適用できず起動を拒否しました。文字列は送信していません。\n" +
+    "GROK_SANDBOX_STARTUP_FAILED: Grok CLI could not apply the read-only sandbox and refused to start. No string was sent.\n" +
       `${warning?.[0] ?? ""}\n${failure[0]}\n` +
-      "CLIが示した設定の問題を、その設定の管理元で修正してください。修正後はpty_closeで対象sessionを閉じ、agent_launchで起動し直してください。",
+      "Fix the settings problem reported by the CLI where those settings are managed. After fixing, close the session with pty_close and launch again with agent_launch.",
     2,
   );
 }
@@ -543,7 +543,7 @@ export function grokLaunchBlockingDialog(screen: string): string | null {
   const signInAt = screen.lastIndexOf("Approve in your browser to finish signing in");
   if (signInAt >= 0) {
     const afterSignIn = screen.slice(signInAt);
-    if (afterSignIn.includes("Waiting for approval") && !/(?:^|\n)[ \t]*(?:│[ \t]*)?[❯>]/u.test(afterSignIn)) return "サインイン画面（ログインが必要）";
+    if (afterSignIn.includes("Waiting for approval") && !/(?:^|\n)[ \t]*(?:│[ \t]*)?[❯>]/u.test(afterSignIn)) return "sign-in screen (login required)";
   }
   const trustAt = screen.lastIndexOf("Do you trust the contents of this directory?");
   if (trustAt < 0) return null;
@@ -551,7 +551,7 @@ export function grokLaunchBlockingDialog(screen: string): string | null {
   if (!afterTrust.includes("Yes, proceed") || !afterTrust.includes("No, quit")) return null;
   // 古い確認画面より後に現在の入力欄がある場合は、scrollbackだけを根拠に停止しない。
   if (/(?:^|\n)[ \t]*(?:│[ \t]*)?[❯>]/u.test(afterTrust)) return null;
-  return "folder trust確認ダイアログ";
+  return "folder trust confirmation dialog";
 }
 
 export function grokTuiReady(screen: string): boolean {
@@ -594,7 +594,7 @@ export function grokUnacceptedPromptRestored(screen: string): boolean {
 }
 
 export const GROK_UNACCEPTED_PROMPT_ERROR =
-  "Grokが文を受け取りませんでした（Grokの画面の知らせ: The agent did not accept your prompt）。文は実行されず、Grokの入力欄へ戻されています。";
+  "Grok did not accept the text (notice on the Grok screen: The agent did not accept your prompt). The text was not executed and has been returned to Grok's input field.";
 
 // 現在の質問カードだけを認識する。選択肢が空でも操作欄は残る。
 // footer後に描画があれば過去のカードなので、会話履歴からキー操作を起こさない。
@@ -704,7 +704,7 @@ export function grokTranscriptText(
     }
     const starts = records.flatMap((record, index) => record.type === "user" && !("synthetic_reason" in record)
       && completedPrompt !== null && record.prompt_index === completedPrompt ? [index] : []);
-    if (starts.length !== 1) throw new AitermError("GROK_TRANSCRIPT_TURN_UNAVAILABLE: 完了turnと回答の相関を確認できません。別turnの回答は使いません", 2);
+    if (starts.length !== 1) throw new AitermError("GROK_TRANSCRIPT_TURN_UNAVAILABLE: Cannot confirm the correlation between the completed turn and the answer. Answers from another turn are not used", 2);
     lastUser = starts[0];
     const next = records.findIndex((record, index) => index > lastUser && record.type === "user" && !("synthetic_reason" in record));
     if (next >= 0) end = next;
@@ -775,7 +775,7 @@ export async function grokAuthStatus(bin: string, cwd: string, env = process.env
       continue;
     }
     if (!result.error && result.status === 0 && /Available models/i.test(output)) return { status: "authenticated", message: null };
-    return { status: "failed", message: "Grokの公式CLIで認証状態を確認できません。" };
+    return { status: "failed", message: "Cannot confirm the authentication status with Grok's official CLI." };
   }
 }
 
@@ -785,7 +785,7 @@ export function grokAuthPane(screen: string): AgentAuthPane {
   // 人へ見せるuser_codeは、その公式URLの同名parameterを読む。
   const embedded = url ? new URL(url).searchParams.get("user_code") : null;
   if (embedded !== null && !/^[A-Z0-9-]+$/.test(embedded)) {
-    throw new AitermError("AGENT_AUTH_CHALLENGE_INVALID: Grokの公式URLにあるdevice codeの形式が不正です。", 2);
+    throw new AitermError("AGENT_AUTH_CHALLENGE_INVALID: Invalid format of the device code in Grok's official URL.", 2);
   }
   return { url, user_code: embedded, input_required: false, message: null };
 }

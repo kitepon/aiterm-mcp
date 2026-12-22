@@ -53,7 +53,7 @@ test("updateLocal: 同じprefixへ指定の版を入れ、新しい版のaiterm-
     view: { status: 0, stdout: "\"0.39.0\"", stderr: "" },
     install: { status: 0, stdout: "", stderr: "" },
     onInstall: () => fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "0.39.0" })),
-    setup: { status: 0, stdout: "aiterm-setup: 準備します\n{\"schema\":\"aiterm.setup-result.v1\",\"status\":\"ready\"}\n", stderr: "" },
+    setup: { status: 0, stdout: "aiterm-setup: Checking the terminal dependencies\n{\"schema\":\"aiterm.setup-result.v1\",\"status\":\"ready\"}\n", stderr: "" },
     ps: { status: 0, stdout: `  11 node ${path.join(fs.realpathSync(prefix), "bin", "aiterm-mcp")}\n  12 node /elsewhere/bin/aiterm-mcp\n`, stderr: "" },
   });
   const result = updateLocal({ version: "latest", run, root });
@@ -95,9 +95,9 @@ test("updateLocal: 導入先へ書けない時は管理者権限での手順を�
 });
 
 test("resolveTargetVersion: 版指定を検証してからnpm registryへ問い合わせる", () => {
-  assert.throws(() => resolveTargetVersion("1.0; rm -rf /", () => assert.fail("npmを呼ばない")), /版の指定が不正/);
+  assert.throws(() => resolveTargetVersion("1.0; rm -rf /", () => assert.fail("npmを呼ばない")), /Invalid version specification/);
   assert.equal(resolveTargetVersion("latest", () => ({ status: 0, stdout: "\"0.39.0\"\n", stderr: "" })), "0.39.0");
-  assert.throws(() => resolveTargetVersion("9.9.9", () => ({ status: 0, stdout: "", stderr: "" })), /npm registryにありません/);
+  assert.throws(() => resolveTargetVersion("9.9.9", () => ({ status: 0, stdout: "", stderr: "" })), /is not in the npm registry/);
 });
 
 test("remoteUpdateCommand: 現地にaiterm-updateが無い旧版でもnpmで入れてから同じ手順へ渡す", () => {
@@ -113,7 +113,7 @@ test("remoteUpdateCommand: 現地にaiterm-updateが無い旧版でもnpmで入�
   assert.match(ps, /aiterm-update --json --version 0\.39\.0; exit \$LASTEXITCODE$/);
   const check = remoteUpdateCommand("powershell", "0.39.0", true);
   assert.doesNotMatch(check, /npm install/, "--checkは現地を変えない");
-  assert.throws(() => remoteUpdateCommand("posix", "latest", false), /版の指定が不正/);
+  assert.throws(() => remoteUpdateCommand("posix", "latest", false), /Invalid version specification/);
 });
 
 test("remoteUpdateResult: 現地の全体結果から現地自身の1件を取り出す", () => {
@@ -129,12 +129,12 @@ test("updateLocal: setupがready以外なら、その理由をmessageへ残す",
   const { prefix, root } = fakeGlobalInstall(process.platform, "0.39.0");
   const { run } = recordingRun({
     view: { status: 0, stdout: "\"0.39.0\"", stderr: "" },
-    setup: { status: 2, stdout: "{\"schema\":\"aiterm.setup-result.v1\",\"status\":\"failed\",\"reason_code\":\"runtime_probe_failed\"}\n", stderr: "aiterm-setup: MCP経由で端末を開きます\naiterm-setup: pty_openが失敗しました: fixture\n" },
+    setup: { status: 2, stdout: "{\"schema\":\"aiterm.setup-result.v1\",\"status\":\"failed\",\"reason_code\":\"runtime_probe_failed\"}\n", stderr: "aiterm-setup: MCP経由で端末を開きます\naiterm-setup: pty_open failed: fixture\n" },
     ps: { status: 0, stdout: "", stderr: "" },
   });
   const result = updateLocal({ version: "0.39.0", run, root });
   assert.equal(result.setup_status, "failed");
   assert.equal(result.setup_reason_code, "runtime_probe_failed");
-  assert.match(result.message, /pty_openが失敗しました: fixture/u);
+  assert.match(result.message, /pty_open failed: fixture/u);
   fs.rmSync(prefix, { recursive: true, force: true });
 });

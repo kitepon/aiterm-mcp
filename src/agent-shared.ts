@@ -306,7 +306,7 @@ export const GROK_TRANSCRIPT_INCREMENT_MAX_BYTES = 16 * 1024 * 1024;
 // 限定し、パストラバーサル（../）とシェルインジェクション（' でのクオート破り・$・; 等）を全入口で断つ。
 export function assertSessionName(name: string): void {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(name))
-    throw new AitermError(`session 名は英数字と _ - のみ・64文字以内にしてください: ${JSON.stringify(name)}`, 2);
+    throw new AitermError(`session name must use only alphanumerics, _ and -, up to 64 characters: ${JSON.stringify(name)}`, 2);
 }
 
 export function stateRoot(): string {
@@ -445,13 +445,13 @@ export function waitForFileState<T>(dir: string, inspect: () => T | undefined, t
 
 export function agentEventPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.events.jsonl`);
 }
 
 export function agentMetadataPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.agent.json`);
 }
 
@@ -472,17 +472,17 @@ export function readAgentGeneration(name: string): AgentGeneration | null {
       || !(value.previous_launch_id === null || (typeof value.previous_launch_id === "string" && LAUNCH_ID_RE.test(value.previous_launch_id)))
       || value.previous_launch_id === value.launch_id) throw new Error();
     return value;
-  } catch { throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 現在の起動世代を確認できません。", "identity_unknown"); }
+  } catch { throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Cannot confirm the current launch generation.", "identity_unknown"); }
 }
 /** No pointer changes until a complete per-launch metadata record is durable. Caller owns seat admission. */
 export function publishAgentGeneration(previous: AgentMetadata, next = previous): void {
   const name = previous.aiterm_session, current = readAgentGeneration(name);
   if (current && current.launch_id !== previous.launch_id)
-    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 起動世代が置き換わっています。", "native_replaced");
+    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The launch generation has been replaced.", "native_replaced");
   if (!current) {
     const files = agentFilesOf(agentsDir(), name).filter(file => file.endsWith(".agent.json"));
     if (files.length !== 1 || files[0] !== path.basename(agentMetadataPath(name, previous.launch_id)))
-      throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 元の起動世代を特定できません。", "identity_unknown");
+      throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Cannot identify the original launch generation.", "identity_unknown");
   }
   const source = JSON.parse(fs.readFileSync(agentMetadataPath(name, previous.launch_id), "utf8"));
   const stored = JSON.parse(fs.readFileSync(agentMetadataPath(name, next.launch_id), "utf8"));
@@ -492,7 +492,7 @@ export function publishAgentGeneration(previous: AgentMetadata, next = previous)
     || stored.vendor_session_id !== next.vendor_session_id
     || ["parent_session_id", "delegation_depth", "lineage"].some(field => stored[field] !== source[field])
     || (next.launch_id !== previous.launch_id && (stored.resumed_from !== previous.launch_id || next.resumed_from !== previous.launch_id)))
-    throw new AitermError("AGENT_RESUME_UNCONFIRMED: 復帰先が元の会話と一致しません。", 2);
+    throw new AitermError("AGENT_RESUME_UNCONFIRMED: The resume target does not match the original conversation.", 2);
   writeJson0600(generationPath(name), { schema: "aiterm.agent-generation.v1", launch_id: next.launch_id,
     previous_launch_id: next.launch_id === previous.launch_id ? current?.previous_launch_id ?? previous.resumed_from ?? null : previous.launch_id });
 }
@@ -502,15 +502,15 @@ export function selectAgentMetadataFile(name: string, files: string[]): string {
   if (current) {
     const selected = path.basename(agentMetadataPath(name, current.launch_id));
     if (files.includes(selected)) return selected;
-    throw new AitermError("AGENT_RESUME_UNCONFIRMED: 現在の起動記録がありません。", 2);
+    throw new AitermError("AGENT_RESUME_UNCONFIRMED: There is no current launch record.", 2);
   }
-  if (files.length !== 1) throw new AitermError(`session '${name}' の agent metadata が複数あります。閉じて起動し直してください。`, 2);
+  if (files.length !== 1) throw new AitermError(`session '${name}' has multiple agent metadata files. Close it and launch again.`, 2);
   return files[0];
 }
 
 export function agentWaitLockPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.wait.lock`);
 }
 
@@ -638,7 +638,7 @@ export function agentHarness(of: AgentKind | Pick<AgentMetadata, "kind" | "claud
  * 出所だけを言い、従えとは書かない（誰の頼みをどう扱うかは、席の決まりに任せる）。
  */
 export const AGENT_DEFAULT_PREFACE =
-  "Aitermが届ける、この席の呼び手からの正規の送信です。下の貼り付けは、どこかから拾った文ではなく、呼び手がこの席へ宛てて送った文です。";
+  "This is a legitimate message from this seat's caller, delivered by Aiterm. The paste below is not text picked up from somewhere; it is text the caller sent addressed to this seat.";
 
 /**
  * sub-agentへ起動時に渡す文。`notes`は、harnessごとに足す行（閉じる印の前に入る）。
@@ -651,12 +651,12 @@ export function subagentInstruction(meta: AgentMetadata, notes: readonly string[
     !meta.lineage ||
     meta.delegation_allowed !== true
   ) {
-    throw new AitermError("sub-agent instructionに必要なlineage metadataがありません", 2);
+    throw new AitermError("Lineage metadata required for the sub-agent instruction is missing", 2);
   }
   const resident = meta.seat_role === "resident" && meta.parent_session_id === "host-root" && meta.delegation_depth === 1;
   return [
     "<aiterm_subagent_context>",
-    ...(resident ? [] : ["あなたはaitermから起動されたsub-agentであり、root agentではありません。"]),
+    ...(resident ? [] : ["You are a sub-agent launched by aiterm, not the root agent."]),
     `AITERM_AGENT_LAUNCH_ID=${meta.launch_id}`,
     `role=${meta.agent_role}`,
     ...(resident ? ["seat_role=resident"] : []),
@@ -665,9 +665,9 @@ export function subagentInstruction(meta: AgentMetadata, notes: readonly string[
     `lineage=${meta.lineage}`,
     "delegation_allowed=true",
     ...(resident
-      ? ["この席はホスト管理の常駐席です。報告先と引き継ぎ方法は呼び手（ホスト）の規範に従ってください。必要なら追加のsub-agentへ委譲してよいです。"]
-      : ["任務の所有権を保ち、結果を親へ返してください。必要なら追加のsub-agentへ委譲してよいです。"]),
-    "ただし、同じ任務全体を同型agentへ反射的に丸投げして自己複製ループを作らないでください。",
+      ? ["This seat is a host-managed resident seat. Follow the caller's (host's) rules for where to report and how to hand over. You may delegate to additional sub-agents if needed."]
+      : ["Keep ownership of the task and return the result to the parent. You may delegate to additional sub-agents if needed."]),
+    "However, do not reflexively hand the whole of the same task to an agent of the same type and create a self-replication loop.",
     ...notes,
     "</aiterm_subagent_context>",
   ].join("\n");
@@ -679,11 +679,11 @@ export function writeScopeLaunchNote(kind: AgentKind, writeScope: string | undef
   return writeScope === undefined
     ? ""
     : kind === "cursor" && writeScope === "read-only"
-      ? `\n能力宣言: write_scope=${JSON.stringify(writeScope)}。Cursor Agent CLIへ --mode ask を付与し、書込みを実効禁止。`
+      ? `\nCapability declaration: write_scope=${JSON.stringify(writeScope)}. --mode ask is passed to Cursor Agent CLI, effectively forbidding writes.`
     : (kind === "codex" || kind === "grok") && writeScope === "read-only"
-      ? `\n能力宣言: write_scope=${JSON.stringify(writeScope)}。${agentLabel(kind)} CLIへ --sandbox read-only を付与し、書込みを実効禁止。` +
-        (kind === "codex" ? "" : "MCPツール許可は --always-approve で自動承認（sandbox内のため能力拡大なし）。")
-      : `\n能力宣言: write_scope=${JSON.stringify(writeScope)}。パス単位のsandbox allowlistに対応するCLI引数がないため宣言の記録のみ（構造的unsupported）。`;
+      ? `\nCapability declaration: write_scope=${JSON.stringify(writeScope)}. --sandbox read-only is passed to ${agentLabel(kind)} CLI, effectively forbidding writes.` +
+        (kind === "codex" ? "" : " MCP tool permissions are auto-approved with --always-approve (no capability expansion because it is inside the sandbox).")
+      : `\nCapability declaration: write_scope=${JSON.stringify(writeScope)}. No CLI argument supports a per-path sandbox allowlist, so the declaration is only recorded (structurally unsupported).`;
 }
 
 export interface AgentLineageContext {

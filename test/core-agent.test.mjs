@@ -107,7 +107,7 @@ test(
     try {
       assert.throws(
         () => core.openAgent("grok", { session_name: "catalog_failure", model: "grok-4.6" }),
-        (error) => error.code === 2 && /catalog を取得できません/.test(error.message) && /exit=17/.test(error.message),
+        (error) => error.code === 2 && /Cannot get the Grok model catalog/.test(error.message) && /exit=17/.test(error.message),
       );
       assert.doesNotMatch(core.listSessions(), /(^|\n)catalog_failure\t/);
     } finally {
@@ -238,7 +238,7 @@ test("Codex上限接近modal: readyへ戻らなければ本文を送らずtyped 
         () => core.dispatchAgentTurn(actualSid, "RATE_LIMIT_BODY_MUST_NOT_SEND", { ready_timeout: 150 }),
         (error) => error.code === 2
           && /CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_FAILED/.test(error.message)
-          && /文字列は送信していません/.test(error.message),
+          && /text was not sent/i.test(error.message),
       );
       const input = readFakeTuiInput(fake.input);
       assert.deepEqual(input.filter((entry) => entry.phase === "modal").map((entry) => entry.text), ["2"]);
@@ -507,7 +507,7 @@ test("openAgent: write_scope をmetadataとpty_listへ記録し、Codex read-onl
     try {
       assert.equal(readAgentMeta(sid).write_scope, "read-only");
       assert.match(core.listSessions(), new RegExp(`${sid}\\t.*write_scope=\\\"read-only\\\"`));
-      assert.match(hint, /--sandbox read-only を付与し、書込みを実効禁止/);
+      assert.match(hint, /--sandbox read-only is passed to .*effectively forbidding writes/);
       const out = await readArgvFixture(sid, t);
       assert.match(out, /<arg>--sandbox<\/arg>\r?\n<arg>read-only<\/arg>/, `codex received sandbox argv: ${out}`);
     } finally {
@@ -522,7 +522,7 @@ test("openAgent: write_scope省略時はCodex起動argvとpty_list表記を変�
     try {
       assert.equal(readAgentMeta(sid).write_scope, undefined);
       assert.doesNotMatch(core.listSessions(), new RegExp(`${sid}\\t.*write_scope=`));
-      assert.doesNotMatch(hint, /能力宣言/);
+      assert.doesNotMatch(hint, /Capability declaration/);
       const out = await readArgvFixture(sid, t);
       assert.doesNotMatch(out, /<arg>--sandbox<\/arg>/);
     } finally {
@@ -536,7 +536,7 @@ test("openAgent: Codexのパス説明write_scopeはunsupportedを明示してsan
     const [sid, hint] = core.openAgent("codex", { agent_done: true, write_scope: "/repo/src と /repo/test のみ書込み可" });
     try {
       assert.equal(readAgentMeta(sid).write_scope, "/repo/src と /repo/test のみ書込み可");
-      assert.match(hint, /パス単位のsandbox allowlistに対応するCLI引数がないため宣言の記録のみ（構造的unsupported）/);
+      assert.match(hint, /No CLI argument supports a per-path sandbox allowlist, so the declaration is only recorded \(structurally unsupported\)/);
       const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
       assert.doesNotMatch(out, /--sandbox read-only/);
     } finally {
@@ -551,8 +551,8 @@ test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は
       const [sid, hint] = core.openAgent(kind, { agent_done: true, write_scope: "read-only" });
       try {
         assert.equal(readAgentMeta(sid).write_scope, "read-only");
-        assert.match(hint, /--sandbox read-only を付与し、書込みを実効禁止/);
-        assert.match(hint, /--always-approve で自動承認/);
+        assert.match(hint, /--sandbox read-only is passed to .*effectively forbidding writes/);
+        assert.match(hint, /auto-approved with --always-approve/);
         const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
         assert.match(out, /<arg>--sandbox<\/arg>\s*<arg>read-only<\/arg>\s*<arg>--always-approve<\/arg>/, `${kind} read-only sandbox: ${out}`);
       } finally {
@@ -562,7 +562,7 @@ test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は
       const [pathSid, pathHint] = core.openAgent(kind, { agent_done: true, write_scope: "/repo/docs のみ書込み可" });
       try {
         assert.equal(readAgentMeta(pathSid).write_scope, "/repo/docs のみ書込み可");
-        assert.match(pathHint, /パス単位のsandbox allowlistに対応するCLI引数がないため宣言の記録のみ（構造的unsupported）/);
+        assert.match(pathHint, /No CLI argument supports a per-path sandbox allowlist, so the declaration is only recorded \(structurally unsupported\)/);
         const pathOut = await core.readOutput(pathSid, { wait: true, timeout: 5, raw: true });
         assert.doesNotMatch(pathOut, /--always-approve/, `${kind} 非read-onlyへの自動承認混入: ${pathOut}`);
       } finally {
@@ -632,7 +632,7 @@ test("openAgent codex: 指定した現在値だけを既存tmux server越しにa
 test("openAgent: env_varsの無効名はsession作成前に拒否する", () => {
   assert.throws(
     () => core.openAgent("codex", { session_name: "invalid_env_name", env_vars: ["BAD-NAME"] }),
-    (error) => error.code === 2 && /env_vars に無効/.test(error.message),
+    (error) => error.code === 2 && /env_vars contains an invalid/.test(error.message),
   );
   assert.doesNotMatch(core.listSessions(), /(^|\n)invalid_env_name\t/);
 });
@@ -783,8 +783,8 @@ test("target contract: nested launcherはdepthとlineageを1段だけ進め、�
         assert.equal(meta.delegation_allowed, true);
         const out = await readArgvFixture(sid, t);
         assert.match(out, /agent_depth=2/);
-        assert.match(out, /追加のsub-agentへ委譲してよい/);
-        assert.doesNotMatch(out, /再委譲.*禁止/);
+        assert.match(out, /may delegate to additional sub-agents/);
+        assert.doesNotMatch(out, /(?:must not|do not|may not|never) (?:re-?)?delegat|delegat\w*[^.\n]*(?:prohibited|forbidden|not allowed)/i);
       } finally {
         core.closeSession(sid);
       }
@@ -808,7 +808,7 @@ test("openAgent codex agent_done: 通常CODEX_HOMEのroot transcriptだけを完
     const configBefore = fs.readFileSync(path.join(fakeHome, "config.toml"), "utf8");
     const [sid, hint] = core.openAgent("codex", { reasoning_effort: "high", agent_done: true });
     try {
-      assert.match(hint, /agent_done 待機が有効/);
+      assert.match(hint, /agent_done waiting is enabled/);
       const dir = agentStateDir();
       const metas = fs.readdirSync(dir).filter((f) => f.startsWith(`${sid}.`) && f.endsWith(".agent.json"));
       assert.equal(metas.length, 1);
@@ -823,8 +823,8 @@ test("openAgent codex agent_done: 通常CODEX_HOMEのroot transcriptだけを完
       assert.equal(fs.readFileSync(path.join(meta.codex_home, "config.toml"), "utf8"), configBefore);
       assert.equal(fs.existsSync(path.join(meta.codex_home, "history.jsonl")), true);
       assert.equal(fs.existsSync(path.join(meta.codex_home, "sessions")), true);
-      assert.match(hint, /起動設定: model=test-model（端末config継承） effort=high（引数）/);
-      assert.match(hint, /共有 config: mcp_servers 1 個継承 \/ approval_policy=never \/ sandbox_mode=danger-full-access/);
+      assert.match(hint, /Launch settings: model=test-model \(inherited from terminal config\) effort=high \(argument\)/);
+      assert.match(hint, /shared config: inherits 1 mcp_servers \/ approval_policy=never \/ sandbox_mode=danger-full-access/);
 
       const out = await readArgvFixture(sid, t);
       assert.doesNotMatch(out, /--dangerously-bypass-hook-trust/, `不要なhook trust bypassを付けない: ${out}`);

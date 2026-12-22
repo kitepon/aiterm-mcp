@@ -12,7 +12,7 @@ import { realGrokHome } from "./grok.js";
 export const GROK_MACHINE_HARNESS = "grok-machine" as const;
 
 export const GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED =
-  "grok-machine harnessはwrite_scopeの実効強制に対応していません（grok 1.0.92のgrok agent stdioは--sandbox read-only・GROK_SANDBOX=read-onlyを適用せずACP modesも未提供です）。write_scopeを外すかgrok-cliを使ってください";
+  "The grok-machine harness does not support effective enforcement of write_scope (grok agent stdio in grok 1.0.92 does not apply --sandbox read-only or GROK_SANDBOX=read-only, and ACP modes are not provided either). Remove write_scope or use grok-cli";
 
 export const isGrokMachine = (meta: Pick<AgentMetadata, "kind" | "grok_harness"> | null | undefined): boolean =>
   meta?.kind === "grok" && meta.grok_harness === GROK_MACHINE_HARNESS;
@@ -34,50 +34,50 @@ export function grokAcpCallerMcpServers(meta: Pick<AgentMetadata, "grok_caller_m
     raw = fs.readFileSync(meta.grok_caller_mcp_file, "utf8");
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code ?? "READ_ERROR";
-    throw new AitermError(`AGENT_CALLER_MCP_INVALID: Grok caller MCP 設定を読めません (${code})`, 2);
+    throw new AitermError(`AGENT_CALLER_MCP_INVALID: Cannot read the Grok caller MCP settings (${code})`, 2);
   }
   const match = /^mcpServers:\s*(\[[\s\S]*?\])\s*$/m.exec(raw);
   if (!match) {
-    throw new AitermError("AGENT_CALLER_MCP_INVALID: Grok caller MCP 設定に mcpServers がありません", 2);
+    throw new AitermError("AGENT_CALLER_MCP_INVALID: The Grok caller MCP settings have no mcpServers", 2);
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(match[1]);
   } catch {
-    throw new AitermError("AGENT_CALLER_MCP_INVALID: Grok caller MCP 設定の JSON が不正です", 2);
+    throw new AitermError("AGENT_CALLER_MCP_INVALID: Invalid JSON in the Grok caller MCP settings", 2);
   }
   if (!Array.isArray(parsed)) {
-    throw new AitermError("AGENT_CALLER_MCP_INVALID: Grok caller MCP 設定は配列である必要があります", 2);
+    throw new AitermError("AGENT_CALLER_MCP_INVALID: The Grok caller MCP settings must be an array", 2);
   }
   return parsed.map((item, idx) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new AitermError(`AGENT_CALLER_MCP_INVALID: Grok caller MCP 項目[${idx}]が不正です`, 2);
+      throw new AitermError(`AGENT_CALLER_MCP_INVALID: Invalid Grok caller MCP entry [${idx}]`, 2);
     }
     const rec = item as Record<string, unknown>;
     const name = typeof rec.name === "string" ? rec.name.trim() : "";
     const type = typeof rec.type === "string" ? rec.type : "http";
     const url = typeof rec.url === "string" ? rec.url.trim() : "";
     if (!name || !url || (type !== "http" && type !== "sse")) {
-      throw new AitermError(`AGENT_CALLER_MCP_INVALID: Grok caller MCP 項目[${idx}]に name/url/http種別が必要です`, 2);
+      throw new AitermError(`AGENT_CALLER_MCP_INVALID: Grok caller MCP entry [${idx}] requires name/url/http type`, 2);
     }
     const headers: Array<{ name: string; value: string }> = [];
     if (rec.headers !== undefined) {
       if (Array.isArray(rec.headers)) {
         for (const pair of rec.headers) {
           if (!pair || typeof pair !== "object" || typeof (pair as Record<string, unknown>).name !== "string" || typeof (pair as Record<string, unknown>).value !== "string") {
-            throw new AitermError(`AGENT_CALLER_MCP_INVALID: Grok caller MCP "${name}" の headers が不正です`, 2);
+            throw new AitermError(`AGENT_CALLER_MCP_INVALID: Invalid headers in Grok caller MCP "${name}"`, 2);
           }
           headers.push({ name: (pair as Record<string, unknown>).name as string, value: (pair as Record<string, unknown>).value as string });
         }
       } else if (rec.headers && typeof rec.headers === "object") {
         for (const [k, v] of Object.entries(rec.headers as Record<string, unknown>)) {
           if (typeof v !== "string") {
-            throw new AitermError(`AGENT_CALLER_MCP_INVALID: Grok caller MCP "${name}" の header "${k}" が文字列ではありません`, 2);
+            throw new AitermError(`AGENT_CALLER_MCP_INVALID: header "${k}" of Grok caller MCP "${name}" is not a string`, 2);
           }
           headers.push({ name: k, value: v });
         }
       } else {
-        throw new AitermError(`AGENT_CALLER_MCP_INVALID: Grok caller MCP "${name}" の headers が不正です`, 2);
+        throw new AitermError(`AGENT_CALLER_MCP_INVALID: Invalid headers in Grok caller MCP "${name}"`, 2);
       }
     }
     const bearerEnv = typeof rec.bearer_token_env_var === "string" && rec.bearer_token_env_var.length > 0

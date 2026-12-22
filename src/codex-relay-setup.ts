@@ -29,19 +29,19 @@ export async function configureRelay(action: CodexSteerAction, runtime: RelaySet
   }
   if (action === "disable") {
     if (!previous?.enabled) return { status: "disabled" };
-    if (![previous.launcher, previous.previous_cli_path].includes(runtime.getGui("CODEX_CLI_PATH"))) throw new SetupError("codex_steer_configuration_changed", "起動設定が他から変更されています。所有外の値は上書きしません");
+    if (![previous.launcher, previous.previous_cli_path].includes(runtime.getGui("CODEX_CLI_PATH"))) throw new SetupError("codex_steer_configuration_changed", "The startup setting was changed by something else. Values not owned by aiterm are not overwritten");
     runtime.unpersist(previous.launcher);
     runtime.setGui("CODEX_CLI_PATH", previous.previous_cli_path);
-    if (runtime.getGui("CODEX_CLI_PATH") !== previous.previous_cli_path) throw new SetupError("codex_steer_readback_failed", "元の起動設定を確認できません");
+    if (runtime.getGui("CODEX_CLI_PATH") !== previous.previous_cli_path) throw new SetupError("codex_steer_readback_failed", "Cannot confirm the original startup setting");
     runtime.save(runtime.directory, { ...previous, enabled: false });
     return { status: "restart_required", reason_code: "codex_restart_required" };
   }
   for (const key of ["CODEX_APP_SERVER_WS_URL", "CODEX_APP_SERVER_USE_LOCAL_DAEMON", "CODEX_APP_SERVER_FORCE_CLI"]) {
-    if (runtime.getGui(key)) throw new SetupError("codex_steer_configuration_conflict", `${key}が設定されています。既存の接続設定は上書きしません`);
+    if (runtime.getGui(key)) throw new SetupError("codex_steer_configuration_conflict", `${key} is set. Existing connection settings are not overwritten`);
   }
   const binary = runtime.findBinary();
   const current = runtime.getGui("CODEX_CLI_PATH");
-  if (previous?.enabled && ![previous.launcher, previous.previous_cli_path].includes(current)) throw new SetupError("codex_steer_configuration_changed", "起動設定が他から変更されています");
+  if (previous?.enabled && ![previous.launcher, previous.previous_cli_path].includes(current)) throw new SetupError("codex_steer_configuration_changed", "The startup setting was changed by something else");
   runtime.prepare(runtime.directory);
   const launcher = await runtime.build(binary);
   const config: RelayConfig = { schema: "aiterm.codex-relay.v1", enabled: true, binary, node: runtime.node,
@@ -50,6 +50,6 @@ export async function configureRelay(action: CodexSteerAction, runtime: RelaySet
   runtime.save(runtime.directory, config);
   runtime.persist(launcher);
   runtime.setGui("CODEX_CLI_PATH", launcher);
-  if (runtime.getGui("CODEX_CLI_PATH") !== launcher) throw new SetupError("codex_steer_readback_failed", "Steerの起動設定を確認できません");
+  if (runtime.getGui("CODEX_CLI_PATH") !== launcher) throw new SetupError("codex_steer_readback_failed", "Cannot confirm the Steer startup setting");
   return await runtime.live(config) ? { status: "ready" } : { status: "restart_required", reason_code: "codex_restart_required" };
 }

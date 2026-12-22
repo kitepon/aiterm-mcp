@@ -37,7 +37,7 @@ export async function withUserConfigLock<T>(configPath: string, action: () => Pr
       continue;
     }
     if (Date.now() > deadline) {
-      throw new AitermError(`USER_CONFIG_LOCK_TIMEOUT: ${configPath} を触る切り替えが、ほかの席で続いています。何も変えていません。`, 2);
+      throw new AitermError(`USER_CONFIG_LOCK_TIMEOUT: Another seat is still performing a switch that touches ${configPath}. Nothing was changed.`, 2);
     }
     await sleep(LOCK_POLL_MS + Math.floor(Math.random() * LOCK_POLL_MS));
   }

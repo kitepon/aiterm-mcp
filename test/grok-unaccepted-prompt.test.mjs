@@ -162,7 +162,7 @@ test("Grokが文を受け取らない席: 受け取り待ちの間は送らず�
     assert.equal(first.schema, DISPATCH);
     await core.readOutput(sid, { wait: true, until: "accept the prompt", timeout: 5, raw: true });
     // 受け取り待ちの間: 差し込まず、何も打たずに断る。
-    await assert.rejects(core.sendAgentMessage(sid, "SECOND"), /GROK_PROMPT_NOT_ACCEPTED_YET vendor=grok[\s\S]*文字列は送信していません。/u);
+    await assert.rejects(core.sendAgentMessage(sid, "SECOND"), /GROK_PROMPT_NOT_ACCEPTED_YET vendor=grok[\s\S]*The text was not sent\./u);
     assert.equal(inputs(), "FIRST\r");
     assert.equal((await core.observeAgentDone(sid, { cursor: first.event_cursor, timeout: 0 })).outcome, "running");
     // Grokが取り消して、文を入力欄へ戻した後: 1通目の完了待ちは、結果なしの終了で返る。

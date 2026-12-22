@@ -207,7 +207,7 @@ test("Grok上限PTY: 未終了ターンと解除失敗は本文を送らない",
   for (const [mode, code, expectedInputs] of [["active", "BLOCKED", []], ["stuck", "FAILED", ["X"]]]) {
     await withLimitPty(mode, "grok", async ({ sid, inputs }) => {
       await assert.rejects(core.dispatchAgentTurn(sid, "UNSENT_PROMPT", { ready_timeout: 300 }),
-        new RegExp(`GROK_RATE_LIMIT_RECOVERY_${code}.*送信していません`));
+        new RegExp(`GROK_RATE_LIMIT_RECOVERY_${code}.*This text was not sent`));
       assert.deepEqual(inputs(), expectedInputs);
     });
   }
@@ -222,7 +222,7 @@ test("Grok上限PTY: harnessが終了した残画面へXも本文も送らない
     fs.writeFileSync(metadata, JSON.stringify(meta), { mode: 0o600 });
     assert.equal(core.observeSession(sid).harness_alive, false);
     await assert.rejects(core.dispatchAgentTurn(sid, "UNSENT_PROMPT", { ready_timeout: 300 }),
-      /GROK_RATE_LIMIT_RECOVERY_BLOCKED: harness_exited.*送信していません/);
+      /GROK_RATE_LIMIT_RECOVERY_BLOCKED: harness_exited.*This text was not sent/);
     assert.deepEqual(inputs(), []);
   });
 });

@@ -26,19 +26,19 @@ export async function relayCodexStdio(adapter: {
   try {
     const deadline = Date.now() + 15_000;
     while (!ending) {
-      if (!adapter.alive()) throw new Error("公式App Serverが起動中に終了しました");
+      if (!adapter.alive()) throw new Error("The official App Server exited during startup");
       socket = adapter.socket();
       const candidate = socket;
       let opened = false;
       candidate.once("open", () => { opened = true; });
       // upgradeと最初のframeが同じ受信単位でも、openのawaitより先に受け付ける。
       candidate.on("message", (data, binary) => {
-        if (binary) { failure = new Error("公式App Serverから予期しないバイナリ応答を受信しました"); end(); return; }
+        if (binary) { failure = new Error("Received an unexpected binary response from the official App Server"); end(); return; }
         if (!process.stdout.write(data.toString() + "\n")) candidate.pause();
       });
       candidate.on("error", error => { if (opened) { failure = error; end(); } });
       candidate.on("close", () => {
-        if (opened && !ending) { failure = new Error("公式App Serverとの接続が終了しました"); end(); }
+        if (opened && !ending) { failure = new Error("The connection to the official App Server ended"); end(); }
       });
       try { await once(socket, "open"); break; }
       catch (error) {

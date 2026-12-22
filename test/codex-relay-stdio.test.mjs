@@ -43,5 +43,5 @@ for (const mode of ['startup-eof', 'binary', 'immediate-binary']) test(`共通�
   const [code] = await exited;
   assert.equal(code, mode === 'startup-eof' ? 0 : 1, error);
   if (mode === 'startup-eof') assert.deepEqual(messages, ['{"id":1,"method":"initialize"}']);
-  else assert.match(error, /バイナリ応答/);
+  else assert.match(error, /binary response/);
 });

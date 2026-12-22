@@ -444,7 +444,7 @@ export function acpMachineTranscriptText(
   if (targetEndOffset < 0) return null;
   const startOffset = turnStartOffset ?? 0;
   if (oversized || targetEndOffset - startOffset > ACP_TRANSCRIPT_MAX_BYTES) {
-    throw new AitermError("ACP stream file が大きすぎるため回答本文を読めません", 2);
+    throw new AitermError("The ACP stream file is too large to read the answer body", 2);
   }
   const lines = readFileRange(streamFile, startOffset, targetEndOffset).toString("utf8").split("\n");
   const chunks: string[] = [];
@@ -468,11 +468,11 @@ function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
   const openFlags = fs.constants.O_RDONLY | (typeof fs.constants.O_NONBLOCK === "number" ? fs.constants.O_NONBLOCK : 0);
   let fd: number;
   try { fd = fs.openSync(imagePath, openFlags); }
-  catch { throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2); }
+  catch { throw new AitermError(`Cannot read image file: ${imagePath}`, 2); }
   try {
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw new AitermError(`画像パスは通常ファイルである必要があります: ${imagePath}`, 2);
-    if (stat.size > maxBytes) throw new AitermError(`画像ファイルが上限サイズを超えています（上限 ${maxBytes} bytes）: ${imagePath}`, 2);
+    if (!stat.isFile()) throw new AitermError(`Image path must be a regular file: ${imagePath}`, 2);
+    if (stat.size > maxBytes) throw new AitermError(`Image file exceeds the size limit (max ${maxBytes} bytes): ${imagePath}`, 2);
     // Sized from the file, not the cap: a small image must not allocate 100 MiB. The +1 byte detects a file that grew past the cap.
     const buf = Buffer.allocUnsafe(Math.min(stat.size, maxBytes) + 1);
     let total = 0;
@@ -481,11 +481,11 @@ function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
       if (n === 0) break;
       total += n;
     }
-    if (total > maxBytes) throw new AitermError(`画像ファイルが上限サイズを超えています（上限 ${maxBytes} bytes）: ${imagePath}`, 2);
+    if (total > maxBytes) throw new AitermError(`Image file exceeds the size limit (max ${maxBytes} bytes): ${imagePath}`, 2);
     return buf.subarray(0, total);
   } catch (e) {
     if (e instanceof AitermError) throw e;
-    throw new AitermError(`画像ファイルが読めません: ${imagePath}`, 2);
+    throw new AitermError(`Cannot read image file: ${imagePath}`, 2);
   } finally {
     try { fs.closeSync(fd); } catch { /* ignore */ }
   }
@@ -506,9 +506,9 @@ export function buildAcpMachineUserContent(
   let totalRawBytes = 0;
   for (const imagePath of images) {
     const mimeType = ACP_IMAGE_MEDIA_TYPES[path.extname(imagePath).toLowerCase()];
-    if (!mimeType) throw new AitermError(`未対応の画像拡張子です（png/jpg/jpeg/gif/webp）: ${imagePath}`, 2);
+    if (!mimeType) throw new AitermError(`Unsupported image extension (png/jpg/jpeg/gif/webp): ${imagePath}`, 2);
     const budget = Math.min(ACP_IMAGE_MAX_BYTES, ACP_IMAGE_TOTAL_MAX_BYTES - totalRawBytes);
-    if (budget <= 0) throw new AitermError("添付画像の合計サイズが上限（100 MiB）を超えています", 2);
+    if (budget <= 0) throw new AitermError("The total size of attached images exceeds the limit (100 MiB)", 2);
     const raw = readBoundedRegularImage(imagePath, budget);
     totalRawBytes += raw.length;
     blocks.push({ type: "image", data: raw.toString("base64"), mimeType });
@@ -535,11 +535,11 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   const { meta, mode, childArgv } = opts;
   const host = fileURLToPath(new URL("../acp-machine-host.js", import.meta.url));
   if (!fs.existsSync(host)) {
-    throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: acp-machine-host が見つかりません。npm run build を実行してください: ${host}`, 2);
+    throw new AitermError(`AGENT_MACHINE_UNAVAILABLE: acp-machine-host not found. Run npm run build: ${host}`, 2);
   }
   const sessionId = mode === "load" ? meta.vendor_session_id ?? null : null;
   if (mode === "load" && !sessionId) {
-    throw new AitermError(`AGENT_RESUME_UNSUPPORTED: ${meta.kind}の保存会話IDを確認できません。`, 2);
+    throw new AitermError(`AGENT_RESUME_UNSUPPORTED: Cannot confirm the saved conversation ID of ${meta.kind}.`, 2);
   }
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
   const inputFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "input");

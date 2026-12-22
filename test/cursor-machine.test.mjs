@@ -301,13 +301,13 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
     assert.equal(buildAcpMachineUserContent("six", [six])[1].data.length, Math.ceil(6 * 1024 * 1024 / 3) * 4);
     const huge = path.join(dir, "huge.png");
     fs.closeSync(fs.openSync(huge, "w")); fs.truncateSync(huge, 100 * 1024 * 1024 + 1);
-    assert.throws(() => buildAcpMachineUserContent("huge", [huge]), /上限サイズを超えています/);
-    assert.throws(() => buildAcpMachineUserContent("total", [png, huge]), /上限サイズを超えています/);
+    assert.throws(() => buildAcpMachineUserContent("huge", [huge]), /exceeds the size limit/);
+    assert.throws(() => buildAcpMachineUserContent("total", [png, huge]), /exceeds the size limit/);
 
     if (process.platform !== "win32") {
       const fifo = path.join(dir, "pipe.png");
       execFileSync("mkfifo", [fifo]);
-      assert.throws(() => buildAcpMachineUserContent("fifo", [fifo]), /通常ファイル/);
+      assert.throws(() => buildAcpMachineUserContent("fifo", [fifo]), /must be a regular file/);
     }
   } finally {
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }

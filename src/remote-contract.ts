@@ -93,7 +93,7 @@ export type RemoteTarget = z.infer<typeof remoteTargetSchema>;
 export const remoteInputSchema = remoteTargetSchema.omit({ trusted_ref: true }).extend({
   passphrase: z.string().min(1).optional(),
 }).strict().refine((value) => !(value.passphrase && value.passphrase_env), {
-  message: "passphraseとpassphrase_envは同時に指定できません",
+  message: "passphrase and passphrase_env cannot be specified together",
 });
 export type RemoteInput = z.infer<typeof remoteInputSchema>;
 
@@ -122,8 +122,8 @@ export function parseCompactArgument<S extends z.ZodType>(schema: S, value: unkn
 }
 
 export const remoteInputDescription =
-  "別端末のAitermで実行する時のSSH接続情報。hostだけならssh_configの接続名として使う。" +
-  "Aitermは接続情報を保存・管理しない。passphraseは会話記録に残るため、ssh-agentかpassphrase_env（環境変数名）を推奨する。";
+  "SSH connection information for running with Aiterm on another machine. If only host is given, it is used as an ssh_config connection name. " +
+  "Aiterm does not save or manage connection information. Because passphrase remains in conversation records, ssh-agent or passphrase_env (environment variable name) is recommended.";
 
 
 const revision = (field: string) => z.string().regex(/^sha256:[0-9a-f]{64}$/,

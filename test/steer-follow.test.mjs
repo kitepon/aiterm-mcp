@@ -388,7 +388,7 @@ test("差し込みの控え: 打つ直前の位置と文の頭を残し、IDで�
   assert.deepEqual(follow.readSteerEntry(seat.meta, entry.steer_id), entry);
   assert.deepEqual(follow.readSteerEntry(seat.meta, second.steer_id), second);
   assert.equal(follow.readSteerEntry(seat.meta, "ffffffffffffffff"), null);
-  assert.throws(() => follow.readSteerEntry(seat.meta, "../x"), /steer の値が不正/);
+  assert.throws(() => follow.readSteerEntry(seat.meta, "../x"), /The steer value is invalid/);
   assert.equal(path.basename(follow.steerLedgerPath(seat.meta.aiterm_session, seat.meta.launch_id)), `${seat.meta.aiterm_session}.${seat.meta.launch_id}.steers.jsonl`);
 });
 
@@ -396,7 +396,7 @@ test("差し込みの控え: 文の見分けは空白を除いた先頭160字。
   assert.equal(follow.steerNeedle("  了解 \n しました "), "了解しました");
   assert.equal(follow.steerNeedle("ok"), "");
   assert.equal(follow.steerNeedle("あ".repeat(400)).length, 160);
-  assert.equal(follow.steerNeedle("この絵を見て\n\n[aiterm 添付画像 1/1] /tmp/x.png"), "この絵を見て");
+  assert.equal(follow.steerNeedle("この絵を見て\n\n[aiterm attached image 1/1] /tmp/x.png"), "この絵を見て");
 });
 
 test("合間の言葉: 読み始める位置を渡すと、その位置より後の言葉を、1から数えて返す", () => {

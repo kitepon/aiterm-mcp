@@ -95,7 +95,7 @@ test("openAgent claude: --append-system-promptの複数行instructionも1物理�
       assert.ok(at >= 0, JSON.stringify(argv));
       const instruction = argv[at + 1];
       assert.ok(instruction.startsWith(shared.subagentInstruction(readAgentMeta(sid)).split("\n").slice(0, -1).join("\n") + "\n"), instruction);
-      assert.ok(instruction.includes(`「${core.AGENT_DEFAULT_PREFACE}」`), instruction);
+      assert.ok(instruction.includes(`"${core.AGENT_DEFAULT_PREFACE}"`), instruction);
       assert.ok(instruction.endsWith("\n</aiterm_subagent_context>"), instruction);
     } finally {
       core.closeSession(sid);

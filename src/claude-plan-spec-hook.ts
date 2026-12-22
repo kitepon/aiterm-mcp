@@ -16,9 +16,9 @@ const SPEC_MIN_CHARS = 80;
 
 const AITERM_ENV = ["AITERM_AGENT_KIND", "AITERM_SESSION_ID", "AITERM_AGENT_SESSION_ID", "AITERM_AGENT_LAUNCH_ID"];
 
-const GUIDANCE = "プランモードに入る前に、プランを練りたい内容の詳細な仕様を、あなた自身の言葉で書いてください。"
-  + "何を作る・直す・調べるのか、範囲、守る条件、終わりの形を書いたうえで、もう一度 EnterPlanMode を呼んでください。"
-  + "（この呼びの直前に書き終えている場合は、書き直さずにもう一度 EnterPlanMode を呼ぶだけで入れます。）";
+const GUIDANCE = "Before entering plan mode, write a detailed specification, in your own words, of what you want to plan. "
+  + "Write what you will build, fix or investigate, the scope, the conditions to keep, and the end state, then call EnterPlanMode again. "
+  + "(If you finished writing it just before this call, you can enter by simply calling EnterPlanMode again without rewriting.)";
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];

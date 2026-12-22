@@ -121,9 +121,9 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
     "stream_send",
   ]);
   const ptyOpen = toolsResp.result.tools.find((t) => t.name === "pty_open");
-  assert.match(ptyOpen.description, /POSIXはtmux/, "pty_open: POSIX backendを明示する");
-  assert.match(ptyOpen.description, /Windows nativeはpsmux 3\.3\.8以上/, "pty_open: Windows backendと最低版を明示する");
-  assert.doesNotMatch(ptyOpen.description, /tmux セッション/, "pty_open: Windowsにもtmuxを要求する旧説明へ戻さない");
+  assert.match(ptyOpen.description, /tmux on POSIX/, "pty_open: POSIX backendを明示する");
+  assert.match(ptyOpen.description, /psmux 3\.3\.8 or later on native Windows/, "pty_open: Windows backendと最低版を明示する");
+  assert.doesNotMatch(ptyOpen.description, /tmux sessions?/i, "pty_open: Windowsにもtmuxを要求する旧説明へ戻さない");
   const ptySend = toolsResp.result.tools.find((t) => t.name === "pty_send");
   assert.equal(ptySend.inputSchema.properties.wait, undefined, "v0.16: wait は廃止");
   assert.equal(ptySend.inputSchema.properties.operation_id, undefined, "v0.16: durable相関はclaude_turn専用");
@@ -143,10 +143,10 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
   // 抽象文（旧「ホストのバックグラウンドタスクとして実行」）へ戻らない。
   const dispatchDescs = [ptySend, ...["agent_launch", "claude_agent", "codex_agent", "grok_agent"].map((n) => toolsResp.result.tools.find((t) => t.name === n))];
   for (const tool of dispatchDescs) {
-    assert.match(tool.description, /投げっぱなしでよい/, `${tool.name}: 投げっぱなし許諾を明示する`);
-    assert.match(tool.description, /親はここで待たない/, `${tool.name}: 親が待たないことを明示する`);
-    assert.match(tool.description, /親のターンを塞がない別プロセス/, `${tool.name}: 非ブロック起動形を指す`);
-    assert.doesNotMatch(tool.description, /ホストのバックグラウンドタスクとして実行/, `${tool.name}: 抽象案内へ戻さない`);
+    assert.match(tool.description, /can be fire-and-forget/, `${tool.name}: 投げっぱなし許諾を明示する`);
+    assert.match(tool.description, /the parent does not wait here/, `${tool.name}: 親が待たないことを明示する`);
+    assert.match(tool.description, /separate process(?: API)? that does not block the parent's turn/, `${tool.name}: 非ブロック起動形を指す`);
+    assert.doesNotMatch(tool.description, /as a (?:host )?background task/i, `${tool.name}: 抽象案内へ戻さない`);
   }
   assert.match(ptySend.description, /foreground/, "pty_send: foreground実行の禁止を明示する");
 
@@ -164,7 +164,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
   assert.deepEqual(ptyClose.outputSchema.properties.outcome.enum, ["closed", "already_closed", "hibernated"], "pty_close outcome schema");
   assert.equal(ptyClose.inputSchema.properties.hibernate.type, "boolean", "pty_close hibernate input");
   const codexAgent = toolsResp.result.tools.find((t) => t.name === "codex_agent");
-  assert.match(codexAgent.description, /完全な呼び出し例/, "codex_agent: 委譲guard前に完全形を提示する");
+  assert.match(codexAgent.description, /Complete call example/, "codex_agent: 委譲guard前に完全形を提示する");
   for (const field of ["prompt", "model", "reasoning_effort", "cwd", "write_scope"]) {
     assert.match(codexAgent.description, new RegExp(`\\"${field}\\"`), `codex_agent complete example: ${field}`);
   }
@@ -240,9 +240,9 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
   const agentLaunch = toolsResp.result.tools.find((t) => t.name === "agent_launch");
   assert.deepEqual(agentLaunch.inputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]);
   assert.deepEqual(agentLaunch.outputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]);
-  assert.match(agentLaunch.description, /harnessはagent loop・認証・hook・transcriptを所有/);
-  assert.match(agentLaunch.description, /Cursor harnessからGPT／Claude／Grok等を選んでも/);
-  assert.match(agentLaunch.description, /ComposerはCursorのmodelの一つ.*harness=cursor-cli と model=composer-2.5-fast/);
+  assert.match(agentLaunch.description, /harness is the execution base that owns the agent loop, authentication, hooks, and transcript/);
+  assert.match(agentLaunch.description, /Choosing GPT \/ Claude \/ Grok etc\. from the Cursor harness/);
+  assert.match(agentLaunch.description, /Composer is one of Cursor's models.*harness=cursor-cli and model=composer-2\.5-fast/);
   assert.match(agentLaunch.description, /wait_process/);
   assert.ok(agentLaunch.outputSchema.properties.wait_process, "agent_launchはplatform-native waiter process境界を公開する");
   assert.equal(agentLaunch.inputSchema.properties.throughline_supplement_file.type, "string", "agent_launchはThroughline補足pathを公開する");
@@ -290,7 +290,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
   assert.match(responses.get(3)?.result?.content?.[0]?.text ?? "", /Tool no_such_tool not found/);
   assert.equal(responses.get(4)?.result?.isError, true, "不正引数は isError:true");
   assert.equal(responses.get(5)?.result?.isError, true, "逆転 line_range は isError:true");
-  assert.match(responses.get(5)?.result?.content?.[0]?.text ?? "", /上端が下端より小さい/);
+  assert.match(responses.get(5)?.result?.content?.[0]?.text ?? "", /the upper end is less than the lower end/);
 
   // 1つ目のtextは項目を固定したfactory向けの契約。親配送hookの状態は2つ目のtextに分かれる。
   assert.equal(responses.get(6)?.result?.content?.length, 2, "diagnostics は2つのtextを返す");

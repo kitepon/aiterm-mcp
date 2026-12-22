@@ -47,7 +47,7 @@
     },
     {
       "name": "pty_close",
-      "description": "Close one persistent terminal session idempotently."
+      "description": "Close one persistent terminal session idempotently, or hibernate a Claude or Codex agent seat."
     },
     {
       "name": "pty_list",
@@ -60,6 +60,18 @@
     {
       "name": "agent_launch",
       "description": "Launch an agent through a canonical harness-based interface."
+    },
+    {
+      "name": "agent_wait",
+      "description": "Wait for one agent seat's turn to end and return the same receipt as aiterm-wait."
+    },
+    {
+      "name": "agent_stop",
+      "description": "Send the normal stop key to a session and to what it called, leaf first."
+    },
+    {
+      "name": "agent_goal",
+      "description": "Read or manage the CLI's own goal for an exact session and launch."
     },
     {
       "name": "claude_agent",
@@ -75,7 +87,7 @@
     },
     {
       "name": "agent_auth",
-      "description": "公式CLI認証を開始・確認・取消し、公式URL・device codeと人の入力待ちを返す。"
+      "description": "Start, check, cancel, answer, type into, or log out of a harness's official CLI authentication; returns the official URL, device code and pending human input."
     },
     {
       "name": "agent_models",
@@ -99,19 +111,31 @@
     },
     {
       "name": "stream_read",
-      "description": "Read a machine-mode Claude seat's claude -p stream-json output as data, unchanged."
+      "description": "Read a machine seat's (Claude, Codex, or ACP) protocol output lines as data, unchanged."
     },
     {
       "name": "stream_send",
-      "description": "Send data (user message, control request, control response) to a machine-mode Claude seat."
+      "description": "Send data (user message, control request, response) to a machine seat (Claude, Codex, or ACP)."
     },
     {
       "name": "image_read",
-      "description": "Read one image file (png, jpeg, gif, webp; up to 25 MiB) from a seat's terminal; a terminal-bound seat is read over the relay."
+      "description": "Read one image file (png, jpeg, gif, webp; up to 100 MiB) from a seat's terminal; a terminal-bound seat is read over the relay."
     },
     {
       "name": "image_put",
       "description": "Aiterm-to-Aiterm relay of an uploaded image into the terminal's temp folder; callers use pty_send image."
+    },
+    {
+      "name": "ensure_forward",
+      "description": "Keep a reverse SSH forward alive in a detached process and return the port on the other machine."
+    },
+    {
+      "name": "release_forward",
+      "description": "Say a reverse SSH forward is no longer needed by this caller."
+    },
+    {
+      "name": "forward_status",
+      "description": "Read-only status of a reverse SSH forward: port, readiness and ready_at."
     },
     {
       "name": "diagnostics",

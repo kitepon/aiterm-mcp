@@ -19,7 +19,7 @@ export function antigravityCatalog(stdout: string, selected: string | null = nul
   const rows = (text: string) => text.split(/\r?\n/).filter(line => line.trim()).map(line => {
     const fields = line.split("\t");
     if (fields.length !== 2 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(fields[0]) || !fields[1].trim()) {
-      throw catalogInvalid("Antigravity", "agy modelsのIDと表示名を確認できません");
+      throw catalogInvalid("Antigravity", "Cannot confirm the IDs and display names from agy models");
     }
     return { id: fields[0], display_name: fields[1] };
   });
@@ -49,11 +49,11 @@ export function antigravityModelChoices(bin: string, cwd: string, readDefault = 
   // The worker completes the sequential ACP handshake within the synchronous legacy launcher boundary.
   const probe = fileURLToPath(new URL("../antigravity-catalog-probe.js", import.meta.url));
   const result = spawnAgentControlCommand(liveNodeExecutable(), [probe, bin], cwd, { ...options, killSignal: "SIGKILL" });
-  if (result.error || result.status !== 0) throw catalogUnavailable("Antigravity", "ACPの既定modelを取得できません");
+  if (result.error || result.status !== 0) throw catalogUnavailable("Antigravity", "Cannot get the default ACP model");
   const { model, family, effort } = JSON.parse(result.stdout) as { model: string | null; family: string | null; effort: string | null };
   const selected = model ?? (family && effort && catalog.models.some(item => item.id === `${family}-${effort}`) ? `${family}-${effort}` : family);
   if (!selected || !catalog.models.some(item => item.id === selected))
-    throw catalogInvalid("Antigravity", "ACPの既定modelがagy modelsの一覧にありません");
+    throw catalogInvalid("Antigravity", "The default ACP model is not in the agy models list");
   return checkedCatalog("Antigravity", {
     ...catalog, source: "agy models / agy acp", harness_version: run(["--version"]).trim(), default_model: selected,
   });
@@ -62,8 +62,8 @@ export function antigravityModelChoices(bin: string, cwd: string, readDefault = 
 export function antigravityAuthStatus(bin: string, cwd: string, env = process.env): AgentAuthStatus {
   const r = spawnAgentControlCommand(bin, ["models"], cwd, { cwd, env, encoding: "utf8", timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
   if (!r.error && r.status === 0 && /^\S+\t.+/m.test(r.stdout)) return { status: "authenticated", message: null };
-  if (/Please sign in to view available models/.test(r.stderr)) return { status: "unauthenticated", message: "Antigravity CLIのGoogleサインインが必要です" };
-  return { status: "failed", message: "Antigravity CLIの認証状態を確認できません" };
+  if (/Please sign in to view available models/.test(r.stderr)) return { status: "unauthenticated", message: "Antigravity CLI requires Google sign-in" };
+  return { status: "failed", message: "Cannot confirm the Antigravity CLI authentication status" };
 }
 
 /**
@@ -78,30 +78,30 @@ export function antigravityEmptyComposer(screen: string): boolean {
 export function antigravityAuthPane(screen: string, reloginCwd: string | null = null): AgentAuthPane {
   const trustPrompt = screen.includes("Do you trust the contents of this project?");
   if (reloginCwd && trustPrompt) {
-    const title = "Antigravityの作業フォルダーの信頼確認";
+    const title = "Antigravity working folder trust confirmation";
     const trustAction = antigravityStartupAction(screen, true, reloginCwd);
     const yes = /^\s*>\s*Yes, I trust this folder\s*$/m.test(screen);
     const no = /^\s*>\s*No, exit\s*$/m.test(screen);
     if (trustAction?.kind === "antigravity_trust" && yes !== no) {
-      const message = `Antigravity CLI が ${JSON.stringify(reloginCwd)} を信頼するか確認しています。` +
-        " フォルダーを信頼できる場合に進んでください。ログアウトは次の画面で確認します。";
+      const message = `Antigravity CLI is asking whether to trust ${JSON.stringify(reloginCwd)}.` +
+        " Proceed if you can trust the folder. Logout is confirmed on the next screen.";
       return { url: null, user_code: null, input_required: true, message,
         native_input: { kind: "workspace_trust", selected_id: yes ? "option-2" : "option-3" },
         ui: { stage: "select", title, message, input: "choice",
-          choices: [{ id: "option-2", label: "このフォルダーを信頼して進む" }] } };
+          choices: [{ id: "option-2", label: "Trust this folder and proceed" }] } };
     }
-    const message = "対象フォルダーと公式CLIの選択肢を確認できません。取り消して、Antigravity CLIの画面を確認してください。";
+    const message = "Cannot confirm the target folder and the official CLI's choices. Cancel and check the Antigravity CLI screen.";
     return { url: null, user_code: null, input_required: false, message, onboarding_complete: true,
       ui: { stage: "waiting", title, message, input: null, choices: [] } };
   }
   if (reloginCwd && antigravityEmptyComposer(screen) && antigravityPaneObservation(screen).state === "idle") {
-    const message = "公式CLIが共有のAntigravity認証とキャッシュを消去します。実行後の取消では元の認証に戻りません。";
+    const message = "The official CLI erases the shared Antigravity authentication and cache. Canceling after it runs does not restore the original authentication.";
     return { url: null, user_code: null, input_required: true, message,
-      ui: { stage: "select", title: "Antigravityの再認証", message, input: "choice",
-        choices: [{ id: "option-1", label: "ログアウトして再認証する" }] } };
+      ui: { stage: "select", title: "Antigravity re-authentication", message, input: "choice",
+        choices: [{ id: "option-1", label: "Log out and re-authenticate" }] } };
   }
   if (/\binvalid_grant\b/i.test(screen)) return { url: null, user_code: null, input_required: false,
-    failed: true, message: "Antigravity CLIが認証を拒否しました（invalid_grant）。同じ認証コードを再送しないでください。" };
+    failed: true, message: "Antigravity CLI rejected the authentication (invalid_grant). Do not resend the same authentication code." };
   const lines = screen.split("\n"), start = lines.findIndex(line => line.includes("https://accounts.google.com/"));
   const urlLines: string[] = [];
   if (start >= 0) for (const line of lines.slice(start)) {
@@ -117,40 +117,40 @@ export function antigravityAuthPane(screen: string, reloginCwd: string | null = 
     const empty = lines.some(line => /^\s*authorization code(?:\.{3}|…)?\s*$/.test(line))
       || (acpPromptIdx >= 0 && lines.slice(acpPromptIdx + 1).every(line => !line.trim()));
     return { ...base, input_required: true, native_input: { kind: "authorization_code", empty },
-      ...(empty ? { ui: { stage: "paste_code" as const, title: "Antigravityの認証コード", message: "公式ページで認証し、表示されたコードを入力してください。", input: "authorization_code" as const, choices: [] } } : {}) };
+      ...(empty ? { ui: { stage: "paste_code" as const, title: "Antigravity authentication code", message: "Authenticate on the official page and enter the code shown.", input: "authorization_code" as const, choices: [] } } : {}) };
   }
   const rows: { id: string; label: string; selected: boolean }[] = [];
   let title = "";
   if (/Select login method:/.test(screen)) {
-    title = "Antigravityのログイン方法";
+    title = "Antigravity login method";
     for (const line of lines) {
       const m = /^\s*(>)?\s*([12])\. (Google OAuth|Use a Google Cloud project)\s*$/.exec(line);
       if (m) rows.push({ id: `option-${m[2]}`, label: m[3], selected: !!m[1] });
     }
   } else if (/Choose your color scheme:/.test(screen)) {
-    title = "Antigravityの表示テーマ";
+    title = "Antigravity display theme";
     for (const line of lines) {
       const m = /^\s*(>)?\s*(terminal|light|solarized light|colorblind-friendly light|dark|solarized dark|colorblind-friendly dark|tokyo night)\s*(?:│.*)?$/.exec(line);
       if (m) rows.push({ id: `option-${rows.length + 1}`, label: m[2], selected: !!m[1] });
     }
   } else if (/Terms of Service & Data Use/.test(screen)) {
-    title = "Antigravityのデータ提供設定";
+    title = "Antigravity data sharing setting";
     const checkbox = /^\s*(>)?\s*\[([ x])\] Yes, I agree/m.exec(screen);
     if (!checkbox) return base;
-    rows.push({ id: "option-1", label: `任意の会話データ提供を${checkbox[2] === "x" ? "オフ" : "オン"}にする`, selected: !!checkbox[1] });
-    rows.push({ id: "option-2", label: "前の画面へ戻る", selected: />\s*Previous/.test(screen) });
-    rows.push({ id: "option-3", label: "現在の設定で完了する", selected: />\s*Done/.test(screen) });
+    rows.push({ id: "option-1", label: `Turn ${checkbox[2] === "x" ? "off" : "on"} optional conversation data sharing`, selected: !!checkbox[1] });
+    rows.push({ id: "option-2", label: "Return to the previous screen", selected: />\s*Previous/.test(screen) });
+    rows.push({ id: "option-3", label: "Finish with the current settings", selected: />\s*Done/.test(screen) });
   }
   const selected = rows.filter(row => row.selected);
   if (!rows.length || selected.length !== 1) return base;
   return { ...base, input_required: true, native_input: { kind: "choice", selected_id: selected[0].id },
-    ui: { stage: "select", title, message: "公式CLIの選択肢を選んでください。", input: "choice", choices: rows.map(({ id, label }) => ({ id, label })) } };
+    ui: { stage: "select", title, message: "Choose one of the official CLI's options.", input: "choice", choices: rows.map(({ id, label }) => ({ id, label })) } };
 }
 
 export function antigravityAuthChoiceKey(screen: string, target: string, reloginCwd: string | null = null): string {
   const pane = antigravityAuthPane(screen, reloginCwd);
   if (!pane.native_input || pane.native_input.kind === "authorization_code" || !pane.ui?.choices.some(item => item.id === target))
-    throw new AitermError("Antigravity認証の選択肢が変わりました", 2);
+    throw new AitermError("Antigravity authentication choices changed", 2);
   const current = pane.native_input.selected_id;
   if (current === target) return "Enter";
   if (pane.native_input.kind === "workspace_trust") return "Up";
@@ -201,7 +201,7 @@ export function mergeAntigravityHooks(file = antigravityHookFile(), node = liveN
   if (fs.existsSync(target)) current = z.record(z.string(), z.unknown()).parse(JSON.parse(fs.readFileSync(target, "utf8")));
   const previous = current["aiterm-native"];
   if (previous && typeof previous === "object" && (previous as Record<string, unknown>).enabled === false)
-    throw new AitermError("ANTIGRAVITY_HOOK_DISABLED: aiterm-native hookは利用者が無効にしています", 2);
+    throw new AitermError("ANTIGRAVITY_HOOK_DISABLED: The aiterm-native hook has been disabled by the user", 2);
   const command = (event: string) => process.platform === "win32"
     ? `pwsh.exe ${powershellInvocation(node, [script, event]).join(" ")}`
     : [node, script, event].map(shq).join(" ");

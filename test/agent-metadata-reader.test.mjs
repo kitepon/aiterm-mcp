@@ -39,7 +39,7 @@ for(const kind of ['claude','codex','grok','cursor','antigravity']) {
       [{event_file:'/wrong'},/secure state root/],
       [{lineage:'bad lineage'},/lineage/],
       [{delegation_allowed:false},/lineage/],
-      [{initial_prompt_delivery:{status:'invalid'}},/初手delivery/],
+      [{initial_prompt_delivery:{status:'invalid'}},/initial delivery metadata/],
       [{execution_native:{}},/native binding/],
       [{windows_launch_exit_tracked:false},/Windows launch exit/],
       [{hook_route:'invalid'},/metadata/],
@@ -48,14 +48,14 @@ for(const kind of ['claude','codex','grok','cursor','antigravity']) {
       assert.throws(()=>loadAgentMetadata(kind),e=>e.code===2&&message.test(e.message));
       assert.equal(tryLoadAgentMetadata(kind),null);
     }
-    fs.writeFileSync(agentMetadataPath(kind,id),'{');assert.throws(()=>loadAgentMetadata(kind),/読めません/);
+    fs.writeFileSync(agentMetadataPath(kind,id),'{');assert.throws(()=>loadAgentMetadata(kind),/Cannot read agent metadata/);
     fs.writeFileSync(agentMetadataPath(kind,id),'null');assert.equal(tryLoadAgentMetadata(kind),null);
   });
 }
 test('generation selection, absent records and invalid names preserve rejection and null boundaries',()=>{
-  assert.throws(()=>loadAgentMetadata('../invalid'),/session 名/);
+  assert.throws(()=>loadAgentMetadata('../invalid'),/session name must/);
   assert.equal(tryLoadAgentMetadata('../invalid'),null);
-  assert.throws(()=>loadAgentMetadata('absent'),/管理セッションではありません/);
+  assert.throws(()=>loadAgentMetadata('absent'),/is not an agent_done managed session/);
   const old=fixture('codex','resumed');writeAgentMetadata(old);publishAgentGeneration(old);
   const next={...old,launch_id:'b'.repeat(32),resumed_from:id,event_file:agentEventPath('resumed','b'.repeat(32))};
   writeAgentMetadata(next);assert.equal(loadAgentMetadata('resumed').launch_id,id);
@@ -63,5 +63,5 @@ test('generation selection, absent records and invalid names preserve rejection 
   fs.unlinkSync(agentMetadataPath('resumed',next.launch_id));
   assert.throws(()=>loadAgentMetadata('resumed'),/AGENT_RESUME_UNCONFIRMED/);
   fs.unlinkSync(agentMetadataPath('resumed',id));
-  assert.throws(()=>loadAgentMetadata('resumed'),/現在の起動記録がありません/);
+  assert.throws(()=>loadAgentMetadata('resumed'),/There is no current launch record/);
 });

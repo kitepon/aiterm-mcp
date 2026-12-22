@@ -61,7 +61,7 @@ const STEER_NEEDLE_CHARS = 160;
 // これより短い文は、ほかの入力と取り違えるので見分けに使わない。
 const STEER_NEEDLE_MIN_CHARS = 4;
 // 画像を付けた文の後ろに足す行（core.attachImages）。harnessが書き換える所なので、見分けに使わない。
-const ATTACHED_IMAGE_BLOCK = "\n\n[aiterm 添付画像 ";
+const ATTACHED_IMAGE_BLOCK = "\n\n[aiterm attached image ";
 
 export interface SteerEntry {
   schema: "aiterm.steer-entry.v1";
@@ -83,7 +83,7 @@ export interface SteerEntry {
 
 export function steerLedgerPath(name: string, launchId: string): string {
   assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id が不正です: ${launchId}`, 2);
+  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`launch_id is invalid: ${launchId}`, 2);
   return path.join(agentsDir(), `${name}.${launchId}.steers.jsonl`);
 }
 
@@ -138,7 +138,7 @@ export function recordSteer(meta: AgentMetadata, from: InterimFrom, body: string
 }
 
 export function readSteerEntry(meta: AgentMetadata, steerId: string): SteerEntry | null {
-  if (!STEER_ID_RE.test(steerId)) throw new AitermError("steer の値が不正です", 2);
+  if (!STEER_ID_RE.test(steerId)) throw new AitermError("The steer value is invalid", 2);
   let body: string;
   try { body = fs.readFileSync(steerLedgerPath(meta.aiterm_session, meta.launch_id), "utf8"); } catch { return null; }
   const lines = body.split("\n");
@@ -388,7 +388,7 @@ async function observeCodexSteerDone(
     deps.signal?.throwIfAborted();
     if (!fs.existsSync(metadataFile)) return pending("closed");
     const lines = follower.read();
-    if (lines === null) throw new AitermError("Codex transcript が完了待機中に短くなりました。該当セッションを閉じて起動し直してください。", 2);
+    if (lines === null) throw new AitermError("The Codex transcript became shorter while waiting for completion. Close the session and start it again.", 2);
     if (lines.length) quietSince = performance.now();
     const retiredTurn = codexResumeTurnId(meta, harnessSessionId);
     for (const line of lines) {

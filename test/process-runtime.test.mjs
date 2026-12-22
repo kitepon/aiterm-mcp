@@ -82,7 +82,7 @@ test("processの経過時間: 生きているprocessは経過を返し、終了�
   const gone = spawnSync(process.execPath, ["-e", ""]);
   assert.equal(gone.status, 0);
   assert.equal(processElapsedSeconds(gone.pid), null);
-  assert.throws(() => processElapsedSeconds(0), /pidが不正/);
+  assert.throws(() => processElapsedSeconds(0), /Invalid pid in process query/);
 });
 
 test("the shared process table is shared only by calls made before its read started", async () => {

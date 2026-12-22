@@ -47,7 +47,7 @@ export function registerAgentStop(server: McpServer, options: { stop?: StopDepen
     return result as { targets: Target[] };
   }
   server.registerTool("agent_stop", {
-    description: "指定sessionとその呼出先へ末端から通常の停止キーを送る。sentはキー送信結果であり終了の証明ではない。",
+    description: "Sends the normal stop key to the specified session and its callees, starting from the leaves. sent is the result of sending the key, not proof of termination.",
     // remote: every listed id runs on that remote (a seat launched with remote+ssh is not in the terminal session map, R30).
     inputSchema: { ...immediateStopInputSchema.shape, remote: z.record(z.string(), z.unknown()).optional().describe("Remote SSH target (same schema as agent_launch.remote).") },
     outputSchema: immediateStopResultSchema.shape,

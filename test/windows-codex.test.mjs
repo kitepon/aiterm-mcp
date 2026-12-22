@@ -29,8 +29,8 @@ test("Windows: Desktopの配布元と一致する実行用コピーだけを採�
         }
         assert.equal(findWindowsCodexCache(resources, cache), join(current, "codex.exe"));
         await writeFile(join(current, "codex-command-runner.exe"), "他の配布");
-        assert.throws(() => findWindowsCodexCache(resources, cache), /公式Desktopを起動/);
-        assert.throws(() => findWindowsCodexCache(resources, join(directory, "未起動")), /公式Desktopを起動/);
+        assert.throws(() => findWindowsCodexCache(resources, cache), /Start the official Desktop/);
+        assert.throws(() => findWindowsCodexCache(resources, join(directory, "未起動")), /Start the official Desktop/);
     }
     finally {
         await rm(directory, { recursive: true, force: true });
@@ -41,8 +41,8 @@ test("Windows: serverだけを中継し、他コマンドと既存transportを�
     assert.deepEqual(windowsServerArguments(["app-server", "--listen", "stdio://"]), ["app-server"]);
     for (const args of [["--version"], ["exec", "app-server"], ["app-server", "proxy"], ["app-server", "daemon", "status"], ["app-server", "--help"]])
         assert.equal(windowsServerArguments(args), null);
-    assert.throws(() => windowsServerArguments(["app-server", "--listen", "ws://127.0.0.1:9999"]), /変更できません/);
-    assert.throws(() => windowsServerArguments(["app-server", "--ws-token-file", "secret"]), /変更できません/);
+    assert.throws(() => windowsServerArguments(["app-server", "--listen", "ws://127.0.0.1:9999"]), /cannot be changed/);
+    assert.throws(() => windowsServerArguments(["app-server", "--ws-token-file", "secret"]), /cannot be changed/);
 });
 test("Windows: native launcherは空白・日本語・引用符・末尾backslashをそのまま子へ渡す", { skip: process.platform !== "win32" }, async () => {
     const directory = await mkdtemp(join(tmpdir(), "aiterm-launcher-日本語 "));
@@ -121,11 +121,11 @@ test("Windows: 同梱CLIで中継initializeとEOF後のprocess終了・接続情
         await writeFile(file, JSON.stringify(compatible));
         readWindowsRelay(file, rows);
         await writeFile(file, JSON.stringify({ ...compatible, serverStarted: new Date(Date.parse(record.serverStarted) + 1).toISOString() }));
-        assert.throws(() => readWindowsRelay(file, rows), /親Codex processを照合できません/);
+        assert.throws(() => readWindowsRelay(file, rows), /Cannot verify the parent Codex process/);
         await writeFile(file, JSON.stringify(compatible));
         assert.equal(findWindowsParentSocket([...rows, { pid: 99999999, parent_pid: record.serverPid, command: "MCP fixture", executable: process.execPath, started: "fixture" }], 99999999), join(root, sessions[0], "connection.json"));
-        assert.throws(() => findWindowsParentSocket(rows, 99999999), /親CodexのSteer接続がありません/);
-        assert.throws(() => findWindowsParentSocket([...rows, { pid: 99999999, parent_pid: record.serverPid }], 99999999, join(directory, '別製品')), /AitermのSteer起動設定/);
+        assert.throws(() => findWindowsParentSocket(rows, 99999999), /The parent Codex has no Steer connection/);
+        assert.throws(() => findWindowsParentSocket([...rows, { pid: 99999999, parent_pid: record.serverPid }], 99999999, join(directory, '別製品')), /Aiterm's Steer launch settings/);
         const loaded = await withCodexRelay(join(root, sessions[0], "connection.json"), request => request("thread/loaded/list", { limit: 1 }));
         assert.deepEqual(loaded.data, []);
         execFileSync("icacls", [join(root, sessions[0], "connection.json"), "/grant", "*S-1-5-32-545:R"], { windowsHide: true });
@@ -160,7 +160,7 @@ test("Windows: setupは検証後に起動設定を保存し、再実行・解除
         assert.equal((await configureWindowsCodexSteer("enable", runtime)).status, "ready");
         assert.equal(gui, launcher);
         gui = "another.exe";
-        await assert.rejects(configureWindowsCodexSteer("disable", runtime), /上書きしません/);
+        await assert.rejects(configureWindowsCodexSteer("disable", runtime), /not owned by aiterm are not overwritten/);
         gui = launcher;
         assert.equal((await configureWindowsCodexSteer("disable", runtime)).status, "restart_required");
         assert.equal(gui, null);

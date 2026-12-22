@@ -28,20 +28,20 @@ export function findWindowsCodexCache(resources: string, cache: string): string 
       const file = join(cache, entry.name, name);
       return existsSync(file) && digest(file) === expected[index];
     }));
-  if (found.length !== 1) throw new SetupError("codex_desktop_runtime_unavailable", "現在のCodex Desktopが展開した実行fileを特定できません。公式Desktopを起動してからsetupを再実行してください。");
+  if (found.length !== 1) throw new SetupError("codex_desktop_runtime_unavailable", "Cannot identify the executable unpacked by the current Codex Desktop. Start the official Desktop, then run setup again.");
   return join(cache, found[0]!.name, "codex.exe");
 }
 
 export function findWindowsCodexBinary(): string {
   const resources = windowsPowerShellSync(`
 $packages = @(Get-AppxPackage -Name OpenAI.Codex)
-if ($packages.Count -ne 1) { throw '公式Codex Desktopを一つに特定できません' }
+if ($packages.Count -ne 1) { throw 'Cannot identify a single official Codex Desktop' }
 Join-Path $packages[0].InstallLocation 'app/resources'`);
   const value = findWindowsCodexCache(resources, join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "OpenAI", "Codex", "bin"));
   const result = spawnSync(value, ["--version"], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
-  if (result.error || result.status !== 0) throw new SetupError("codex_binary_unavailable", "公式Codex Desktopの実行fileを起動できません。");
+  if (result.error || result.status !== 0) throw new SetupError("codex_binary_unavailable", "Cannot start the official Codex Desktop executable.");
   const match = /codex-cli (\d+)\.(\d+)\.(\d+)/.exec(result.stdout ?? "");
-  if (result.status !== 0 || !match || (Number(match[1]) === 0 && Number(match[2]) < 154)) throw new SetupError("codex_version_unsupported", "公式Codex Desktopの対応CLIを確認できません。");
+  if (result.status !== 0 || !match || (Number(match[1]) === 0 && Number(match[2]) < 154)) throw new SetupError("codex_version_unsupported", "Cannot verify a compatible CLI in the official Codex Desktop.");
   return value;
 }
 
@@ -73,10 +73,10 @@ export function buildWindowsLauncher(directory: string, source: string): string 
   const sourceFile = join(directory, `codex-${digest}.cs`);
   if (existsSync(launcher) && existsSync(sourceFile) && readFileSync(sourceFile, "utf8") === source) return launcher;
   const compiler = join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-  if (!existsSync(compiler)) throw new SetupError("codex_launcher_compiler_unavailable", "Windows標準.NET Frameworkのコンパイラが見つかりません。");
+  if (!existsSync(compiler)) throw new SetupError("codex_launcher_compiler_unavailable", "The Windows standard .NET Framework compiler was not found.");
   writeFileSync(sourceFile, source); makeFilePrivate(sourceFile);
   const result = spawnSync(compiler, ["/nologo", "/target:exe", "/reference:System.Runtime.Serialization.dll", `/out:${launcher}`, sourceFile], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
-  if (result.status !== 0) throw new SetupError("codex_launcher_build_failed", "Windows用のCodex起動fileを作成できません。");
+  if (result.status !== 0) throw new SetupError("codex_launcher_build_failed", "Cannot create the Codex launcher file for Windows.");
   makeFilePrivate(launcher);
   return launcher;
 }

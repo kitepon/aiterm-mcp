@@ -37,7 +37,7 @@ test('設定未作成なら初期登録し、不正な設定は上書きしな�
   }
   for (const invalid of ['{invalid', '[]', '{"mcpServers":[]}']) {
     writeFileSync(file, invalid);
-    assert.throws(() => mergeJsonMcp(file, registration), /設定|JSON/);
+    assert.throws(() => mergeJsonMcp(file, registration), /config|JSON/);
     assert.equal(readFileSync(file, 'utf8'), invalid);
   }
 });

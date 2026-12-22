@@ -83,15 +83,15 @@ test('起こすCodexのPATHへ、nodeの場所が無い時だけ足す', () => {
 
 test('使い方の誤りは、何も送らずに理由つきで断る', async () => {
   const cases = [
-    [[], /対応する親は codex だけ/],
-    [['claude', 'submit'], /対応する親は codex だけ/],
-    [['codex', 'send', '--thread', THREAD], /未対応のcommand/],
-    [['codex', 'verify'], /--thread は必須/],
-    [['codex', 'verify', '--thread', 'not-a-uuid'], /--thread はUUID/],
-    [['codex', 'verify', '--thread', THREAD, '--codex-home', 'relative/home'], /--codex-home は絶対path/],
-    [['codex', 'submit', '--thread', THREAD, '--text-file', '-'], /--delivery は必須/],
-    [['codex', 'submit', '--thread', THREAD, '--delivery', DELIVERY], /--text-file は必須/],
-    [['codex', 'state', '--thread', THREAD], /--delivery は必須/],
+    [[], /only supported parent is codex/],
+    [['claude', 'submit'], /only supported parent is codex/],
+    [['codex', 'send', '--thread', THREAD], /Unsupported command/],
+    [['codex', 'verify'], /--thread is required/],
+    [['codex', 'verify', '--thread', 'not-a-uuid'], /--thread as a UUID/],
+    [['codex', 'verify', '--thread', THREAD, '--codex-home', 'relative/home'], /--codex-home as an absolute path/],
+    [['codex', 'submit', '--thread', THREAD, '--text-file', '-'], /--delivery is required/],
+    [['codex', 'submit', '--thread', THREAD, '--delivery', DELIVERY], /--text-file is required/],
+    [['codex', 'state', '--thread', THREAD], /--delivery is required/],
   ];
   for (const [args, message] of cases) {
     const { code, result } = await run(args);
@@ -110,7 +110,7 @@ test('空の本文は送らずに断る', async () => {
     const { code, result } = await run(['codex', 'submit', '--thread', THREAD, '--delivery', DELIVERY, '--text-file', '-', '--codex-home', home], { input: '' });
     assert.equal(code, 1);
     assert.equal(result.code, 'PARENT_DELIVERY_USAGE');
-    assert.match(result.message, /本文が空です。文字列は送っていません。/);
+    assert.match(result.message, /The body is empty\. No string was sent\./);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
@@ -319,7 +319,7 @@ args = [${JSON.stringify(probe)}]
     // 同じ配送idをもう一度頼むと、送らずに断る（Aitermのhookの置き場に所有記録がある）。
     const again = await call.submit(`${marker}_AGAIN`);
     assert.equal(again.refused, 'PARENT_DELIVERY_DUPLICATE', JSON.stringify(again));
-    assert.match(again.message, /文字列は送っていません/);
+    assert.match(again.message, /No string was sent/);
     assert.equal(again.outcome_unknown, false);
   }
   releaseFirst();

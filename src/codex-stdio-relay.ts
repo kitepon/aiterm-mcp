@@ -29,10 +29,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [socket, pid, ...args] = process.argv.slice(2);
   try {
     if (socket === "--prepare") {
-      if (process.platform === "win32") throw new Error("POSIX launcherはこのOSで利用できません");
-      if (!pid || args.length < 4) throw new Error("中継の起動指定がありません");
+      if (process.platform === "win32") throw new Error("The POSIX launcher is not available on this OS");
+      if (!pid || args.length < 4) throw new Error("Relay startup specification is missing");
       process.stdout.write(preparePosixRelayLaunch(pid, args[0]!, args[1]!, args[2]!, args[3]!, args.slice(4)));
-    } else if (!socket || !/^[1-9][0-9]*$/.test(pid ?? "") || Number(pid) !== process.ppid) throw new Error("親processの指定が不正です");
+    } else if (!socket || !/^[1-9][0-9]*$/.test(pid ?? "") || Number(pid) !== process.ppid) throw new Error("Invalid parent process specification");
     else await runCodexStdioRelay(socket, Number(pid));
   } catch (error) {
     process.stderr.write("aiterm-relay: " + (error instanceof Error ? error.message : String(error)) + "\n"); process.exitCode = 1;

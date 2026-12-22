@@ -11,6 +11,11 @@ import { remoteShell, sshInvocation, terminalCommand, terminalProgram } from "./
 import { forwardRemoteSchema } from "./remote-contract.js";
 
 const ERROR = "aiterm.transcript-read-error.v1";
+const FLAGS = ["--session", "--cursor-session", "--offset", "--max-bytes", "--host", "--user", "--port", "--known-hosts", "--host-key-alias", "--identity-agent", "--identity-file"];
+export const USAGE = "usage: aiterm-transcript-read --session S [--cursor-session ID --offset N] [--max-bytes N]\n" +
+  "       [--host H --user U [--port N] --known-hosts F [--host-key-alias A] (--identity-agent S | --identity-file F)]\n" +
+  "  Prints one JSON line (exit 0 on success, 2 on error). The --host form reads over that pinned SSH connection.\n" +
+  "  -h, --help   show this help (exit 0)\n";
 
 function option(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
@@ -44,6 +49,7 @@ export function pinnedRemoteFlags(args: string[]) {
 }
 
 async function run(args: string[]): Promise<{ line: string; code: number }> {
+  for (let i = 0; i < args.length; i += 2) if (!FLAGS.includes(args[i])) throw new Error(`ARGUMENT_INVALID: unknown argument ${args[i]}`);
   const flags = transcriptFlags(args);
   const pinned = pinnedRemoteFlags(args);
   const target = pinned ? null : boundTerminalTarget(flags[1]);
@@ -67,7 +73,8 @@ async function run(args: string[]): Promise<{ line: string; code: number }> {
 
 let entry = false;
 try { entry = !!process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); } catch { /* imported */ }
-if (entry) {
+if (entry && process.argv.length === 3 && ["--help", "-h"].includes(process.argv[2])) process.stdout.write(USAGE);
+else if (entry) {
   // process.exit drops what a pipe has not taken yet, so exit only after the write is flushed.
   run(process.argv.slice(2)).then(({ line, code }) => { process.stdout.write(`${line}\n`, () => process.exit(code)); }, (error) => {
     const message = error instanceof Error ? error.message : String(error);

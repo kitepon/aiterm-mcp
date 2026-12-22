@@ -43,8 +43,8 @@ test('Antigravity catalog preserves real effort-specific IDs and selected model'
     ['gemini-4-argon-medium', ['medium'], 'medium'], ['gemini-4-argon-high', ['high'], 'high'],
   ]);
   assert.throws(() => antigravityCatalog('Please sign in', 'x'), /MODEL_CATALOG_INVALID/);
-  assert.throws(() => antigravityCatalog('x\tX\nx\tX', 'x'), /重複/);
-  assert.throws(() => antigravityCatalog('x\tX', 'y'), /既定model/);
+  assert.throws(() => antigravityCatalog('x\tX\nx\tX', 'x'), /Duplicate model ID/);
+  assert.throws(() => antigravityCatalog('x\tX', 'y'), /Default model "y" is not in the list/);
 });
 
 test('Antigravity authentication has explicit menus, wrapped OAuth URL and code input', () => {
@@ -159,7 +159,7 @@ exit 0
           const receipt = reply.structuredContent;
           sessions.add(receipt.session_id);
           assert.equal(receipt.status, 'blocked');
-          assert.equal(receipt.auth_ui.title, 'Antigravityの作業フォルダーの信頼確認');
+          assert.equal(receipt.auth_ui.title, 'Antigravity working folder trust confirmation');
           assert.equal(receipt.auth_ui.input, 'choice');
           assert.deepEqual(receipt.auth_ui.choices.map(choice => choice.id), ['option-2']);
           assert.ok(receipt.auth_ui.binding);
@@ -179,7 +179,7 @@ exit 0
         const trustForCancel = await startTrust();
         const trustedForCancel = await answer(trustForCancel, 'option-2');
         assert.ok(!trustedForCancel.isError, JSON.stringify(trustedForCancel));
-        assert.equal(trustedForCancel.structuredContent.auth_ui.title, 'Antigravityの再認証');
+        assert.equal(trustedForCancel.structuredContent.auth_ui.title, 'Antigravity re-authentication');
         await auth({ action: 'cancel', session_id: trustForCancel.session_id });
         assert.equal((await auth({ action: 'status', cwd })).structuredContent.status, 'authenticated');
         assert.equal(fs.readFileSync(account, 'utf8'), 'old');
@@ -191,7 +191,7 @@ exit 0
         const trusted = await answer(freshTrust, 'option-2');
         assert.ok(!trusted.isError, JSON.stringify(trusted));
         const confirmed = trusted.structuredContent;
-        assert.equal(confirmed.auth_ui.title, 'Antigravityの再認証');
+        assert.equal(confirmed.auth_ui.title, 'Antigravity re-authentication');
         assert.deepEqual(confirmed.auth_ui.binding, freshTrust.auth_ui.binding);
         assert.notEqual(confirmed.auth_ui.prompt_digest, freshTrust.auth_ui.prompt_digest);
         assert.equal((await answer(freshTrust, 'option-2')).structuredContent.effect, 'not_issued');
@@ -202,12 +202,12 @@ exit 0
         const submitted = await answer(confirmed);
         assert.ok(!submitted.isError, JSON.stringify(submitted));
         let receipt = submitted.structuredContent;
-        for (const deadline = Date.now() + 6000; receipt.auth_ui.title !== 'Antigravityのログイン方法' && Date.now() < deadline;) {
+        for (const deadline = Date.now() + 6000; receipt.auth_ui.title !== 'Antigravity login method' && Date.now() < deadline;) {
           assert.equal(receipt.status, 'waiting', JSON.stringify(receipt));
           await new Promise(resolve => setTimeout(resolve, 50));
           receipt = (await auth({ action: 'status', session_id: confirmed.session_id })).structuredContent;
         }
-        assert.equal(receipt.auth_ui.title, 'Antigravityのログイン方法');
+        assert.equal(receipt.auth_ui.title, 'Antigravity login method');
         assert.equal(receipt.session_id, confirmed.session_id);
         assert.equal(receipt.auth_ui.binding.launch_id, confirmed.auth_ui.binding.launch_id);
         assert.equal(fs.existsSync(account), false);

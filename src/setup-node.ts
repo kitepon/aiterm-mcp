@@ -8,7 +8,7 @@ export function setupNodeExecutable(executable = process.execPath): string {
   if (!brew) return executable;
   const node = `${brew[1]}/opt/${brew[2]}/bin/node`;
   try { accessSync(node, constants.X_OK); }
-  catch { throw new SetupError("node_runtime_unavailable", "HomebrewのNode起動先を実行できません。Nodeの導入状態を確認してください"); }
+  catch { throw new SetupError("node_runtime_unavailable", "Cannot run the Homebrew Node launcher. Check the Node installation"); }
   return node;
 }
 

@@ -168,7 +168,7 @@ export class ParentDeliveryManager {
       now: () => performance.now(), wall: () => Date.now(), ...options.dependencies,
       ...(options.execution ? { submit: options.execution.submit } : {}) };
     if (options.state_root !== undefined && !path.isAbsolute(options.state_root))
-      throw new AitermError("PARENT_DELIVERY_STATE_INVALID: 配送の保存場所を確認できません", 2);
+      throw new AitermError("PARENT_DELIVERY_STATE_INVALID: Cannot confirm the delivery storage location", 2);
     const stateRoot = options.state_root ?? ensureStateRoot();
     // 別端末の子の記録はremote-で始まる保存場所へ分け、boundary.remoteを知らない旧版のreaderへ渡さない。
     const prefix = options.remote ? "remote-" : "";
@@ -185,7 +185,7 @@ export class ParentDeliveryManager {
     this.results = path.join(this.root, "results");
     this.claims = path.join(options.root ?? path.join(stateRoot, prefix + "parent-deliveries"), "claims");
     const ownProcess = this.deps.processes([process.pid]).find((entry) => entry.pid === process.pid);
-    if (!ownProcess || ownProcess.started_identity === null) throw new AitermError("PARENT_DELIVERY_OWNER_UNKNOWN: 配送processを識別できません", 2);
+    if (!ownProcess || ownProcess.started_identity === null) throw new AitermError("PARENT_DELIVERY_OWNER_UNKNOWN: Cannot identify the delivery process", 2);
     this.owner = { pid: process.pid, started_identity: ownProcess.started_identity, closed: false, removal_safe: true };
     this.ownerDir = path.join(this.active, `${deliveryOwnerPrefix(this.owner)}${randomUUID()}`);
     fs.mkdirSync(this.ownerDir, { recursive: true, mode: 0o700 });
@@ -201,11 +201,11 @@ export class ParentDeliveryManager {
 
   private reportServiceError(error: unknown): void {
     this.serviceError = error instanceof Error ? error : new Error(String(error));
-    process.stderr.write("aiterm: PARENT_DELIVERY_STATE_UNAVAILABLE（配送状態を確認してください）\n");
+    process.stderr.write("aiterm: PARENT_DELIVERY_STATE_UNAVAILABLE (check the delivery state)\n");
   }
 
   async prepare(parent: Parent): Promise<void> {
-    if (this.closing) throw new AitermError("PARENT_DELIVERY_CLOSED: MCP接続を終了しています", 2);
+    if (this.closing) throw new AitermError("PARENT_DELIVERY_CLOSED: The MCP connection is closed", 2);
     if (this.serviceError) throw this.serviceError;
     await this.recover();
     await this.deps.verify(parent);
@@ -273,7 +273,7 @@ export class ParentDeliveryManager {
               }
               fs.unlinkSync(created.file);
               if ((error as NodeJS.ErrnoException).code === "EEXIST")
-                throw new AitermError("PARENT_RESULT_PENDING: 同じ子の回答保存を別の依頼が所有しています", 2);
+                throw new AitermError("PARENT_RESULT_PENDING: Another request owns saving the answer of the same child", 2);
               throw error;
             }
             if (this.execution) {
@@ -445,11 +445,11 @@ export class ParentDeliveryManager {
     if (job.record.state !== "waiting") return;
     job.capture = (async () => {
       if (completion.launch_id !== job.record.boundary.launch_id || completion.session_id !== job.record.boundary.session_id)
-        throw new AitermError("PARENT_DELIVERY_LAUNCH_CHANGED: 子のlaunchが置換されました", 2);
+        throw new AitermError("PARENT_DELIVERY_LAUNCH_CHANGED: The child's launch was replaced", 2);
       if (job.record.boundary.input_id && completion.input_id !== job.record.boundary.input_id)
-        throw new AitermError("PARENT_DELIVERY_INPUT_CHANGED: 完了は元の入力に対応していません", 2);
+        throw new AitermError("PARENT_DELIVERY_INPUT_CHANGED: The completion does not correspond to the original input", 2);
       // not_takenは差し込みを追う待ちだけが返す。親配送の待ちは差し込みを追わないので、来ない。
-      if (completion.outcome === "running" || completion.outcome === "timeout" || completion.outcome === "not_taken") throw new AitermError("PARENT_DELIVERY_NOT_COMPLETED: 子の完了を確認できません", 2);
+      if (completion.outcome === "running" || completion.outcome === "timeout" || completion.outcome === "not_taken") throw new AitermError("PARENT_DELIVERY_NOT_COMPLETED: Cannot confirm the child's completion", 2);
       const record = job.record;
       if (completion.failure) recordSchema.parse({ ...record, child_failure: completion.failure, child_turn_id: completion.turn_id });
       record.child_outcome = completion.outcome;
@@ -464,9 +464,9 @@ export class ParentDeliveryManager {
           ...(record.boundary.remote ? { remote: record.boundary.remote } : {}) });
         if (record.state !== "waiting") return;
         // 回答を空で終えたturnも完了として届ける。親が完了を知る手段はこの配送だけなので、本文の代わりに知らせを入れる。
-        record.text = answer.text.trim() ? answer.text : "子のターンは完了しましたが、回答の本文は空でした。";
+        record.text = answer.text.trim() ? answer.text : "The child's turn completed, but the answer body was empty.";
       } else {
-        record.text = completion.error ?? completion.rate_limit ?? "子のセッションが閉じられたため、回答はありません。";
+        record.text = completion.error ?? completion.rate_limit ?? "There is no answer because the child session was closed.";
       }
       record.state = "ready";
       this.save(job);
@@ -525,12 +525,12 @@ export class ParentDeliveryManager {
         await this.capture(job, completion);
       }
       if (requireCaptured && job.record.state === "waiting") {
-        throw new AitermError("PARENT_RESULT_PENDING: 前の依頼の完了と回答保存が済んでいません", 2);
+        throw new AitermError("PARENT_RESULT_PENDING: Completion and answer saving of the previous request are not finished", 2);
       }
     }
     // 別のMCP processが同じ子の回答を保存中なら、入力で記録を上書きしない。
     if (requireCaptured && this.records().some((record) => boundaryKey(record.boundary) === key && record.state === "waiting")) {
-      throw new AitermError("PARENT_RESULT_PENDING: 別の依頼の回答保存が済んでいません", 2);
+      throw new AitermError("PARENT_RESULT_PENDING: Answer saving of another request is not finished", 2);
     }
   }
 
@@ -759,14 +759,14 @@ export class ParentDeliveryManager {
       let owner: Owner;
       try { owner = JSON.parse(fs.readFileSync(ownerFile, "utf8")); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new AitermError("PARENT_DELIVERY_OWNER_INVALID: 配送所有者の記録を読めません", 2);
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new AitermError("PARENT_DELIVERY_OWNER_INVALID: Cannot read the delivery owner record", 2);
         // 作っている途中の持ち主は版が分からない。
         if (ownerSetupInProgress(oldDir)) removalBlocked = true;
         else abandoned.push(oldDir);
         continue;
       }
       if (!Number.isSafeInteger(owner.pid) || typeof owner.started_identity !== "string" || typeof owner.closed !== "boolean") {
-        throw new AitermError("PARENT_DELIVERY_OWNER_INVALID: 配送所有者の形式が不正です", 2);
+        throw new AitermError("PARENT_DELIVERY_OWNER_INVALID: Invalid format of the delivery owner", 2);
       }
       const state = fate.get(directory.name);
       // 生死を確かめた後に現れた持ち主は、次の回で扱う。生きている持ち主の記録は引き取らない。
@@ -799,7 +799,7 @@ export class ParentDeliveryManager {
           this.finish(job);
         } else if (record.state === "sending") {
           record.state = "unknown";
-          record.error = "PARENT_DELIVERY_INTERRUPTED: 回答送信中にMCP processが終了しました。自動再送はしていません";
+          record.error = "PARENT_DELIVERY_INTERRUPTED: The MCP process exited while sending the answer. No automatic resend was performed";
           this.finish(job);
         } else if (record.state === "waiting" || record.state === "ready") {
           try {

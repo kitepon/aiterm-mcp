@@ -33,13 +33,13 @@ export function authPromptDigest(pane: AgentAuthPane): string | null {
 export function authUi(result: AgentAuthResult, pane: AgentAuthPane | undefined, binding: AuthBinding | null): AuthUi {
   const base = { schema: "aiterm.auth-ui.v1" as const, binding, url: result.url, user_code: result.user_code,
     choices: [], input: null, prompt_digest: pane ? authPromptDigest(pane) : null };
-  if (result.status === "authenticated") return { ...base, stage: "complete", title: "認証完了", message: "公式CLIで認証完了を確認しました。" };
-  if (result.status === "failed") return { ...base, stage: "failed", title: "認証を完了できません", message: result.message ?? "公式CLIの状態を確認してください。" };
+  if (result.status === "authenticated") return { ...base, stage: "complete", title: "Authentication complete", message: "Confirmed authentication completion with the official CLI." };
+  if (result.status === "failed") return { ...base, stage: "failed", title: "Unable to complete authentication", message: result.message ?? "Check the status of the official CLI." };
   if (pane?.ui && binding) return { ...base, ...pane.ui };
-  if (binding && result.url) return { ...base, stage: result.user_code ? "device_code" : "open_url", title: "公式認証ページを開く",
-    message: result.user_code ? "公式ページで表示のデバイスコードを入力してください。" : "公式ページで認証し、この画面で完了をお待ちください。" };
-  return { ...base, stage: result.input_required ? "unavailable" : "waiting", title: "認証状態を確認中",
-    message: result.input_required ? "公式画面の入力段階を安全に識別できません。入力は送信できません。" : "公式CLIの認証結果を待っています。" };
+  if (binding && result.url) return { ...base, stage: result.user_code ? "device_code" : "open_url", title: "Open the official authentication page",
+    message: result.user_code ? "Enter the device code shown on the official page." : "Authenticate on the official page and wait for completion on this screen." };
+  return { ...base, stage: result.input_required ? "unavailable" : "waiting", title: "Checking authentication status",
+    message: result.input_required ? "Cannot safely identify the input stage of the official screen. Input cannot be sent." : "Waiting for the authentication result from the official CLI." };
 }
 
 export class AuthResponseError extends AitermError {

@@ -399,7 +399,7 @@ test("cli: timeout 0でも未知sessionはエラー（runningへ倒さない）�
     const out = JSON.parse(r.stdout.trim());
     assert.equal(out.ok, false);
     assert.notEqual(out.outcome, "running");
-    assert.match(out.message, /agent_done 管理セッション/);
+    assert.match(out.message, /is not an agent_done managed session/);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -556,7 +556,7 @@ test("cli: Grok auth不在と過去上限logは認証エラーを維持する", 
       const body = JSON.parse(res.stdout.trim().split("\n").pop());
       assert.equal(res.status, 1);
       assert.equal(body.code, "AITERM_WAIT_FAILED");
-      assert.match(body.message, /Grok 認証正本/);
+      assert.match(body.message, /Grok auth source of truth/);
     } finally {
       fs.rmSync(log, { force: true });
     }

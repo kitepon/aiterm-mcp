@@ -23,7 +23,7 @@ export function nodeDefaultGlobalRoot(execPath = process.execPath, platform: Nod
  */
 export function globalRegistration(run: SetupRun = runSetupCommand, options: { packageRoot?: string; defaultRoot?: string } = {}): Registration {
   const root = run(process.platform === "win32" ? "npm.cmd" : "npm", ["root", "-g"]).trim();
-  if (!isAbsolute(root) || /[\r\n]/u.test(root)) throw new SetupError("global_package_required", "npm global rootを確認できません");
+  if (!isAbsolute(root) || /[\r\n]/u.test(root)) throw new SetupError("global_package_required", "Cannot verify the npm global root");
   const packageRoot = options.packageRoot ?? dirname(dirname(fileURLToPath(import.meta.url)));
   const current = join(root, "aiterm-mcp");
   const same = (candidate: string) => { try { return realpathSync(candidate) === realpathSync(packageRoot); } catch { return false; } };
@@ -31,7 +31,7 @@ export function globalRegistration(run: SetupRun = runSetupCommand, options: { p
   if (!installedRoot) {
     // どちらにも当packageが無い時の失敗は従来のまま（導入先が無ければここで読めずに落ちる）。
     realpathSync(current);
-    throw new SetupError("global_package_required", "npm install -g aiterm-mcp後にaiterm-setupを実行してください。一時npm cacheやsource checkoutは登録しません");
+    throw new SetupError("global_package_required", "Run aiterm-setup after npm install -g aiterm-mcp. A temporary npm cache or source checkout is not registered");
   }
   return { command: setupNodeExecutable(), args: [join(installedRoot, "dist", "index.js")] };
 }
@@ -46,7 +46,7 @@ export async function verifySetupRuntime(registration: Registration): Promise<vo
     const result = await client.request({ method: "tools/call", params: { name: tool, arguments: args } }, CallToolResultSchema, { timeout: 25_000 });
     if (result.isError) {
       const detail = result.content.filter((item) => item.type === "text").map((item) => item.text).join(" ").slice(0, 300);
-      throw new SetupError("runtime_probe_failed", `${tool}が失敗しました${detail ? `: ${detail}` : ""}`);
+      throw new SetupError("runtime_probe_failed", `${tool} failed${detail ? `: ${detail}` : ""}`);
     }
     return result;
   };
@@ -58,7 +58,7 @@ export async function verifySetupRuntime(registration: Registration): Promise<vo
       await call("pty_send", { session_id: name, text, mark: true });
       const result = await call("pty_read", { session_id: name, wait: true, until: "aiterm-ready", timeout: 15, raw: true });
       const output = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
-      if (!output.includes("aiterm-ready")) throw new SetupError("runtime_probe_failed", "端末の実行結果を確認できません");
+      if (!output.includes("aiterm-ready")) throw new SetupError("runtime_probe_failed", "Cannot confirm the terminal execution result");
     } finally { await call("pty_close", { session_id: name }); }
   } finally { await client.close(); }
 }
@@ -87,17 +87,17 @@ export async function runSetup(options: {
   const progress = options.progress ?? ((message: string) => process.stderr.write(`aiterm-setup: ${message}\n`));
   let stage = "backend";
   try {
-    progress("端末の依存製品を確認します");
+    progress("Checking the terminal dependencies");
     (options.prepare ?? prepareBackend)();
     // Windowsのnpm.cmd実行に必要なPowerShell 7も、global root照会より先に導入する。
     stage = "global_package";
     const registration = (options.registration ?? globalRegistration)();
     stage = "backend";
-    progress("MCP経由で端末を開き、実行結果と終了を確認します");
+    progress("Opening a terminal via MCP and checking the execution result and exit");
     await (options.verify ?? verifySetupRuntime)(registration);
     result.backend.status = "ready";
     stage = "integrations";
-    progress("検出したAI clientのaiterm登録を更新して確認します");
+    progress("Updating and verifying the aiterm registration of the detected AI clients");
     result.integrations = (options.configure ?? configureIntegrations)(process.env.HOME ?? homedir(), registration);
     if (Object.values(result.integrations).some((item) => item.status === "failed")) {
       result.reason_code = "integration_failed";
@@ -115,8 +115,8 @@ export async function runSetup(options: {
         result.status = result.codex_steer.status as SetupStatus;
         result.reason_code = result.codex_steer.reason_code;
       }
-      if (result.codex_steer.status === "restart_required") progress("起動設定を保存しました。Codexを完全終了して再起動し、aiterm-setup --codex-steer statusで確認してください");
-      if (result.codex_steer.status === "unsupported") progress("このOSのCodex Desktop Steerは未対応です。Aiterm単品の導入・利用は可能です");
+      if (result.codex_steer.status === "restart_required") progress("Saved the launch settings. Quit Codex completely, restart it, and check with aiterm-setup --codex-steer status");
+      if (result.codex_steer.status === "unsupported") progress("Codex Desktop Steer is not supported on this OS. Aiterm can still be installed and used on its own");
     }
   } catch (error) {
     const code = error instanceof SetupError ? error.code : `${stage}_failed`;
@@ -147,7 +147,7 @@ export function runParentHooksSetup(options: {
   try {
     const registration = (options.registration ?? globalRegistration)();
     stage = "hooks";
-    progress("検出したAI clientの親配送hookを登録して確認します");
+    progress("Registering and verifying the parent delivery hook of the detected AI clients");
     result.hooks = (options.configure ?? configureParentHooks)(process.env.HOME ?? homedir(), registration);
     if (Object.values(result.hooks).some((item) => item.status === "failed")) result.reason_code = "hook_registration_failed";
     else if (Object.values(result.hooks).every((item) => item.status === "not_detected")) {

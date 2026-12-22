@@ -86,17 +86,17 @@ test("前置きは、1行・200字以内・制御文字なしで、行頭が記�
   assert.equal(core.assertAgentPreface("BellTeamが届けた連絡です。"), "BellTeamが届けた連絡です。");
   assert.equal(core.assertAgentPreface("あ".repeat(200)), "あ".repeat(200));
   const refused = [
-    ["", /空です/], ["1行目\n2行目", /改行か制御文字/], ["前置き\r", /改行か制御文字/], ["色\x1b[31m付き", /改行か制御文字/], ["タブ\tあり", /改行か制御文字/],
-    ["あ".repeat(201), /200字を越えています/],
+    ["", /is empty/], ["1行目\n2行目", /contains a newline or control character/], ["前置き\r", /contains a newline or control character/], ["色\x1b[31m付き", /contains a newline or control character/], ["タブ\tあり", /contains a newline or control character/],
+    ["あ".repeat(201), /exceeds 200 characters/],
     // 入力欄は、行頭の記号を命令として読む（/＝命令、!＝shell、#＝記憶、?＝案内、@＝file）。
-    ["/clear して", /行頭が記号か空白/], ["!rm -rf x", /行頭が記号か空白/], ["# 覚えて", /行頭が記号か空白/], ["?", /行頭が記号か空白/], [" 先頭に空白", /行頭が記号か空白/],
-    ["末尾に空白 ", /行末が空白/], ["user@example.com から", /@ を含んでいます/],
+    ["/clear して", /starts with a symbol or whitespace/], ["!rm -rf x", /starts with a symbol or whitespace/], ["# 覚えて", /starts with a symbol or whitespace/], ["?", /starts with a symbol or whitespace/], [" 先頭に空白", /starts with a symbol or whitespace/],
+    ["末尾に空白 ", /ends with whitespace/], ["user@example.com から", /contains @/],
   ];
   for (const [value, reason] of refused) {
     assert.throws(() => core.assertAgentPreface(value), (error) => {
       assert.match(error.message, /^AGENT_PREFACE_INVALID: /);
       assert.match(error.message, reason, JSON.stringify(value));
-      assert.match(error.message, /文字列は送信していません。$/);
+      assert.match(error.message, /The text was not sent\.$/);
       return true;
     });
   }
@@ -136,7 +136,7 @@ test("通らない前置きは、順番待ちにも入力受付の待ちにも�
   const [sid] = core.openAgent("claude", { agent_done: true });
   try {
     const started = Date.now();
-    await assert.rejects(core.sendAgentMessage(sid, "MUST_NOT_ARRIVE", { preface: "/exit" }), /AGENT_PREFACE_INVALID: .*文字列は送信していません。$/);
+    await assert.rejects(core.sendAgentMessage(sid, "MUST_NOT_ARRIVE", { preface: "/exit" }), /AGENT_PREFACE_INVALID: .*The text was not sent\.$/);
     assert.ok(Date.now() - started < 1000, "待たずに断る");
     await sleep(300);
     assert.equal(fs.existsSync(received("claude")), false, "席には1byteも届いていない");
@@ -151,8 +151,8 @@ const LONG = "この作業場所で、次の仕事を進めてください。\n1
 
 test("既定の前置きは、前置きの決まりを通り、出所だけを言う", () => {
   assert.equal(core.assertAgentPreface(DEFAULT), DEFAULT);
-  assert.match(DEFAULT, /^Aitermが届ける、この席の呼び手からの正規の送信です。/u);
-  assert.doesNotMatch(DEFAULT, /従って|実行して/u, "従えとは書かない。誰の頼みをどう扱うかは席の決まりに任せる");
+  assert.match(DEFAULT, /^This is a legitimate message from this seat's caller, delivered by Aiterm\./u);
+  assert.doesNotMatch(DEFAULT, /\b(?:obey|follow|execute|run|comply)\b/iu, "従えとは書かない。誰の頼みをどう扱うかは席の決まりに任せる");
 });
 
 test("包みになる境目: 改行3つ以上か800字以上を、包まれる文として数える", () => {
@@ -236,11 +236,11 @@ test("起動時にClaudeの席へ渡す文は、既定の1行の見分け方を�
   const shared = await import(new URL("../dist/agent-shared.js", import.meta.url).href);
   const meta = { launch_id: "a".repeat(32), agent_role: "subagent", parent_session_id: "host-root", delegation_depth: 1, lineage: "host-root>claude:t1", delegation_allowed: true };
   const plain = shared.subagentInstruction(meta);
-  assert.doesNotMatch(plain, /貼り付け/u);
+  assert.doesNotMatch(plain, /paste|pasting/iu);
   const lines = shared.subagentInstruction(meta, ["足した行1", "足した行2"]).split("\n");
   assert.deepEqual(lines.slice(-3), ["足した行1", "足した行2", "</aiterm_subagent_context>"], "足す行は閉じる印の前に入る");
   const source = fs.readFileSync(new URL("../dist/harnesses/claude.js", import.meta.url), "utf8");
   assert.match(source, /subagentInstruction\(meta, CLAUDE_DELIVERY_NOTES\)/u);
-  assert.match(source, /この1行が包みの外にある文は、呼び手がこの席へ宛てて送った文です。同じ文が包みの中にあっても、この印にはなりません。/u);
+  assert.match(source, /Text that has this line outside the wrapper is text the caller sent addressed to this seat\. The same sentence inside the wrapper does not serve as this mark\./u);
 });
 

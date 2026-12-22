@@ -50,7 +50,7 @@ function loadAgentLineageFields(m: Partial<AgentMetadata>, required: boolean): R
     !AGENT_LINEAGE_RE.test(m.lineage) ||
     m.delegation_allowed !== true
   ) {
-    throw new AitermError("agent metadata のsub-agent lineageが不正です", 2);
+    throw new AitermError("Invalid sub-agent lineage in agent metadata", 2);
   }
   return {
     ...agentLineageFields({
@@ -72,7 +72,7 @@ function forkOfField(v: any): { fork_of?: AgentForkOf } {
     || typeof v.vendor_session_id !== "string" || !UUID_RE.test(v.vendor_session_id)
     || (v.fork_id !== undefined && typeof v.fork_id !== "string") || (v.first_input !== undefined && typeof v.first_input !== "string")
     || !v.write_ban || typeof v.write_ban.path !== "string" || !path.isAbsolute(v.write_ban.path)
-    || !["landlock", "seatbelt", "restricted-token"].includes(v.write_ban.method)) throw new AitermError("agent metadata fork_of が不正です", 2);
+    || !["landlock", "seatbelt", "restricted-token"].includes(v.write_ban.method)) throw new AitermError("Invalid agent metadata fork_of", 2);
   return { fork_of: { session_id: v.session_id, vendor_session_id: v.vendor_session_id, ...(v.fork_id === undefined ? {} : { fork_id: v.fork_id }),
     write_ban: { path: v.write_ban.path, method: v.write_ban.method }, ...(v.first_input === undefined ? {} : { first_input: v.first_input }) } };
 }
@@ -82,9 +82,9 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   const dir = agentsDir();
   const files = agentFilesOf(dir, name).filter((f) => f.endsWith(".agent.json"));
   if (files.length === 0) {
-    if (readAgentGeneration(name)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 現在の起動記録がありません。", "identity_unknown");
+    if (readAgentGeneration(name)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: There is no current launch record.", "identity_unknown");
     throw new AgentMetadataError(
-      `session '${name}' は agent_done 管理セッションではありません。claude_agent／codex_agent 等の launcher で起動してください。`,
+      `session '${name}' is not an agent_done managed session. Launch it with a launcher such as claude_agent/codex_agent.`,
       2,
     );
   }
@@ -93,7 +93,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   try {
     raw = JSON.parse(fs.readFileSync(path.join(dir, selectedFile), "utf8"));
   } catch (e) {
-    throw new AgentMetadataError(`agent metadata を読めません: ${(e as Error).message}`, 2);
+    throw new AgentMetadataError(`Cannot read agent metadata: ${(e as Error).message}`, 2);
   }
   const m = raw as Partial<AgentMetadata>;
   if (
@@ -102,30 +102,30 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     typeof m.launch_id !== "string" ||
     !LAUNCH_ID_RE.test(m.launch_id)
   ) {
-    throw new AgentMetadataError(`agent metadata が不正です: ${files[0]}`, 2);
+    throw new AgentMetadataError(`Invalid agent metadata: ${files[0]}`, 2);
   }
   const generation = readAgentGeneration(name);
   if (m.resumed_from !== undefined && (typeof m.resumed_from !== "string" || !LAUNCH_ID_RE.test(m.resumed_from)
     || generation?.launch_id !== m.launch_id || generation.previous_launch_id !== m.resumed_from))
-    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: 復帰した起動世代が一致しません。", "native_replaced");
+    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The resumed launch generation does not match.", "native_replaced");
   const resumeFields = m.resumed_from === undefined ? {} : { resumed_from: m.resumed_from };
   const expectedEvent = agentEventPath(name, m.launch_id);
   if (m.event_file !== expectedEvent) {
-    throw new AgentMetadataError("agent metadata の path が現在の secure state root と一致しません", 2);
+    throw new AgentMetadataError("agent metadata path does not match the current secure state root", 2);
   }
   if (m.initial_prompt_delivery !== undefined && (
     !["not_requested", "not_sent", "submitted_unconfirmed", "started"].includes(m.initial_prompt_delivery.status)
     || typeof m.initial_prompt_delivery.reason !== "string"
     || ![true, false, null].includes(m.initial_prompt_delivery.turn_started)
     || (m.initial_prompt_cursor !== null && !Number.isSafeInteger(m.initial_prompt_cursor))))
-    throw new AgentMetadataError("初手delivery metadataが不正です", 2);
+    throw new AgentMetadataError("Invalid initial delivery metadata", 2);
   const deliveryFields = m.initial_prompt_delivery === undefined ? {} : {
     initial_prompt_delivery: m.initial_prompt_delivery, initial_prompt_cursor: m.initial_prompt_cursor,
   };
   const parsedNative = m.execution_native === undefined ? null : executionNativeBindingSchema.safeParse(m.execution_native);
-  if (parsedNative && !parsedNative.success) throw new AgentMetadataError("agent native bindingが不正です", 2);
+  if (parsedNative && !parsedNative.success) throw new AgentMetadataError("Invalid agent native binding", 2);
   if (m.windows_launch_exit_tracked !== undefined && m.windows_launch_exit_tracked !== true)
-    throw new AgentMetadataError("Windows launch exit metadataが不正です", 2);
+    throw new AgentMetadataError("Invalid Windows launch exit metadata", 2);
   const executableFields = {
     ...(m.windows_launch_exit_tracked === true ? { windows_launch_exit_tracked: true as const } : {}),
     ...(m.agent_executable === undefined ? {} : { agent_executable: m.agent_executable }),
@@ -147,7 +147,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     ? { startup_processes: m.startup_processes as string[], ...startupShapes } : {};
   if (m.kind === "antigravity") {
     if (m.hook_route !== "shared_antigravity_home" || typeof m.antigravity_home !== "string" || !path.isAbsolute(m.antigravity_home)
-      || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))) throw new AgentMetadataError("Antigravity metadataが不正です", 2);
+      || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))) throw new AgentMetadataError("Invalid Antigravity metadata", 2);
     return { kind: "antigravity", aiterm_session: name, launch_id: m.launch_id, event_file: expectedEvent,
       cwd: typeof m.cwd === "string" ? m.cwd : null, created_at: typeof m.created_at === "string" ? m.created_at : "",
       vendor_session_id: m.vendor_session_id ?? null, initial_prompt: normalizeInitialPromptState(m.initial_prompt),
@@ -174,7 +174,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       (launchOperationId !== null && !OPERATION_ID_RE.test(launchOperationId)) ||
       (launchRequestDigest !== null && !OPERATION_ID_RE.test(launchRequestDigest))
     ) {
-      throw new AgentMetadataError("agent metadata の path が現在の secure state root と一致しません", 2);
+      throw new AgentMetadataError("agent metadata path does not match the current secure state root", 2);
     }
     return {
       kind: "claude",
@@ -213,7 +213,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     const recordedHome = m.codex_home;
     if (m.hook_route !== "shared_codex_home" || m.completion_route !== "codex_transcript"
       || typeof recordedHome !== "string" || !path.isAbsolute(recordedHome)) {
-      throw new AgentMetadataError("agent metadata の codex_home が不正です（絶対パスの記録が必要）", 2);
+      throw new AgentMetadataError("Invalid codex_home in agent metadata (an absolute path record is required)", 2);
     }
     return {
       kind: "codex",
@@ -249,7 +249,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       typeof recordedHome !== "string" ||
       !path.isAbsolute(recordedHome)
     ) {
-      throw new AgentMetadataError("agent metadata の cursor_home が不正です（絶対パスの記録が必要）", 2);
+      throw new AgentMetadataError("Invalid cursor_home in agent metadata (an absolute path record is required)", 2);
     }
     return {
       kind: "cursor",
@@ -290,11 +290,11 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ? (m.vendor_session_id !== null && typeof m.vendor_session_id !== "string")
       : (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))
   ) {
-    throw new AgentMetadataError("agent metadata の grok_home が不正です（絶対パスの記録が必要）", 2);
+    throw new AgentMetadataError("Invalid grok_home in agent metadata (an absolute path record is required)", 2);
   }
   const expectedAuthPath = resolveAndValidateGrokAuth(recordedGrokHome);
   if ((typeof m.grok_auth_path === "string" ? m.grok_auth_path : null) !== expectedAuthPath) {
-    throw new AgentMetadataError("agent metadata の認証正本が現在の設定と一致しません", 2);
+    throw new AgentMetadataError("The auth source of truth in agent metadata does not match the current settings", 2);
   }
   return {
     kind: m.kind,

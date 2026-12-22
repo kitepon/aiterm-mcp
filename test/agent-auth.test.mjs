@@ -180,7 +180,7 @@ test("認証session無しのGrokは、公式のmodelsの答えで状態を返す
   const fixture = cli("grok");
   const before = await core.authenticateAgent("grok", { action: "status" });
   assert.deepEqual([before.status, before.session_id], ["blocked", null]);
-  assert.match(before.message, /startで開始/);
+  assert.match(before.message, /Start with agent_auth start/);
   fs.writeFileSync(fixture.state, "yes");
   const authenticated = await core.authenticateAgent("grok", { action: "status" });
   assert.equal(authenticated.auth_ui.stage, "complete");
@@ -205,7 +205,7 @@ test("Codex: 期限が切れたログインを認証済みと返さず、start�
   fs.writeFileSync(`${fixture.state}.expired`, "yes");
   const status = await core.authenticateAgent("codex", { action: "status" });
   assert.deepEqual([status.status, status.session_id], ["blocked", null]);
-  assert.match(status.message, /期限が切れています/);
+  assert.match(status.message, /login has expired/);
   const start = await core.authenticateAgent("codex", { action: "start", cwd: fixture.home }); sessions.push(start.session_id);
   assert.equal(start.status, "waiting");
   assert.ok(["open_url", "device_code", "waiting"].includes(start.auth_ui.stage));
@@ -265,11 +265,11 @@ test("ログインが無い・切れた時の起動画面を、起動を止め�
   // Codex 0.160.0（期限切れのログインの写しで起こした実物の画面）。
   const codex = ["Welcome to Codex, OpenAI's command-line coding agent", "Sign in with ChatGPT to use Codex as part of your paid plan", "or connect an API key for usage-based billing",
     "> 1. Sign in with ChatGPT", "2. Sign in with Device Code", "3. Provide your own API key", "Press enter to continue"].join("\n");
-  assert.match(codexLaunchBlockingDialog(codex), /サインイン画面/);
+  assert.match(codexLaunchBlockingDialog(codex), /sign-in screen/);
   // Grok 1.0.46（値を全部ダミーにした資格情報で起こした実物の画面）。起動してすぐdevice codeのサインインを自分で始める。
   const grok = ["/tmp/work", "Approve in your browser to finish signing in.", "ABCD-EFGH", "Make sure your browser shows this code.", "If it doesn't open, click here to copy.",
     "Copying not working? Click here to show full URL.", "Waiting for approval...", "ctrl+q  quit"].join("\n");
-  assert.match(grokLaunchBlockingDialog(grok), /サインイン画面/);
+  assert.match(grokLaunchBlockingDialog(grok), /sign-in screen/);
   assert.deepEqual(grokPaneObservation(grok), { state: "blocked", reason: "startup_dialog" });
   // 過去の出力として残っているだけで、後ろに今の入力欄がある時は止めない。
   assert.equal(grokLaunchBlockingDialog(`${grok}\n❯ `), null);
@@ -300,7 +300,7 @@ for (const keepMetadata of [false, true]) test(`消失した認証PTYは通常�
   const status = await core.authenticateAgent("grok", { action: "status", session_id: start.session_id });
   assert.equal(status.status, "failed");
   assert.equal(status.session_id, null);
-  assert.match(status.message, /失われ/);
+  assert.match(status.message, /was lost/);
   assert.equal(status.url, null);
   assert.equal(status.user_code, null);
   assert.equal(status.input_required, false);
@@ -309,7 +309,7 @@ for (const keepMetadata of [false, true]) test(`消失した認証PTYは通常�
   const cancel = await core.authenticateAgent("grok", { action: "cancel", session_id: start.session_id });
   assert.equal(cancel.status, "blocked");
   assert.equal(cancel.session_id, null);
-  assert.match(cancel.message, /既に.*取消済み/);
+  assert.match(cancel.message, /already.*been canceled/);
   assert.equal(fs.existsSync(metadata), false);
   const restarted = await core.authenticateAgent("grok", { action: "start", cwd: fixture.home });
   sessions.push(restarted.session_id);

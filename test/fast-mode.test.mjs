@@ -451,13 +451,13 @@ test("Claude Codeの席: 通常の速度で起こし、/fast on・off で切り�
 
 test("Claude Codeの席: アカウントで使えない時・対応していないmodelは、何も打たずに断る", { skip: ptySkip }, async () => {
   await withFastClaude({ unavailable: true }, async ({ sid, keys }) => {
-    await assert.rejects(core.configureAgent(sid, { fast: true }), /^.*FAST_MODE_UNAVAILABLE: .*extra_usage_disabled.*設定は変えていません。$/su);
+    await assert.rejects(core.configureAgent(sid, { fast: true }), /^.*FAST_MODE_UNAVAILABLE: .*extra_usage_disabled.*Settings were not changed\.$/su);
     assert.equal(keys(), "", "使えないと分かっている時は /fast on を打たない");
     assert.equal(fs.readFileSync(userSettings, "utf8"), ORIGINAL_SETTINGS);
   });
   await withFastClaude({ model: "haiku" }, async ({ sid, keys }) => {
     // 対応していないmodelで /fast on を打つと、Claude Codeは勝手にOpusへ替える。打つ前に断る。
-    await assert.rejects(core.configureAgent(sid, { fast: true }), /FAST_MODE_NOT_SUPPORTED: Claude Code の haiku はfastに対応していません/u);
+    await assert.rejects(core.configureAgent(sid, { fast: true }), /FAST_MODE_NOT_SUPPORTED: Claude Code haiku does not support fast/u);
     assert.equal(keys(), "");
   });
 });
@@ -465,7 +465,7 @@ test("Claude Codeの席: アカウントで使えない時・対応していな�
 test("Claude Codeの席: 一覧では使えるのに /fast on が断られた時は、その行を添えて断る", { skip: ptySkip }, async () => {
   await withFastClaude({ refuseAtCommand: true }, async ({ sid, keys }) => {
     await assert.rejects(core.configureAgent(sid, { fast: true }),
-      /FAST_MODE_UNAVAILABLE: Claude Code: Fast mode unavailable: Fast mode requires usage credits · \/usage-credits to turn them on。席の速度は変えていません。/u);
+      /FAST_MODE_UNAVAILABLE: Claude Code: Fast mode unavailable: Fast mode requires usage credits · \/usage-credits to turn them on\. The seat's speed was not changed\./u);
     assert.equal(keys(), "/fast on⏎");
     assert.equal(fs.readFileSync(userSettings, "utf8"), ORIGINAL_SETTINGS);
     assert.equal(core.observeSession(sid).state, "idle");
@@ -501,7 +501,7 @@ test("Claude Codeの席: 番が動いている席の設定替えは、何も打�
     await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 5, raw: true });
     // 2026-11-07（ADR 0120の直し）: 番の最中は30秒並び直さず、すぐ断る。保留した設定は呼び手が番の終わりに頼み直す。
     const started = performance.now();
-    await assert.rejects(core.configureAgent(sid, { fast: true }), /入力待ちではありません/u);
+    await assert.rejects(core.configureAgent(sid, { fast: true }), /is not waiting for input/u);
     assert.ok(performance.now() - started < 10_000, "30秒の見直しをしない");
     const steered = await core.sendAgentMessage(sid, "STEER");
     assert.equal(steered.schema, "aiterm.agent-steer.v1");
@@ -518,7 +518,7 @@ test("Claude Codeの席: 番が動いている席の設定替えは、何も打�
 test("fast版のIDと fast: false の食い違いは、席に触る前に断る", { skip: ptySkip }, async () => {
   await withFastClaude({}, async ({ sid, keys }) => {
     // 何も指定しない設定替えは、fastを足した今の文で断る。
-    await assert.rejects(core.configureAgent(sid, {}), /model、reasoning_effort、fast のいずれかを指定してください/u);
+    await assert.rejects(core.configureAgent(sid, {}), /Specify one of model, reasoning_effort, or fast/u);
     assert.equal(keys(), "");
   });
 });
@@ -527,7 +527,7 @@ test("起動: fast版のIDと fast: false の食い違いは、席を作る前�
   const sessions = () => core.listSessions();
   const before = sessions();
   await assert.rejects(core.openAgentWithInitialPrompt("cursor", { model: "composer-2.5-fast", fast: false }),
-    /FAST_MODE_MODEL_CONFLICT: model=composer-2\.5-fast はfast版のIDですが、fast: false が渡されました。.*起動していません。/u);
+    /FAST_MODE_MODEL_CONFLICT: model=composer-2\.5-fast is a fast-version ID, but fast: false was passed\..*Nothing was launched\./u);
   await assert.rejects(core.openAgentWithInitialPrompt("grok", { model: "grok-4.7-build-fast", fast: false }), /FAST_MODE_MODEL_CONFLICT/u);
   assert.equal(sessions(), before, "席を作っていない");
 });

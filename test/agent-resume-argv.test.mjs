@@ -12,7 +12,7 @@ test('Windows resume explicitly removes saved unset variables without substituti
  const line=windowsAgentLaunchLine(null,[['SAVED_UNSET',null],['SAVED_VALUE',"value 'quoted'"]],['fixture.exe','resume',session]);
  assert.match(line,/Remove-Item -LiteralPath 'Env:SAVED_UNSET' -ErrorAction SilentlyContinue/);
  assert.ok(line.includes("$env:SAVED_VALUE='value ''quoted'''"));
- assert.throws(()=>windowsAgentLaunchLine(null,[['BAD;NAME',null]],['fixture.exe']),/環境変数名/);
+ assert.throws(()=>windowsAgentLaunchLine(null,[['BAD;NAME',null]],['fixture.exe']),/Invalid environment variable name/);
 });
 
 test('Claude resume retains launch settings but selects the saved ID without a new session or initial body',()=>{

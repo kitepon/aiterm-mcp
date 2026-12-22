@@ -44,7 +44,7 @@ export function buildRuntimeErrorReport(
   records: readonly RuntimeErrorRecord[],
   options: { installedVersion: string; reportId: string; observedAt: string },
 ): RuntimeErrorReport {
-  if (records.length > MAX_REPORT_RECORDS) throw new Error(`1回のreportは${MAX_REPORT_RECORDS}件までです`);
+  if (records.length > MAX_REPORT_RECORDS) throw new Error(`A single report is limited to ${MAX_REPORT_RECORDS} records`);
   return {
     schema_version: REPORT_SCHEMA,
     report_id: options.reportId,
@@ -175,7 +175,7 @@ export function signViaModule(config: SigningConfig, text: string, platform: Nod
       // 子がまだfileを握っていると消せない（Windows）。中身は時刻と本文のSHA-256だけで秘密は無いので、消せなければ残す。
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* shortcut: 残った一時fileは次のOS掃除に任せる */ }
       const signature = out.trim();
-      if (error || !/^[A-Za-z0-9+/]{86}==$/.test(signature)) reject(error ?? new Error("署名を得られませんでした"));
+      if (error || !/^[A-Za-z0-9+/]{86}==$/.test(signature)) reject(error ?? new Error("Could not obtain a signature"));
       else resolve(signature);
     };
     // Windowsのssh.exeは、出力を返した後も終わらないことがある。署名が丸ごと届いた時点で受け取り、子を止める。
@@ -184,7 +184,7 @@ export function signViaModule(config: SigningConfig, text: string, platform: Nod
       if (/^[A-Za-z0-9+/]{86}==$/.test(out.trim())) { settle(null); forceKill(child); }
     });
     child.once("error", (error) => settle(error));
-    child.once("close", (code) => settle(code === 0 ? null : new Error("署名の呼び出しが失敗しました")));
+    child.once("close", (code) => settle(code === 0 ? null : new Error("The signing call failed")));
   });
 }
 
@@ -317,7 +317,7 @@ export async function reportRuntimeErrors(options: ReportOptions): Promise<Repor
       observedAt: new Date(observed).toISOString(),
     });
     const body = Buffer.from(JSON.stringify(report), "utf8");
-    if (body.byteLength > MAX_REPORT_BYTES) throw new Error("reportが大きすぎます");
+    if (body.byteLength > MAX_REPORT_BYTES) throw new Error("report is too large");
     const finish = (status: ReportStatus, httpStatus: number | null, acknowledged: number | null = null): ReportResult => {
       writeReportState(paths.reportStatePath, {
         ...state, last_attempt_at: started.toISOString(), last_status: status, last_http_status: httpStatus,

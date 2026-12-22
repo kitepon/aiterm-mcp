@@ -92,12 +92,12 @@ export function codexConfigSummary(configPath: string): string {
     const quoted = raw.match(/^(?:"([^"\\]*)"|'([^'\\]*)')$/);
     return quoted ? quoted[1] ?? quoted[2] : raw;
   };
-  const bits = [`mcp_servers ${mcpServers} 個継承`];
+  const bits = [`inherits ${mcpServers} mcp_servers`];
   const approvalPolicy = valueOf("approval_policy");
   const sandboxMode = valueOf("sandbox_mode");
   if (approvalPolicy) bits.push(`approval_policy=${approvalPolicy}`);
   if (sandboxMode) bits.push(`sandbox_mode=${sandboxMode}`);
-  return `共有 config: ${bits.join(" / ")}`;
+  return `shared config: ${bits.join(" / ")}`;
 }
 
 export function findLatestCodexTranscript(
@@ -492,7 +492,7 @@ export function codexRootTranscript(meta: AgentMetadata): string | null {
       return verdict === "match";
     });
     if (matches.length > 1) {
-      throw new AitermError("共有CODEX_HOMEに同じlaunch markerのroot rolloutが複数あります。sessionを閉じて起動し直してください。", 2);
+      throw new AitermError("The shared CODEX_HOME has multiple root rollouts with the same launch marker. Close the session and launch again.", 2);
     }
     return matches[0] ?? null;
   }
@@ -924,7 +924,7 @@ export async function observeCodexDone(
       }
       const size = safeStatSize(transcript);
       if (size < cursor) {
-        throw new AitermError("Codex transcript が完了待機中に短くなりました。該当セッションを閉じて起動し直してください。", 2);
+        throw new AitermError("The Codex transcript got shorter while waiting for completion. Close that session and launch again.", 2);
       }
       if (size > cursor) {
         // 1回に読むのは決めた大きさまで。番の大きさには上限を置かない。前は、読み始めから16MiBを超えて書いた番で、待ちが誤りで止まった。
@@ -1166,7 +1166,7 @@ export function codexAgentArgv(
 export function codexResumeArgv(bin: string, model: string | null, effort: string | null, meta: AgentMetadata, cwd: string): string[] {
   if (meta.kind !== "codex" || !meta.vendor_session_id || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(meta.vendor_session_id)
     || !path.isAbsolute(cwd) || cwd.includes("\0"))
-    throw new AitermError("AGENT_RESUME_UNSUPPORTED: Codexの保存会話IDとcwdを確認できません。", 2);
+    throw new AitermError("AGENT_RESUME_UNSUPPORTED: Cannot confirm Codex's saved conversation ID and cwd.", 2);
   return [bin, "resume", meta.vendor_session_id, ...codexAgentArgv(bin, model, effort, null, meta).slice(meta.fork_of ? 3 : 1), "--cd", cwd];
 }
 
@@ -1203,17 +1203,17 @@ export function codexLaunchNote(
   const pins = readCodexConfigPins(configPath);
   const describePin = (arg: string | null, pin: CodexConfigPin): string =>
     arg
-      ? `${arg}（引数）`
+      ? `${arg} (argument)`
       : pin.present
         ? pin.value
-          ? `${pin.value}（端末config継承）`
-          : "端末config継承（値未解析）"
-        : "CLI既定";
+          ? `${pin.value} (inherited from terminal config)`
+          : "inherited from terminal config (value not parsed)"
+        : "CLI default";
   const effectiveEffort = effort ?? (pins.effort.present ? pins.effort.value : null);
   const launch =
-    `起動設定: model=${describePin(model, pins.model)} effort=${describePin(effort, pins.effort)}。` +
+    `Launch settings: model=${describePin(model, pins.model)} effort=${describePin(effort, pins.effort)}. ` +
     (effectiveEffort === "ultra"
-      ? "⚠ effort=ultra は max 推論＋proactive 自動委譲 ON（子エージェント自動生成・使用量急増に注意）。"
+      ? "⚠ effort=ultra means max reasoning + proactive automatic delegation ON (automatic child agent creation; watch for a sharp rise in usage)."
       : "");
   const summary = meta?.kind === "codex" && meta.codex_home ? codexConfigSummary(configPath) : "";
   return (summary ? `${launch}\n${summary}\n` : launch) + writeScopeNote;
@@ -1351,7 +1351,7 @@ export function codexApprovalDialog(screen: string): CodexApprovalDialog | null 
     if (decision) choices.push({ decision, index: Number(match[2]), label });
   }
   if (new Set(choices.map(choice => choice.decision)).size !== choices.length)
-    throw new AitermError("Codex承認の単発選択肢が重複しています", 2);
+    throw new AitermError("Duplicate one-time options in Codex approval", 2);
   return {
     kind: observation.reason as CodexApprovalDialog["kind"],
     prompt: lines.slice(0, firstChoice).join("\n").trim(),
@@ -1394,12 +1394,12 @@ export const CODEX_COMPOSER_MARKER_RE = /^\s*[›>](?!_)/;
 export function codexLaunchBlockingDialog(screen: string): string | null {
   if (screen.includes("Update available!")
     && (/(^|\n)\s*›?\s*1\.\s+Update now\b/m.test(screen) || screen.includes("Press enter to continue")))
-    return "update確認ダイアログ";
-  if (screen.includes("Do you trust the contents of this directory")) return "directory trust確認ダイアログ";
-  if (screen.includes("Trust this folder?")) return "folder trust確認ダイアログ";
+    return "update confirmation dialog";
+  if (screen.includes("Do you trust the contents of this directory")) return "directory trust confirmation dialog";
+  if (screen.includes("Trust this folder?")) return "folder trust confirmation dialog";
   // ログインが無い・期限が切れた時の最初の画面（Codex 0.160.0）。
-  if (screen.includes("Sign in with ChatGPT") && screen.includes("Sign in with Device Code")) return "サインイン画面（ログインが必要）";
-  if (screen.includes("Press enter to continue")) return "起動時ダイアログ（種別未特定）";
+  if (screen.includes("Sign in with ChatGPT") && screen.includes("Sign in with Device Code")) return "sign-in screen (login required)";
+  if (screen.includes("Press enter to continue")) return "startup dialog (type unidentified)";
   return null;
 }
 
@@ -1592,10 +1592,10 @@ export async function codexModelChoices(bin: string, includeHidden: boolean, cod
         const result = await request("model/list", { cursor, limit: CODEX_MODELS_PAGE_LIMIT, includeHidden });
         collected.push(result);
         if (result?.nextCursor === null || result?.nextCursor === undefined) return collected;
-        if (typeof result.nextCursor !== "string" || result.nextCursor === cursor) throw catalogInvalid("Codex", "model/listの次ページが不正です");
+        if (typeof result.nextCursor !== "string" || result.nextCursor === cursor) throw catalogInvalid("Codex", "Invalid next page in model/list");
         cursor = result.nextCursor;
       }
-      throw catalogInvalid("Codex", `model/listが${CODEX_MODELS_MAX_PAGES}ページを超えました`);
+      throw catalogInvalid("Codex", `model/list exceeded ${CODEX_MODELS_MAX_PAGES} pages`);
     }, { executable: bin, timeout_ms: CODEX_MODELS_TIMEOUT_MS, env });
   } catch (error) {
     if (error instanceof AitermError) throw error;
@@ -1614,12 +1614,12 @@ function codexModelHasFastTier(model: any): boolean {
 export function codexCatalogFromPages(pages: any[]): AgentModelCatalog {
   let defaultModel: string | null = null;
   const models: AgentModelChoice[] = pages.flatMap((page) => {
-    if (!Array.isArray(page?.data)) throw catalogInvalid("Codex", "model/listの応答に data がありません");
+    if (!Array.isArray(page?.data)) throw catalogInvalid("Codex", "The model/list response has no data");
     return page.data.map((model: any) => {
-      if (typeof model?.id !== "string") throw catalogInvalid("Codex", "idの無いmodelがあります");
-      if (!Array.isArray(model.supportedReasoningEfforts)) throw catalogInvalid("Codex", `${model.id} に supportedReasoningEfforts がありません`);
+      if (typeof model?.id !== "string") throw catalogInvalid("Codex", "There is a model without an id");
+      if (!Array.isArray(model.supportedReasoningEfforts)) throw catalogInvalid("Codex", `${model.id} has no supportedReasoningEfforts`);
       const efforts = model.supportedReasoningEfforts.map((level: any) => {
-        if (typeof level?.reasoningEffort !== "string") throw catalogInvalid("Codex", `${model.id} のreasoning effortを読めません`);
+        if (typeof level?.reasoningEffort !== "string") throw catalogInvalid("Codex", `Cannot read the reasoning effort of ${model.id}`);
         return level.reasoningEffort;
       });
       if (model.isDefault === true) defaultModel = model.id;
@@ -1659,7 +1659,7 @@ export async function codexAuthStatus(bin: string, cwd: string, env = process.en
     { cwd, env, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 });
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   if (!result.error && /Not logged in/i.test(output)) return { status: "unauthenticated", message: null };
-  if (result.error || result.status !== 0 || !/Logged in/i.test(output)) return { status: "failed", message: "Codex CLIの公式認証状態を確認できません。" };
+  if (result.error || result.status !== 0 || !/Logged in/i.test(output)) return { status: "failed", message: "Cannot confirm Codex CLI's official authentication status." };
   const parent = { thread_id: "00000000-0000-4000-8000-000000000000", codex_home: path.resolve(env.CODEX_HOME || steer.realCodexHome()) };
   let read: any;
   try {
@@ -1670,13 +1670,13 @@ export async function codexAuthStatus(bin: string, cwd: string, env = process.en
   } catch (error) {
     // App Serverがこの問い合わせを知らない旧版は、今までどおり公式statusの答えに従う（期限切れは見抜けない）。
     if (error instanceof steer.CodexDeliveryError && error.delivery_code === "CODEX_RECEIVER_REJECTED") return { status: "authenticated", message: null };
-    return { status: "failed", message: "Codexのログインが使えるかを、公式App Serverで確認できません。" };
+    return { status: "failed", message: "Cannot confirm with the official App Server whether the Codex login is usable." };
   }
   if (read?.requiresOpenaiAuth === false || (read?.account !== null && typeof read?.account === "object")) return { status: "authenticated", message: null };
   if (read?.account === null) {
-    return { status: "unauthenticated", message: "Codexのログインの期限が切れています。agent_authのstartで入り直してください。" };
+    return { status: "unauthenticated", message: "The Codex login has expired. Log in again with agent_auth start." };
   }
-  return { status: "failed", message: "Codexの公式App Serverが返した認証状態の形式を認識できません。" };
+  return { status: "failed", message: "Unrecognized format of the authentication status returned by the official Codex App Server." };
 }
 
 export function codexAuthPane(screen: string): AgentAuthPane {
@@ -1769,7 +1769,7 @@ export const codexResumeProofSchema = z.object({ schema: z.literal("aiterm.codex
 }).strict();
 export type CodexResumeProof = z.infer<typeof codexResumeProofSchema>;
 const codexResumeProofPath = (meta: AgentMetadata) => agentMetadataPath(meta.aiterm_session, meta.launch_id).replace(/\.agent\.json$/, ".codex-resume.json");
-const resumeProofUnavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Codexの元の会話記録を確認できません。", 2);
+const resumeProofUnavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Cannot confirm Codex's original conversation record.", 2);
 /** A resumed launch inherits a proven native root, never the old launch marker. */
 function codexResumedProof(meta: AgentMetadata): CodexResumeProof | null {
   if (meta.resumed_from === undefined) return null;

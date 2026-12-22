@@ -20,11 +20,11 @@ export function parseClaudeOperationMarker(value: unknown): ClaudeOperationMarke
       || !Number.isSafeInteger(value.cursor) || (value.cursor as number) < 0
       || ![value.device, value.inode].every(n => n === null || (typeof n === "string" && /^\d{1,30}$/.test(n)))
       || ((value.device === null) !== (value.inode === null)) || (value.device === null && value.cursor !== 0))
-      throw new Error("Claude transcript boundaryが不正です");
+      throw new Error("Invalid Claude transcript boundary");
   }
   if ((!legacy && !bound && !captured) || (row.operation_id !== null
     && (typeof row.operation_id !== "string" || !/^sha256:[0-9a-f]{64}$/.test(row.operation_id))))
-    throw new Error("Claude operation markerが不正です");
+    throw new Error("Invalid Claude operation marker");
   return { operationId: row.operation_id as string | null, eventCursor: bound || captured ? row.event_cursor as number : null,
     ...(captured ? { inputId: row.input_id as string, transcript: row.transcript as ClaudeOperationMarker["transcript"] } : {}) };
 }

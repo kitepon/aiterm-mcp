@@ -44,16 +44,16 @@ test("公開MCPで通常PTYの一覧・環境・活動・消滅を構造化し�
       const text = process.platform === "win32" ? "Write-Output '公開PTY試験'" : "printf '公開PTY試験\\n'";
       const refused = await call("pty_send", { session_id: sid, text: "MUST_NOT_SEND_ORDINARY", require_agent: true });
       assert.equal(refused.isError, true);
-      assert.match(refused.content[0].text, /^aiterm: AGENT_SESSION_REQUIRED:.*文字列は送信していません/);
+      assert.match(refused.content[0].text, /^aiterm: AGENT_SESSION_REQUIRED:.*No text was sent/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${sid}.log`), "utf8"), /MUST_NOT_SEND_ORDINARY/);
       const forced = await call("pty_send", { session_id: sid, text: "MUST_NOT_SEND_FORCED", require_agent: true, force: true });
       assert.equal(forced.isError, true);
-      assert.match(forced.content[0].text, /併用できません.*文字列は送信していません/);
+      assert.match(forced.content[0].text, /cannot be combined.*No text was sent/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${sid}.log`), "utf8"), /MUST_NOT_SEND_FORCED/);
       // preface（本文の前に置く1行）は、agentの席への送信だけで使える。通常PTY・force・別端末へは、打鍵前に断る。
-      for (const [extra, reason] of [[{}, /preface は agent session への送信（forceなし）だけで使えます。文字列は送信していません。/],
-        [{ force: true }, /preface は agent session への送信（forceなし）だけで使えます。文字列は送信していません。/],
-        [{ remote: { host: "preface-test-host" } }, /REMOTE_PREFACE_UNSUPPORTED: .*文字列は送信していません。/]]) {
+      for (const [extra, reason] of [[{}, /preface can be used only when sending to an agent session \(without force\)\. No text was sent\./],
+        [{ force: true }, /preface can be used only when sending to an agent session \(without force\)\. No text was sent\./],
+        [{ remote: { host: "preface-test-host" } }, /REMOTE_PREFACE_UNSUPPORTED: .*No text was sent\./]]) {
         const prefaced = await call("pty_send", { session_id: sid, text: "MUST_NOT_SEND_PREFACED", preface: "前置きです。", ...extra });
         assert.equal(prefaced.isError, true, JSON.stringify(extra));
         assert.match(prefaced.content[0].text, reason);
@@ -78,7 +78,7 @@ test("pty_send require_agentは通常PTYと消えたagent登録を打鍵前に�
       const rejected = await call("pty_send", { session_id: ordinary, text: "MUST_NOT_SEND_ORDINARY", require_agent: true });
       assert.equal(rejected.isError, true);
       assert.match(rejected.content[0].text, /^aiterm: AGENT_SESSION_REQUIRED:/);
-      assert.match(rejected.content[0].text, /文字列は送信していません/);
+      assert.match(rejected.content[0].text, /No text was sent/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${ordinary}.log`), "utf8"), /MUST_NOT_SEND_ORDINARY/);
       const compatible = await call("pty_send", { session_id: ordinary, text: "echo COMPATIBLE_SEND" });
       assert.equal(compatible.structuredContent.mode, "sent");
@@ -92,11 +92,11 @@ test("pty_send require_agentは通常PTYと消えたagent登録を打鍵前に�
       }
       const lost = await call("pty_send", { session_id: agent, text: "MUST_NOT_SEND_LOST", require_agent: true });
       assert.equal(lost.isError, true);
-      assert.match(lost.content[0].text, /AGENT_SESSION_REQUIRED.*文字列は送信していません/);
+      assert.match(lost.content[0].text, /AGENT_SESSION_REQUIRED.*No text was sent/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${agent}.log`), "utf8"), /MUST_NOT_SEND_LOST/);
       const forced = await call("pty_send", { session_id: ordinary, text: "MUST_NOT_SEND_FORCED", require_agent: true, force: true });
       assert.equal(forced.isError, true);
-      assert.match(forced.content[0].text, /併用できません.*文字列は送信していません/);
+      assert.match(forced.content[0].text, /cannot be combined.*No text was sent/);
       assert.doesNotMatch(readFileSync(join(root, "claude-tmux-sockets", `${ordinary}.log`), "utf8"), /MUST_NOT_SEND_FORCED/);
     } finally {
       await call("pty_close", { session_id: ordinary });
@@ -170,7 +170,7 @@ test("起動時promptの開始を確認できなくても誤りにせず、本�
       assert.equal(typeof launch.structuredContent.event_cursor, "number");
       const text = launch.content[0].text;
       assert.match(text, /initial_prompt=pending vendor=codex/);
-      assert.match(text, new RegExp(`turnの開始は未確認（reason=start_unconfirmed）。.*再送もagentの起動し直しもしない。.*pty_observe\\(${sid}\\)`));
+      assert.match(text, new RegExp(`turn start unconfirmed \\(reason=start_unconfirmed\\)\\. .*neither resend it nor restart the agent\\..*pty_observe\\(${sid}\\)`));
     } finally { await call("pty_close", { session_id: sid }); }
   }, root => {
     // 入力は受けるが、動作中の表示を出さないCodex。

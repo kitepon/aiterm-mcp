@@ -190,7 +190,7 @@ test("openAgentWithInitialPrompt: Claudeの初回案内が未完了ならtimeout
       (error) => {
         // 0.70.36: blocked before any prompt byte -> the launch closes its seat and refuses (R18 AGENT_STARTUP_BLOCKED).
         assert.match(error.message, /^AGENT_STARTUP_BLOCKED: .*reason=vendor_onboarding_required/u);
-        assert.match(error.message, /初回案内/);
+        assert.match(error.message, /first-run guidance/);
         const { startup_screen_excerpt: excerpt, ...rest } = error.launchNotStarted;
         assert.deepEqual({ ...rest, action: typeof rest.action }, { harness: "claude-code", phase: "input", code: "AGENT_STARTUP_BLOCKED", action: "string" });
         // The seat is closed, so the masked screen tail is the only trace; the shell line that launched it (its env) is not in it.
@@ -224,7 +224,7 @@ test("codexLaunchBlockingDialog: 起動前modalの実機画面を種別付きで
     "",
     "  Press enter to continue",
   ].join("\n");
-  assert.match(codexHarness.codexLaunchBlockingDialog(updateScreen), /update確認/);
+  assert.match(codexHarness.codexLaunchBlockingDialog(updateScreen), /update confirmation/);
   assert.equal(codexHarness.codexLaunchBlockingDialog([
     "✨ Update available! 0.151.0 -> 0.152.1",
     "Run npm install -g @openai/codex to update.",
@@ -239,8 +239,8 @@ test("codexLaunchBlockingDialog: 起動前modalの実機画面を種別付きで
     "  2. No, quit",
     "Press enter to continue",
   ].join("\n");
-  assert.match(codexHarness.codexLaunchBlockingDialog(trustScreen), /trust確認/);
-  assert.match(codexHarness.codexLaunchBlockingDialog("something\nPress enter to continue"), /種別未特定/);
+  assert.match(codexHarness.codexLaunchBlockingDialog(trustScreen), /trust confirmation/);
+  assert.match(codexHarness.codexLaunchBlockingDialog("something\nPress enter to continue"), /type unidentified/);
   assert.equal(codexHarness.codexLaunchBlockingDialog("› Ask Codex to do anything\n  gpt-5.6-luna low · ~/x"), null);
 });
 
@@ -590,14 +590,14 @@ test("portable fork: mission必須かつlaunch_operation_idとは排他", async 
   const before = core.listSessions();
   await assert.rejects(
     core.openAgentWithInitialPrompt("claude", { throughline_source_session: "source-session" }),
-    /promptにmissionが必要/,
+    /prompt must contain the mission/,
   );
   await assert.rejects(
     core.openAgentWithInitialPrompt("claude", {
       prompt: "MISSION_MARKER",
       throughline_supplement_file: "SUPPLEMENT_MARKER_PATH",
     }),
-    /throughline_source_sessionが必要/,
+    /throughline_source_session is required/,
   );
   await assert.rejects(
     core.openAgentWithInitialPrompt("claude", {
@@ -605,7 +605,7 @@ test("portable fork: mission必須かつlaunch_operation_idとは排他", async 
       throughline_source_session: "source-session",
       launch_operation_id: `sha256:${"a".repeat(64)}`,
     }),
-    /launch_operation_idと併用できません/,
+    /cannot be used with launch_operation_id/,
   );
   assert.equal(core.listSessions(), before);
 });
@@ -662,7 +662,7 @@ test("openAgentWithInitialPrompt: 起動後 error でも session_id を失わな
               prompt: oversizedPrompt,
               agent_done: true,
             }),
-          (e) => e.code === 2 && e.message.includes(`session_id: ${sid}`) && /bytesを超えています/.test(e.message),
+          (e) => e.code === 2 && e.message.includes(`session_id: ${sid}`) && /exceeds \d+ bytes/.test(e.message),
         );
         assert.match(core.listSessions(), new RegExp(`(^|\\n)${sid}\\t`), "失敗後も session は残す");
         assert.equal(readAgentMeta(sid).initial_prompt, "failed");
@@ -723,11 +723,11 @@ test("sendInitialAgentPrompt: 送信後は pending にし follow-up を送信前
       assert.equal(meta.initial_prompt, "pending");
       await assert.rejects(
         () => core.dispatchAgentTurn(sid, "echo SHOULD_NOT_BE_SENT"),
-        (e) => e.code === 2 && /起動時 prompt/.test(e.message),
+        (e) => e.code === 2 && /startup prompt/.test(e.message),
       );
       assert.throws(
         () => core.send(sid, "echo SHOULD_NOT_BE_SENT"),
-        (e) => e.code === 2 && /混入防止/.test(e.message),
+        (e) => e.code === 2 && /to prevent mixing/.test(e.message),
       );
       const out = await core.readOutput(sid, { screen: true, raw: true });
       assert.doesNotMatch(out, /SHOULD_NOT_BE_SENT/);
@@ -806,7 +806,7 @@ test("dispatchAgentTurn: agent TUI ready 前は送信前に拒否し文字を流
     try {
       await assert.rejects(
         () => core.dispatchAgentTurn(sid, "echo SHOULD_NOT_BE_SENT", { ready_timeout: 0 }),
-        (e) => e.code === 2 && /入力受付状態/.test(e.message),
+        (e) => e.code === 2 && /does not become ready for input/.test(e.message),
       );
       const out = await core.readOutput(sid, { screen: true, raw: true });
       assert.doesNotMatch(out, /SHOULD_NOT_BE_SENT/);
@@ -821,7 +821,7 @@ test("dispatchAgentTurn: 起動直後のClaudeはcomposer描画前に送信せ�
   try {
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "CLAUDE_COLD_START_PROMPT", { ready_timeout: 0 }),
-      (e) => e.code === 2 && /入力受付状態/.test(e.message),
+      (e) => e.code === 2 && /does not become ready for input/.test(e.message),
     );
     const out = await core.readOutput(sid, { screen: true, raw: true });
     assert.doesNotMatch(out, /CLAUDE_COLD_START_PROMPT/);

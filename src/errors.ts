@@ -48,7 +48,7 @@ export function launchInputRefusal(harness: string, reason: string): AitermError
 
 /** The launch stopped on a startup screen Aiterm does not answer and closed the seat it created (R18, AGENT_STARTUP_BLOCKED). */
 export function launchStartupBlocked(harness: string, reason: string, action: string, screenExcerpt?: string | null): AitermError {
-  const error = new AitermError(`AGENT_STARTUP_BLOCKED: 起動の途中の画面で止まったため、作った席を閉じました。席は残っていません。reason=${reason}\n${action}`, 2);
+  const error = new AitermError(`AGENT_STARTUP_BLOCKED: Startup stopped at an intermediate screen, so the created seat was closed. No seat remains. reason=${reason}\n${action}`, 2);
   error.launchNotStarted = { harness, phase: "input", code: "AGENT_STARTUP_BLOCKED", action, ...(screenExcerpt ? { startup_screen_excerpt: screenExcerpt } : {}) };
   return error;
 }
@@ -69,7 +69,7 @@ export class AgentWaitInputError extends AitermError {}
 export class AgentResumeUnavailableError extends AitermError {
   readonly resumeUnavailable;
   constructor(sessionId: string) {
-    super("AGENT_RESUME_UNAVAILABLE: 保存した再開対象を確認できません。新規起動も本文送信もしていません。", 2);
+    super("AGENT_RESUME_UNAVAILABLE: Cannot confirm the saved resume target. Neither a new launch nor body send was performed.", 2);
     this.resumeUnavailable = { schema: "aiterm.agent-resume-unavailable.v1" as const,
       code: "AGENT_RESUME_UNAVAILABLE" as const, session_id: sessionId,
       outcome: "unavailable" as const, effect: "not_started" as const, input: "not_sent" as const };
@@ -108,7 +108,7 @@ export class AgentResumeError extends AitermError {
 export class AgentResumePendingError extends AitermError {
   readonly resumePending;
   constructor(sessionId: string, launchId: string) {
-    super("AGENT_RESUME_PENDING: 同じ会話への復帰はClaudeが組織設定を読めるまで保留中です。本文は送信していません。席を閉じず、新規起動もせず、入力待ちになってから送ってください。", 2);
+    super("AGENT_RESUME_PENDING: Resuming the same conversation is on hold until Claude can read the organization settings. The body was not sent. Do not close the seat or launch a new one; send after it is waiting for input.", 2);
     this.resumePending = { schema: "aiterm.agent-resume-pending.v1" as const, code: "AGENT_RESUME_PENDING" as const, session_id: sessionId, launch_id: launchId,
       input: "not_sent" as const, state: "pending" as const, reason: "policy_refusal_retrying" as const };
   }
@@ -119,8 +119,8 @@ export class AgentResumeSecretsError extends AitermError {
   readonly resumeSecrets;
   constructor(code: "AGENT_RESUME_SECRET_MISSING" | "AGENT_RESUME_SECRETS_REQUIRED", sessionId: string, names: string[]) {
     super(`${code}: ${code === "AGENT_RESUME_SECRET_MISSING"
-      ? `再開に要る秘密の値がこの起動にありません（${names.join(", ")}）。`
-      : `この席の再開には秘密の値が要ります（${names.join(", ")}）。agent_launch(session_name)で値を渡して再開してください。`}新規起動も本文送信もしていません。`, 2);
+      ? `This launch lacks secret values required to resume (${names.join(", ")}). `
+      : `Resuming this seat requires secret values (${names.join(", ")}). Pass the values with agent_launch(session_name) to resume. `}Neither a new launch nor body send was performed.`, 2);
     this.resumeSecrets = { schema: "aiterm.agent-resume-secrets.v1" as const, code, session_id: sessionId, names,
       effect: "not_started" as const, input: "not_sent" as const, state: "hibernated" as const };
   }

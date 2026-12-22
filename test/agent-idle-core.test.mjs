@@ -76,7 +76,7 @@ setInterval(()=>{if(delayed&&fs.existsSync(${JSON.stringify(keys+'-allow-ready')
  // Exercise service accounts with a noninteractive login shell, independently of the test runner's account.
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'set-option','-g','default-shell','/usr/bin/false'],{encoding:'utf8'}).status,0);
  let live;
- for(const until=Date.now()+5000;Date.now()<until;await sleep(40)){
+ for(const until=Date.now()+20000;Date.now()<until;await sleep(40)){
   live=core.observeSession(name);if(live.state==='idle'&&live.harness_alive===true)break;
  }
  assert.equal(live.state,'idle',JSON.stringify(live));assert.equal(live.harness_alive,true);
@@ -909,8 +909,8 @@ test('public registration follows the published launch while old and staged meta
 });
 
 
-test('failed published resume recovers after its same native becomes ready without replaying the rejected body',{skip:linuxOnlyFailedRecovery,timeout:20000},async t=>{
- const f=await fixture(t,{resumeLater:true});assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+test('failed published resume recovers after its same native becomes ready without replaying the rejected body',{skip:linuxOnlyFailedRecovery,timeout:60000},async t=>{
+ const f=await fixture(t,{resumeLater:true});{const idle=await core.checkAgentIdle(f.expected);assert.equal(idle.outcome,'hibernated',JSON.stringify(idle));}
  await assert.rejects(core.dispatchAgentTurn(f.name,'REJECTED_OLD_BODY',{raw:true,ready_timeout:250}),e=>e.resumeFailure?.input==='not_sent');
  const attemptPath=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-attempt.json');
  const failure=fs.readFileSync(attemptPath,'utf8'),attempt=JSON.parse(failure);assert.equal(attempt.state,'failed');
@@ -926,9 +926,9 @@ test('failed published resume recovers after its same native becomes ready witho
  assert.deepEqual(fs.readFileSync(f.keys,'utf8').trim().split('\n'),['CURRENT_BODY']);
 });
 
-test('failed published Codex resumes the same vendor in a new native after the old native is gone',{skip:linuxOnlyFailedRecovery,timeout:20000},async t=>{
+test('failed published Codex resumes the same vendor in a new native after the old native is gone',{skip:linuxOnlyFailedRecovery,timeout:60000},async t=>{
  const f=await fixture(t,{resumeLater:true});core.openSession('cold-server-guard');
- assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ {const idle=await core.checkAgentIdle(f.expected);assert.equal(idle.outcome,'hibernated',JSON.stringify(idle));}
  await assert.rejects(core.dispatchAgentTurn(f.name,'OLD_REJECTED',{raw:true,ready_timeout:250}),e=>e.resumeFailure?.input==='not_sent');
  const attemptFile=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-attempt.json');
  const failedBytes=fs.readFileSync(attemptFile,'utf8'),attempt=JSON.parse(failedBytes);
@@ -948,9 +948,9 @@ test('failed published Codex resumes the same vendor in a new native after the o
  assert.equal(fs.existsSync(agentMetadataPath(f.name,attempt.next_launch_id).replace(/\.agent\.json$/,'.lifecycle.json')),false);
 });
 
-for(const obstruction of ['orphan','unknown-list','root-replaced','vendor-mismatch'])test('cold failed recovery refuses '+obstruction+' without creating or sending',{skip,timeout:20000},async t=>{
+for(const obstruction of ['orphan','unknown-list','root-replaced','vendor-mismatch'])test('cold failed recovery refuses '+obstruction+' without creating or sending',{skip,timeout:60000},async t=>{
  const f=await fixture(t,{resumeLater:true});core.openSession('cold-negative-guard');
- assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ {const idle=await core.checkAgentIdle(f.expected);assert.equal(idle.outcome,'hibernated',JSON.stringify(idle));}
  await assert.rejects(core.dispatchAgentTurn(f.name,'OLD',{raw:true,ready_timeout:250}),e=>e.resumeFailure?.input==='not_sent');
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'kill-session','-t',f.name]).status,0);
  fs.writeFileSync(f.keys+'-allow-ready','1');

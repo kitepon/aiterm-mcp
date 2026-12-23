@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { migratedFromMarker, type DefaultStateRoots } from "./state-root.js";
 
 const DELIVERY_DIRECTORIES = ["parent-deliveries", "claude-parent-deliveries", "cursor-parent-deliveries"];
@@ -59,9 +59,10 @@ function inUtc<T>(read: () => T): T {
 
 const mtimeFresh = (file: string) => { try { return Date.now() - fs.statSync(file).mtimeMs < FRESH_MS; } catch { return false; } };
 
+/** Fails closed: a lock that cannot be read for any reason but being absent is held. */
 function lockIsLive(file: string): boolean {
   let text: string;
-  try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
+  try { text = fs.readFileSync(file, "utf8"); } catch (error) { return codeOf(error) !== "ENOENT"; }
   let value: any = null;
   try { value = JSON.parse(text); } catch { /* a bare pid */ }
   const pid = typeof value === "object" && value ? Number(value.pid) : Number.parseInt(text, 10);
@@ -123,21 +124,26 @@ export function legacyRootBusy(legacyRoot: string): string | null {
  * runs blocking (CLIs, ensureStateRoot) or without stopping the MCP server's ping and tools/list (startup). */
 type Work<T> = Generator<number, T, void>;
 
+// A step that throws or is abandoned still runs the generator's finally blocks (the reaper's doorway entries, the staging park).
 function runSync<T>(work: Work<T>): T {
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (;;) {
-    const step = work.next();
-    if (step.done) return step.value;
-    if (step.value > 0) Atomics.wait(pause, 0, 0, step.value);
-  }
+  try {
+    for (;;) {
+      const step = work.next();
+      if (step.done) return step.value;
+      if (step.value > 0) Atomics.wait(pause, 0, 0, step.value);
+    }
+  } finally { work.return(undefined as never); }
 }
 
 async function runAsync<T>(work: Work<T>): Promise<T> {
-  for (;;) {
-    const step = work.next();
-    if (step.done) return step.value;
-    await new Promise<void>(resolve => { if (step.value > 0) setTimeout(resolve, step.value); else setImmediate(resolve); });
-  }
+  try {
+    for (;;) {
+      const step = work.next();
+      if (step.done) return step.value;
+      await new Promise<void>(resolve => { if (step.value > 0) setTimeout(resolve, step.value); else setImmediate(resolve); });
+    }
+  } finally { work.return(undefined as never); }
 }
 
 const YIELD_EVERY = 100;
@@ -202,7 +208,8 @@ function* copyTree(from: string, to: string, legacyRoot: string, newRoot: string
       } else if ((delivery && name.endsWith(".json")) || (top && name === "terminal-seats.json")) replaceFile(target, fs.readFileSync(source));
       else stageFile(source, target);
     } catch (error) {
-      if (codeOf(error) === "ENOENT") { fs.rmSync(target, { recursive: true, force: true }); continue; } // removed while copying
+      // Only the source vanishing under a live legacy root is a concurrent deletion; a missing target means our own staging was removed.
+      if (codeOf(error) === "ENOENT" && lstatOrNull(source) === null && lstatOrNull(legacyRoot)?.isDirectory() === true) { fs.rmSync(target, { recursive: true, force: true }); continue; }
       if (error instanceof SyntaxError) skip(source, "not valid JSON");
       else if (codeOf(error) === "EACCES" || codeOf(error) === "EPERM") skip(source, codeOf(error)!);
       else throw error;
@@ -241,41 +248,118 @@ function rewriteDeliveries(staging: string, legacyRoot: string, newRoot: string)
 }
 
 const migrationLock = (roots: DefaultStateRoots) => path.join(roots.durableBase, `.${path.basename(roots.newRoot)}.migrate.lock`);
-let held = false;
+const NOOP = (): void => {};
+// A synchronous holder cannot be interleaved with, so code it calls may take the lock again as a no-op.
+let syncHeld = false;
+// The startup resolution holds the lock across awaits; only its own synchronous `use()` may re-enter (resolving), never an interleaved caller.
+let startupHeld = false;
 let resolving = false; // the startup already tried the migration; the delivery owners it creates must not repeat it
 let lockTimedOutAt = Number.NEGATIVE_INFINITY;
+let waitAborted: (() => boolean) | null = null;
+/** The MCP server's shutdown flag: a lock wait stops at once when it is set. */
+export function setMigrationWaitAbort(check: () => boolean): void { waitAborted = check; }
+const reentrant = () => syncHeld || (resolving && startupHeld);
+
+function entryNames(directory: string): string[] { return entries(directory).map(item => item.name); }
+
+/** Own files of processes that died while waiting: `<lock>.<pid>` or `<lock>.<pid>.<token>`. */
+function sweepDeadLockFiles(lock: string): void {
+  const prefix = `${path.basename(lock)}.`;
+  for (const name of entryNames(path.dirname(lock))) {
+    const pid = name.startsWith(prefix) ? /^(\d+)(?:\.[0-9a-f]+)?$/.exec(name.slice(prefix.length))?.[1] : undefined;
+    if (pid !== undefined && !pidExists(Number(pid))) try { fs.rmSync(path.join(path.dirname(lock), name), { force: true }); } catch { /* the next start sweeps it */ }
+  }
+}
+
+/**
+ * Takes over a lock whose holder is gone. Exactly one waiter at a time may remove it, otherwise a second remover deletes the first one's
+ * fresh lock (two holders). `<lock>.reap` is the doorway: w-<id> says "waiting", h-<id> "I am the sole reaper"; ids sort by time, then pid and token.
+ * Returns true when this process now holds the lock.
+ */
+function* takeStaleLock(lock: string, token: string, identity: string | null | undefined, tryLink: () => boolean, deadline: number): Work<boolean> {
+  const reapDir = `${lock}.reap`;
+  const id = `${Date.now().toString(36).padStart(10, "0")}-${process.pid}-${token}`;
+  const waiting = path.join(reapDir, `w-${id}.json`), holding = path.join(reapDir, `h-${id}.json`);
+  const record = JSON.stringify({ pid: process.pid, started_identity: identity, token });
+  const publish = (file: string) => { const temp = `${file}.tmp`; fs.writeFileSync(temp, record, { mode: 0o600 }); fs.renameSync(temp, file); };
+  /** The other live entries; a dead one is removed. */
+  const others = () => {
+    const found = { w: [] as string[], h: [] as string[] };
+    for (const name of entryNames(reapDir)) {
+      const match = /^([wh])-(.+)\.json$/.exec(name);
+      if (!match || match[2] === id) continue;
+      const file = path.join(reapDir, name);
+      if (!lockIsLive(file)) { try { fs.unlinkSync(file); } catch { /* gone already */ } continue; }
+      found[match[1] as "w" | "h"].push(match[2]);
+    }
+    return found;
+  };
+  try {
+    // A finishing reaper may remove the doorway between our mkdir and our write.
+    for (let attempt = 0; ; attempt++) {
+      try { fs.mkdirSync(reapDir, { recursive: true, mode: 0o700 }); publish(waiting); break; }
+      catch (error) { if (codeOf(error) !== "ENOENT" || attempt >= 5) throw error; }
+    }
+    while (performance.now() < deadline) {
+      const seen = others();
+      if (seen.h.length === 0 && seen.w.every(other => id < other)) {
+        publish(holding);
+        const again = others();
+        if (again.w.every(other => id < other) && again.h.every(other => id < other)) {
+          // Sole reaper: the holder may have been replaced since we looked.
+          if (lockIsLive(lock)) return false;
+          try { fs.unlinkSync(lock); } catch (error) { if (codeOf(error) !== "ENOENT") throw error; }
+          return tryLink();
+        }
+        try { fs.unlinkSync(holding); } catch { /* gone already */ }
+      }
+      yield 15 + Math.floor(Math.random() * 10);
+    }
+    return false;
+  } finally {
+    for (const file of [holding, waiting]) try { fs.unlinkSync(file); } catch { /* not created */ }
+    try { fs.rmdirSync(reapDir); } catch { /* others still wait there */ }
+  }
+}
 
 function* lockWork(roots: DefaultStateRoots): Work<(() => void) | null> {
-  if (held) return () => {};
-  const lock = migrationLock(roots), own = `${lock}.${process.pid}`;
+  if (reentrant()) return NOOP;
+  const lock = migrationLock(roots), token = randomBytes(16).toString("hex");
+  const own = `${lock}.${process.pid}.${token}`;
   let started_identity: string | null | undefined;
+  // link, not create-then-write: a waiter must never read a half-written lock and take it for a stale one. `own` never outlives one attempt.
+  const tryLink = (): boolean => {
+    fs.writeFileSync(own, JSON.stringify({ pid: process.pid, started_identity, token }), { mode: 0o600 });
+    try { fs.linkSync(own, lock); return true; }
+    catch (error) {
+      const code = codeOf(error);
+      if (code === "EEXIST" || (process.platform === "win32" && (code === "EPERM" || code === "EACCES") && lstatOrNull(lock) !== null)) return false;
+      throw error;
+    } finally { try { fs.rmSync(own, { force: true }); } catch { /* swept by a later start */ } }
+  };
   try {
     fs.mkdirSync(roots.durableBase, { recursive: true, mode: 0o700 });
     started_identity = inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity);
-    fs.writeFileSync(own, JSON.stringify({ pid: process.pid, started_identity }), { mode: 0o600 });
+    sweepDeadLockFiles(lock);
     const deadline = performance.now() + LOCK_WAIT_MS;
     for (;;) {
-      // link, not create-then-write: a waiter must never read a half-written lock and take it for a stale one.
-      try { fs.linkSync(own, lock); break; }
-      catch (error) { if (codeOf(error) !== "EEXIST") throw error; }
-      if (!lockIsLive(lock)) { fs.rmSync(lock, { force: true }); continue; }
+      if (tryLink()) break;
+      if (lstatOrNull(lock) === null) continue;
+      if (!lockIsLive(lock)) {
+        if (yield* takeStaleLock(lock, token, started_identity, tryLink, deadline)) break;
+        if (performance.now() < deadline) continue;
+      }
       // One full wait that failed is not repeated at once: the caller stays on the root the marker names.
-      if (performance.now() - lockTimedOutAt < PROBE_COOLDOWN_MS) return null;
+      if (performance.now() - lockTimedOutAt < PROBE_COOLDOWN_MS || waitAborted?.()) return null;
       if (performance.now() >= deadline) { lockTimedOutAt = performance.now(); log(`${lock} is still held`); return null; }
       yield 15 + Math.floor(Math.random() * 10);
     }
   } catch (error) {
     log(`cannot take ${lock}: ${(error as Error).message}`);
     return null;
-  } finally {
-    try { fs.rmSync(own, { force: true }); } catch { /* left for the OS */ }
   }
-  held = true;
-  return () => {
-    held = false;
-    const current = readJson(lock);
-    if (current?.pid === process.pid && (!started_identity || current.started_identity === started_identity)) fs.rmSync(lock, { force: true });
-  };
+  // Only the holder's own token releases it: a lock someone else replaced is never removed.
+  return () => { if (readJson(lock)?.token === token) fs.rmSync(lock, { force: true }); };
 }
 
 /**
@@ -283,7 +367,10 @@ function* lockWork(roots: DefaultStateRoots): Work<(() => void) | null> {
  * Returns the release function, or null when it could not be taken (the holder stayed past the limit, or the home is unwritable).
  */
 export function acquireMigrationLock(roots: DefaultStateRoots): (() => void) | null {
-  return runSync(lockWork(roots));
+  const release = runSync(lockWork(roots));
+  if (!release || release === NOOP) return release;
+  syncHeld = true;
+  return () => { syncHeld = false; release(); };
 }
 
 /** An unmarked new root is either empty or left by a pre-release build: seat files are never deleted, only set aside. */
@@ -374,18 +461,47 @@ function stamp(newRoot: string, legacyRoot: string): void {
   fs.renameSync(temp, marker);
 }
 
+/** The staging name of one legacy root. Only a process holding the lock moves it, so nobody else writes into a tree it works on. */
+const stageBaseOf = ({ durableBase, newRoot, legacyRoot }: DefaultStateRoots) =>
+  path.join(durableBase, `.${path.basename(newRoot)}.migrate-stage-${createHash("sha256").update(legacyRoot).digest("hex")}`);
+
+/** `<stageBase>.work-<pid>-<token>` of a process that is gone. A live pid's work, or a name that does not parse, is never touched. */
+function deadWorkDirs(stageBase: string): string[] {
+  const directory = path.dirname(stageBase), prefix = `${path.basename(stageBase)}.work-`;
+  return entryNames(directory).filter(name => {
+    if (!name.startsWith(prefix)) return false;
+    const pid = /^(\d+)-/.exec(name.slice(prefix.length))?.[1];
+    return pid !== undefined && !pidExists(Number(pid));
+  }).map(name => path.join(directory, name));
+}
+
+/** Under the lock: a staging that nothing will resume (the old root is gone or already moved). */
+function sweepStages(stageBase: string): void {
+  for (const dir of [stageBase, ...deadWorkDirs(stageBase)]) try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* the next start retries */ }
+}
+
+/** Takes a resting staging, else a dead process's work, as this process's private work directory (one atomic rename, so no two claim the same tree). */
+function claimWork(stageBase: string, mine: string): void {
+  for (const candidate of [stageBase, ...deadWorkDirs(stageBase)]) {
+    try { fs.renameSync(candidate, mine); return; }
+    catch (error) { if (codeOf(error) !== "ENOENT") throw error; }
+  }
+}
+
 function* migrateWork(roots: DefaultStateRoots): Work<void> {
   const { durableBase, newRoot, legacyRoot } = roots;
-  let staging: string | null = null;
+  const stageBase = stageBaseOf(roots), mine = `${stageBase}.work-${process.pid}-${randomBytes(16).toString("hex")}`;
+  let staging: string | null = null, park = false;
   const created: Created[] = [];
   try {
-    if (fs.existsSync(migratedFromMarker(newRoot, legacyRoot))) return;
-    if (!fs.existsSync(legacyRoot)) { stamp(newRoot, legacyRoot); return; }
+    if (fs.existsSync(migratedFromMarker(newRoot, legacyRoot))) { sweepStages(stageBase); return; }
+    if (!fs.existsSync(legacyRoot)) { sweepStages(stageBase); stamp(newRoot, legacyRoot); return; }
     yield 0;
     for (const item of entries(durableBase)) if (item.name.startsWith(`${path.basename(newRoot)}.migrate-`)) fs.rmSync(path.join(durableBase, item.name), { recursive: true, force: true });
     for (const item of entries(newRoot)) if (item.name.startsWith("agents.seed-")) fs.rmSync(path.join(newRoot, item.name), { recursive: true, force: true });
-    // One name per legacy root, so that an attempt that was killed is resumed instead of starting over.
-    staging = path.join(durableBase, `.${path.basename(newRoot)}.migrate-stage-${createHash("sha256").update(legacyRoot).digest("hex")}`);
+    // An attempt that was killed is resumed instead of starting over: its tree is claimed as this process's own.
+    staging = mine;
+    claimWork(stageBase, mine);
     if (legacyRootBusy(legacyRoot)) return;
     const skipped = yield* copyTree(legacyRoot, staging, legacyRoot, newRoot, { files: 0 });
     rewriteDeliveries(staging, legacyRoot, newRoot);
@@ -405,10 +521,16 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
     else try { fs.rmSync(legacyRoot, { recursive: true, force: true }); } catch { /* ignored from now on: the marker decides */ }
   } catch (error) {
     removeCreated(created);
+    park = true;
     log(`failed, staying on ${legacyRoot} (retried at a later start): ${(error as Error).message}`);
   } finally {
-    // A renamed staging is gone already. A killed process never gets here, and the next start resumes it.
-    if (staging) try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next attempt reuses it */ }
+    // A renamed staging is gone already. A killed process never gets here: its work directory is claimed by the next start.
+    if (staging) {
+      if (park) try { fs.renameSync(staging, stageBase); } catch { try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next start claims it */ } }
+      else try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next start claims it */ }
+    }
+    // Published or given up: a resting copy of an earlier attempt is stale.
+    if (!park && staging) try { fs.rmSync(stageBase, { recursive: true, force: true }); } catch { /* the next start retries */ }
   }
 }
 
@@ -425,13 +547,27 @@ export function migrateOrStampLocked(roots: DefaultStateRoots): void {
  * `use` (which creates the delivery owners) under the same lock. A null roots (another chosen base) only runs `use`.
  */
 export async function resolveStateRootAtStartup(roots: DefaultStateRoots | null, use: () => void): Promise<void> {
-  const release = roots ? await runAsync(lockWork(roots)) : null;
+  if (!roots) { resolving = true; try { use(); } finally { resolving = false; } return; }
+  // One startup resolution at a time per lock path inside this process: a second caller waits for the first one's whole hold.
+  const key = migrationLock(roots), previous = startupQueue.get(key) ?? Promise.resolve();
+  let done!: () => void;
+  const tail = previous.then(() => new Promise<void>(resolve => { done = resolve; }));
+  startupQueue.set(key, tail);
+  await previous;
+  let release: (() => void) | null = null;
   try {
-    if (roots && release) await runAsync(migrateWork(roots));
+    release = await runAsync(lockWork(roots));
+    if (release) { startupHeld = true; await runAsync(migrateWork(roots)); }
     resolving = true;
     try { use(); } finally { resolving = false; }
-  } finally { release?.(); }
+  } finally {
+    startupHeld = false;
+    release?.();
+    done();
+    if (startupQueue.get(key) === tail) startupQueue.delete(key);
+  }
 }
+const startupQueue = new Map<string, Promise<void>>();
 
 let lastProbe = Number.NEGATIVE_INFINITY;
 const settled = new Set<string>();
@@ -442,7 +578,7 @@ const settled = new Set<string>();
  */
 export function migrateStateRoot(roots: DefaultStateRoots): void {
   const marker = migratedFromMarker(roots.newRoot, roots.legacyRoot);
-  if (held || settled.has(marker)) return;
+  if (reentrant() || settled.has(marker)) return;
   if (!fs.existsSync(marker)) {
     if (fs.existsSync(roots.legacyRoot) && performance.now() - lastProbe < PROBE_COOLDOWN_MS && !(fs.existsSync(migrationLock(roots)) && lockIsLive(migrationLock(roots)))) return;
     lastProbe = performance.now();

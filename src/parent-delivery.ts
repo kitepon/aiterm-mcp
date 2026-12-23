@@ -186,7 +186,10 @@ export class ParentDeliveryManager {
       const prefix = options.remote ? "remote-" : "";
       const directory = options.parent_kind === "claude" ? "claude-parent-deliveries"
         : options.parent_kind === "cursor" ? "cursor-parent-deliveries" : "parent-deliveries";
-      for (;;) {
+      // The base is chosen again at most once, and only by a process that has not pinned it (`first`): a pinned process keeps its root.
+      let pass = 0;
+      do {
+        pass++;
         this.root = options.root ?? path.join(stateRoot, prefix + directory);
         // 旧版のCodex／Claude readerへ未知のparentを渡さない。公開照会と子の予約だけは保存場所を横断する。
         this.recordRoots = options.root ? [options.root] : [
@@ -204,10 +207,10 @@ export class ParentDeliveryManager {
         if (this.execution) writeExecutionCheckpoint(path.join(this.ownerDir, "owner.json"), this.owner);
         else writeJson0600(path.join(this.ownerDir, "owner.json"), this.owner);
         // Without the lock (its holder outlived the wait) the other process may have moved the old root while this owner was announced on it.
-        if (options.state_root !== undefined || !roots || stateRoot === roots.newRoot || !fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot))) break;
+        if (pass > 1 || !first || stateRoot === roots!.newRoot || !fs.existsSync(migratedFromMarker(roots!.newRoot, roots!.legacyRoot))) break;
         fs.rmSync(this.ownerDir, { recursive: true, force: true });
         stateRoot = ensureStateRoot();
-      }
+      } while (true);
       if (options.state_root === undefined) pinStateBase(); // never switch roots under a running delivery owner
     } finally {
       release?.();

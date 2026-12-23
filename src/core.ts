@@ -143,6 +143,7 @@ import {
   ensureStateRoot,
   agentsDir,
   agentFilesOf,
+  withSeatFilesListed,
   forgetRecord,
   readAgentGeneration, selectAgentMetadataFile, publishAgentGeneration,
   agentEventPath,
@@ -363,7 +364,9 @@ const AGENT_METADATA_NEGATIVE_CACHE_TTL_MS = 2_000;
 const AGENT_TUI_READY_LINES = 45;
 const CLAUDE_APPROVAL_SCREEN_LINES = 80;
 
-const MAX_FULL_BYTES = 8 * 1024 * 1024; // full/range と増分の読取で一度にメモリへ載せる上限（B7）
+// full/range と増分の読取で一度にメモリへ載せる上限（B7）。4 MiBは公式MCP SDK stdio clientの受信上限10 MBより下: 本文はcontentとstructuredContentに2回入る。
+const MAX_FULL_BYTES = 4 * 1024 * 1024;
+const MAX_RETURNED_JSON_BYTES = 4 * 1024 * 1024;
 // 完了待ちは増えた分だけを調べる。前の分は、境目をまたぐ一致のために末尾を残す。
 const WAIT_SCAN_CHUNK_BYTES = 1024 * 1024;
 const WAIT_SCAN_KEEP_BYTES = 64 * 1024;
@@ -1830,7 +1833,30 @@ export function utf8SafeSliceStart(buf: Buffer): Buffer {
 }
 
 export async function readOutput(name: string, o: ReadOpts = {}): Promise<string> {
-  return withAgentNativeOperation(name, false, () => readOutputInNative(name, o));
+  return capReturnedText(await withAgentNativeOperation(name, false, () => readOutputInNative(name, o)));
+}
+
+const OMITTED_HEADER_RE = /^\[… first (\d+) (unread )?bytes omitted( \([^\n]*?\))? …\]\n/;
+/**
+ * A returned text field is JSON-serialized twice by the MCP reply, so its serialized UTF-8 size is capped (second layer next to MAX_FULL_BYTES:
+ * escapes make the JSON larger than the text). The excess prefix is cut on a code point boundary and folded into the omitted-bytes header.
+ */
+export function capReturnedText(text: string, limit = MAX_RETURNED_JSON_BYTES): string {
+  const jsonBytes = (value: string) => Buffer.byteLength(JSON.stringify(value), "utf8");
+  if (jsonBytes(text) <= limit) return text;
+  const prior = OMITTED_HEADER_RE.exec(text);
+  const body = prior ? text.slice(prior[0].length) : text;
+  const before = prior ? Number(prior[1]) : 0;
+  const note = prior?.[3] ?? " (over the size limit for one read)";
+  const unread = prior ? prior[2] ?? "" : "";
+  const render = (cut: number) => `[… first ${before + Buffer.byteLength(body.slice(0, cut), "utf8")} ${unread}bytes omitted${note} …]\n${body.slice(cut)}`;
+  const safeCut = (cut: number) => (cut > 0 && cut < body.length && /[\udc00-\udfff]/.test(body[cut]) ? cut + 1 : cut);
+  let low = 0, high = body.length; // the least cut that fits: a longer cut only shortens the text
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (jsonBytes(render(safeCut(mid))) <= limit) high = mid; else low = mid + 1;
+  }
+  return render(safeCut(low));
 }
 async function readOutputInNative(name: string, o: ReadOpts): Promise<string> {
   assertSessionName(name);
@@ -2834,7 +2860,7 @@ export async function retireSavedAgentSessions(live: ReadonlySet<string>, o: { n
  * Removes a machine seat's stream, input and state files of launches older than the one before the current one. Anything unsure
  * (no generation pointer, an unfinished or failed resume, a live waiter) keeps them. The caller owns the seat's send admission.
  */
-export function pruneMachineGenerations(name: string): void {
+export function pruneMachineGenerations(name: string, files?: readonly string[]): void {
   const dir = existingAgentsDir();
   const generation = dir ? readAgentGeneration(name) : null;
   if (!dir || !generation) return;
@@ -2843,7 +2869,7 @@ export function pruneMachineGenerations(name: string): void {
     const attempt = launch_id ? readAgentResumeAttempt({ aiterm_session: name, launch_id }) : null;
     if (attempt && attempt.state !== "ready") return;
   }
-  for (const file of agentFilesOf(dir, name)) {
+  for (const file of files ?? agentFilesOf(dir, name)) {
     const launch_id = file.slice(name.length + 1, name.length + 33);
     if (!LAUNCH_ID_RE.test(launch_id) || file[name.length + 33] !== "." || !isMachineSeatArtifact(file)) continue;
     if (launch_id === generation.launch_id || launch_id === generation.previous_launch_id) continue;
@@ -2854,9 +2880,28 @@ export function pruneMachineGenerations(name: string): void {
 }
 
 async function pruneSavedMachineGenerations(): Promise<void> {
+  const dir = existingAgentsDir();
+  if (!dir) return;
+  // One directory read for the whole sweep: re-reading it per seat stalled the server for seconds on a store with many generations.
+  const buckets = new Map<string, string[]>();
+  try {
+    for (const file of fs.readdirSync(dir)) {
+      const dot = file.indexOf(".");
+      if (dot <= 0) continue;
+      const key = file.slice(0, dot), list = buckets.get(key);
+      if (list) list.push(file); else buckets.set(key, [file]);
+    }
+  } catch { return; }
   for (const name of savedAgentSessionNames()) {
+    const files = buckets.get(name) ?? [];
+    // Only launches older than the current and the previous one are removed, so a seat needs three distinct launches to have any.
+    const launches = new Set<string>();
+    for (const file of files) if (file[name.length + 33] === "." && isMachineSeatArtifact(file) && LAUNCH_ID_RE.test(file.slice(name.length + 1, name.length + 33))) launches.add(file.slice(name.length + 1, name.length + 33));
+    if (launches.size < 3) continue;
     try {
-      if (isMachineSeat(tryLoadAgentMetadata(name))) await withAgentSendLock(name, async () => pruneMachineGenerations(name), undefined, false);
+      await withSeatFilesListed(dir, name, files, async () => {
+        if (isMachineSeat(tryLoadAgentMetadata(name))) await withAgentSendLock(name, async () => pruneMachineGenerations(name, files), undefined, false);
+      });
     } catch { /* lock busy or unreadable records: the next sweep decides again */ }
   }
 }
@@ -5082,8 +5127,8 @@ export async function readAgentTranscriptResult(
     answerEmpty ? "answer_empty=true" : null,
   ].filter(Boolean).join(" ");
   return {
-    text: body,
-    display: `${answerEmpty ? AGENT_ANSWER_EMPTY_NOTICE : body}\n${outputMeta} [${transcriptMeta}]`,
+    text: capReturnedText(body),
+    display: capReturnedText(`${answerEmpty ? AGENT_ANSWER_EMPTY_NOTICE : body}\n${outputMeta} [${transcriptMeta}]`),
     vendor: meta.kind,
     turn_id: turnId,
     harness: agentHarness(meta),

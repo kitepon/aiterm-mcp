@@ -146,13 +146,16 @@ test("readOutput 増分: UTF-8 文字の途中 offset では継続バイトを�
   assert.equal(fs.readFileSync(op(n), "utf8"), String(Buffer.byteLength(log)));
 });
 
-test("readOutput full: 8MB 切り詰めが UTF-8 文字の途中でも U+FFFD を出さない", async () => {
+test("readOutput full: 4MiB 切り詰めが UTF-8 文字の途中でも U+FFFD を出さない", async () => {
   const n = "ro_full_utf8_midchar";
-  const maxFullBytes = 8 * 1024 * 1024;
+  const maxFullBytes = 4 * 1024 * 1024;
   const log = Buffer.concat([Buffer.from("A😀"), Buffer.alloc(maxFullBytes - 3, "x")]); // 切断開始は 😀 の第2バイト
   fab(n, log, 0);
   const out = await core.readOutput(n, { full: true, raw: true });
-  assert.match(out, /^\[… first 2 bytes omitted/); // 既存のサイズ省略メタは raw でも付く
+  // 既存のサイズ省略メタは raw でも付く。返す本文のJSONが4MiBを超える分は、同じ見出しへ畳み込まれる（2 byteより多い）。
+  const header = /^\[… first (\d+) bytes omitted/.exec(out);
+  assert.ok(header && Number(header[1]) >= 2);
+  assert.ok(Buffer.byteLength(JSON.stringify(out)) <= 4 * 1024 * 1024);
   assert.ok(out.includes("…]\nx"));
   assert.ok(!out.includes("\uFFFD"));
 });

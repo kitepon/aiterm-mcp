@@ -144,9 +144,13 @@ test('state migration: a fatal error keeps the old root and a later start retrie
   const failed = s.run();
   assert.equal(failed.root, s.legacy);
   assert.match(failed.stderr, /state migration: failed, staying on/);
-  assert.deepEqual(readdirSync(join(s.newRoot, '..')), ['aiterm-mcp-' + process.getuid()], 'no staging or lock is left');
+  // The failed attempt parks its work as the resting staging for the next start; no lock, own file or work directory is left.
+  const left = readdirSync(join(s.newRoot, '..')).filter(name => name !== 'aiterm-mcp-' + process.getuid());
+  assert.equal(left.length, 1);
+  assert.match(left[0], /^\.aiterm-mcp-\d+\.migrate-stage-[0-9a-f]{64}$/);
   rmSync(s.newRoot);
   assert.equal(s.run().root, s.newRoot);
+  assert.deepEqual(readdirSync(join(s.newRoot, '..')), ['aiterm-mcp-' + process.getuid()], 'the resumed staging is gone once published');
 });
 
 test('state migration: a fresh durable root is stamped, so a later old-style root never pulls the state back', { skip }, t => {

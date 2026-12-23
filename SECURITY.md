@@ -78,7 +78,17 @@ Only request non-secret ownership or routing keys; omitted keys are never includ
 This opt-in query is separate from `diagnostics`, which continues to return no environment values.
 `pty_observe` returns process identifiers, an argv digest, and activity measurements without raw argv or pane text.
 `agent_approval` exposes the current Codex approval subject for a caller's decision, but only one-time approval or denial.
-Project startup consent requires `trust_project: true`; it does not grant permanent runtime command or MCP approval.
+Project startup consent requires `trust_project: true`; it does not grant permanent runtime command or MCP approval. Managed seats run unattended, so some harnesses accept part of that consent without it:
+
+| Harness | Accepted without `trust_project` | Needs `trust_project: true` |
+|---|---|---|
+| Claude Code | Workspace trust screen, Bypass Permissions confirmation, first-run text style; the seat runs with `--dangerously-skip-permissions` and loads user, project and local settings | Project MCP server consent |
+| Codex | Deferring an update prompt | Directory/folder trust and project hook review |
+| Grok Build | Folder trust for the seat's cwd (`--trust`) | The trust dialog, if Grok still shows one |
+| Cursor | Workspace trust, MCP servers and tool calls (`--trust --approve-mcps --force`; the `cursor-machine` harness passes `--approve-mcps --trust`) | Nothing further |
+| Antigravity | Tool permissions (`--dangerously-skip-permissions`); when Aiterm writes caller files for the seat, its cwd and seat folder are listed in `trustedWorkspaces` | The project trust dialog for the exact cwd |
+
+Open an untrusted project only in an isolated environment.
 
 ### Local state in shared temporary folders
 

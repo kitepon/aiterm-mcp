@@ -547,6 +547,18 @@ Owner start times are checked through `/proc` on Linux; elsewhere an existing PI
 
 `agent_launch({ harness, cwd, trust_project: true })` completes known workspace, project-hook, and project-MCP startup
 consent even without a prompt, then verifies input readiness and harness liveness before returning `startup.status="ready"`.
+What each harness accepts with and without it:
+
+| Harness | Accepted without `trust_project` | Needs `trust_project: true` |
+|---|---|---|
+| Claude Code | Workspace trust screen, Bypass Permissions confirmation, first-run text style; the seat runs with `--dangerously-skip-permissions` and loads user, project and local settings | Project MCP server consent |
+| Codex | Deferring an update prompt | Directory/folder trust and project hook review |
+| Grok Build | Folder trust for the seat's cwd (`--trust`) | The trust dialog, if Grok still shows one |
+| Cursor | Workspace trust, MCP servers and tool calls (`--trust --approve-mcps --force`; the `cursor-machine` harness passes `--approve-mcps --trust`) | Nothing further |
+| Antigravity | Tool permissions (`--dangerously-skip-permissions`); when Aiterm writes caller files for the seat, its cwd and seat folder are listed in `trustedWorkspaces` | The project trust dialog for the exact cwd |
+
+Open an untrusted project only in an isolated environment.
+
 Startup checks wait for concurrent metadata writers before continuing. Each terminal recovery or startup-menu key still checks the current generation and stop state; an uncertain native launch remains available for status inspection without automatic replay.
 For Claude Code's first-run text-style menu, it confirms the item already selected on screen before continuing startup.
 If the CLI then requests an account login method, the launch reports `vendor_onboarding_required`; complete that choice in the official interactive Claude Code CLI.

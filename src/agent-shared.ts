@@ -147,7 +147,7 @@ export interface StartupProcessShape {
 
 export const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
-import { currentUid, defaultStateRoots, durableHomeStateBase, runtimeStateBase, stateBasePinned } from "./state-root.js";
+import { currentUid, usableLegacyRoot, defaultStateRoots, durableHomeStateBase, runtimeStateBase, stateBasePinned } from "./state-root.js";
 import { migrateStateRoot } from "./state-migration.js";
 export { currentUid, runtimeStateBase };
 
@@ -339,7 +339,9 @@ export function stateRootCandidates(): string[] {
   const name = `aiterm-mcp-${currentUid()}`;
   // The durable home default is listed explicitly: a Cursor GUI hook with XDG_RUNTIME_DIR must still find deliveries a stripped MCP child wrote there.
   const bases = [runtimeStateBase(), process.env.AITERM_STATE_BASE, process.env.XDG_RUNTIME_DIR, durableHomeStateBase() ?? undefined, os.tmpdir(), process.platform === "win32" ? undefined : "/tmp"];
-  return [...new Set(bases.filter((base): base is string => typeof base === "string" && base !== "").map(base => path.join(base, name)))];
+  return [...new Set(bases.filter((base): base is string => typeof base === "string" && base !== "").map(base => path.join(base, name)))]
+    // An existing folder that is not this user's own (a shared temp folder) is never read; a missing one stays listed.
+    .filter(root => !fs.existsSync(root) || usableLegacyRoot(root));
 }
 
 let ensuredRoot: string | null = null;

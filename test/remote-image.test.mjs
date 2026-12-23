@@ -8,6 +8,7 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
+const { runtimeStateBase } = await import("../dist/state-root.js");
 const { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, imageDirectory, imageReadRoots, putImage, readImage, readImagePiece, sniffImage, uploadImages } = await import("../dist/remote-image.js");
 const { createAitermServer } = await import("../dist/index.js");
 
@@ -36,6 +37,21 @@ test("image_put stores under a name made here, 0600, and refuses non-images and 
   assert.equal(codeOf(() => putImage(Buffer.from("hello").toString("base64"))), "IMAGE_NOT_AN_IMAGE");
   assert.equal(codeOf(() => putImage(png(IMAGE_MAX_BYTES).toString("base64"))), "IMAGE_TOO_LARGE");
   fs.rmSync(stored.path);
+});
+
+test("SEC-301: a link at the shared image folder is not used", { skip: process.platform === "win32" }, () => {
+  const base = fs.mkdtempSync(path.join(tmp, "img-")), elsewhere = path.join(base, "elsewhere"), before = process.env.TMPDIR;
+  fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.join(base, "aiterm-images"));
+  try {
+    process.env.TMPDIR = base;
+    const stored = putImage(png().toString("base64"));
+    assert.equal(path.dirname(stored.path), imageDirectory());
+    assert.ok(imageDirectory().startsWith(runtimeStateBase()) && imageDirectory().endsWith(path.join("images")), imageDirectory());
+    assert.equal(fs.statSync(imageDirectory()).mode & 0o777, 0o700);
+    assert.deepEqual(fs.readdirSync(elsewhere), []);
+    fs.rmSync(stored.path);
+  } finally { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; }
 });
 
 test("image_read answers one file inside the allowed folders and refuses everything else with a code", () => {

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { AitermError } from "./errors.js";
 import { IMAGE_EXTENSIONS } from "./core.js";
+import { currentUid, runtimeStateBase } from "./state-root.js";
 
 export const IMAGE_MAX_BYTES = 100 * 1024 * 1024;
 export const IMAGE_MAX_COUNT = 8;
@@ -26,9 +27,16 @@ export function sniffImage(bytes: Uint8Array): ImageKind | null {
   return null;
 }
 
-/** Where uploaded images live on this machine: its temp folder, in a folder only this user can enter. */
+/**
+ * Where uploaded images live on this machine: its temp folder, in a folder only this user can enter. When that name there is a link,
+ * another kind of thing or another user's (SEC-301), this user's state folder holds them instead.
+ */
 export function imageDirectory(): string {
-  return path.join(os.tmpdir(), "aiterm-images");
+  const shared = path.join(os.tmpdir(), "aiterm-images");
+  let st: fs.Stats;
+  try { st = fs.lstatSync(shared); } catch { return shared; }
+  if (st.isDirectory() && (process.platform === "win32" || st.uid === currentUid())) return shared;
+  return path.join(runtimeStateBase(), `aiterm-mcp-${currentUid()}`, "images");
 }
 
 function refuse(code: string, message: string): never {
@@ -39,7 +47,7 @@ export interface PutResult { path?: string; mime_type?: string; bytes?: number; 
 
 function sweepImages(dir: string): void {
   for (const name of fs.readdirSync(dir)) {
-    try { if (Date.now() - fs.statSync(path.join(dir, name)).mtimeMs > IMAGE_KEEP_MS) fs.rmSync(path.join(dir, name), { force: true }); } catch { /* gone already */ }
+    try { if (Date.now() - fs.lstatSync(path.join(dir, name)).mtimeMs > IMAGE_KEEP_MS) fs.rmSync(path.join(dir, name), { force: true }); } catch { /* gone already */ }
   }
 }
 
@@ -62,6 +70,7 @@ export function putImage(dataBase64: string, piece?: { upload_id: string; offset
   if (bytes.length > IMAGE_MAX_BYTES) refuse("IMAGE_TOO_LARGE", `an image is at most ${IMAGE_MAX_BYTES} bytes`);
   const dir = imageDirectory();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
   sweepImages(dir);
   if (!piece) return storeImage(dir, bytes, crypto.randomUUID());
   if (!UPLOAD_ID.test(piece.upload_id)) refuse("IMAGE_UPLOAD_INVALID", "upload_id must be a UUID");
@@ -70,7 +79,10 @@ export function putImage(dataBase64: string, piece?: { upload_id: string; offset
   const have = fs.existsSync(part) ? fs.statSync(part).size : 0;
   if (piece.offset !== have) refuse("IMAGE_UPLOAD_OFFSET", `the terminal has ${have} bytes of this upload, not ${piece.offset}`);
   if (have + bytes.length > IMAGE_MAX_BYTES) { fs.rmSync(part, { force: true }); refuse("IMAGE_TOO_LARGE", `an image is at most ${IMAGE_MAX_BYTES} bytes`); }
-  fs.writeFileSync(part, bytes, { flag: have === 0 ? "wx" : "a", mode: 0o600 });
+  // Never through a link left at the piece's name.
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+  const fd = fs.openSync(part, fs.constants.O_WRONLY | noFollow | (have === 0 ? fs.constants.O_CREAT | fs.constants.O_EXCL : fs.constants.O_APPEND), 0o600);
+  try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
   if (!piece.final) return { upload_id: piece.upload_id, received: have + bytes.length };
   const whole = fs.readFileSync(part);
   fs.rmSync(part, { force: true });

@@ -48,6 +48,20 @@ function configuredStateBase(): string | null {
   return null;
 }
 
+/**
+ * SEC-301: whether something in the shared temp folder may be trusted: not a link, and on POSIX owned by this user and not writable by
+ * group or others. Windows' temp folder is per user.
+ */
+export function ownedPrivately(st: fs.Stats): boolean {
+  if (st.isSymbolicLink()) return false;
+  return process.platform === "win32" || (st.uid === currentUid() && (st.mode & 0o022) === 0);
+}
+
+/** An old root that may be used and imported: a directory of this user's own. A missing one is false. */
+export function usableLegacyRoot(dir: string): boolean {
+  try { const st = fs.lstatSync(dir); return st.isDirectory() && ownedPrivately(st); } catch { return false; }
+}
+
 export interface DefaultStateRoots { durableBase: string; newRoot: string; legacyRoot: string }
 
 const rootHashes = new Map<string, string>();
@@ -95,7 +109,7 @@ export function runtimeStateBase(): string {
   // of truth until a quiescent process has migrated it (state-migration.ts). os.tmpdir() is also the last resort.
   const roots = defaultStateRoots();
   if (!roots) return durableHomeStateBase({ requireWritable: true }) ?? os.tmpdir();
-  return fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot)) || !fs.existsSync(roots.legacyRoot) ? roots.durableBase : os.tmpdir();
+  return fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot)) || !usableLegacyRoot(roots.legacyRoot) ? roots.durableBase : os.tmpdir();
 }
 
 /**

@@ -16,6 +16,7 @@ import { ExecutionError } from "./execution-wire.js";
 
 import { parseNativeSessionReceipt, nativePaneTarget, nativeSessionTarget, nativeSessionCondition, type NativeSessionReceipt } from "./native-session.js";
 import { helperExecutable } from "./windows-exec.js";
+import { ensureOwnerSockDir, selectSockDir } from "./sock-dir.js";
 export type { NativeSessionReceipt } from "./native-session.js";
 type NativeTarget = { session: string | null; target: NativeSessionReceipt | null; verify: () => void;
   created?: (receipt: NativeSessionReceipt) => void; checking?: boolean; allowExitedPane?: boolean;
@@ -253,15 +254,17 @@ export const isWin = process.platform === "win32";
 
 // .log/.offset/.lastcmd を置くディレクトリ（Node が直接読み書きする）。
 // POSIX は従来どおり。Windows は TMPDIR→TEMP→os.tmpdir() の順で Windows 側の一時領域に置く。
-export const SOCKDIR = path.join(
-  process.env.TMPDIR ?? (isWin ? process.env.TEMP ?? os.tmpdir() : "/tmp"),
-  "claude-tmux-sockets",
-);
+// Selected read-only at import (no folder is made); ensureSockDir() verifies it before every creation.
+export let SOCKDIR = selectSockDir();
 // tmux -S に渡すソケットパス（POSIX はログと同じツリーに置く）。
 // Windows は native psmux を使い、-S でなく -L server namespace で隔離する
 // （psmux の -S は黙って既定 namespace へ落ちるため使わない・実測 2026-08-16）。
 // SOCKDIR から短い安定名を導出し、TMPDIR ごとの隔離（テスト）と再起動跨ぎ再接続を両立する。
-export const SOCK = path.join(SOCKDIR, "claude.sock");
+export let SOCK = path.join(SOCKDIR, "claude.sock");
+export function ensureSockDir(): void {
+  SOCKDIR = ensureOwnerSockDir();
+  SOCK = path.join(SOCKDIR, "claude.sock");
+}
 export const WIN_NS = `aiterm-${createHash("sha1").update(SOCKDIR).digest("hex").slice(0, 12)}`;
 
 // Windows で最初の呼び出し前に一度だけ native psmux の可用性を確かめ、失敗は原因別に投げる。
@@ -557,6 +560,7 @@ function runTmux(
     } else {
       // resolveTmux() は tmux を解決できなければ明確な AitermError を投げる（POSIX 版の事前確認）。
       const bin = resolveTmux(observe, deadline);
+      if (session) ensureSockDir(); // a new-session starts the server on this socket
       // -u forces UTF-8 mode even under LC_ALL=C (tmux 3.8 otherwise replaces tabs with "_" in format output).
       // -f は tmux 本体の引数で、server を起こす時にだけ読まれる（new-session の -f は別物で、config を指さない）。
       const argv = session ? ["-u", "-f", TMUX_EMPTY_CONFIG, "-S", SOCK, ...args] : ["-u", "-S", SOCK, ...args];
@@ -710,7 +714,7 @@ function runInMacGui(argv: string[], env: NodeJS.ProcessEnv, cwd: string, timeou
   if (uid === undefined) return null;
   let dir: string;
   try {
-    fs.mkdirSync(SOCKDIR, { recursive: true, mode: 0o700 });
+    ensureSockDir();
     dir = fs.mkdtempSync(path.join(SOCKDIR, "gui-"));
   } catch {
     return null;

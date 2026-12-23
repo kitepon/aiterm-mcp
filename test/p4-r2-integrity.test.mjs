@@ -188,3 +188,66 @@ test('R3-R1: withEnsuredStateRoot resolves the root once for the whole pass', as
     fs.rmSync(other, { recursive: true, force: true });
   }
 });
+
+// R4-G1: the residency mark is kept fresh, written back only into a live old root, and stopped once the root has moved.
+async function residencyWorld(t) {
+  const { attachResidency } = await import('../dist/state-migration.js');
+  const { migratedFromMarker } = await import('../dist/state-root.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p4r4-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const roots = { durableBase: path.join(root, 'durable'), newRoot: path.join(root, 'durable', 'state'), legacyRoot: path.join(root, 'legacy') };
+  fs.mkdirSync(roots.legacyRoot, { recursive: true });
+  fs.mkdirSync(roots.newRoot, { recursive: true });
+  const marks = () => (fs.existsSync(roots.legacyRoot) ? fs.readdirSync(roots.legacyRoot).filter(name => /^mcp-server-.+\.lock$/.test(name)) : []);
+  const until = async (done, ms = 3000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 20))) if (done()) return true; return done(); };
+  return { attachResidency, roots, marks, until, marker: migratedFromMarker(roots.newRoot, roots.legacyRoot) };
+}
+test('R4-G1: the mark is touched on every tick and written back when a cleaner removed it', async t => {
+  const w = await residencyWorld(t);
+  const stop = w.attachResidency(w.roots, 50);
+  t.after(() => stop());
+  const [name] = w.marks();
+  const file = path.join(w.roots.legacyRoot, name);
+  const old = new Date(Date.now() - 10 * 86_400_000);
+  fs.utimesSync(file, old, old);
+  assert.ok(await w.until(() => Date.now() - fs.statSync(file).mtimeMs < 5000), 'an old mark is made fresh again');
+  fs.rmSync(file);
+  assert.ok(await w.until(() => w.marks().length === 1), 'a removed mark is written back into the existing old root');
+});
+test('R4-G1: the old root is never recreated, and a moved old root ends the refresh and removes the mark', async t => {
+  const w = await residencyWorld(t);
+  const stop = w.attachResidency(w.roots, 50);
+  t.after(() => stop());
+  assert.equal(w.marks().length, 1);
+  fs.mkdirSync(path.dirname(w.marker), { recursive: true });
+  fs.writeFileSync(w.marker, '');
+  assert.ok(await w.until(() => w.marks().length === 0), 'a published marker stops the refresh and removes the mark');
+  fs.rmSync(w.roots.legacyRoot, { recursive: true });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(fs.existsSync(w.roots.legacyRoot), false, 'the old root is not made again');
+  stop(); stop();
+});
+test('R4-G1: a vanished old root stops the refresh without mkdir', async t => {
+  const w = await residencyWorld(t);
+  const stop = w.attachResidency(w.roots, 50);
+  t.after(() => stop());
+  fs.rmSync(w.roots.legacyRoot, { recursive: true });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(fs.existsSync(w.roots.legacyRoot), false);
+});
+test('R4-G1: a new root gets no mark', async t => {
+  const w = await residencyWorld(t);
+  fs.rmSync(w.roots.legacyRoot, { recursive: true });
+  assert.equal(w.attachResidency(w.roots, 50), null, 'an old root that is gone gives no residency');
+});
+
+// R4-G2: a second server created later in a process that is already pinned to the old root marks it too.
+test('R4-G2: sequential startups on a pinned old root each leave a mark, and each removes its own', { skip: posixOnly }, t => {
+  const w = world(t);
+  const body = `await import(${dist('core.js')});const sm=await import(${dist('state-migration.js')});const {defaultStateRoots}=await import(${dist('state-root.js')});const fs=await import('node:fs');
+const r=defaultStateRoots();fs.mkdirSync(r.legacyRoot+'/agents',{recursive:true});fs.writeFileSync(r.legacyRoot+'/x.lock',String(process.ppid));
+const marks=()=>fs.readdirSync(r.legacyRoot).filter(n=>/^mcp-server-.+\\.lock$/.test(n)).length;
+const a=await sm.resolveStateRootAtStartup(r,()=>{});const one=marks();const b=await sm.resolveStateRootAtStartup(r,()=>{});const two=marks();a();const afterA=marks();b();console.log(JSON.stringify({one,two,afterA,afterB:marks()}));process.exit(0);`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', body], { env: w.env, encoding: 'utf8', timeout: 30000 });
+  assert.deepEqual(JSON.parse(run.stdout.trim().split('\n').at(-1)), { one: 1, two: 2, afterA: 1, afterB: 0 }, run.stderr);
+});

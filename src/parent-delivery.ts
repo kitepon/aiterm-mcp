@@ -715,6 +715,8 @@ export class ParentDeliveryManager {
         fs.writeFileSync(file, "", { mode: 0o600 });
         fs.utimesSync(file, at, at);
       }
+      // The same cleaner that removes untouched files must not find the owner record old either.
+      try { fs.utimesSync(path.join(this.ownerDir, "owner.json"), at, at); } catch { /* a record being rewritten: the next round */ }
       this.lastHeartbeat = wall;
     } catch { /* 次の回 */ }
   }

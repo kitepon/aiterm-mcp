@@ -10,7 +10,11 @@ const WIN = path.win32;
 const EXECUTABLE_EXTENSIONS = [".exe", ".com", ".cmd", ".bat"];
 const ABSOLUTE_ENTRY = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/u;
 
-const isFile = (file: string): boolean => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+// An app execution alias (winget and Store pwsh under WindowsApps) cannot be followed by stat, yet CreateProcess starts it: lstat sees a link.
+const isFile = (file: string): boolean => {
+  try { return fs.statSync(file).isFile(); }
+  catch { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } }
+};
 
 /** The PATH entries that name one folder unambiguously. */
 export function absolutePathEntries(env: NodeJS.ProcessEnv = process.env): string[] {

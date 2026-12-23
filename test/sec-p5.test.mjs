@@ -119,6 +119,21 @@ test('SEC-299: where.exe runs in the system folder with absolute PATH entries on
   assert.deepEqual(whereOptions(winEnv('.;tools;C:\\ok'), 'win32'), { cwd: 'C:\\Windows\\System32', env: { SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files', Path: 'C:\\ok' } });
   assert.deepEqual(whereOptions(winEnv('.'), 'linux'), {});
 });
+test('SEC-299: a link stat cannot follow (an app execution alias) is still found', { skip: process.platform === 'win32' && 'the Windows test below meets real aliases' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec299-alias-'));
+  try {
+    const alias = path.join(dir, 'winget.exe');
+    fs.symlinkSync(path.join(dir, 'missing'), alias);
+    assert.equal(resolveWindowsHelper(alias, {}), alias);
+    assert.equal(resolveWindowsHelper(path.join(dir, 'absent.exe'), {}), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test('SEC-299: Windows: an app execution alias in WindowsApps resolves to itself', { skip: process.platform !== 'win32' && 'Windows' }, t => {
+  const apps = path.join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WindowsApps');
+  const aliases = fs.existsSync(apps) ? fs.readdirSync(apps).filter(name => name.endsWith('.exe')) : [];
+  if (!aliases.length) return t.skip('no app execution alias on this host');
+  for (const name of aliases) assert.equal(resolveWindowsHelper(path.join(apps, name)), path.join(apps, name), name);
+});
 test('SEC-299: an uninstalled helper becomes an absolute system path that does not exist, never a bare name', () => {
   const env = winEnv('.;');
   for (const [name, expected] of [['ssh', 'C:\\Windows\\System32\\ssh.exe'], ['where', 'C:\\Windows\\System32\\where.exe'], ['rtk.exe', 'C:\\Windows\\System32\\rtk.exe']])

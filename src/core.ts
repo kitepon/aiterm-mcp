@@ -2,7 +2,7 @@ import { claudeMachineRestartingOnPolicyRefusal, readClaudeMachineVendorReason, 
 import { configureClaudeForSessionOnly } from "./harnesses/claude-configure.js";
 import { configureCodexModel } from "./harnesses/codex-configure.js";
 import { lineCounts, type AgentModelUi } from "./agent-model-ui.js";
-import { stripControl, scanWindow, reduceOutput, estimateTokens, ANSI_RE, CTRL_RE } from "./pty-output.js";
+import { stripControl, scanWindow, reduceOutput, estimateTokens, stripAnsi, CTRL_RE } from "./pty-output.js";
 export { stripControl, reduceOutput } from "./pty-output.js";
 import { loadAgentMetadata, tryLoadAgentMetadata } from "./agent-metadata-reader.js";
 import { nativePaneTarget } from "./native-session.js";
@@ -1301,7 +1301,7 @@ function splitAgentPreface(
 }
 
 function prepareSendText(text: string, o: Pick<SendOpts, "raw">): string {
-  if (!o.raw) text = text.replace(PASTE_MARKERS_RE, "").replace(ANSI_RE, "").replace(CTRL_RE, "");
+  if (!o.raw) text = stripAnsi(text.replace(PASTE_MARKERS_RE, "")).replace(CTRL_RE, "");
   assertSendTextSize(text);
   return text;
 }

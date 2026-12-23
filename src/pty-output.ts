@@ -9,10 +9,43 @@ const LINE_TAIL_CHARS = 600;
 const DEDUP_MIN_RUN = 3; // 同一行がこれ以上連続したら 1 行＋件数に畳む
 
 // CSI/OSC/ESC エスケープ・制御文字
-// CSI / OSC(BEL or ST 終端) / DCS・PM・APC・SOS(ESC P/^/_/X … BEL or ST 終端。ペイロード本文ごと除去=B10) / 残る2文字エスケープ
+// CSI / OSC(BEL or ST 終端) / 残る2文字エスケープ。DCS・PM・APC・SOS(ESC P/^/_/X … BEL or ST 終端、ペイロード本文ごと除去=B10)は
+// 遅延量指定の正規表現だと、終端の無い開始ごとに末尾まで読み直して二乗時間になる（SEC-305）ので、dropStringEscapes が線形に取り除く。
 export const ANSI_RE =
-  /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P^_X][\s\S]*?(?:\x07|\x1b\\)|\x1b[@-_]/g;
-export const CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g; // \t(09) \n(0a) は残す
+  /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
+// 8-bit C1 controls (U+0080-U+009F, U+009B is CSI and U+009D is OSC) are removed too, as the 7-bit forms are.
+export const CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g; // \t(09) \n(0a) は残す
+
+/**
+ * Removes `ESC P` / `ESC ^` / `ESC _` / `ESC X` strings up to and including their BEL or `ESC \` terminator. A string with no terminator
+ * left in the text loses only its two opening characters. Linear: the next terminator is searched for once and reused while it is ahead.
+ */
+export function dropStringEscapes(text: string): string {
+  let at = text.indexOf("\x1b");
+  if (at < 0) return text;
+  const parts: string[] = [];
+  let copied = 0, bel = -2, st = -2; // the next BEL and ESC \ at or after the search start; -1 = none left
+  while (at >= 0) {
+    const kind = text[at + 1];
+    if (kind !== "P" && kind !== "^" && kind !== "_" && kind !== "X") { at = text.indexOf("\x1b", at + 1); continue; }
+    const from = at + 2;
+    if (bel !== -1 && bel < from) bel = text.indexOf("\x07", from);
+    if (st !== -1 && st < from) st = text.indexOf("\x1b\\", from);
+    let next = from; // an unterminated string loses its two opening characters only
+    if (bel >= 0 && (st < 0 || bel < st)) next = bel + 1;
+    else if (st >= 0) next = st + 2;
+    parts.push(text.slice(copied, at));
+    copied = next;
+    at = text.indexOf("\x1b", copied);
+  }
+  parts.push(text.slice(copied));
+  return parts.join("");
+}
+
+/** All escape sequences removed, string escapes included. */
+export function stripAnsi(text: string): string {
+  return dropStringEscapes(text).replace(ANSI_RE, "");
+}
 
 export function estimateTokens(s: string): number {
   return Math.ceil(s.length / 4.0);
@@ -36,7 +69,7 @@ export function scanWindow(carry: Buffer, chunk: Buffer, keep: number, cut: bool
 
 export function stripControl(text: string): string {
   // OSC/DCS等の本文内のCRを、印字された進捗断片として扱わない。
-  text = text.replace(ANSI_RE, sequence => sequence.startsWith("\x1b[") ? sequence : "");
+  text = dropStringEscapes(text).replace(ANSI_RE, sequence => sequence.startsWith("\x1b[") ? sequence : "");
   text = text.replace(/\r\n/g, "\n"); // CRLF 正規化
   const out: string[] = [];
   for (const line of text.split("\n")) {
@@ -46,7 +79,7 @@ export function stripControl(text: string): string {
       // CRとcursor表示切替だけでは、既に印字した結果や完了印を消さない。
       if (visible !== "" || /\x1b\[[0-2]?K/.test(part)) visibleLine = visible;
     }
-    out.push(visibleLine.replace(/\s+$/, "")); // rstrip
+    out.push(visibleLine.trimEnd()); // rstrip (a regexp for it rescans a long inner run of spaces once per space)
   }
   return out.join("\n");
 }

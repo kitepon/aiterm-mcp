@@ -80,6 +80,10 @@ This opt-in query is separate from `diagnostics`, which continues to return no e
 `agent_approval` exposes the current Codex approval subject for a caller's decision, but only one-time approval or denial.
 Project startup consent requires `trust_project: true`; it does not grant permanent runtime command or MCP approval.
 
+### Local state in shared temporary folders
+
+On macOS and Linux, the terminal socket and the per-session `.log` / `.offset` / `.lastcmd` files are readable and writable by their owner only (`0700` folder, `0600` files). A folder in `/tmp` that is a symlink or belongs to another user is left untouched, and a private folder is used instead. The same owner check applies before an older state folder or the uploaded-image folder in the temporary directory is used or imported. If neither your home folder nor `XDG_RUNTIME_DIR` is usable, point `TMPDIR` or `AITERM_STATE_BASE` at a folder only you can write. The native Windows temporary folder is per user and is not checked this way.
+
 ### No command filtering
 
 `pty_send` does not interpret, classify or block commands or prompts: it delivers the text you give it to the terminal (see [ADR 0048](https://github.com/kitepon/aiterm-mcp/blob/main/docs/adr/0048-terminal-transport-not-command-policy.md)). Command authorization belongs to the shell, the remote endpoint or the launched harness. Use OS-level isolation (a dedicated user, container, VM, restricted credentials, backups) for anything you care about.

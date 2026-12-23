@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.70.184] - 2026-12-21
 
+- Security: on Windows, helper programs (`ssh`, `where.exe`, `taskkill`, `cmd.exe`, `psmux`, `rtk` and others) are started from system folders and absolute `PATH` entries only, never from the working directory or a relative entry.
+- Security: on macOS and Linux the terminal socket folder is `0700` and `.log` / `.offset` / `.lastcmd` / `.mark` files are `0600`. A symlinked or foreign-owned folder in `/tmp` is left untouched and a private folder is used. Older state folders and `aiterm-images` in the temporary directory are used or imported only when they are your own; links and files others can write are not imported.
+- Security: every value in a PowerShell single-quoted string doubles all five single-quote characters.
+- Security: a remote terminal's `wait_process` / `wait_command` is never passed to the caller, its `not_started` send effect counts only with a typed pre-send refusal, its `session_id` is validated and cannot take over a local seat, and its image replies are capped at 100 MiB.
+- Security: the Linux write-ban helper no longer grants through sibling symlinks; terminal output is neutralized in linear time and C1 control characters are removed.
+- Security: the runtime workflow grants `contents: write` only to publishing, the runtime builders use Node 22.24.0, the registry publisher download is checked by SHA-256, the Dockerfile builds and runs as a non-root user, and CI checks the committed write-ban binaries.
 - Release candidate. Command-line help and English error text, a durable state root, and additive `_meta` on failed tool results; existing programmatic error codes are unchanged.
 - A stale migration lock is taken over by exactly one waiter at a time (a `<lock>.reap` doorway), the lock records a random token and is released only by its owner, concurrent startups in one process queue per lock path, and each migrating process works in its own staging directory (`<stage>.work-<pid>-<token>`) that a dead process's successor claims by rename. Several servers starting together after a killed migration can no longer remove each other's staged records. A staging left behind when the old root is gone is removed.
 - A second delivery owner in a process that has already pinned its state root no longer loops forever choosing a root again.

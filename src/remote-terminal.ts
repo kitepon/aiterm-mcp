@@ -18,6 +18,7 @@ import { PRIVATE_ENV_SCHEMA } from "./private-env.js";
 import { checkRemotePath } from "./remote-path.js";
 import { FORWARD_ID, type PinnedSsh, type RemoteTarget as SshTarget } from "./remote-contract.js";
 import { liveNodeExecutable } from "./live-node.js";
+import { helperExecutable } from "./windows-exec.js";
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string };
 
@@ -110,7 +111,7 @@ function keyFingerprint(blob: Buffer): string {
 export function publicKey(keyFile: string): { line: string; blob: Buffer } | { reason: string } {
   if (!fs.existsSync(keyFile)) return { reason: "KEY_MISSING" };
   // Empty passphrase only: a passphrase-protected key cannot be used without a prompt.
-  const result = spawnSync("ssh-keygen", ["-y", "-P", "", "-f", keyFile], { encoding: "utf8", timeout: 10_000 });
+  const result = spawnSync(helperExecutable("ssh-keygen"), ["-y", "-P", "", "-f", keyFile], { encoding: "utf8", timeout: 10_000 });
   if (result.status !== 0) return { reason: /passphrase|incorrect/i.test(result.stderr ?? "") ? "KEY_PASSPHRASE_REQUIRED" : "KEY_UNREADABLE" };
   const fields = result.stdout.trim().split(/\s+/);
   return { line: `${fields[0]} ${fields[1]}`, blob: Buffer.from(fields[1] ?? "", "base64") };
@@ -131,7 +132,7 @@ export function parseKnownHostsMatches(output: string): string[] {
 
 function trustEntries(b: Binding): string[] | { reason: string } {
   if (!fs.existsSync(b.known_hosts_file)) return { reason: "KNOWN_HOSTS_UNREADABLE" };
-  const result = spawnSync("ssh-keygen", ["-F", knownHostName(b), "-f", b.known_hosts_file], { encoding: "utf8", timeout: 10_000 });
+  const result = spawnSync(helperExecutable("ssh-keygen"), ["-F", knownHostName(b), "-f", b.known_hosts_file], { encoding: "utf8", timeout: 10_000 });
   if (result.status === 1) return { reason: "HOST_TRUST_MISSING" };
   if (result.status !== 0) return { reason: "KNOWN_HOSTS_UNREADABLE" };
   const entries = parseKnownHostsMatches(result.stdout);
@@ -162,7 +163,7 @@ export function bindingStatus(ref: string): RemoteBindingStatus {
 export function confirmHostKey(ref: string, fingerprint: string): RemoteBindingStatus {
   if (!FINGERPRINT.test(fingerprint)) throw new RemoteTerminalError("FINGERPRINT_INVALID", "fingerprint must be SHA256:<base64>");
   const b = binding(ref);
-  const scan = spawnSync("ssh-keyscan", ["-T", "10", "-p", String(b.target.port), b.target.host], { encoding: "utf8", timeout: 20_000 });
+  const scan = spawnSync(helperExecutable("ssh-keyscan"), ["-T", "10", "-p", String(b.target.port), b.target.host], { encoding: "utf8", timeout: 20_000 });
   const keys = (scan.stdout ?? "").split("\n").filter(line => line && !line.startsWith("#")).map(line => line.trim().split(/\s+/))
     .filter(fields => fields.length >= 3);
   // No key at all is an asleep/offline terminal, not another machine.
@@ -170,7 +171,7 @@ export function confirmHostKey(ref: string, fingerprint: string): RemoteBindingS
   const matched = keys.find(fields => keyFingerprint(Buffer.from(fields[2], "base64")) === fingerprint);
   if (!matched) throw new RemoteTerminalError("HOST_KEY_FINGERPRINT_MISMATCH", "the terminal did not present the confirmed host key");
   const name = knownHostName(b);
-  if (fs.existsSync(b.known_hosts_file)) spawnSync("ssh-keygen", ["-R", name, "-f", b.known_hosts_file], { timeout: 10_000 });
+  if (fs.existsSync(b.known_hosts_file)) spawnSync(helperExecutable("ssh-keygen"), ["-R", name, "-f", b.known_hosts_file], { timeout: 10_000 });
   fs.appendFileSync(b.known_hosts_file, `${name} ${matched[1]} ${matched[2]}\n`, { mode: 0o600 });
   fs.rmSync(`${b.known_hosts_file}.old`, { force: true });
   return bindingStatus(ref);
@@ -239,7 +240,7 @@ export class SshStdioTransport implements Transport {
   private child: ChildProcess | null = null;
   constructor(private readonly args: string[], private readonly privateLine: string) {}
   async start(): Promise<void> {
-    const child = spawn("ssh", this.args, { env: sshEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(helperExecutable("ssh"), this.args, { env: sshEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
     this.child = child;
     child.stderr!.on("data", (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString("utf8")).slice(-4000); });
     child.stdout!.on("data", (chunk: Buffer) => {
@@ -365,7 +366,7 @@ export const CODEX_AUTH_PROBE_VERSION = "0.70.183";
 
 function execSsh(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("ssh", args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(helperExecutable("ssh"), args, { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     const timer = setTimeout(() => { child.kill(); evictControlMaster(args, env); }, timeoutMs);
     signal?.addEventListener("abort", () => child.kill(), { once: true });
@@ -411,7 +412,7 @@ export class RemoteTerminalConnection extends EventEmitter {
     const dir = fs.mkdtempSync(path.join(os.platform() === "win32" ? os.tmpdir() : "/tmp", "aiterm-rt-"));
     fs.chmodSync(dir, 0o700);
     const socket = path.join(dir, "a.sock");
-    const agent = spawn("ssh-agent", ["-D", "-a", socket], { env: sshEnvironment(), stdio: ["ignore", "ignore", "ignore"] });
+    const agent = spawn(helperExecutable("ssh-agent"), ["-D", "-a", socket], { env: sshEnvironment(), stdio: ["ignore", "ignore", "ignore"] });
     const cleanup = () => { agent.kill(); fs.rmSync(dir, { recursive: true, force: true }); };
     try {
       const deadline = Date.now() + 5000;
@@ -425,7 +426,7 @@ export class RemoteTerminalConnection extends EventEmitter {
       if (loaded) { agentSocket = loaded.socket; identity = credentialPublicKeyFile(b.ref); }
       else {
         const keyFile = b.key_file!;
-        const added = spawnSync("ssh-add", ["-q", keyFile], { env: { ...sshEnvironment(), SSH_AUTH_SOCK: socket }, stdio: ["ignore", "ignore", "pipe"], timeout: 10_000 });
+        const added = spawnSync(helperExecutable("ssh-add"), ["-q", keyFile], { env: { ...sshEnvironment(), SSH_AUTH_SOCK: socket }, stdio: ["ignore", "ignore", "pipe"], timeout: 10_000 });
         if (added.status !== 0) throw new RemoteTerminalError("CREDENTIAL_UNAVAILABLE", "the key could not be loaded");
         const key = publicKey(keyFile);
         if ("reason" in key) throw new RemoteTerminalError("CREDENTIAL_UNAVAILABLE", key.reason);
@@ -944,7 +945,7 @@ function keep(ref: string): void {
       // The remote command ends when our stdin closes, so the forward dies with this process even on SIGKILL.
       args = src.sshArgs(keeperCommand(shell), ["-o", "ExitOnForwardFailure=yes", "-R", seatForwardSpec(requested, ingress)]);
     } catch { return; /* as above: keep the lock, retry when the key lands */ }
-    const child = spawn("ssh", args, { env: sshEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(helperExecutable("ssh"), args, { env: sshEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
     keeper.child = child;
     let stderr = "", stdout = "", ready = false;
     // Ready = the remote command printed its mark (sshd binds the -R listener before it runs the session) and P is known.
@@ -1071,7 +1072,7 @@ function agentSocketPath(ref: string): string {
 function agentEnv(socket: string): NodeJS.ProcessEnv { return { ...sshEnvironment(), SSH_AUTH_SOCK: socket }; }
 export function agentAlive(socket: string): boolean {
   if (!fs.existsSync(socket)) return false;
-  const listed = spawnSync("ssh-add", ["-l"], { env: agentEnv(socket), stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
+  const listed = spawnSync(helperExecutable("ssh-add"), ["-l"], { env: agentEnv(socket), stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
   return listed.status === 0; // 1 = alive but empty, which cannot authenticate either
 }
 
@@ -1117,7 +1118,7 @@ export async function loadCredential(input: { ref: string; terminalId: string; h
     if (!agentAliveOrEmpty(socket)) {
       fs.rmSync(socket, { force: true });
       // Detached: the agent outlives this one-shot and holds the key in memory only.
-      const agent = spawn("ssh-agent", ["-D", "-a", socket], { env: sshEnvironment(), stdio: "ignore", detached: true });
+      const agent = spawn(helperExecutable("ssh-agent"), ["-D", "-a", socket], { env: sshEnvironment(), stdio: "ignore", detached: true });
       agent.unref();
       pid = agent.pid ?? null;
       const deadline = Date.now() + 5000;
@@ -1126,10 +1127,10 @@ export async function loadCredential(input: { ref: string; terminalId: string; h
         await new Promise(resolve => setTimeout(resolve, 50));
       }
     }
-    spawnSync("ssh-add", ["-D"], { env: agentEnv(socket), stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
-    const added = spawnSync("ssh-add", ["-q", "-"], { env: agentEnv(socket), input: key, stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 });
+    spawnSync(helperExecutable("ssh-add"), ["-D"], { env: agentEnv(socket), stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
+    const added = spawnSync(helperExecutable("ssh-add"), ["-q", "-"], { env: agentEnv(socket), input: key, stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 });
     if (added.status !== 0) throw new RemoteTerminalError("CREDENTIAL_INVALID", "the agent did not accept the key (passphrase-protected or malformed)");
-    const listed = spawnSync("ssh-add", ["-L"], { env: agentEnv(socket), encoding: "utf8", timeout: 10_000 });
+    const listed = spawnSync(helperExecutable("ssh-add"), ["-L"], { env: agentEnv(socket), encoding: "utf8", timeout: 10_000 });
     const line = listed.stdout.trim().split("\n")[0]?.split(/\s+/).slice(0, 2).join(" ") ?? "";
     const fingerprint = keyFingerprint(Buffer.from(line.split(" ")[1] ?? "", "base64"));
     fs.writeFileSync(credentialPublicKeyFile(b.ref), `${line}\n`, { mode: 0o600 });
@@ -1141,6 +1142,6 @@ export async function loadCredential(input: { ref: string; terminalId: string; h
 
 function agentAliveOrEmpty(socket: string): boolean {
   if (!fs.existsSync(socket)) return false;
-  const listed = spawnSync("ssh-add", ["-l"], { env: agentEnv(socket), stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
+  const listed = spawnSync(helperExecutable("ssh-add"), ["-l"], { env: agentEnv(socket), stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
   return listed.status === 0 || listed.status === 1;
 }

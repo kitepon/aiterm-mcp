@@ -9,6 +9,7 @@ import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
 import { isWin, spawnInMacGuiWhenOutsideAqua } from "./tmux-runtime.js";
 import type { AgentKind } from "./core.js";
 import { powershellLiteral } from "./powershell-quote.js";
+import { helperExecutable, whereOptions } from "./windows-exec.js";
 
 export function isUsableExecutableFile(candidate: string): boolean {
   try {
@@ -172,7 +173,8 @@ export function resolveWinPaneShell(shell: string): string {
   if (["powershell", "powershell.exe", "pwsh", "pwsh.exe"].includes(path.basename(shell).toLowerCase())) {
     return resolveWindowsPowerShell7();
   }
-  if (shell !== "bash") return shell;
+  // Any other bare name would be looked up from the pane's working directory, the project folder.
+  if (shell !== "bash") return /[\\/]/.test(shell) ? shell : helperExecutable(shell);
   const fromEnv = process.env.AITERM_BASH;
   if (fromEnv) {
     if (isUsableExecutableFile(fromEnv)) return fromEnv;
@@ -182,7 +184,7 @@ export function resolveWinPaneShell(shell: string): string {
     path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe"),
     path.join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Git", "bin", "bash.exe"),
   ];
-  const gitPath = spawnSync("where.exe", ["git.exe"], { encoding: "utf8", timeout: 5000 })
+  const gitPath = spawnSync(helperExecutable("where.exe"), ["git.exe"], { encoding: "utf8", timeout: 5000, ...whereOptions() })
     .stdout?.split(/\r?\n/)
     .find(Boolean);
   if (gitPath) candidates.push(path.join(path.dirname(path.dirname(gitPath)), "bin", "bash.exe"));
@@ -232,9 +234,10 @@ export function resolveAgentBin(kind: AgentKind): string | null {
   for (const cand of defaultCandidates) {
     if (isUsableAgentExecutableFile(cand)) return resolveWindowsCodexShim(kind, cand);
   }
-  const w = spawnSync(isWin ? "where" : "which", [name as string], {
+  const w = spawnSync(isWin ? helperExecutable("where.exe") : "which", [name as string], {
     encoding: "utf8",
     timeout: 5000,
+    ...whereOptions(),
   });
   if (w.status === 0 && (w.stdout ?? "").trim()) {
     const found = w.stdout.trim().split(/\r?\n/).filter(Boolean);
@@ -251,8 +254,9 @@ export function resolveAgentBin(kind: AgentKind): string | null {
 export function resolveThroughlineBin(): string | null {
   const fromEnv = process.env.THROUGHLINE_BIN;
   if (fromEnv) return isUsableExecutableFile(fromEnv) ? fromEnv : null;
-  const resolved = spawnSync(isWin ? "where" : "which", ["throughline"], {
+  const resolved = spawnSync(isWin ? helperExecutable("where.exe") : "which", ["throughline"], {
     encoding: "utf8",
+    ...whereOptions(),
   }).stdout?.split(/\r?\n/).find(candidate => isUsableExecutableFile(candidate)) ?? null;
   return resolved;
 }

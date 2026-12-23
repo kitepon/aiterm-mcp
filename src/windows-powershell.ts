@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { AitermError } from "./errors.js";
 import { runtimeStateBase } from "./state-root.js";
 import { powershellLiteral } from "./powershell-quote.js";
+import { absolutePathEntries, helperExecutable, whereOptions } from "./windows-exec.js";
 
 export const WINDOWS_POWERSHELL_7_COMMAND = "pwsh.exe";
 export const WINDOWS_POWERSHELL_7_INSTALL = "winget install --id Microsoft.PowerShell --source winget";
@@ -36,14 +37,14 @@ export type WindowsPowerShellCache = {
 const TRANSIENT_CODES = new Set(["ETIMEDOUT", "EAGAIN", "ENOMEM", "EMFILE", "ENFILE"]);
 const PROBE_TIMEOUT_MS = 15_000;
 
-const defaultProbe: WindowsPowerShellProbe = (command, args) => spawnSync(command, [...args], {
-  encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 16 * 1024, windowsHide: true,
+const defaultProbe: WindowsPowerShellProbe = (command, args) => spawnSync(helperExecutable(command), [...args], {
+  encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 16 * 1024, windowsHide: true, ...(command === "where.exe" ? whereOptions() : {}),
 });
 let resolvedDefault: string | null = null;
 
 const programFilesPwsh = () => path.win32.join(process.env.ProgramFiles ?? "C:\\Program Files", "PowerShell", "7", WINDOWS_POWERSHELL_7_COMMAND);
 const defaultCache: WindowsPowerShellCache = {
-  locate: () => [...(process.env.PATH ?? "").split(";").filter(Boolean).map(dir => path.win32.join(dir, WINDOWS_POWERSHELL_7_COMMAND)), programFilesPwsh()]
+  locate: () => [...absolutePathEntries().map(dir => path.win32.join(dir, WINDOWS_POWERSHELL_7_COMMAND)), programFilesPwsh()]
     .find(candidate => defaultCache.stat(candidate)) ?? null,
   stat: executable => {
     try {

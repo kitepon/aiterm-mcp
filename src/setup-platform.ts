@@ -10,6 +10,7 @@ import { SetupError } from "aiterm-steer-delivery";
 export { SetupError };
 
 import { powershellInvocation } from "./windows-powershell.js";
+import { helperExecutable } from "./windows-exec.js";
 export { powershellInvocation } from "./windows-powershell.js";
 
 export type SetupRun = (command: string, args: string[]) => string;
@@ -27,7 +28,7 @@ export const runSetupCommand: SetupRun = (command, args) => {
 export function dependencyInstallCommand(platform: NodeJS.Platform, dependency: string, linuxId = ""): [string, string[]] {
   if (platform === "win32") {
     const ids: Record<string, string> = { psmux: "marlocarlo.psmux", pwsh: "Microsoft.PowerShell", git: "Git.Git" };
-    if (ids[dependency]) return ["winget.exe", ["install", "--id", ids[dependency], "--exact", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"]];
+    if (ids[dependency]) return [helperExecutable("winget.exe"), ["install", "--id", ids[dependency], "--exact", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"]];
   }
   if (dependency === "tmux" && platform === "darwin") {
     const brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].find(existsSync) ?? "brew";

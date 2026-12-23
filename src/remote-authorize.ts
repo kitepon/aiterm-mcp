@@ -6,6 +6,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WINDOWS_STDIN_SCRIPT_COMMAND } from "./remote.js";
+import { helperExecutable } from "./windows-exec.js";
 import { RemoteTerminalError, agentAlive, binding, bindingStatus, classifySshFailure, credentialPublicKeyFile, publicKey,
   readCredential, sshEnvironment, type Binding } from "./remote-terminal.js";
 
@@ -153,7 +154,7 @@ export async function authorizeKey(prepared: { b: AuthorizePeer; key: string }, 
     fs.writeFileSync(helper, `#!/bin/sh\nexec ${shq(process.execPath)} ${shq(cli)} askpass "$@"\n`, { mode: 0o700 });
     const env = { ...sshEnvironment(), SSH_ASKPASS: helper, SSH_ASKPASS_REQUIRE: "force", DISPLAY: process.env.DISPLAY ?? "aiterm:0", [ASKPASS_SOCKET_ENV]: socket };
     const run = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-      const child = spawn("ssh", passwordSshArguments(prepared.b, system), { env, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(helperExecutable("ssh"), passwordSshArguments(prepared.b, system), { env, stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "", stderr = "";
       const timer = setTimeout(() => child.kill(), 120_000);
       child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });

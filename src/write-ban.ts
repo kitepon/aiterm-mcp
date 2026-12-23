@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AitermError } from "./errors.js";
 import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
+import { helperExecutable } from "./windows-exec.js";
 
 export type WriteBanMethod = "landlock" | "seatbelt" | "restricted-token";
 export interface WriteBan { path: string; method: WriteBanMethod }
@@ -44,7 +45,7 @@ export function windowsWriteBanArgv(ban: WriteBan, argv: string[]): string[] {
   const ps1 = /\.ps1$/i.test(bin) ? bin : /\.(?:cmd|bat)$/i.test(bin) ? bin.replace(/\.(?:cmd|bat)$/i, ".ps1") : null;
   const cli = ps1 && fs.existsSync(ps1)
     ? [resolveWindowsPowerShell7(), "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, ...rest]
-    : /\.(?:cmd|bat)$/i.test(bin) ? [process.env.ComSpec ?? "cmd.exe", "/d", "/c", ...argv] : argv;
+    : /\.(?:cmd|bat)$/i.test(bin) ? [process.env.ComSpec ?? helperExecutable("cmd.exe"), "/d", "/c", ...argv] : argv;
   return [...writeBanPrefix(ban), ...cli];
 }
 

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { liveNodeExecutable } from "./live-node.js";
 import { privateEnvValue } from "./private-env.js";
 import { SOCKDIR } from "./tmux-runtime.js";
+import { helperExecutable } from "./windows-exec.js";
 
 export const POST_LAUNCH_TIMEOUT_MS = 10_000;
 const MAX_BYTES = 24 * 1024;
@@ -39,7 +40,7 @@ export async function runPostLaunch(spec: PostLaunch, context: { session: string
   if (port !== undefined) env.AITERM_SEAT_FORWARD_PORT = port;
   for (const name of context.names) { const value = privateEnvValue(name); if (value !== undefined) env[name] = value; }
   const [first, ...rest] = spec.command;
-  const file = first === "node" ? liveNodeExecutable() : first!;
+  const file = first === "node" ? liveNodeExecutable() : /[\\/]/.test(first!) ? first! : helperExecutable(first!); // a path is the caller's own choice
   return new Promise<PostLaunchResult>(resolve => {
     let settled = false;
     const done = (result: PostLaunchResult, note?: string) => {
@@ -52,7 +53,7 @@ export async function runPostLaunch(spec: PostLaunch, context: { session: string
     catch (error) { resolve({ status: "failed", exit_code: null }); process.stderr.write(`aiterm post_launch failed (${context.session}): ${error instanceof Error ? error.message : String(error)}\n`); return; }
     const timer = setTimeout(() => {
       // POSIX: the hook leads its own process group; Windows: taskkill the tree. A program that must outlive the hook detached itself.
-      try { if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }); else process.kill(-child.pid!, "SIGKILL"); } catch { /* gone already */ }
+      try { if (process.platform === "win32") spawnSync(helperExecutable("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }); else process.kill(-child.pid!, "SIGKILL"); } catch { /* gone already */ }
       done({ status: "timeout", exit_code: null }, `no exit in ${context.timeoutMs ?? POST_LAUNCH_TIMEOUT_MS} ms`);
     }, context.timeoutMs ?? POST_LAUNCH_TIMEOUT_MS);
     child.on("error", error => done({ status: "failed", exit_code: null }, error.message));

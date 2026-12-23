@@ -90,6 +90,7 @@ import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } fro
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
 import { AitermError, PaneReadFailure, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
+import { helperExecutable } from "./windows-exec.js";
 import {
   isWin,
   SOCKDIR,
@@ -1081,7 +1082,7 @@ function completionSuffix(status: string): string {
 function rtkRewrite(text: string): string {
   if (text.trim().includes("\n")) return text;
   // timeout 無しだと rtk がハングしたとき send() ごと凍結する。Python は timeout=5。不在は素通し。
-  const r = spawnSync("rtk", ["rewrite", text], { encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024 });
+  const r = spawnSync(helperExecutable("rtk.exe"), ["rewrite", text], { encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024 });
   if (r.error) return text; // rtk 不在（ENOENT）・タイムアウト（ETIMEDOUT）等は元テキストへ素通し
   if ((r.status === 0 || r.status === 3) && (r.stdout ?? "").trim()) return (r.stdout ?? "").replace(/\n+$/, "");
   return text;
@@ -7105,7 +7106,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       withExecutionPreparation(session, () => { meta.token_written = true; writeJson0600(authMetadataPath(session), meta); });
       // The token was only on this pane: clear its history and screen, leaving a dead pane that exited 0.
       const wiped = tmux("clear-history", "-t", session).code === 0
-        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? ["cmd.exe", "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
+        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? [helperExecutable("cmd.exe"), "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
       if (!wiped) closeSession(session);
       return res("authenticated", wiped ? session : null, null);
     }

@@ -91,3 +91,51 @@ test('SEC-302: Windows: a value with a curly single quote, alone or followed by 
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// SEC-299: a Windows helper is found in trusted folders and absolute PATH entries only.
+import { absolutePathEntries, resolveWindowsHelper, helperExecutable, whereOptions } from '../dist/windows-exec.js';
+const present = (...files) => file => files.includes(file);
+const winEnv = (PATH, extra = {}) => ({ SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files', Path: PATH, ...extra });
+
+test('SEC-299: normal resolution through the system folder and absolute PATH entries is unchanged', () => {
+  const env = winEnv('C:\\Tools;D:\\bin');
+  assert.equal(resolveWindowsHelper('where.exe', env, present('C:\\Windows\\System32\\where.exe')), 'C:\\Windows\\System32\\where.exe');
+  assert.equal(resolveWindowsHelper('ssh', env, present('C:\\Windows\\System32\\OpenSSH\\ssh.exe')), 'C:\\Windows\\System32\\OpenSSH\\ssh.exe');
+  assert.equal(resolveWindowsHelper('rtk', env, present('D:\\bin\\rtk.exe')), 'D:\\bin\\rtk.exe');
+  assert.equal(helperExecutable('taskkill.exe', env, 'win32', present('C:\\Windows\\System32\\taskkill.exe')), 'C:\\Windows\\System32\\taskkill.exe');
+  assert.equal(resolveWindowsHelper('C:\\x\\psmux.exe', env, present('C:\\x\\psmux.exe')), 'C:\\x\\psmux.exe');
+  assert.equal(helperExecutable('ssh', env, 'linux'), 'ssh', 'other platforms are untouched');
+});
+test('SEC-299: the working directory, empty, dot, relative and drive-relative PATH entries are never searched', () => {
+  const env = winEnv(';.;tools;..\\bin;C:tools;\\\\;C:\\ok;"D:\\quoted"');
+  assert.deepEqual(absolutePathEntries(env), ['C:\\ok', 'D:\\quoted']);
+  const planted = present('.\\ssh.exe', 'ssh.exe', 'tools\\ssh.exe', '..\\bin\\ssh.exe', 'C:tools\\ssh.exe', 'C:\\Windows\\System32\\OpenSSH\\ssh.exe'.replace('System32', 'Nowhere'));
+  assert.equal(resolveWindowsHelper('ssh', env, planted), null);
+  for (const name of ['where.exe', 'rtk', 'ssh', 'taskkill', 'psmux']) assert.equal(resolveWindowsHelper(name, env, file => !/^[A-Za-z]:\\/.test(file)), null, name);
+  assert.equal(resolveWindowsHelper('.\\ssh.exe', env, () => true), null);
+  assert.equal(resolveWindowsHelper('sub\\ssh.exe', env, () => true), null);
+});
+test('SEC-299: where.exe runs in the system folder with absolute PATH entries only', () => {
+  assert.deepEqual(whereOptions(winEnv('.;tools;C:\\ok'), 'win32'), { cwd: 'C:\\Windows\\System32', env: { SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files', Path: 'C:\\ok' } });
+  assert.deepEqual(whereOptions(winEnv('.'), 'linux'), {});
+});
+test('SEC-299: an uninstalled helper becomes an absolute system path that does not exist, never a bare name', () => {
+  const env = winEnv('.;');
+  for (const [name, expected] of [['ssh', 'C:\\Windows\\System32\\ssh.exe'], ['where', 'C:\\Windows\\System32\\where.exe'], ['rtk.exe', 'C:\\Windows\\System32\\rtk.exe']])
+    assert.equal(helperExecutable(name, env, 'win32', () => false), expected);
+});
+test('SEC-299: Windows: a planted helper in the working directory and a relative PATH is not the one resolved', { skip: process.platform !== 'win32' && 'Windows' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec299-'));
+  try {
+    for (const name of ['where.exe', 'rtk.exe', 'ssh.exe', 'taskkill.exe', 'psmux.exe']) fs.copyFileSync(process.execPath, path.join(dir, name));
+    const previous = process.cwd(), previousPath = process.env.Path;
+    process.chdir(dir); process.env.Path = `.;${dir.split('\\').pop()};${process.env.Path}`;
+    try {
+      for (const name of ['where.exe', 'rtk.exe', 'ssh.exe', 'taskkill.exe', 'psmux.exe']) {
+        const resolved = helperExecutable(name);
+        assert.ok(path.win32.isAbsolute(resolved), resolved);
+        assert.notEqual(path.win32.dirname(resolved).toLowerCase(), dir.toLowerCase(), `${name} resolved into the working directory`);
+      }
+    } finally { process.chdir(previous); process.env.Path = previousPath; }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

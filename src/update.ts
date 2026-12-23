@@ -10,6 +10,7 @@ import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
 import { powershellInvocation } from "./setup-platform.js";
 import { remoteLabel, remoteShell, sshInvocation, type RemoteShell } from "./remote.js";
 import { powershellLiteral } from "./powershell-quote.js";
+import { helperExecutable } from "./windows-exec.js";
 
 export const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SPEC_RE = /^(?:latest|next|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
@@ -234,7 +235,7 @@ export async function updateRemote(target: RemoteTarget, version: string, check:
   catch (error) { return failed("remote_connect_failed", error instanceof Error ? error.message : String(error)); }
   const { args, env } = sshInvocation(target, remoteUpdateCommand(shell, version, check));
   const outcome = await new Promise<CommandResult>((resolve) => {
-    const child = spawn("ssh", args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(helperExecutable("ssh"), args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });

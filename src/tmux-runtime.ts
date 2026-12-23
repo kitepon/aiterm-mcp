@@ -15,6 +15,7 @@ import { guardTmuxExecution, beforeExecutionEffect, hasExecutionCreationScope, p
 import { ExecutionError } from "./execution-wire.js";
 
 import { parseNativeSessionReceipt, nativePaneTarget, nativeSessionTarget, nativeSessionCondition, type NativeSessionReceipt } from "./native-session.js";
+import { helperExecutable } from "./windows-exec.js";
 export type { NativeSessionReceipt } from "./native-session.js";
 type NativeTarget = { session: string | null; target: NativeSessionReceipt | null; verify: () => void;
   created?: (receipt: NativeSessionReceipt) => void; checking?: boolean; allowExitedPane?: boolean;
@@ -274,7 +275,7 @@ export function psmuxBin(env: NodeJS.ProcessEnv = process.env, exists: (file: st
     env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links", "psmux.exe"),
     path.win32.join(env.ProgramFiles ?? "C:\\Program Files", "WinGet", "Links", "psmux.exe"),
   ].filter((file): file is string => !!file);
-  return links.find(file => exists(file)) ?? "psmux";
+  return links.find(file => exists(file)) ?? helperExecutable("psmux.exe", env, process.platform, exists);
 }
 export function psmuxVersionSupported(output: string): boolean {
   const match = /^psmux (\d+)\.(\d+)\.(\d+)(?:\s|$)/mu.exec(output);

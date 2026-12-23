@@ -11,6 +11,7 @@ import { WINDOWS_STDIN_SCRIPT_COMMAND, remotePlatform } from "./remote.js";
 import { verifySetupRuntime } from "./setup.js";
 import { psmuxBin, psmuxVersionSupported } from "./tmux-runtime.js";
 import type { RetireResult } from "./runtime-retire.js";
+import { helperExecutable } from "./windows-exec.js";
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string };
 
@@ -208,7 +209,7 @@ async function runProvision(target: Parameters<typeof remotePlatform>[0], argsFo
   const windows = await remotePlatform(target) === "windows";
   const args = argsFor(windows ? WINDOWS_STDIN_SCRIPT_COMMAND : `/bin/sh -s -- ${version} ${RUNTIME_RELEASE_BASE}`);
   const run = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn("ssh", args, { env: sshEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(helperExecutable("ssh"), args, { env: sshEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     const timer = setTimeout(() => child.kill(), 1_200_000);
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });

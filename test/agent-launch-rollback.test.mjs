@@ -15,7 +15,7 @@ const inner=(args,command)=>args.some(arg=>new RegExp(`^['"]${command}['"]`).tes
 // psmux takes the environment on new-session itself; the registered-keys option is written on POSIX only.
 for(const fault of ['identity','server_identity','log','offset',...(win?[]:['environment']),'marker','marker_ack','rename','pipe'])test(`failed native setup rolls back ${fault} and permits the same name`,{skip},t=>{
   const name=`rollback_${fault}`,spawn=childProcess.spawnSync,write=fs.writeFileSync,read=fs.readFileSync;
-  let pane=null,injected=false;
+  let pane=null,serverPid=null,injected=false;
   t.mock.method(fs,'writeFileSync',function(file,...args){
     if((fault==='log'||fault==='offset')&&String(file)===path.join(SOCKDIR,`${name}.${fault}`)){
       injected=true;throw Object.assign(new Error(`fixture ${fault} write failed`),{code:'EACCES'});
@@ -43,8 +43,10 @@ for(const fault of ['identity','server_identity','log','offset',...(win?[]:['env
       }
     }
     const result=spawn(binary,args,options);
-    if(args.includes('new-session')&&args.includes(name)&&result.status===0)
-      pane=Number(result.stdout.trim().split(/\s+/)[fault==='server_identity'?2:4]);
+    if(args.includes('new-session')&&args.includes(name)&&result.status===0){
+      const receipt=result.stdout.trim().split(/\s+/);
+      serverPid=Number(receipt[2]);pane=Number(receipt[fault==='server_identity'?2:4]);
+    }
     if(fault==='marker_ack'&&inner(args,'set-option')&&args.some(arg=>String(arg).includes('@aiterm_create_token'))){
       injected=true;return {...result,status:1,stderr:'fixture marker acknowledgement failed'};
     }
@@ -57,6 +59,8 @@ for(const fault of ['identity','server_identity','log','offset',...(win?[]:['env
   finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.ok(failure,'setup failure must be returned');
   assert.equal(injected,true,'the requested fault was exercised');
+  // psmux holds the session name until its server exits, so the rollback returns only after that.
+  if(win)assert.throws(()=>process.kill(serverPid,0),{code:'ESRCH'},'the rolled back psmux server has exited');
   // R18: the name is proven absent, so a fresh launch answers not-started with its cause and never the resume code.
   assert.match(failure.message,/^AGENT_LAUNCH_NOT_STARTED: /);
   assert.doesNotMatch(failure.message,/AGENT_RESUME_UNCONFIRMED|creation_rollback_unconfirmed/);

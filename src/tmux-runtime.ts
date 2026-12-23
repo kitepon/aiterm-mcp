@@ -100,12 +100,22 @@ export function withNativeSessionSetupRollback<T>(shell: string, body: () => T):
       if (created) creationCommand(setup, ["kill-session", "-t", created.session_id], true);
       rows = nativeSessionRows();
     } catch { /* an unavailable listing proves nothing */ }
+    // psmux 3.3.8 delists a killed session at once, but its server holds the session name until it exits: a same-name
+    // create in between fails with "failed to create session" (psmux 3b48a75). Wait for that exit, bounded.
+    if (isWin && created && rows && !rows.some(row => row[1] === name)) waitForProcessExit(created.server_pid, PSMUX_EXIT_WAIT_MS);
     // Only a complete listing proves absence; an already absent native (the created callback may have closed it) is a finished rollback.
     if (rows && name !== null && !rows.some(row => row[1] === name)) { if (error instanceof AitermError) error.nativeSessionAbsent = name; }
     else if (created && (!rows || rows.some(row => row[0] === created.native_id)) && error instanceof Error)
       error.message += "\ncreation_rollback_unconfirmed: Cannot confirm cleanup of the created terminal.";
     throw error;
   } finally { delete frame.setup; }
+}
+
+const PSMUX_EXIT_WAIT_MS = 10_000;
+function waitForProcessExit(pid: number, timeoutMs: number): void {
+  const alive = () => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
+  for (const deadline = performance.now() + timeoutMs; alive() && performance.now() < deadline;)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 }
 
 /** [native id, name] of every session, or null when the listing is unavailable. Reads absence as core.listNativeSessionsResult does. */

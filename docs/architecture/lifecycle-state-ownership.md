@@ -167,7 +167,7 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 | Fresh（その旧領域の印なし、`legacyRoot`なし） | 起動 | lockの下で、その旧領域の印だけを置く（後から旧版がその場所を作っても戻らない。他の旧領域の印にはならない） | Durable |
 | LegacyActive（印なし、`legacyRoot`あり、静止でない） | 起動 | `legacyRoot`を使い続ける | LegacyActive |
 | LegacyActive | 後の`ensureStateRoot`で静止を確認（probeは8秒に1回まで。調べられない物は「使用中」とし、理由をprocessごとに1回stderrへ出す） | なし | LegacyQuiescent |
-| LegacyQuiescent | 移行（`newRoot`に`.migrated-from`も`.migrated`も無い） | lockの下でstagingへ写し（lock・tmpは写さない）、写した後にもう一度静止を確かめ、印ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す | Durable |
+| LegacyQuiescent | 移行（`newRoot`に`.migrated-from`も`.migrated`も無い） | lockの下でstagingへ写し（lock・tmpは写さない。下の「staging」）、写した後にもう一度静止を確かめ、印ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す | Durable |
 | LegacyQuiescent | 移行（`newRoot`が初期化済み：別の旧領域を移したか、Freshで使い始めた） | stagingから`newRoot`へhardlinkで足し、上書きしない（claimと所有者の記録は同じinodeのまま）。静止をもう一度確かめてから印を置く。同じ名前があれば`newRoot`の物を残し（`terminal-seats.json`は席の名前ごとに合わせる）、`legacyRoot`は消さずに残してstderrに1行出す。途中で動き出していれば、足した分を消してやり直す | Durable |
 | LegacyQuiescent | `.migrated-from`も`.migrated`も持たない中身のある`newRoot`がある（公開前の0.70.184 buildの物） | 消さずに`aiterm-mcp-<uid>.pre-migrate-<ms>`へ改名してから移行する | Durable |
 | LegacyQuiescent | 壊れた・読めないfileが1件ある | objectでないJSONの`.agent.json`も含め、そのfileだけを飛ばしてstderrに1行出し、残りを移す。`legacyRoot`は消さずに残す | Durable |
@@ -175,7 +175,11 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 | LegacyQuiescent | 致命的なI/O失敗（`ENOSPC`など） | `legacyRoot`を使い続ける。後の静止した呼び出しでやり直す | LegacyActive |
 | Durable（その旧領域の印あり） | 起動 | `newRoot`を使う。その`legacyRoot`が残っていても読まない | Durable |
 
-印が付くまでの`ensureStateRoot`は、移行lock（`<durableBase>/.aiterm-mcp-<uid>.migrate.lock`）の下で移行か印付けを行う。生きた持ち主がlockを持っていれば、最長30秒待つ。印が付いた後はlockを取らない。
+印が付くまでの`ensureStateRoot`は、移行lock（`<durableBase>/.aiterm-mcp-<uid>.migrate.lock`）の下で移行か印付けを行う。生きた持ち主がlockを持っていれば、最長30秒待つ。時間切れはprocessごとに覚え、8秒の間は同じlockをもう一度30秒待たない。時間切れの時点で印が付いていれば新しい場所を使う。印が付いた後はlockを取らない。
+
+**staging**: 場所は旧領域ごとに決まった1つ（`<durableBase>/.<newRootの名前>.migrate-stage-<sha256(legacyRoot)>`）。移行の途中でprocessが殺されたら残り、次の起動が続きから使う。写す時はdirectoryごとに、元に無い物・`*.tmp`・古い印を先に消す。書き換える記録（`*.agent.json`・親配送の`*.json`・`terminal-seats.json`）は毎回新しく書き、それ以外のfileは同じfilesystemならhardlink（同じinodeなら何もしない）、できなければ一時fileへ写して`rename`する。公開できた時と、席が動き出して取りやめた時は消す。
+
+**MCPサーバーの起動**: `initialize`・`tools/list`・`ping`はすぐ答える。`oninitialized`で1つの`startupReady`（lockの待ちはtimerで行う → 移行はevent loopを譲りながら行う → 親配送の所有者を作る → forwardの保守）を始め、道具の呼び出し（runtime adoptionの道具を除く）はその完了を待つ。閉じる時も完了を待ってから所有者を閉じる。
 
 ParentDeliveryManagerは、rootの選択・固定（`pinStateBase`）・`owner.json`の書き込みを、同じlockの下の1つの操作にする（probeの8秒間隔は使わない）。2つ目のmanagerは固定済みのrootを使い、旧領域へ固定した時だけlockの下で`owner.json`を書く。始めたprocessは、終わるまでrootを切り替えない。
 

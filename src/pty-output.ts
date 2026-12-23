@@ -18,6 +18,22 @@ export function estimateTokens(s: string): number {
   return Math.ceil(s.length / 4.0);
 }
 
+/**
+ * One step of an incremental wait: joins the bytes kept from the previous step with the new ones, returns the text to search and what to
+ * keep. At most `keep` bytes stay, cut after a newline where there is one so a line, an escape sequence or a character is not halved.
+ * `cut` says that earlier output is no longer in the text: it then starts with NUL, so that `^` cannot match at the cut.
+ */
+export function scanWindow(carry: Buffer, chunk: Buffer, keep: number, cut: boolean): { text: string; carry: Buffer; cut: boolean } {
+  const joined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+  const text = (cut ? "\u0000" : "") + stripControl(joined.toString("utf8"));
+  if (joined.length <= keep) return { text, carry: joined, cut };
+  let from = joined.length - keep;
+  const newline = joined.indexOf(10, from);
+  if (newline >= 0 && newline < joined.length - 1) from = newline + 1;
+  else while (from < joined.length && (joined[from] & 0xc0) === 0x80) from++;
+  return { text, carry: Buffer.from(joined.subarray(from)), cut: true };
+}
+
 export function stripControl(text: string): string {
   // OSC/DCS等の本文内のCRを、印字された進捗断片として扱わない。
   text = text.replace(ANSI_RE, sequence => sequence.startsWith("\x1b[") ? sequence : "");

@@ -113,7 +113,7 @@ Stop hookが失敗した番（a535、0.70.121）: `agent_done` を書くのはSt
 ## 合意した点（キロ氏・N102、2026-11-20）
 
 - 行の運び: long pollで足りる（push無し）。利用者の発話は `--replay-user-messages` で、streamに入れる（steerもすべての入力も、順に、uuidつきで並ぶ）。token単位の途中経過（`--include-partial-messages`）は無し。`ack_cursor` は無し（conversationがcursorを保存する）。
-- 前の起動のstream: wake・restartの後も、席をcloseするまで前の起動のfileは残り、前の起動のcursorで読める（返りの `launch_id` はその行の起動、`current_launch_id` が今の起動）。無ければ `STREAM_CURSOR_STALE`。
+- 前の起動のstream: wake・restartの後も、直前の起動のfileは残り、そのcursorで読める（返りの `launch_id` はその行の起動、`current_launch_id` が今の起動）。2つ以上前の起動のfileは、新しい起動がreadyと確かめられた後（と5分ごとの保守）に消す。復帰が終わっていない世代と、待ちが動いている起動は残す。席をcloseすれば全部消える。無ければ `STREAM_CURSOR_STALE`。
 - `state.pending` の各要求に、streamの中の行の位置（`stream_offset`＝行の先頭、`stream_end`＝行の次。cursorは `<launch_id>:<stream_end>`）。答え済みの要求を、行を読み直さず外せる。
 - 0.70.84未満の別端末は `REMOTE_AITERM_TOO_OLD`（`stream_read` / `stream_send`。harness `claude-machine` は0.70.85）。
 - thinking: 既定は空文（Opus・Sonnet・Fableで測定）。hostがinitializeの直後に `set_max_thinking_tokens`（`max_thinking_tokens: null`、`thinking_display: "summarized"`）を送るので、streamのthinking blockに要約の文が入る。`stream_send` でも同じ要求を送れる。

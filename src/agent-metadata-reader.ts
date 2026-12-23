@@ -8,7 +8,7 @@ import { agentCodexCallerPromptPath, agentCodexCallerMcpPath } from "./harnesses
 import { resolveAndValidateGrokAuth, agentGrokCallerPromptPath, agentGrokCallerAgentPath } from "./harnesses/grok.js";
 import { agentCursorCallerPromptPath, agentCursorCallerPluginDir } from "./harnesses/cursor.js";
 import { agentAntigravityCallerDir } from "./harnesses/antigravity.js";
-import { assertSessionName, agentFilesOf, agentsDir, readAgentGeneration, selectAgentMetadataFile,
+import { assertSessionName, cachedRecord, agentFilesOf, agentsDir, readAgentGeneration, selectAgentMetadataFile,
   agentEventPath, agentLineageFields,
   LAUNCH_ID_RE, AGENT_LINEAGE_RE, type AgentForkOf, type AgentMetadata, type InitialPromptState,
   type StartupProcessShape } from "./agent-shared.js";
@@ -91,7 +91,8 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   const selectedFile = selectAgentMetadataFile(name, files);
   let raw: unknown;
   try {
-    raw = JSON.parse(fs.readFileSync(path.join(dir, selectedFile), "utf8"));
+    const file = path.join(dir, selectedFile);
+    raw = cachedRecord(file, fs.statSync(file), () => JSON.parse(fs.readFileSync(file, "utf8")));
   } catch (e) {
     throw new AgentMetadataError(`Cannot read agent metadata: ${(e as Error).message}`, 2);
   }

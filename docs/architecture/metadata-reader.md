@@ -2,7 +2,7 @@
 
 [全体図](current-overview.svg) → [読取詳細](metadata-reader.svg)。編集正本は同名DOT。A1のコードと同じ差分に置く。
 
-`core.ts`の起動・復帰・送信・観測・設定・closeは、従来と同じ同期の`loadAgentMetadata` / `tryLoadAgentMetadata`を呼ぶ。専用moduleは記録選択と検証・旧形式の正規化・5vendorの返却を所有する。coreへの逆importはない。読取でnative作用、保存、retryを開始しない。
+`core.ts`の起動・復帰・送信・観測・設定・closeは、従来と同じ同期の`loadAgentMetadata` / `tryLoadAgentMetadata`を呼ぶ。`.agent.json`のJSON解析の結果だけは、fileのstat（dev・inode・size・mtime・ctime）が同じ間使い回す（`agent-shared.cachedRecord`。書込みとcleanupで捨てる。検証と世代選択は毎回行う）。専用moduleは記録選択と検証・旧形式の正規化・5vendorの返却を所有する。coreへの逆importはない。読取でnative作用、保存、retryを開始しない。
 
 | 実ファイル・関数 | 所有する内容 |
 | --- | --- |

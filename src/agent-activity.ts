@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { agentMetadataPath, type AgentMetadata, type AgentWaitObservation } from "./agent-shared.js";
+import { agentMetadataPath, cachedRecord, type AgentMetadata, type AgentWaitObservation } from "./agent-shared.js";
 import { AitermError } from "./errors.js";
 
 type Launch = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
@@ -16,10 +16,18 @@ const validTime = (at: unknown): at is string => typeof at === "string" && at.le
 const unreadable = () => new AitermError("AGENT_ACTIVITY_UNCONFIRMED: Cannot confirm the seat's record of last input and turn end.", 2);
 
 function read(launch: Launch): { activity: AgentActivity; completed: Set<string> } {
+  const file = activityPath(launch);
+  let stat: fs.Stats;
+  try { stat = fs.statSync(file); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw unreadable(); return { activity: { tracked: false, last_input_at: null, last_turn_end_at: null }, completed: new Set() }; }
+  return cachedRecord(file, stat, () => parse(file));
+}
+
+function parse(file: string): { activity: AgentActivity; completed: Set<string> } {
   const activity: AgentActivity = { tracked: false, last_input_at: null, last_turn_end_at: null };
   const completed = new Set<string>();
   let text: string;
-  try { text = fs.readFileSync(activityPath(launch), "utf8"); }
+  try { text = fs.readFileSync(file, "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { activity, completed }; throw unreadable(); }
   if (!text.endsWith("\n")) throw unreadable();
   for (const line of text.trimEnd().split("\n")) {

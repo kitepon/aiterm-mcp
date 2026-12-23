@@ -675,7 +675,9 @@ export class AcpMachineHost {
       }
     }
 
-    if (!callEntry?.redactStream) {
+    // session/load replays the whole conversation as session/update notifications; the earlier stream already has it.
+    const replay = this.loading && message !== null && message.id === undefined && message.method === "session/update";
+    if (!callEntry?.redactStream && !replay) {
       this.append(raw);
     }
 

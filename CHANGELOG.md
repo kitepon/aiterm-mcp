@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.70.184] - 2026-12-21
 
 - Release candidate. Command-line help and English error text, a durable state root, and additive `_meta` on failed tool results; existing programmatic error codes are unchanged.
+- MCP startup no longer blocks: `initialize`, `tools/list` and `ping` answer while the state root is migrated or its lock is waited for; tool calls wait for it. The migration hard-links unchanged files on the same filesystem and resumes its staging directory after a kill.
+- Each seat keeps the machine stream files of its current launch and the one before; older ones are removed once a newer launch is ready. ACP `session/load` replay notifications are no longer written to the new stream.
+- One incremental `pty_read` returns at most 8 MiB and says how many unread bytes it left out. `wait` scans only new output and stops when the call is cancelled, without consuming output or a mark.
+- `pty_list` reuses parsed seat records while their files are unchanged.
 - `aiterm-runtime-errors`, `aiterm-wait` and `aiterm-remote-terminal` accept `--help` / `-h` and print English usage on stdout with exit 0 (`aiterm-wait` no longer rejects `--help` as an unknown flag; `aiterm-remote-terminal` no longer exits 64). `aiterm-setup` and `aiterm-update` print English usage. A mistyped `aiterm-runtime-errors` command now prints its usage and `{"ok":false,"code":"AITERM_RUNTIME_ERRORS_USAGE"}` instead of being reported as `AITERM_RUNTIME_ERROR_STORE_OPERATION_FAILED`.
 - The usage, help and error text of `aiterm-setup`, `aiterm-update`, `aiterm-wait` and `aiterm-runtime-errors`, the `agent_wait.include_answer` schema description, and the `AGENT_AUTH_INPUT_INVALID` messages are now English.
 - A malformed compacted `remote` or `terminal` tool argument is reported as one line (`REMOTE_INVALID: remote.host: ...`) instead of a raw ZodError JSON array.

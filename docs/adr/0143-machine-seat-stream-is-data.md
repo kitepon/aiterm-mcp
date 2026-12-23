@@ -29,6 +29,6 @@ cannot carry what the chat needs (multi-select, free text, thinking, tool result
 
 - The thinking text is empty unless asked for; the host asks (`set_max_thinking_tokens` with `thinking_display: "summarized"`, no cap) after
   initialize, so the stream carries the vendor's thinking summaries (measured on Opus, Sonnet, Fable).
-- The stream file lives until the seat is closed; an earlier launch's cursor stays readable while its file exists (a reader cut by a restart can
-  drain the tail).
+- A seat keeps the machine files of its current launch and of the one before it, so a reader cut by a restart can drain the tail. Older
+  launches are removed once a newer launch is confirmed ready (and by the 5-minute maintenance pass); all are removed when the seat is closed.
 - A remote terminal needs 0.70.84 for the stream tools (0.70.82 / 0.70.83 are the screen-based form).

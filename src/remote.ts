@@ -320,7 +320,7 @@ function requireRemoteVersion(client: Client, minimumVersion: string | undefined
   throw error;
 }
 
-async function callWarm(target: RemoteTarget, sshArgs: string[], request: Parameters<Client["callTool"]>[0], timeoutMs: number, minimumVersion?: string) {
+async function callWarm(target: RemoteTarget, sshArgs: string[], request: Parameters<Client["callTool"]>[0], timeoutMs: number, minimumVersion?: string, signal?: AbortSignal) {
   const lane = warmLane(request.name), key = `${target.trusted_ref!}\0${lane}`;
   const session = warmSession(target, sshArgs, lane);
   session.inflight++;
@@ -329,7 +329,7 @@ async function callWarm(target: RemoteTarget, sshArgs: string[], request: Parame
   try {
     await session.ready;
     requireRemoteVersion(session.client, minimumVersion);
-    const result = await session.client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true });
+    const result = await session.client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal });
     return { result, version: session.client.getServerVersion()?.version ?? null };
   } finally {
     if (--session.inflight === 0) {
@@ -344,7 +344,7 @@ async function callWarm(target: RemoteTarget, sshArgs: string[], request: Parame
 export const runtimeFirst = (target: RemoteTarget): boolean => !!target.trusted_ref || !!target.ssh;
 
 export async function callRemoteTool(target: RemoteTarget, name: string, args: Record<string, unknown>, timeoutMs = 600_000,
-  privateEnv?: Record<string, string>, meta?: Record<string, unknown>, minimumVersion?: string, controlMaster?: boolean): Promise<RemoteCallResult> {
+  privateEnv?: Record<string, string>, meta?: Record<string, unknown>, minimumVersion?: string, controlMaster?: boolean, signal?: AbortSignal): Promise<RemoteCallResult> {
   // Private values go only where the host key is verified: a terminal binding or a pinned ssh (R30).
   if (privateEnv && !target.trusted_ref && !target.ssh) throw new AitermError("REMOTE_PRIVATE_ENV_UNSUPPORTED: private values travel only to a terminal binding or a remote with ssh (a pinned host key)", 2);
   const shell = await remoteShell(target, { controlMaster });
@@ -363,7 +363,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
     remote_version: version,
   });
   if (target.trusted_ref && !privateEnv) {
-    const { result, version } = await callWarm(target, sshArgs, request, timeoutMs, minimumVersion);
+    const { result, version } = await callWarm(target, sshArgs, request, timeoutMs, minimumVersion, signal);
     return shape(result, version);
   }
   const transport = privateEnv
@@ -385,7 +385,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
       throw new AitermError(`REMOTE_CONNECT_FAILED: Cannot connect to Aiterm on ${remoteLabel(target)} (${detail})`, 2);
     }
     requireRemoteVersion(client, minimumVersion);
-    const result = await client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true });
+    const result = await client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal });
     return shape(result, client.getServerVersion()?.version ?? null);
   } finally {
     await client.close().catch(() => {});

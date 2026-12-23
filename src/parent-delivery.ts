@@ -8,7 +8,7 @@ import { z } from "zod";
 import { deliveryChildGone, type readAgentTranscriptResult } from "./core.js";
 import { ensureStateRoot, writeJson0600, type AgentTurnBoundary, type AgentWaitObservation } from "./agent-shared.js";
 import { readProcessIdentities } from "./process-runtime.js";
-import { defaultStateRoots, pinStateBase, runtimeStateBase, stateBasePinned } from "./state-root.js";
+import { defaultStateRoots, migratedFromMarker, pinStateBase, runtimeStateBase, stateBasePinned } from "./state-root.js";
 import { acquireMigrationLock, migrateOrStampLocked } from "./state-migration.js";
 import { deliveryOwnerPrefix } from "./parent-delivery-owners.js";
 import { CodexDeliveryError, submitCodexParentAnswer, verifyCodexParent, type CodexParent } from "./codex-parent-receiver.js";
@@ -181,28 +181,34 @@ export class ParentDeliveryManager {
     const release = roots && (first || runtimeStateBase() !== roots.durableBase) ? acquireMigrationLock(roots) : null;
     try {
       if (first && release) migrateOrStampLocked(roots);
-      const stateRoot = options.state_root ?? ensureStateRoot();
-      if (options.state_root === undefined) pinStateBase(); // never switch roots under a running delivery owner
+      let stateRoot = options.state_root ?? ensureStateRoot();
       // 別端末の子の記録はremote-で始まる保存場所へ分け、boundary.remoteを知らない旧版のreaderへ渡さない。
       const prefix = options.remote ? "remote-" : "";
       const directory = options.parent_kind === "claude" ? "claude-parent-deliveries"
         : options.parent_kind === "cursor" ? "cursor-parent-deliveries" : "parent-deliveries";
-      this.root = options.root ?? path.join(stateRoot, prefix + directory);
-      // 旧版のCodex／Claude readerへ未知のparentを渡さない。公開照会と子の予約だけは保存場所を横断する。
-      this.recordRoots = options.root ? [options.root] : [
-        path.join(stateRoot, prefix + "parent-deliveries"),
-        path.join(stateRoot, prefix + "claude-parent-deliveries"),
-        path.join(stateRoot, prefix + "cursor-parent-deliveries"),
-      ];
-      this.active = path.join(this.root, "active");
-      this.results = path.join(this.root, "results");
-      this.claims = path.join(options.root ?? path.join(stateRoot, prefix + "parent-deliveries"), "claims");
-      this.ownerDir = path.join(this.active, `${deliveryOwnerPrefix(this.owner)}${randomUUID()}`);
-      fs.mkdirSync(this.ownerDir, { recursive: true, mode: 0o700 });
-      fs.mkdirSync(this.results, { recursive: true, mode: 0o700 });
-      fs.mkdirSync(this.claims, { recursive: true, mode: 0o700 });
-      if (this.execution) writeExecutionCheckpoint(path.join(this.ownerDir, "owner.json"), this.owner);
-      else writeJson0600(path.join(this.ownerDir, "owner.json"), this.owner);
+      for (;;) {
+        this.root = options.root ?? path.join(stateRoot, prefix + directory);
+        // 旧版のCodex／Claude readerへ未知のparentを渡さない。公開照会と子の予約だけは保存場所を横断する。
+        this.recordRoots = options.root ? [options.root] : [
+          path.join(stateRoot, prefix + "parent-deliveries"),
+          path.join(stateRoot, prefix + "claude-parent-deliveries"),
+          path.join(stateRoot, prefix + "cursor-parent-deliveries"),
+        ];
+        this.active = path.join(this.root, "active");
+        this.results = path.join(this.root, "results");
+        this.claims = path.join(options.root ?? path.join(stateRoot, prefix + "parent-deliveries"), "claims");
+        this.ownerDir = path.join(this.active, `${deliveryOwnerPrefix(this.owner)}${randomUUID()}`);
+        fs.mkdirSync(this.ownerDir, { recursive: true, mode: 0o700 });
+        fs.mkdirSync(this.results, { recursive: true, mode: 0o700 });
+        fs.mkdirSync(this.claims, { recursive: true, mode: 0o700 });
+        if (this.execution) writeExecutionCheckpoint(path.join(this.ownerDir, "owner.json"), this.owner);
+        else writeJson0600(path.join(this.ownerDir, "owner.json"), this.owner);
+        // Without the lock (its holder outlived the wait) the other process may have moved the old root while this owner was announced on it.
+        if (options.state_root !== undefined || !roots || stateRoot === roots.newRoot || !fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot))) break;
+        fs.rmSync(this.ownerDir, { recursive: true, force: true });
+        stateRoot = ensureStateRoot();
+      }
+      if (options.state_root === undefined) pinStateBase(); // never switch roots under a running delivery owner
     } finally {
       release?.();
     }

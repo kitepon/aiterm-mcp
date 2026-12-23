@@ -26,9 +26,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { readPrivateEnvLine, setPrivateEnv, privateEnvValue } from "./private-env.js";
 import { consumedPrivateNames, postLaunchSchema, runPostLaunch, type PostLaunchResult } from "./post-launch.js";
-import { IMAGE_CHUNK_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
+import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
 import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
-import { finalizePtySendError, type SendEffect } from "./send-effect.js";
+import { distrustRemoteSendEffect, finalizePtySendError, type SendEffect } from "./send-effect.js";
 import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
 import { readSeatTurnsOffLoop } from "./seat-turns-worker.js";
 import { codexMcpOverrides } from "./harnesses/codex.js";
@@ -308,15 +308,35 @@ function remoteNote(target: RemoteTarget, result: RemoteCallResult): { type: "te
   return { type: "text", text: `remote=${remoteLabel(target)} remote_aiterm=${result.remote_version ?? "unknown"}` };
 }
 
-/** The remote result as this tool's own: request and result _meta pass unchanged (DESIGN.md 別端末の子). */
-function remoteResult(target: RemoteTarget, result: RemoteCallResult, structuredContent = result.structuredContent): any {
+/** Another machine's process command is never handed to a caller to run (remote-terminal.md): every wait_process / wait_command is emptied. */
+function withoutRemoteCommands(value: any): any {
+  if (Array.isArray(value)) return value.map(withoutRemoteCommands);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [key, key === "wait_process" || key === "wait_command" ? null : withoutRemoteCommands(item)]));
+}
+
+function remoteMeta(result: RemoteCallResult): any {
+  if (!result._meta) return undefined;
+  const text: string = (result.content.find(item => item.type === "text") as { text?: string } | undefined)?.text ?? "";
+  return distrustRemoteSendEffect(withoutRemoteCommands(result._meta), text);
+}
+
+/** The remote result as this tool's own (DESIGN.md 別端末の子). `local` holds the fields this machine builds itself. */
+function remoteResult(target: RemoteTarget, result: RemoteCallResult, local?: Record<string, unknown>): any {
+  const structuredContent = result.structuredContent ? { ...withoutRemoteCommands(result.structuredContent), ...local } : undefined;
+  const meta = remoteMeta(result);
   return {
     content: [...result.content, remoteNote(target, result)],
     ...(structuredContent ? { structuredContent } : {}),
     ...(result.isError ? { isError: true } : {}),
-    ...(result._meta ? { _meta: result._meta } : {}),
+    ...(meta ? { _meta: meta } : {}),
   };
 }
+
+// Values from another machine that go into a local command or local state.
+const remoteCursor = (value: unknown): number | null => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+const remoteInputId = (value: unknown): string | undefined => typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : undefined;
 
 // Writes forwarded to one terminal seat leave this process one at a time, as local seats do under withAgentSendLock.
 // Process-local only: other processes forwarding to the same seat are the caller's to order (0.63.12).
@@ -436,6 +456,8 @@ async function readRemoteImage(target: RemoteTarget, args: any, extra: any): Pro
   const head = first.structuredContent as { chunk_base64?: unknown; total_bytes?: number; mime_type?: string; path?: string; sha256?: string } | undefined;
   // An error, or a terminal on 0.70.96 that answered the whole image in one message: unchanged.
   if (first.isError || typeof head?.chunk_base64 !== "string") return remoteResult(target, first);
+  if (!Number.isSafeInteger(head.total_bytes) || head.total_bytes! > IMAGE_MAX_BYTES)
+    throw new AitermError(`IMAGE_TOO_LARGE: an image is at most ${IMAGE_MAX_BYTES} bytes`, 2);
   const pieces = [Buffer.from(head.chunk_base64, "base64")];
   let have = pieces[0]!.length;
   while (have < head.total_bytes!) {
@@ -467,33 +489,35 @@ async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<
     return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta);
   });
   const structured = result.structuredContent as any;
-  if (structured?.wait_process && (structured.mode === "agent_steer" || result.isError)) return relaySteerWait(target, result);
+  if (structured?.wait_process && (structured.mode === "agent_steer" || result.isError)) return relaySteerWait(target, args.session_id, result);
   if (result.isError || !structured || structured.mode !== "agent_dispatch") return remoteResult(target, result);
   try {
     // 現地がdispatchを選んだのは子がidleだった時なので、前の依頼はもう保存できる。残っていれば登録しない。
     if (delivery) await remoteParentDelivery!.beforeChange(key, true);
-    if (delivery && structured.event_cursor !== null) await registerRemoteDelivery(delivery, target, structured.session_id, structured.event_cursor, null, structured.input_id);
+    const cursor = remoteCursor(structured.event_cursor);
+    if (delivery && cursor !== null) await registerRemoteDelivery(delivery, target, args.session_id, cursor, null, remoteInputId(structured.input_id));
   } catch (e) {
     delivery?.failed(e);
     return fail(new Error(`Dispatch to the other machine succeeded, but answer delivery could not be registered: ${e instanceof Error ? e.message : String(e)}`));
   }
-  const waited = await remoteCompletionWait(delivery, target, structured.session_id, structured.event_cursor, structured.input_id);
-  const relayed = remoteResult(target, result, { ...structured, wait_process: waited.wait_process, ...(delivery?.result() ? { parent_delivery: delivery.result() } : {}) });
+  const waited = await remoteCompletionWait(delivery, target, args.session_id, remoteCursor(structured.event_cursor), remoteInputId(structured.input_id));
+  const relayed = remoteResult(target, result, { wait_process: waited.wait_process, ...(delivery?.result() ? { parent_delivery: delivery.result() } : {}) });
   return { ...relayed, content: [...relayed.content, { type: "text" as const, text: deliveryIdLine(delivery).trim() || "completion=wait_process" }] };
 }
 
 /** 現地の差し込みの返りのwait_processは現地のNodeとpathなので、ここで走らない。同じ差し込みの番の終わりをssh越しに待つものへ替える。 */
-async function relaySteerWait(target: RemoteTarget, result: RemoteCallResult): Promise<any> {
+async function relaySteerWait(target: RemoteTarget, session: string, result: RemoteCallResult): Promise<any> {
   const structured = result.structuredContent as any;
   // A terminal older than 0.70.105 names it steer_id only; one from 0.70.107 names it input_ref only.
   const steerRef = (result._meta?.[STEER_RESULT_META_KEY] as any) ?? {};
   const steerId = structured.input_ref ?? structured.steer_id ?? steerRef.input_ref ?? steerRef.steer_id;
+  const cursor = remoteCursor(structured.event_cursor);
   // 番を特定できない待ちは返さない。呼び手は追えない差し込みとして扱う（steer-refも外す）。
-  if (structured.event_cursor === null || typeof steerId !== "string") {
+  if (cursor === null || typeof steerId !== "string" || !/^[0-9a-f]{16}$/.test(steerId)) {
     const { [STEER_RESULT_META_KEY]: _dropped, ...meta } = (result._meta ?? {}) as Record<string, unknown>;
-    return remoteResult(target, { ...result, _meta: Object.keys(meta).length ? meta : undefined }, { ...structured, event_cursor: null, wait_process: null });
+    return remoteResult(target, { ...result, _meta: Object.keys(meta).length ? meta : undefined }, { event_cursor: null, wait_process: null });
   }
-  return remoteResult(target, result, { ...structured, wait_process: await remoteWaitProcess(target, structured.session_id, structured.event_cursor, undefined, steerId, followFlagFor(result.remote_version)) });
+  return remoteResult(target, result, { wait_process: await remoteWaitProcess(target, session, cursor, undefined, steerId, followFlagFor(result.remote_version)) });
 }
 
 /** 別端末の子の依頼を、この端末の親への配送に登録する。launch_idは現地の完了観測から取る。 */
@@ -1761,18 +1785,28 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   const result = (target.trusted_ref || target.ssh) && harness === "claude-code" && !args.fork_from && args.post_launch === undefined && args.seat_role === undefined
     ? await callRemoteTool(target, "claude_agent", args, 600_000, privateEnv)
     : await callRemoteTool(target, "agent_launch", { harness, ...args }, 600_000, privateEnv);
-  const structured = result.structuredContent as any;
+  const structured = result.structuredContent ? withoutRemoteCommands(result.structuredContent) : undefined;
+  const meta = remoteMeta(result);
   // The terminal's own launch refusal (e.g. Claude authentication preflight) keeps its structure and stays an error.
   if (!structured || result.isError && structured.schema === "aiterm.agent-launch-error.v1")
     return { content: [...result.content, remoteNote(target, result)], ...(structured ? { structuredContent: structured } : {}), isError: true,
-      ...(result._meta ? { _meta: result._meta } : {}) };
+      ...(meta ? { _meta: meta } : {}) };
+  // The terminal names the seat; that name becomes a local binding and a part of local commands (remote-terminal.md T2).
+  const session = structured.session_id;
+  if (session !== undefined && session !== null) {
+    if (typeof session !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(session))
+      return fail(new AitermError("REMOTE_SESSION_INVALID: the other machine answered an invalid session_id; nothing was bound here. Operate the seat with the same remote after pty_list", 2));
+    if (target.trusted_ref && core.localSeatHoldsName(session))
+      return fail(new AitermError(`REMOTE_SESSION_CONFLICT: a seat on this computer already holds the name '${session}', so the terminal's seat was not bound to it. Close it on the terminal (terminal + pty_close) and launch with another session_name`, 2));
+  }
+  const cursor = remoteCursor(structured.event_cursor), inputId = remoteInputId(structured.input_id);
   try {
-    if (delivery && structured.event_cursor !== null) await registerRemoteDelivery(delivery, target, structured.session_id, structured.event_cursor, null, structured.input_id);
+    if (delivery && cursor !== null) await registerRemoteDelivery(delivery, target, structured.session_id, cursor, null, inputId);
   } catch (e) {
     delivery?.failed(e);
     return fail(new Error(`The agent was launched on the other machine, but answer delivery could not be registered (session_id=${structured.session_id}): ${e instanceof Error ? e.message : String(e)}`));
   }
-  const waited = await remoteCompletionWait(delivery, target, structured.session_id, structured.event_cursor, structured.input_id);
+  const waited = await remoteCompletionWait(delivery, target, structured.session_id, cursor, inputId);
   // 現地が開始未確認を誤りで返す版（0.54.0以前）でも、ここでは誤りにしない（ADR 0093）。案内が無ければ足す。
   const unconfirmed = core.launchStartUnconfirmed(structured);
   const noted = result.content.some(item => item.type === "text" && item.text.includes(core.INITIAL_PROMPT_UNCONFIRMED_MARK));

@@ -9,6 +9,9 @@
 | source | 責務 | 詳細 |
 | --- | --- | --- |
 | [src/state-migration.ts](../../src/state-migration.ts) | 旧state rootから持ち越せるrootへの移行（静止の確認、lock、staging、rename） | [lifecycle-state-ownership.md](lifecycle-state-ownership.md) |
+| [src/sock-dir.ts](../../src/sock-dir.ts) | POSIXのsocket・pane file置き場の選択と持ち主確認（SEC-300） | [lifecycle-state-ownership.md](lifecycle-state-ownership.md) |
+| [src/windows-exec.ts](../../src/windows-exec.ts) | Windowsの補助programを信頼するfolderと絶対PATHだけで解決する（SEC-299） | [native-runtime.md](native-runtime.md) |
+| [src/powershell-quote.ts](../../src/powershell-quote.ts) | PowerShellの単引用符literalを作る唯一の関数（SEC-302） | [native-runtime.md](native-runtime.md) |
 | [src/send-effect.ts](../../src/send-effect.ts) | `pty_send`の全失敗へ`aiterm/error_code`と`aiterm/send_effect`を付ける仕上げ | [external-contracts.md](external-contracts.md) |
 | [src/agent-stop.ts](../../src/agent-stop.ts) | 公開tool `agent_stop`（sessionと呼び先へ末端から停止キー） | [lifecycle-state-ownership.md](lifecycle-state-ownership.md) |
 | [src/antigravity-catalog-probe.ts](../../src/antigravity-catalog-probe.ts) | `agy acp`からAntigravityのmodel一覧を読む | [model-configuration.md](model-configuration.md) |

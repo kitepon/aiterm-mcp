@@ -52,7 +52,7 @@ isErrorの結果は、そのtoolが宣言したoutputSchemaに合わないstruct
 
 既存の`aiterm/resume_error`と`aiterm/resume_pending`は変えずに併せて返す。
 
-`pty_send`の失敗は、local・terminal-bound・`remote`のどれも1つの仕上げ（`send-effect.ts`の`finalizePtySendError`）を通る。型で決まらない時のeffectは、打鍵・machineへの追記・別端末の`pty_send`呼び出しより前に失敗していれば`not_started`、その後は`possible`。別端末が返した2つのkeyは変えずに通し、0.70.184より前の端末で欠けている分だけを足す（effectは型の付いた`_meta`が未送信を示さなければ`possible`）。
+`pty_send`の失敗は、local・terminal-bound・`remote`のどれも1つの仕上げ（`send-effect.ts`の`finalizePtySendError`）を通る。型で決まらない時のeffectは、打鍵・machineへの追記・別端末の`pty_send`呼び出しより前に失敗していれば`not_started`、その後は`possible`。別端末が返した`aiterm/error_code`は変えずに通し、欠けている分は足す。別端末の`not_started`は、上の表の`not_started`のcodeか、型の付いた`_meta`が未送信を示す時だけ受け入れ、それ以外は`possible`にする（SEC-303）。
 
 本文から取るcodeは、直後が`:`の語か、`_`を含み直後が空白か末尾の語（`SSH`などの普通の語はcodeにしない）。既に`_meta`にあるcodeは上書きしない。
 

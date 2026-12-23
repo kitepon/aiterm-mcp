@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
 import { powershellInvocation } from "./setup-platform.js";
 import { remoteLabel, remoteShell, sshInvocation, type RemoteShell } from "./remote.js";
+import { powershellLiteral } from "./powershell-quote.js";
+import { helperExecutable } from "./windows-exec.js";
 
 export const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SPEC_RE = /^(?:latest|next|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
@@ -72,7 +74,7 @@ export class UpdateError extends Error {
 /** このprefixから動いているaiterm-mcp（この更新process自身を除く）を数える。数えられない時はnull。 */
 export function countRunningServers(prefix: string, run: UpdateRun = runUpdateCommand): number | null {
   if (process.platform === "win32") {
-    const literal = `'${join(prefix, "node_modules", "aiterm-mcp", "dist", "index.js").replaceAll("'", "''")}'`;
+    const literal = powershellLiteral(join(prefix, "node_modules", "aiterm-mcp", "dist", "index.js"));
     const script = `@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains(${literal}) }).Count`;
     const result = run(resolveWindowsPowerShell7(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], 30_000);
     const count = Number(result.stdout.trim());
@@ -233,7 +235,7 @@ export async function updateRemote(target: RemoteTarget, version: string, check:
   catch (error) { return failed("remote_connect_failed", error instanceof Error ? error.message : String(error)); }
   const { args, env } = sshInvocation(target, remoteUpdateCommand(shell, version, check));
   const outcome = await new Promise<CommandResult>((resolve) => {
-    const child = spawn("ssh", args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(helperExecutable("ssh"), args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });

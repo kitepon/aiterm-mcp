@@ -17,6 +17,8 @@ import { RemoteTerminalError, SshStdioTransport, classifySshFailure, pinnedSshAr
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string; bin: Record<string, string> };
 
 import { isAllowedSshOption, remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
+import { powershellLiteral } from "./powershell-quote.js";
+import { helperExecutable } from "./windows-exec.js";
 export { isAllowedSshOption, remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
 
 // 平文で受け取ったパスフレーズは、このMCP processのメモリにだけ置く。ControlMasterが落ちた後の再接続に使う。
@@ -134,7 +136,7 @@ export function evictControlMaster(args: string[], env: NodeJS.ProcessEnv): void
   const socket = args.find(arg => arg.startsWith("ControlPath="))?.slice("ControlPath=".length);
   const dash = args.indexOf("--");
   if (!socket || socket === "none" || dash < 0) return;
-  try { spawn("ssh", [...args.slice(0, dash), "-O", "exit", "--", args[dash + 1]], { env, stdio: "ignore", timeout: 3000, windowsHide: true }).on("error", () => {}).unref(); } catch { /* the master expires by itself */ }
+  try { spawn(helperExecutable("ssh"), [...args.slice(0, dash), "-O", "exit", "--", args[dash + 1]], { env, stdio: "ignore", timeout: 3000, windowsHide: true }).on("error", () => {}).unref(); } catch { /* the master expires by itself */ }
 }
 
 /** 接続先でsshdが起動するshellの系統。コマンドの書式だけがここで分かれる。 */
@@ -230,7 +232,7 @@ export function posixCommand(script: string): string {
 export interface TerminalScript { posix: string; windows: string }
 
 /** PowerShellの単引用符literal。`'`だけが特別で、`$`・空白・二重引用符・非ASCIIはそのまま文字になる。 */
-export const powershellQuote = (value: string): string => `'${value.replace(/'/g, "''")}'`;
+export const powershellQuote = powershellLiteral;
 
 /** `& 'prog' 'arg'...`。引数は全て単引用符で包む。 */
 export const powershellInvoke = (argv: string[]): string => `& ${argv.map(powershellQuote).join(" ")}`;
@@ -368,7 +370,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
   }
   const transport = privateEnv
     ? new SshStdioTransport(sshArgs, `${JSON.stringify({ schema: PRIVATE_ENV_SCHEMA, env: privateEnv })}\n`)
-    : new StdioClientTransport({ command: "ssh", args: sshArgs, env, stderr: "pipe" });
+    : new StdioClientTransport({ command: helperExecutable("ssh"), args: sshArgs, env, stderr: "pipe" });
   let stderr = "";
   if (transport instanceof StdioClientTransport) transport.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2000); });
   const client = new Client({ name: REMOTE_CLIENT_NAME, version: pkg.version });
@@ -426,7 +428,7 @@ type ObserveOptions = Parameters<typeof observeAgentDone>[1] & { remote?: Remote
 function runSsh(target: RemoteTarget, command: string, signal?: AbortSignal, controlMaster?: boolean): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const { args, env } = sshInvocation(target, command, { controlMaster });
   return new Promise((resolve, reject) => {
-    const child = spawn("ssh", args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(helperExecutable("ssh"), args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });

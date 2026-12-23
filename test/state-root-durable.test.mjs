@@ -2,7 +2,7 @@ import './seat-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -90,6 +90,33 @@ test('state migration: a live 0.70.183 seat keeps the old root as the only sourc
     if (path_.startsWith(owner)) rmSync(owner, { recursive: true });
   }
   assert.equal(s.run().root, s.newRoot, 'quiescent now');
+});
+
+test('SEC-301: a legacy root that is a link or writable by others is neither used nor imported', { skip }, t => {
+  for (const spoil of [s => { chmodSync(s.legacy, 0o777); }, s => { const away = join(s.root, 'away'); renameSync(s.legacy, away); symlinkSync(away, s.legacy); }]) {
+    const s = legacyState(t);
+    writeFileSync(join(s.legacy, 'planted.lock'), JSON.stringify({ pid: process.pid }));
+    spoil(s);
+    const out = s.run();
+    assert.equal(out.root, s.newRoot, out.stderr);
+    assert.deepEqual(readdirSync(join(s.newRoot, 'agents')), []);
+    assert.equal(existsSync(join(s.legacy, 'planted.lock')), true, 'left as it was');
+    assert.match(out.stderr, /neither used nor imported/);
+  }
+});
+
+test('SEC-301: links and files others may write are not imported, and a planted lock of that kind does not hold the old root', { skip }, t => {
+  const s = legacyState(t);
+  const outside = join(s.root, 'outside'); writeFileSync(outside, JSON.stringify({ pid: process.pid }));
+  symlinkSync(outside, join(s.legacy, 'agents', 'planted.lock'));
+  symlinkSync(outside, join(s.legacy, 'agents', 'planted.json'));
+  writeFileSync(join(s.legacy, 'agents', 'open.json'), '{}'); chmodSync(join(s.legacy, 'agents', 'open.json'), 0o666);
+  const out = s.run();
+  assert.equal(out.root, s.newRoot, out.stderr);
+  const moved = readdirSync(join(s.newRoot, 'agents'));
+  assert.ok(moved.some(name => name.endsWith('.agent.json')) && !moved.includes('planted.json') && !moved.includes('open.json'), moved.join());
+  assert.equal(statSync(join(s.newRoot, 'agents', moved[0])).mode & 0o777, 0o600);
+  assert.match(out.stderr, /symbolic link/);
 });
 
 test('state migration: a quiescent root moves whole, with paths, hook_root and claim links rewritten', { skip }, t => {

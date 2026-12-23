@@ -37,10 +37,12 @@ static int ruleset;
 static uint64_t dir_rights, file_rights;
 
 static void grant(int dirfd, const char *name) {
-  int fd = openat(dirfd, name, O_PATH | O_CLOEXEC);
+  // O_NOFOLLOW: a sibling that is a symlink is never followed, or its target (FOLDER, a folder in it, or an ancestor of it) would be writable.
+  int fd = openat(dirfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return; // unreachable entry: nothing to grant
   struct stat st;
   if (fstat(fd, &st) != 0) die("stat");
+  if (S_ISLNK(st.st_mode)) { close(fd); return; } // a symlink gets no rule
   struct path_beneath rule = { S_ISDIR(st.st_mode) ? dir_rights : file_rights, fd };
   if (syscall(SYS_ll_add, ruleset, 1, &rule, 0) != 0) die("add_rule");
   close(fd);

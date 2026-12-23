@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {selectSockDir} from './sock-dir.js';
 import {resumeCheckpointSchema,resumeCheckpointSuffixes,resumeCheckpointRecord,resumeCheckpointRecordPath,
   validateResumeCheckpoint,encodeResumeCheckpoint,decodeResumeCheckpoint,resumeCheckpointDigest,RESUME_CHECKPOINT_FILE_BYTES,
   RESUME_CHECKPOINT_MAX_BYTES,type ResumeCheckpoint} from './resume-checkpoint.js';
@@ -51,7 +52,7 @@ export function createOfflineResumeCheckpoint(session_id:string,launch_id:string
   const dir=path.join(state_base,`aiterm-mcp-${uid}`,'agents');directory(path.dirname(dir),uid);directory(dir,uid);
   // Parse target before deriving any path. Configuration/vendor fields are filled from selected metadata below.
   const provisional=resumeCheckpointSchema.shape.scope.parse({session_id,launch_id,uid,node_platform:'linux',state_base,
-    socket:path.join(process.env.TMPDIR??'/tmp','claude-tmux-sockets','claude.sock'),configuration_root:'/placeholder',vendor_session_id:'00000000-0000-4000-8000-000000000000'});
+    socket:path.join(selectSockDir(),'claude.sock'),configuration_root:'/placeholder',vendor_session_id:'00000000-0000-4000-8000-000000000000'});
   const records:ResumeCheckpoint['records']=[],reads=new Map<string,Buffer|null>();let total=0;
   const read=(id:string,kind:keyof typeof resumeCheckpointSuffixes,optional=false)=>{
     const file=resumeCheckpointRecordPath(provisional,{launch_id:id,kind}),bytes=readRecord(file,uid,optional);
@@ -80,7 +81,7 @@ export function restoreOfflineResumeCheckpoint(bytes:Buffer,expected:{session_id
   const bundle=decodeResumeCheckpoint(bytes),scope=bundle.scope;
   if(process.platform!=='linux'||process.getuid?.()!==scope.uid||process.env.AITERM_STATE_BASE!==scope.state_base
     ||expected.session_id!==scope.session_id||expected.launch_id!==scope.launch_id||expected.sha256!==resumeCheckpointDigest(bytes)
-    ||scope.socket!==path.join(process.env.TMPDIR??'/tmp','claude-tmux-sockets','claude.sock'))refuse();
+    ||scope.socket!==path.join(selectSockDir(),'claude.sock'))refuse();
   directory(scope.state_base,scope.uid);verifyResumeCheckpointRoots(bundle);
   const absent=()=>{const n=observeNative();if(n.state!=='known'||n.sessions.some(s=>s.session_id===scope.session_id))refuse();};
   absent();

@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveWindowsPowerShell7, windowsPowerShell7Command } from "./windows-powershell.js";
+import { helperExecutable } from "./windows-exec.js";
 
 export function defaultRuntimeErrorPaths(options: {
   platform?: NodeJS.Platform; home?: string; localAppData?: string; xdgConfigHome?: string; xdgStateHome?: string;
@@ -156,7 +157,7 @@ export function forceKill(child: ReturnType<typeof spawn>): void {
   // worker 本体の副作用を許さない。まず Node のハンドルから即時停止し、その後に
   // taskkill /T で worker が残した子孫だけを回収する。
   try { child.kill("SIGKILL"); } catch { /* already exited */ }
-  const killer = spawn("taskkill.exe", ["/pid", String(child.pid), "/T", "/F"], {
+  const killer = spawn(helperExecutable("taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
     stdio: "ignore", windowsHide: true,
   });
   killer.once("error", () => { /* parent は上で停止済み。子孫回収失敗は記録側の固定診断へ集約する */ });

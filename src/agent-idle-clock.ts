@@ -9,6 +9,7 @@ import { liveNodeExecutable } from "./live-node.js";
 import { readAgentIdleClock, readAgentResumeNative, writeAgentIdleClock, type AgentIdleClock } from "./agent-lifecycle.js";
 import { ensureStateRoot, type AgentMetadata } from "./agent-shared.js";
 import type { IdleCheckResult } from "./agent-idle.js";
+import { powershellLiteral } from "./powershell-quote.js";
 
 // Test fixtures drive the controller explicitly, without arming unattended timers.
 export const AGENT_IDLE_ENABLED = !process.env.NODE_TEST_CONTEXT;
@@ -29,7 +30,7 @@ async function detached(command: { executable: string; args: string[] }): Promis
   for (const key of Object.keys(env)) if (key.startsWith("AITERM_AGENT_")) delete env[key];
   if (process.platform === "win32") {
     // PowerShell needs CREATE_NO_WINDOW: DETACHED_PROCESS skips execution, inherited consoles die with the caller.
-    const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
+    const quote = powershellLiteral;
     const directory = mkdtempSync(join(ensureStateRoot(), "idle-start-")), receipt = join(directory, "owner.json");
     try {
       const script = `$ErrorActionPreference='Stop'; $s=[Diagnostics.ProcessStartInfo]::new(${quote(command.executable)}); $s.UseShellExecute=$false; $s.CreateNoWindow=$true; foreach($a in @(${command.args.map(quote).join(",")})){$s.ArgumentList.Add($a)}; $p=[Diagnostics.Process]::Start($s); try { $owner=[ordered]@{pid=$p.Id;started_identity=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress; [IO.File]::WriteAllText(${quote(receipt)},$owner) } catch { $p.Kill(); throw }`;

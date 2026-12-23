@@ -156,6 +156,33 @@ Managed-input update: process-local owner/order remains, but agent-send file loc
 | 旧既定からの引継ぎ | 旧領域のtree全体を、稼働物の無い時に1回だけ移す（`src/state-migration.ts`。下の表） |
 | 候補 | `stateRootCandidates()`（Cursor GUI hookなど、環境が違う読み手）は持ち越せる基準も数える |
 
+### 共有一時領域の信頼（SEC-300 / SEC-301）
+
+共有の一時領域（`/tmp`）にある物は、symlinkでなく、POSIXでは自分の所有で他者が書けない時だけ使う。Windowsの一時領域は利用者ごとなので、この判定をしない。どの場合も1回の起動で先へ進み、相手の物には触らない。
+
+socket・pane file置き場（`src/sock-dir.ts`。POSIX）:
+
+| 状態 | 事象 | 作用 | 次の状態 |
+| --- | --- | --- | --- |
+| 未確定 | import | `<TMPDIRか/tmp>/claude-tmux-sockets`を読むだけで選ぶ（作らない） | Primaryか Private |
+| Primary（無い、または自分のdirectory） | 端末を開く・lockを取る・new-session | 0700で作る／締める。中のfileは0600にし、linkと他人の物は消す | Ready |
+| Primary | `TMPDIR`を指定した呼び手自身の通常fileがその名前にある | 使わず、端末を開く時に失敗を出す | 失敗（呼び手がfileを直す） |
+| Primary | link、他人の物、締められない、`TMPDIR`なしでdirectoryでない | 触らない | Private |
+| Private | 選択 | `$XDG_RUNTIME_DIR/aiterm-tmux` → `/tmp/aiterm-tmux-<uid>` → `~/.aiterm-tmux` → `/tmp/at-s-*`の順で、socket pathが104 byte未満の自分の0700 directory。leafは`claude-tmux-sockets`のまま | Ready |
+
+`.log`・`.offset`・`.lastcmd`・`.mark`は0600で書き、linkや他人のfileへは書かない。
+
+旧state root（`legacyRoot`）と画像置き場:
+
+| 状態 | 事象 | 作用 | 次の状態 |
+| --- | --- | --- | --- |
+| `legacyRoot`が自分の非link directoryで他者が書けない | 起動 | 下の移行の表のとおり | LegacyActive / Durable |
+| `legacyRoot`がそれ以外 | 起動 | 使わず、読まず、写さない。stderrに1行出し、その旧領域の印を置く | Durable |
+| `legacyRoot`の中のlink、他人の物、他者が書ける物 | 移行 | 写さない（そのlockは旧領域を引き留めない）。旧領域は残す | Durable |
+| `<tmp>/aiterm-images`がlink、directory以外、他人の物 | 画像の保存・読取り | 使わず、state root下の`images`（0700）を使う | Private |
+
+`TMPDIR`と`HOME`と`XDG_RUNTIME_DIR`のどれも使えない運用では、`TMPDIR`か`AITERM_STATE_BASE`で自分だけの場所を指す。
+
 ### State-Root Migration
 
 対象は、`AITERM_STATE_BASE`・`XDG_RUNTIME_DIR`・Windowsの`TMPDIR`のどれも使わない既定だけ。`legacyRoot`は`os.tmpdir()/aiterm-mcp-<uid>`、`newRoot`は`<home>/.aiterm/state/aiterm-mcp-<uid>`、移行済みの印は、旧領域ごとの`<newRoot>/.migrated-from/<sha256(正規化したlegacyRoot)>`。`TMPDIR`はclientごとに違うので、`legacyRoot`は1人の利用者に複数ありうる。正規化は、存在する一番深い祖先のrealpathに残りをつないだ物（win32は小文字）で、旧領域が出来る前と後で同じ値になる。印の有無は旧領域ごとに別々に判定する。

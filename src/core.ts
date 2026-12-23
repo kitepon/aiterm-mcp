@@ -2,7 +2,7 @@ import { claudeMachineRestartingOnPolicyRefusal, readClaudeMachineVendorReason, 
 import { configureClaudeForSessionOnly } from "./harnesses/claude-configure.js";
 import { configureCodexModel } from "./harnesses/codex-configure.js";
 import { lineCounts, type AgentModelUi } from "./agent-model-ui.js";
-import { stripControl, scanWindow, reduceOutput, estimateTokens, ANSI_RE, CTRL_RE } from "./pty-output.js";
+import { stripControl, scanWindow, reduceOutput, estimateTokens, stripAnsi, CTRL_RE } from "./pty-output.js";
 export { stripControl, reduceOutput } from "./pty-output.js";
 import { loadAgentMetadata, tryLoadAgentMetadata } from "./agent-metadata-reader.js";
 import { nativePaneTarget } from "./native-session.js";
@@ -90,10 +90,13 @@ import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } fro
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
 import { AitermError, PaneReadFailure, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
+import { helperExecutable } from "./windows-exec.js";
+import { writePaneFile } from "./sock-dir.js";
 import {
   isWin,
   SOCKDIR,
   SOCK,
+  ensureSockDir,
   WIN_NS,
   tmuxSpawnEnv,
   tmuxCommand,
@@ -728,6 +731,11 @@ function nativeKnownAbsent(name: string): boolean {
   return native.state === "known" && !native.sessions.some(row => row.session_id === name);
 }
 
+/** A live, hibernated or unfinished seat of this computer uses the name: another machine's answer must not take it over. */
+export function localSeatHoldsName(name: string): boolean {
+  return sessionExists(name) || !!tryLoadAgentMetadata(name) || isTornHibernatedRecord(name);
+}
+
 /** Windows: the full PowerShell launch command goes to a private file; only the short reader line is typed (and shown). */
 export function windowsLaunchTyped(name: string, launchId: string, full: string): string {
   const file = agentMetadataPath(name, launchId) + ".launch.ps1";
@@ -857,11 +865,13 @@ function markpath(name: string): string {
 }
 function sendLockPath(name: string): string {
   assertSessionName(name);
+  ensureSockDir();
   return path.join(SOCKDIR, name + ".send.lock");
 }
 // agent sessionへの送信1本（振り分け〜Enterの確認）を守るlock。貼り付け1回ぶんの`.send.lock`とは別に持つ。
 function agentSendLockPath(name: string): string {
   assertSessionName(name);
+  ensureSockDir();
   return path.join(SOCKDIR, name + ".agent-send.lock");
 }
 // 持ち主が終了した`.agent-send.lock`を片付ける役の印。
@@ -878,11 +888,11 @@ function readOffset(name: string): number {
   }
 }
 function writeOffset(name: string, off: number): void {
-  fs.writeFileSync(offsetpath(name), String(off));
+  writePaneFile(offsetpath(name), String(off));
 }
 function writeLastcmd(name: string, cmd: string): void {
   try {
-    fs.writeFileSync(lastcmdpath(name), cmd);
+    writePaneFile(lastcmdpath(name), cmd);
   } catch {
     /* noop */
   }
@@ -1081,7 +1091,7 @@ function completionSuffix(status: string): string {
 function rtkRewrite(text: string): string {
   if (text.trim().includes("\n")) return text;
   // timeout 無しだと rtk がハングしたとき send() ごと凍結する。Python は timeout=5。不在は素通し。
-  const r = spawnSync("rtk", ["rewrite", text], { encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024 });
+  const r = spawnSync(helperExecutable("rtk.exe"), ["rewrite", text], { encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024 });
   if (r.error) return text; // rtk 不在（ENOENT）・タイムアウト（ETIMEDOUT）等は元テキストへ素通し
   if ((r.status === 0 || r.status === 3) && (r.stdout ?? "").trim()) return (r.stdout ?? "").replace(/\n+$/, "");
   return text;
@@ -1115,7 +1125,7 @@ function openSessionInternal(name: string | null | undefined, shell: string, env
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AitermError("Invalid environment variable name in env_vars", 2);
   }
   try {
-    fs.mkdirSync(SOCKDIR, { recursive: true });
+    ensureSockDir();
   } catch (error) {
     ownTelemetryFailure("AITERM.PERSISTENCE_WRITE_FAILED", error);
   }
@@ -1161,7 +1171,7 @@ function openSessionInternal(name: string | null | undefined, shell: string, env
   // 同名 session だけ消えて .log が残った場合、offset=0 と相まって旧出力を新規として返す（B5）。
   // break は new-session 成功後にのみ到達＝作りたての空 session ゆえ切り詰めは安全。lastcmd/mark 残骸も掃除。
   try {
-    fs.writeFileSync(logpath(nm), "");
+    writePaneFile(logpath(nm), "");
   } catch (error) {
     ownTelemetryFailure("AITERM.PERSISTENCE_WRITE_FAILED", error);
   }
@@ -1301,7 +1311,7 @@ function splitAgentPreface(
 }
 
 function prepareSendText(text: string, o: Pick<SendOpts, "raw">): string {
-  if (!o.raw) text = text.replace(PASTE_MARKERS_RE, "").replace(ANSI_RE, "").replace(CTRL_RE, "");
+  if (!o.raw) text = stripAnsi(text.replace(PASTE_MARKERS_RE, "")).replace(CTRL_RE, "");
   assertSendTextSize(text);
   return text;
 }
@@ -1356,7 +1366,7 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
     });
     if (o.mark) {
       try {
-        fs.writeFileSync(markpath(name), markId!);
+        writePaneFile(markpath(name), markId!);
       } catch {
         throw new AitermError("Cannot save the send ID for the completion mark. The text was not sent.", 2);
       }
@@ -4173,7 +4183,6 @@ function liveSendLocks(name: string | null): Array<{ session: string; pid: numbe
 
 function acquireSessionSendFileLock(name: string): () => void {
   const p = sendLockPath(name);
-  fs.mkdirSync(SOCKDIR, { recursive: true });
   const token = randomBytes(16).toString("hex");
   const nofollow = (fs.constants as Record<string, number>).O_NOFOLLOW ?? 0;
   const deadline = Date.now() + SESSION_SEND_LOCK_WAIT_MS;
@@ -4254,7 +4263,7 @@ function tryCreateOwnedLock(p: string): string | null {
   const nofollow = (fs.constants as Record<string, number>).O_NOFOLLOW ?? 0;
   let fd: number;
   // A fresh container has no SOCKDIR until the first launch; close/send/resume/delete of a kept seat lock before that (a46 lab).
-  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   try {
     fd = fs.openSync(p, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | nofollow, 0o600);
   } catch (e) {
@@ -7105,7 +7114,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       withExecutionPreparation(session, () => { meta.token_written = true; writeJson0600(authMetadataPath(session), meta); });
       // The token was only on this pane: clear its history and screen, leaving a dead pane that exited 0.
       const wiped = tmux("clear-history", "-t", session).code === 0
-        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? ["cmd.exe", "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
+        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? [helperExecutable("cmd.exe"), "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
       if (!wiped) closeSession(session);
       return res("authenticated", wiped ? session : null, null);
     }

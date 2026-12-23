@@ -9,6 +9,7 @@ import { readCompletedTranscript } from "./transcript-read.js";
 import { boundTerminalTarget, classifySshFailure, trustedSshArguments } from "./remote-terminal.js";
 import { remoteShell, sshInvocation, terminalCommand, terminalProgram } from "./remote.js";
 import { forwardRemoteSchema } from "./remote-contract.js";
+import { helperExecutable } from "./windows-exec.js";
 
 const ERROR = "aiterm.transcript-read-error.v1";
 const FLAGS = ["--session", "--cursor-session", "--offset", "--max-bytes", "--host", "--user", "--port", "--known-hosts", "--host-key-alias", "--identity-agent", "--identity-file"];
@@ -60,7 +61,7 @@ async function run(args: string[]): Promise<{ line: string; code: number }> {
   }
   const reached = pinned ?? target!, command = terminalCommand(await remoteShell(reached), terminalProgram(["aiterm-remote-terminal", "transcript-read", ...flags]));
   const invocation = pinned ? sshInvocation(pinned, command) : { args: trustedSshArguments(target!.trusted_ref, command, null), env: undefined };
-  const ssh = spawnSync("ssh", invocation.args,
+  const ssh = spawnSync(helperExecutable("ssh"), invocation.args,
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, maxBuffer: 64 * 1024 * 1024, ...(invocation.env ? { env: invocation.env } : {}) });
   const line = (ssh.stdout ?? "").trim().split("\n").pop() ?? "";
   let parsed: { schema?: string } | null = null;

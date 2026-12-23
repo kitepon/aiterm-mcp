@@ -12,6 +12,9 @@
 | [process-runtime](../../src/process-runtime.ts) | process一覧・PID出生・CPU・親系統・probe識別・signalのOS差 | 内部のcommandと公開用digestを分離。欠測/拒否/存在と開始時刻nullを分ける。POSIXのprocess表（`ps`、`readRuntimeProcesses`・`readRuntimeProcessesShared`）の読取に時間の上限は無い: 重い機（CPU枯渇のMac）で`ps`が遅くなっても、呼び手が遅くなるだけで断らない（`ps`は読むだけで、待っても失うものも取り違えるものも無い）。出力の上限（maxBuffer）と、`ps`自身の失敗（起動不能・非0・読めない出力）の拒否は残す。Windowsのpwsh読取（15秒）は変えない |
 | [psmux worker](../../src/psmux-send-worker.ts) | loopback認証peerへpayloadを分割送信する一回処理 | 認証応答とcommand応答を別に確認。途中失敗を再送へ変えない |
 | [PowerShell解決](../../src/windows-powershell.ts) | 候補探し（PATH上のpwsh.exe→`%ProgramFiles%\PowerShell\7\pwsh.exe`をstat、無ければwhere.exe）、実pwshのCore/major>=7照合、`runtimeStateBase()`下のper-user検証済みcache（`aiterm-pwsh7.json`: executable・size・mtimeMs・edition・major） | 検証した実体を返す（[ADR 0043](../adr/0043-windows-powershell7-contract.md)のままCore/major>=7を実体で確認し、PowerShell5.1/PS6/cmd fallbackなし）。cacheはexecutable・size・mtimeMsが全て一致した時だけ子processを起こさず返す。不一致・欠落・破損は実体probe（15秒）で再検証してから書き直す（書込失敗は解決を失敗させない）。probeのETIMEDOUT/EAGAIN/ENOMEM/EMFILE/ENFILE/signal終了は一時失敗として、原因コードを含む別のAitermErrorで返し、「PowerShell 7が必要です」へ分類せずcacheへ書かない。「必要です」はENOENT・非Core・major<7・OSエラー無しの非0終了だけ。注入probeの時はcacheを使わない。別の旧psmux access workaroundは専用5.1呼出を持つため、この方針を全runtimeに広げない |
+| [Windows補助program解決](../../src/windows-exec.ts) | Windowsで`ssh`・`where.exe`・`taskkill`・`cmd`・`psmux`・`rtk`などを、system folderと絶対のPATH項目だけから探す。作業folder・空・`.`・相対・drive相対は見ない。`where.exe`はSystem32を作業folderにして呼ぶ | 絶対path。無い時は存在しない絶対pathを返し、呼び手の通常の「使えない」失敗になる。裸の名前では起動しない |
+| [PowerShell引用](../../src/powershell-quote.ts) | 単引用符literal（`'`と`U+2018`–`U+201B`を二重化、NULは拒否） | PowerShell scriptへ入れる値の唯一の作り方 |
+| [置き場選択](../../src/sock-dir.ts) | POSIXのsocket・pane file置き場の持ち主確認と代替（[状態表](lifecycle-state-ownership.md)） | 0700のfolderと0600のfile |
 | [RTK](../../src/rtk.ts) | 既観測出力の分類と縮約 | 読取表示だけ。コマンド実行/成功/agent完了を決めない |
 
 ## native本人性と作用先

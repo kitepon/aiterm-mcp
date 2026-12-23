@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { defaultRuntimeErrorReportPaths, forceKill, readBoundedFile, runtimeErrorReportingStatus } from "./runtime-error-os.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { RuntimeErrorStore, type RuntimeErrorRecord } from "./runtime-error-store.js";
+import { helperExecutable } from "./windows-exec.js";
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string };
 const WORKER = fileURLToPath(new URL("./runtime-error-worker.js", import.meta.url));
@@ -162,9 +163,9 @@ export function signViaModule(config: SigningConfig, text: string, platform: Nod
     const sshArgs = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", config.ssh ?? "", remote];
     // Windowsのssh.exeはfdもpipeも標準入力に渡すと止まるので、cmdの`<`で渡す（実機foxで確認）。
     const child = config.ssh === undefined
-      ? spawn(config.auth, ["sign", config.item], { cwd: config.cwd, stdio: [fd, "pipe", "ignore"], windowsHide: true })
+      ? spawn(helperExecutable(config.auth), ["sign", config.item], { cwd: config.cwd, stdio: [fd, "pipe", "ignore"], windowsHide: true })
       : platform === "win32"
-        ? spawn("cmd.exe", ["/d", "/s", "/c", `"${[ssh, ...sshArgs.slice(0, -1)].map((a) => `"${a}"`).join(" ")} "${remote}" < "${input}""`], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, windowsVerbatimArguments: true })
+        ? spawn(helperExecutable("cmd.exe"), ["/d", "/s", "/c", `"${[ssh, ...sshArgs.slice(0, -1)].map((a) => `"${a}"`).join(" ")} "${remote}" < "${input}""`], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, windowsVerbatimArguments: true })
         : spawn(ssh, sshArgs, { stdio: [fd, "pipe", "ignore"], windowsHide: true });
     let out = "";
     let settled = false;

@@ -37,7 +37,7 @@ permissions:
 jobs:
   ownership:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: product owns its CI contract
@@ -55,6 +55,13 @@ jobs:
             echo '外部actionは40桁のcommit SHAへ固定してください。' >&2
             exit 1
           fi
+      # ADR 0140: the committed write-ban binaries are the build of the committed source (SEC-309c).
+      - name: write-ban binaries match their source
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang==0.15.2
+          ZIGLANG_PYTHON="$RUNNER_TEMP/zig/bin/python" node scripts/build-write-ban.mjs --check
 
   full:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}

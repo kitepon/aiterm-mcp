@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { migratedFromMarker, pinStateBase, runtimeStateBase, stateBasePinned, type DefaultStateRoots } from "./state-root.js";
+import { migratedFromMarker, pinStateBase, runtimeStateBase, stateBasePinned, type DefaultStateRoots, ownedPrivately, usableLegacyRoot } from "./state-root.js";
 
 const DELIVERY_DIRECTORIES = ["parent-deliveries", "claude-parent-deliveries", "cursor-parent-deliveries"];
 const PREFIXES = ["", "remote-"];
@@ -105,6 +105,8 @@ export function legacyRootBusy(legacyRoot: string): string | null {
       for (const item of entries(directory)) {
         const file = path.join(directory, item.name);
         if (item.isDirectory()) { const found = walk(file); if (found) return found; continue; }
+        const st = lstatOrNull(file);
+        if (!st || !ownedPrivately(st)) continue; // another user's or a linked entry is not ours and never holds the old root
         if (item.name.endsWith(".lock") && lockIsLive(file)) return `a lock is held (${item.name})`;
         if (/^terminal-forward-.+\.launch$/.test(item.name)) {
           let until = 0;
@@ -198,8 +200,11 @@ function* copyTree(from: string, to: string, legacyRoot: string, newRoot: string
     const name = item.name, source = path.join(from, name), target = path.join(to, name);
     if (++count.files % YIELD_EVERY === 0) yield 0;
     try {
-      if (item.isDirectory()) skipped += yield* copyTree(source, target, legacyRoot, newRoot, count, false, delivery || (top && name.endsWith("parent-deliveries")));
-      else if (item.isSymbolicLink()) { fs.rmSync(target, { recursive: true, force: true }); fs.symlinkSync(fs.readlinkSync(source), target); }
+      const origin = fs.lstatSync(source);
+      // A link or an entry of another user (or one others may write) is not imported; the old root is then kept.
+      if (origin.isSymbolicLink()) { fs.rmSync(target, { recursive: true, force: true }); skip(source, "symbolic link"); }
+      else if (!ownedPrivately(origin)) { fs.rmSync(target, { recursive: true, force: true }); skip(source, "not this user's alone"); }
+      else if (item.isDirectory()) skipped += yield* copyTree(source, target, legacyRoot, newRoot, count, false, delivery || (top && name.endsWith("parent-deliveries")));
       else if (!item.isFile()) continue;
       else if (name.endsWith(".agent.json")) {
         fs.rmSync(target, { recursive: true, force: true });
@@ -212,7 +217,7 @@ function* copyTree(from: string, to: string, legacyRoot: string, newRoot: string
         }
         replaceFile(target, JSON.stringify(value));
       } else if ((delivery && name.endsWith(".json")) || (top && name === "terminal-seats.json")) replaceFile(target, fs.readFileSync(source));
-      else stageFile(source, target);
+      else { stageFile(source, target); if (process.platform !== "win32") fs.chmodSync(target, 0o600); }
     } catch (error) {
       // Only the source vanishing under a live legacy root is a concurrent deletion; a missing target means our own staging was removed.
       if (codeOf(error) === "ENOENT" && lstatOrNull(source) === null && lstatOrNull(legacyRoot)?.isDirectory() === true) { fs.rmSync(target, { recursive: true, force: true }); continue; }
@@ -480,6 +485,7 @@ export function waitForMigrationCommit(roots: DefaultStateRoots): void {
  */
 export function attachResidency(roots: DefaultStateRoots, refreshMs = RESIDENCY_REFRESH_MS): (() => void) | null {
   const { legacyRoot } = roots;
+  if (!usableLegacyRoot(legacyRoot)) return null;
   const file = path.join(legacyRoot, `mcp-server-${process.pid}-${randomBytes(16).toString("hex")}.lock`);
   const body = JSON.stringify({ pid: process.pid, started_identity: inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity) });
   try { replaceFile(file, body); }
@@ -545,7 +551,11 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
   const created: Created[] = [];
   try {
     if (fs.existsSync(migratedFromMarker(newRoot, legacyRoot))) { sweepStages(stageBase); return; }
-    if (!fs.existsSync(legacyRoot)) { sweepStages(stageBase); stamp(newRoot, legacyRoot); return; }
+    // Not there, or not this user's own directory (SEC-301): nothing is read from it, and the durable root is used from this start.
+    if (!usableLegacyRoot(legacyRoot)) {
+      if (lstatOrNull(legacyRoot)) log(`${legacyRoot} is not a private directory of this user: it is neither used nor imported`);
+      sweepStages(stageBase); stamp(newRoot, legacyRoot); return;
+    }
     yield 0;
     for (const item of entries(durableBase)) if (item.name.startsWith(`${path.basename(newRoot)}.migrate-`)) fs.rmSync(path.join(durableBase, item.name), { recursive: true, force: true });
     for (const item of entries(newRoot)) if (item.name.startsWith("agents.seed-")) fs.rmSync(path.join(newRoot, item.name), { recursive: true, force: true });
@@ -643,7 +653,7 @@ export async function resolveStateRootAtStartup(roots: DefaultStateRoots | null,
 
 /** Pins the base of a server that has no delivery owner to pin it, and registers its residency when that base is the old root. */
 async function settleBase(roots: DefaultStateRoots, locked: boolean, aborted: () => boolean): Promise<() => void> {
-  const migrated = () => fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot)) || !fs.existsSync(roots.legacyRoot);
+  const migrated = () => fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot)) || !usableLegacyRoot(roots.legacyRoot);
   if (migrated()) { pinStateBase(roots.durableBase); return NOOP; }
   const detach = attachResidency(roots);
   if (!detach) { pinStateBase(roots.durableBase); return NOOP; }
@@ -676,7 +686,7 @@ export function migrateStateRoot(roots: DefaultStateRoots): void {
   // startupHeld: this process's own startup holds the lock across awaits; a synchronous call here would wait for itself.
   if (reentrant() || startupHeld || settled.has(marker)) return;
   if (!fs.existsSync(marker)) {
-    if (fs.existsSync(roots.legacyRoot) && performance.now() - lastProbe < PROBE_COOLDOWN_MS && !(fs.existsSync(migrationLock(roots)) && lockIsLive(migrationLock(roots)))) return;
+    if (usableLegacyRoot(roots.legacyRoot) && performance.now() - lastProbe < PROBE_COOLDOWN_MS && !(fs.existsSync(migrationLock(roots)) && lockIsLive(migrationLock(roots)))) return;
     lastProbe = performance.now();
     const release = acquireMigrationLock(roots);
     if (!release) return;

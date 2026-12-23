@@ -24,10 +24,10 @@ const work = path.join(out, ".work");
 fs.mkdirSync(path.join(work, "dl"), { recursive: true });
 
 // Pinned like the macOS builder (same Node release); each tarball must also match the published SHASUMS256.txt.
-const NODE = "22.23.4";
+const NODE = "22.24.0";
 const NODES = {
-  x64: "b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406",
-  arm64: "f7a1e486dbc8b286847815b477d4fb5e9fb963ed4489c3e1588853d685f589f9",
+  x64: "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463",
+  arm64: "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85",
 };
 const DIST = `https://nodejs.org/dist/v${NODE}`;
 const hostArch = process.arch === "arm64" ? "arm64" : "x64";

@@ -94,8 +94,7 @@ jobs:
       matrix:
         environment: ${{ fromJSON(needs.classify.outputs.environments) }}
     timeout-minutes: 30
-    # macos-hosted is a GitHub-hosted VM (free for this public repository); the Owner's Mac carries production seats.
-    runs-on: ${{ matrix.environment == 'macos-hosted' && 'macos-latest' || fromJSON(format('["self-hosted","factory","{0}"]', matrix.environment)) }}
+    runs-on: ${{ fromJSON(format('["self-hosted","factory","{0}"]', matrix.environment)) }}
     steps:
       - name: checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -108,15 +107,18 @@ jobs:
         run: |
           rm -rf "${{ runner.temp }}/testgate" && git init -q "${{ runner.temp }}/testgate" && git -C "${{ runner.temp }}/testgate" fetch -q --depth 1 https://github.com/kitepon/testgate.git a847b74301bb1324c9c64739795113c3f3637a1d && git -C "${{ runner.temp }}/testgate" checkout -q FETCH_HEAD
           echo "PRODUCT_CI_TESTGATE_DIR=${{ runner.temp }}/testgate" >> "$GITHUB_ENV"
-      - name: macOS Node
-        if: matrix.environment == 'macos-hosted'
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 22
-      - name: macOS tmux
-        if: matrix.environment == 'macos-hosted'
+      - name: factory macOS Node (dotagents host copy)
+        if: matrix.environment == 'macos-native'
+        id: macos_runtime
         shell: bash
-        run: command -v tmux >/dev/null || brew install tmux
+        run: /usr/local/libexec/dotagents/factory-node-runtime.sh 24.24.0 a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+      - name: macOS Node on PATH
+        if: matrix.environment == 'macos-native'
+        shell: bash
+        # The runner account's login shell cannot run commands; tmux starts test sessions with $SHELL, so they would end at once.
+        run: |
+          echo '${{ steps.macos_runtime.outputs.directory }}/bin' >> "$GITHUB_PATH"
+          echo "runner SHELL was ${SHELL:-unset}"; echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
       - name: logical CPU parallelism
         if: matrix.environment != 'windows-native'
         shell: bash

@@ -17,7 +17,7 @@ on:
         default: all
         options:
           - all
-          - macos-hosted
+          - macos-native
           - linux-workstation
           - windows-native
       test_files:

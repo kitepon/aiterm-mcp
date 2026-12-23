@@ -97,7 +97,8 @@ test('WindowsのpsmuxはPATHが固定されていても、利用者用とPC全�
   const env = { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local', ProgramFiles: 'C:\\Program Files' };
   assert.equal(psmuxBin(env, file => file === user || file === machine), user);
   assert.equal(psmuxBin(env, file => file === machine), machine);
-  assert.equal(psmuxBin(env, () => false), 'psmux');
+  // SEC-299: a psmux that is in no trusted folder is never started by bare name on Windows.
+  assert.equal(psmuxBin(env, () => false), process.platform === 'win32' ? 'C:\\Windows\\System32\\psmux.exe' : 'psmux.exe');
   assert.equal(psmuxBin({ ...env, AITERM_PSMUX: 'D:\\psmux.exe' }, () => true), 'D:\\psmux.exe');
 });
 

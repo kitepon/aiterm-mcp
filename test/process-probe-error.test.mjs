@@ -9,7 +9,7 @@ for(const platform of ['linux','win32'])test(`native process read failures retai
   import {syncBuiltinESMExports} from 'node:module';
   Object.defineProperty(process,'platform',{value:${JSON.stringify(platform)}});
   let result,reads=0;cp.spawnSync=(bin,args)=>{
-   if(bin==='where.exe')return {status:0,stdout:'C:/Program Files/PowerShell/7/pwsh.exe'};
+   if(bin.endsWith('where.exe'))return {status:0,stdout:'C:/Program Files/PowerShell/7/pwsh.exe'};
    if(args.includes('-Command'))return {status:0,stdout:JSON.stringify({edition:'Core',major:7})};
    assert(bin==='/bin/ps'||args.includes('-EncodedCommand'));reads++;return result;
   };syncBuiltinESMExports();

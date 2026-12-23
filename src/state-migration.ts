@@ -12,6 +12,7 @@ const PREFIXES = ["", "remote-"];
 const AGENTS_DIR_FIELDS = ["event_file", "claude_settings", "result_file", "claude_caller_prompt_file", "claude_caller_mcp_file", "codex_caller_prompt_file",
   "codex_caller_mcp_file", "cursor_caller_prompt_file", "cursor_caller_mcp_dir", "grok_caller_prompt_file", "grok_caller_mcp_file", "antigravity_caller_mcp_dir"] as const;
 const PROBE_COOLDOWN_MS = 8_000;
+const RESIDENCY_REFRESH_MS = 15_000; // as the delivery owner's heartbeat
 const FRESH_MS = 60_000;
 const LOCK_WAIT_MS = 30_000;
 
@@ -477,11 +478,36 @@ export function waitForMigrationCommit(roots: DefaultStateRoots): void {
  * A running server is a user of the old root: this file makes legacyRootBusy see it, as it sees a delivery owner. Written in place with
  * no mkdir, so an old root that is already gone gives null. The returned function removes it.
  */
-function attachResidency(legacyRoot: string): (() => void) | null {
+export function attachResidency(roots: DefaultStateRoots, refreshMs = RESIDENCY_REFRESH_MS): (() => void) | null {
+  const { legacyRoot } = roots;
   const file = path.join(legacyRoot, `mcp-server-${process.pid}-${randomBytes(16).toString("hex")}.lock`);
-  try { replaceFile(file, JSON.stringify({ pid: process.pid, started_identity: inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity) })); }
+  const body = JSON.stringify({ pid: process.pid, started_identity: inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity) });
+  try { replaceFile(file, body); }
   catch (error) { if (codeOf(error) === "ENOENT") return null; throw error; }
-  return () => { try { fs.rmSync(file, { force: true }); } catch { /* a dead process's file is ignored (lockState) */ } };
+  let stopped = false;
+  const migrated = () => fs.existsSync(migratedFromMarker(roots.newRoot, legacyRoot));
+  // A cleaner of the temp directory removes files nobody touched for days: the mark is kept fresh while this server uses the old root.
+  const refresh = () => {
+    if (stopped || migrated()) { stop(); return; }
+    try { const now = new Date(); fs.utimesSync(file, now, now); }
+    catch (error) {
+      if (codeOf(error) !== "ENOENT") return; // transient: the next tick tries again
+      // The mark was removed. Write it back only into an old root that still exists and has not been moved: never mkdir it.
+      if (!stopped && !migrated() && lstatOrNull(legacyRoot)?.isDirectory() === true) {
+        try { replaceFile(file, body); } catch (writeError) { if (codeOf(writeError) === "ENOENT") stop(); return; }
+        if (stopped || migrated()) stop();
+      } else stop();
+    }
+  };
+  const timer = setInterval(refresh, refreshMs);
+  timer.unref();
+  function stop(): void {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    for (const name of [file, `${file}.${process.pid}.tmp`]) try { fs.rmSync(name, { force: true }); } catch { /* a dead process's file is ignored (lockState) */ }
+  }
+  return stop;
 }
 
 /** The staging name of one legacy root. Only a process holding the lock moves it, so nobody else writes into a tree it works on. */
@@ -533,8 +559,10 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
     const merge = fs.existsSync(path.join(newRoot, ".migrated-from")) || fs.existsSync(path.join(newRoot, ".migrated"));
     // Stamped before the last check: a delivery owner that appears after the check sees the marker as soon as the root moves.
     if (!merge) { stamp(staging, legacyRoot); clearUnmarkedRoot(newRoot); }
-    // Dekker fence: a server that could not take the lock writes its residency to the old root and then looks at this file, we write
-    // this file and then look at the old root, so at least one of us sees the other. It stays until the old root is gone or kept.
+    // Dekker fence: a server that could not take the lock writes its residency to the old root and then looks at this file (for at most a
+    // probe cooldown), we write this file and then look at the old root. Within that bound at least one of us sees the other; a commit
+    // slower than the bound is covered by the late look before the old root is deleted. It stays until the old root is gone or kept.
+    const commitStartedAt = performance.now();
     replaceFile(committing, JSON.stringify({ pid: process.pid, started_identity: inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity) }));
     // A seat that started while we copied wrote to the old root only: give up and take it next time.
     if (legacyRootBusy(legacyRoot)) return;
@@ -545,7 +573,13 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
       stamp(newRoot, legacyRoot);
     } else fs.renameSync(staging, newRoot);
     if (skipped || collisions) log(`${skipped} file(s) were not copied and ${collisions} already existed; the old state is kept at ${legacyRoot}`);
-    else try { fs.rmSync(legacyRoot, { recursive: true, force: true }); } catch { /* ignored from now on: the marker decides */ }
+    else {
+      // A commit that took more than half a probe cooldown may have outlasted the wait of a server that could not take the lock and wrote
+      // its residency late: look once more. The published marker stays; only the deletion of the old root is given up.
+      const late = performance.now() - commitStartedAt >= PROBE_COOLDOWN_MS / 2 ? legacyRootBusy(legacyRoot) : null;
+      if (late) log(`the old state is kept at ${legacyRoot} (${late})`);
+      else try { fs.rmSync(legacyRoot, { recursive: true, force: true }); } catch { /* ignored from now on: the marker decides */ }
+    }
   } catch (error) {
     removeCreated(created);
     park = true;
@@ -590,7 +624,7 @@ export async function resolveStateRootAtStartup(roots: DefaultStateRoots | null,
   try {
     // An earlier server of this process settled the base: nothing is locked or migrated again, a server on the old root only adds its residency.
     if (stateBasePinned()) {
-      if (!aborted() && runtimeStateBase() !== roots.durableBase) detach = attachResidency(roots.legacyRoot) ?? NOOP;
+      if (!aborted() && runtimeStateBase() !== roots.durableBase) detach = attachResidency(roots) ?? NOOP;
       runUse();
       return detach;
     }
@@ -611,7 +645,7 @@ export async function resolveStateRootAtStartup(roots: DefaultStateRoots | null,
 async function settleBase(roots: DefaultStateRoots, locked: boolean, aborted: () => boolean): Promise<() => void> {
   const migrated = () => fs.existsSync(migratedFromMarker(roots.newRoot, roots.legacyRoot)) || !fs.existsSync(roots.legacyRoot);
   if (migrated()) { pinStateBase(roots.durableBase); return NOOP; }
-  const detach = attachResidency(roots.legacyRoot);
+  const detach = attachResidency(roots);
   if (!detach) { pinStateBase(roots.durableBase); return NOOP; }
   if (!locked) {
     // The holder may be moving the old root right now: wait for its commit to end, then look again.

@@ -2233,7 +2233,7 @@ registerAgentTool(
   };
   // Once per server: migrate the state root without blocking the event loop, then start the delivery owners and the forward upkeep.
   let removeResidency: () => void = () => {};
-  const startUp = () => startupReady ??= resolveStateRootAtStartup(stateBasePinned() ? null : defaultStateRoots(), () => { if (!closing) startParentManagers(); }, { aborted: () => closing })
+  const startUp = () => startupReady ??= resolveStateRootAtStartup(defaultStateRoots(), () => { if (!closing) startParentManagers(); }, { aborted: () => closing })
     .then(detach => { removeResidency = detach; if (!closing) maintainSeatForwards(); })
     .catch(error => { process.stderr.write(`aiterm: startup failed: ${error instanceof Error ? error.message : String(error)}\n`); });
   ensureStartup = () => (!adoption || adoption.state === "active") && server.server.getClientVersion() ? startUp() : null;

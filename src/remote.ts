@@ -69,7 +69,8 @@ function controlPath(trustedRef?: string): string {
 
 function askpassScript(): string {
   const file = path.join(remoteDir(), "askpass.sh");
-  const body = "#!/bin/sh\nprintf '%s\\n' \"$AITERM_SSH_PASSPHRASE\"\n";
+  // Only a key-passphrase prompt gets the passphrase: never a password or host-key question.
+  const body = "#!/bin/sh\ncase \"$1\" in 'Enter passphrase for'*) printf '%s\\n' \"$AITERM_SSH_PASSPHRASE\" ;; *) exit 1 ;; esac\n";
   if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== body) {
     fs.writeFileSync(file, body, { mode: 0o700 });
     fs.chmodSync(file, 0o700);
@@ -108,7 +109,8 @@ export function sshInvocation(target: RemoteTarget, remoteCommand: string, optio
     env.SSH_ASKPASS_REQUIRE = "force";
     env.AITERM_SSH_PASSPHRASE = passphrase;
     env.DISPLAY ??= "aiterm:0";
-    args.push("-o", "NumberOfPasswordPrompts=1");
+    // A server words its keyboard-interactive prompt freely, so a passphrase connection offers public key only.
+    args.push("-o", "NumberOfPasswordPrompts=1", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no");
   } else {
     args.push("-o", "BatchMode=yes");
   }

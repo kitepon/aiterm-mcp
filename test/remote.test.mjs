@@ -181,6 +181,15 @@ test("平文のパスフレーズは記録用の接続情報から外し、askpa
   assert.equal(env.AITERM_SSH_PASSPHRASE, "秘密の合言葉");
   assert.equal(env.SSH_ASKPASS_REQUIRE, "force");
   assert.equal(fs.readFileSync(env.SSH_ASKPASS, "utf8").includes("秘密の合言葉"), false);
+  for (const option of ["PasswordAuthentication=no", "KbdInteractiveAuthentication=no"]) assert.ok(args.includes(option), option);
+  const ask = (prompt) => spawnSync(env.SSH_ASKPASS, [prompt], { env, encoding: "utf8" });
+  assert.equal(ask("Enter passphrase for key '/home/u/.ssh/id_ed25519': ").stdout, "秘密の合言葉\n");
+  // A host that refuses the key and asks for a password gets nothing.
+  for (const prompt of ["u@h's password: ", "(u@h) Enter passphrase for key: ", "Are you sure you want to continue connecting (yes/no/[fingerprint])? "]) {
+    const refused = ask(prompt);
+    assert.equal(refused.status, 1, prompt);
+    assert.equal(refused.stdout, "", prompt);
+  }
   // 親が別processで起動する完了待ちにはパスフレーズを載せない。
   const waiter = await remoteWaitProcess(target, "t1", 0);
   assert.ok(waiter.args.includes("BatchMode=yes"));

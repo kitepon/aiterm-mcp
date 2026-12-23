@@ -109,6 +109,22 @@ test('Windows: the restricted-token write-ban refuses every write route inside t
  fs.writeFileSync(path.join(inside,'main.txt'),'m');assert.equal(fs.readFileSync(path.join(inside,'main.txt'),'utf8'),'m','the main process keeps writing');
  fs.rmSync(root,{recursive:true,force:true});
 });
+test('SEC-309: Windows puts the ban on existing children, moved-in entries and children with inheritance off',{skip:process.platform!=='win32'},()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'fork-ban-child-')),inside=path.join(root,'project'),outside=path.join(root,'outside');
+ fs.mkdirSync(path.join(inside,'deep'),{recursive:true});fs.mkdirSync(outside);
+ probeWriteBan(inside);
+ // Both arrive after the folder already carries the ACEs, so only a re-run can cover them.
+ fs.writeFileSync(path.join(outside,'moved.txt'),'m');fs.renameSync(path.join(outside,'moved.txt'),path.join(inside,'deep','moved.txt'));
+ fs.writeFileSync(path.join(inside,'locked.txt'),'l');
+ assert.equal(spawnSync('icacls',[path.join(inside,'locked.txt'),'/inheritance:r','/grant',`${os.userInfo().username}:F`]).status,0);
+ const b=probeWriteBan(inside);
+ const q=p=>`'${p.replaceAll("'","''")}'`;
+ const script=[path.join(inside,'deep','moved.txt'),path.join(inside,'locked.txt')].map((p,i)=>`try{Add-Content -ErrorAction Stop ${q(p)} x;'WROTE${i}'}catch{}`).join('\n')+"\n'DONE'";
+ const [bin,...args]=windowsWriteBanArgv(b,['pwsh','-NoProfile','-NonInteractive','-Command',script]);
+ const r=spawnSync(bin,args,{encoding:'utf8'});
+ assert.equal(r.stdout.trim(),'DONE',r.stderr);
+ fs.rmSync(root,{recursive:true,force:true});
+});
 test('a forked rollout before its first input stays undecided, so a waiter re-reads it',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fork-early-')),file=path.join(dir,'rollout.jsonl');
  fs.writeFileSync(file,[{type:'session_meta',payload:{id:own,originator:'codex-tui',source:'cli',forked_from_id:main}},{type:'turn_context',payload:{}}].map(o=>JSON.stringify(o)).join('\n')+'\n');

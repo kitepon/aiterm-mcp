@@ -532,11 +532,11 @@ project の初期同意には `trust_project: true` が要ります。これは�
 
 | Harness | `trust_project`なしで通るもの | `trust_project: true`が要るもの |
 |---|---|---|
-| Claude Code | workspace信頼の画面、Bypass Permissionsの確認、初回の文字テーマ選択。席は`--dangerously-skip-permissions`で動き、user・project・localの設定を読む | project MCPサーバーの同意 |
-| Codex | 更新案内の延期 | ディレクトリ／フォルダの信頼とproject hooksの確認 |
-| Grok Build | 席のcwdのfolder trust（`--trust`） | Grokがなお出す信頼ダイアログ |
+| Claude Code（`claude-machine`も同じ権限flagを付ける。画面は無い） | workspace信頼の画面、Bypass Permissionsの確認、初回の文字テーマ選択。席は`--dangerously-skip-permissions`で動き、user・project・localの設定を読む | project MCPサーバーの同意 |
+| Codex | 更新案内の延期（`codex-machine`は未信頼のhookを動かさず、起動の受領に一覧を載せる） | ディレクトリ／フォルダの信頼とproject hooksの確認 |
+| Grok Build | 席のcwdのfolder trust（`--trust`。`grok-machine`は信頼のflagを付けない） | Grokがなお出す信頼ダイアログ |
 | Cursor | workspace信頼、MCPサーバー、tool呼び出し（`--trust --approve-mcps --force`。`cursor-machine`は`--approve-mcps --trust`） | 追加なし |
-| Antigravity | tool権限（`--dangerously-skip-permissions`）。呼び手のfileを席へ書く時は、cwdと席のフォルダを`trustedWorkspaces`に載せる | cwdが一致するproject信頼ダイアログ |
+| Antigravity | tool権限（`--dangerously-skip-permissions`）。呼び手のfileを席へ書く時は、cwdと席のフォルダを`trustedWorkspaces`に載せる。`antigravity-machine`がtool権限を省くのは、書込み可の席で`auto_approve: true`の時だけ | cwdが一致するproject信頼ダイアログ |
 
 信頼できないprojectは隔離した環境で開いてください。
 

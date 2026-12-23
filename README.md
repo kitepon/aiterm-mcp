@@ -551,11 +551,11 @@ What each harness accepts with and without it:
 
 | Harness | Accepted without `trust_project` | Needs `trust_project: true` |
 |---|---|---|
-| Claude Code | Workspace trust screen, Bypass Permissions confirmation, first-run text style; the seat runs with `--dangerously-skip-permissions` and loads user, project and local settings | Project MCP server consent |
-| Codex | Deferring an update prompt | Directory/folder trust and project hook review |
-| Grok Build | Folder trust for the seat's cwd (`--trust`) | The trust dialog, if Grok still shows one |
+| Claude Code (`claude-machine` passes the same permission flag and has no screens) | Workspace trust screen, Bypass Permissions confirmation, first-run text style; the seat runs with `--dangerously-skip-permissions` and loads user, project and local settings | Project MCP server consent |
+| Codex | Deferring an update prompt (`codex-machine` runs no untrusted hook and lists them in the launch receipt) | Directory/folder trust and project hook review |
+| Grok Build | Folder trust for the seat's cwd (`--trust`; `grok-machine` passes no trust flag) | The trust dialog, if Grok still shows one |
 | Cursor | Workspace trust, MCP servers and tool calls (`--trust --approve-mcps --force`; the `cursor-machine` harness passes `--approve-mcps --trust`) | Nothing further |
-| Antigravity | Tool permissions (`--dangerously-skip-permissions`); when Aiterm writes caller files for the seat, its cwd and seat folder are listed in `trustedWorkspaces` | The project trust dialog for the exact cwd |
+| Antigravity | Tool permissions (`--dangerously-skip-permissions`); when Aiterm writes caller files for the seat, its cwd and seat folder are listed in `trustedWorkspaces`. `antigravity-machine` skips tool permissions only with `auto_approve: true` on a writable seat | The project trust dialog for the exact cwd |
 
 Open an untrusted project only in an isolated environment.
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Security: resuming a seat no longer passes saved environment values to `tmux set-environment`; the CLI gets them through the `0600` launch file only, and `pty_list` `env_keys` answers a resumed seat from its saved record (SEC-306).
+- Security: an SSH key passphrase is given only to a key-passphrase prompt, and such a connection offers no password or keyboard-interactive authentication (SEC-307).
+- Docs: what each harness accepts without `trust_project` (SEC-308).
+- Security: the Windows fork write-ban covers existing and moved-in entries below the folder, including ones with inheritance switched off; the Linux kernel 6.2 minimum for banning truncation is documented (SEC-309).
+- Security: terminal session names match exactly, so `t1` never reaches `t10`; `aiterm-session-alive` rejects `.` and names over 64 characters (SEC-310).
+- Security: `hono` 4.13.28 (GHSA-fchq-xxfc-3c5m, SEC-311).
+
 ## [0.70.184] - 2026-12-21
 
 - Security: on Windows, helper programs (`ssh`, `where.exe`, `taskkill`, `cmd.exe`, `psmux`, `rtk` and others) are started from system folders and absolute `PATH` entries only, never from the working directory or a relative entry.

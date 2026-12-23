@@ -60,7 +60,8 @@ export function probeWriteBan(folder: string, platform: NodeJS.Platform = proces
   const ban: WriteBan = { path: real, method: platform === "darwin" ? "seatbelt" : platform === "win32" ? "restricted-token" : "landlock" };
   const [bin, ...args] = writeBanPrefix(ban);
   const probe = ban.method === "seatbelt" ? [...args, "/usr/bin/true"] : ["--probe", real];
-  const r = spawnSync(bin, probe, { encoding: "utf8", timeout: 10_000 });
+  // The Windows helper reads (and may rewrite) the ACL of every entry under the folder, so a large tree takes long.
+  const r = spawnSync(bin, probe, { encoding: "utf8", timeout: ban.method === "restricted-token" ? 120_000 : 10_000 });
   if (r.status !== 0) throw unenforceable((r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n").pop() ?? "probe failed");
   return ban;
 }

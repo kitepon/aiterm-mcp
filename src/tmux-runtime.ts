@@ -547,6 +547,7 @@ function runTmux(
 ): { code: number; stdout: string; stderr: string } {
   // Authorize the logical/native session before routing it to its pinned pane.
   args = nativeSessionArgs(guardTmuxExecution(args));
+  if (!isWin) args = exactTmuxTargets(args);
   args = nativeConditionalArgs(args);
   // maxBuffer は既定 1MiB。capture-pane（大きなスクロールバック）や多セッションの list-sessions で
   // 頭打ちになり stdout が切れる/空になる。Python の subprocess.run は無制限だったので 64MiB へ広げる。
@@ -598,9 +599,34 @@ function runTmux(
   }
 }
 
+// Commands whose -t does not name a target, or that never take one.
+const UNTARGETED_COMMANDS = new Set(["new-session", "list-sessions", "list-commands", "load-buffer", "delete-buffer", "save-buffer"]);
+
+/** POSIX tmux matches a bare session name by prefix ("t1" reaches "t10"): pin each command's -t to `=name:`. ids, window and
+ * pane forms stay as they are. psmux already looks a name up exactly and does nothing for a trailing colon. */
+export function exactTmuxTargets(args: string[]): string[] {
+  const out = [...args];
+  for (let start = 0; start < out.length; start++) {
+    let end = out.indexOf(";", start);
+    if (end < 0) end = out.length;
+    if (!UNTARGETED_COMMANDS.has(out[start])) {
+      // Only the first -t before "--": later arguments are payload (keys, text, shell commands).
+      for (let i = start + 1; i + 1 < end && out[i] !== "--"; i++) {
+        if (out[i] !== "-t") continue;
+        const name = /^=?([A-Za-z0-9_-]{1,64})$/.exec(out[i + 1]);
+        if (name) out[i + 1] = `=${name[1]}:`;
+        break;
+      }
+    }
+    start = end;
+  }
+  return out;
+}
+
 /** A read-only tmux command (display-message and the like) that does not block the event loop. Same routing, guards and failures as tmux(). */
 export async function tmuxReadAsync(...input: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const args = nativeConditionalArgs(nativeSessionArgs(guardTmuxExecution(input)));
+  const targeted = nativeSessionArgs(guardTmuxExecution(input));
+  const args = nativeConditionalArgs(isWin ? targeted : exactTmuxTargets(targeted));
   let bin: string, argv: string[];
   if (isWin) { ensureWinPsmux(true); bin = psmuxBin(); argv = ["-L", WIN_NS, ...args]; }
   else { bin = resolveTmux(true); argv = ["-u", "-S", SOCK, ...args]; }

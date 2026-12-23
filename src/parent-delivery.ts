@@ -9,7 +9,7 @@ import { deliveryChildGone, type readAgentTranscriptResult } from "./core.js";
 import { ensureStateRoot, writeJson0600, type AgentTurnBoundary, type AgentWaitObservation } from "./agent-shared.js";
 import { readProcessIdentities } from "./process-runtime.js";
 import { defaultStateRoots, migratedFromMarker, pinStateBase, runtimeStateBase, stateBasePinned } from "./state-root.js";
-import { acquireMigrationLock, migrateOrStampLocked } from "./state-migration.js";
+import { acquireMigrationLock, migrateOrStampLocked, waitForMigrationCommit } from "./state-migration.js";
 import { deliveryOwnerPrefix } from "./parent-delivery-owners.js";
 import { CodexDeliveryError, submitCodexParentAnswer, verifyCodexParent, type CodexParent } from "./codex-parent-receiver.js";
 import { ClaudeDeliveryError, bindClaudeParentDelivery, submitClaudeParentAnswer, verifyClaudeParent, type ClaudeParent } from "./claude-parent-receiver.js";
@@ -207,6 +207,8 @@ export class ParentDeliveryManager {
         if (this.execution) writeExecutionCheckpoint(path.join(this.ownerDir, "owner.json"), this.owner);
         else writeJson0600(path.join(this.ownerDir, "owner.json"), this.owner);
         // Without the lock (its holder outlived the wait) the other process may have moved the old root while this owner was announced on it.
+        // The lock was not taken: its holder may be committing its move of the old root, so wait for that before looking at the marker.
+        if (pass === 1 && first && !release) waitForMigrationCommit(roots!);
         if (pass > 1 || !first || stateRoot === roots!.newRoot || !fs.existsSync(migratedFromMarker(roots!.newRoot, roots!.legacyRoot))) break;
         fs.rmSync(this.ownerDir, { recursive: true, force: true });
         stateRoot = ensureStateRoot();

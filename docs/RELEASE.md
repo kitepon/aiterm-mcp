@@ -14,7 +14,7 @@ Aitermのreleaseはこのrepositoryが所有する。`.github/workflows/product-
   選択実行のjob名は`selected`で、同headの全試験成功の再利用対象にしない。
 - `macos-native`はself-hostedのmacOS runner（`self-hosted, factory, macos-native`）で試験する。Nodeは端末の`factory-node-runtime.sh`のNode 24、tmuxは導入済みの物を使う。PTYとtmuxの数を抑えるため、`scripts/run-seat-tests.mjs`はmacOSの試験の並列を2にする。`linux-workstation`と`windows-native`もfactory runnerを使う。
 - 週1回の定期実行（月曜 03:00 JST）と`test_files`未指定の手動実行は、指定された環境で全テストを回す。定期実行の対象は3環境である。
-- macOS terminal runtimeのrelease buildはGitHub-hosted `macos-latest` runnerで行う。
+- macOS terminal runtimeのrelease buildはself-hostedの`macos-native` factory runner（`self-hosted, factory, macos-native`）で行い、Linux／WindowsはGitHub-hosted runnerで行う。
 - pushは、同じcommitの全テスト（手動実行か定期実行）がもう通っている環境を流さない。枝で手動実行を通してからmainへ早送りすると、
   mainのpushは変更分類と関門だけで終わる。通っている環境が一部の時は、残りの環境だけを流す。GitHubへ聞けない時は、選んだ環境を全部流す。
   同じcommitのpush・pull requestの成功は、試験を絞っている事があるので数えない（ADR 0115）。

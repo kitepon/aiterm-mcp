@@ -174,14 +174,14 @@ function fab(t, name, text) {
   return { log: files[0], offset: () => Number(fs.readFileSync(files[1], "utf8")), mark: files[2] };
 }
 
-test("F4: one incremental read is capped at 8 MiB, says what it left out and reaches the end", async t => {
+test("F4: one incremental read is capped at 4 MiB, says what it left out and reaches the end", async t => {
   const line = "あ".repeat(99) + "\n", text = line.repeat(Math.ceil(9 * 1024 * 1024 / Buffer.byteLength(line))) + "END\n";
   for (const raw of [false, true]) {
     const seat = fab(t, "p4_cap_" + raw, text);
     const out = await core.readOutput("p4_cap_" + raw, { raw });
     assert.match(out, /first \d+ unread bytes omitted/);
     assert.match(out, /END/);
-    assert.ok(Buffer.byteLength(out) < 8 * 1024 * 1024 + 4096);
+    assert.ok(Buffer.byteLength(JSON.stringify(out)) <= 4 * 1024 * 1024, "the serialized text stays below the MCP SDK 10 MB ceiling twice over");
     assert.equal(seat.offset(), Buffer.byteLength(text));
   }
 });

@@ -12,7 +12,7 @@ Aitermのreleaseはこのrepositoryが所有する。`.github/workflows/product-
   文書だけなら文書検査、実装と文書の混在なら関連試験と文書検査を行う。
 - 手動実行の`test_files`へ既存試験fileのJSON配列を渡すと、指定OSでその試験だけを実行する。空欄は従来の全試験。
   選択実行のjob名は`selected`で、同headの全試験成功の再利用対象にしない。
-- `macos-native`はself-hostedの`mac-kite`（`self-hosted, factory, macos-native`）で試験する。Nodeは端末の`factory-node-runtime.sh`のNode 24、tmuxは導入済みの物を使う。本番の席と同居するため、`scripts/run-seat-tests.mjs`はmacOSの試験の並列を2にする。`linux-workstation`と`windows-native`もfactory runnerを使う。
+- `macos-native`はself-hostedのmacOS runner（`self-hosted, factory, macos-native`）で試験する。Nodeは端末の`factory-node-runtime.sh`のNode 24、tmuxは導入済みの物を使う。PTYとtmuxの数を抑えるため、`scripts/run-seat-tests.mjs`はmacOSの試験の並列を2にする。`linux-workstation`と`windows-native`もfactory runnerを使う。
 - 週1回の定期実行（月曜 03:00 JST）と`test_files`未指定の手動実行は、指定された環境で全テストを回す。定期実行の対象は3環境である。
 - macOS terminal runtimeのrelease buildはGitHub-hosted `macos-latest` runnerで行う。
 - pushは、同じcommitの全テスト（手動実行か定期実行）がもう通っている環境を流さない。枝で手動実行を通してからmainへ早送りすると、

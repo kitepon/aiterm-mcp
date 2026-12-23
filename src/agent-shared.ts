@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { AitermError, NativeIdentityError } from "./errors.js";
 
 /** 既存launcher／stateとの互換に残す内部profile名。新規公開APIの選択軸は AgentHarness。 */
@@ -366,8 +367,19 @@ export function agentsDir(): string {
 // main thread run at ~80% (a496e). One listing, indexed by session name, is reused while the directory is unchanged.
 const FILE_INDEX_QUIET_MS = 50; // a directory changed less than this ago may still change within the same timestamp tick: not cached
 let fileIndex: { dir: string; stamp: string; names: Map<string, string[]> } | null = null;
+const seatListing = new AsyncLocalStorage<{ dir: string; name: string; files: readonly string[] }>();
+/**
+ * Runs `body` with one seat's files already listed, for everything it awaits too and for nothing else, so a sweep over many seats reads the
+ * directory once: while it deletes, the directory never stays unchanged long enough for the index above to be cached, and every seat's
+ * record reads would list it again (~13 s for 32,000 files).
+ */
+export function withSeatFilesListed<T>(dir: string, name: string, files: readonly string[], body: () => T): T {
+  return seatListing.run({ dir, name, files }, body);
+}
 /** Every file in `dir` named `<name>.*`, as readdirSync(dir).filter(startsWith(name + ".")) would return it (session names hold no dot). */
 export function agentFilesOf(dir: string, name: string): string[] {
+  const listed = seatListing.getStore();
+  if (listed?.dir === dir && listed.name === name) return [...listed.files];
   const stat = () => { const s = fs.statSync(dir, { bigint: true }); return `${s.mtimeNs}:${s.ctimeNs}:${s.mtimeMs}`; };
   const before = stat();
   if (fileIndex?.dir === dir && fileIndex.stamp === before) return fileIndex.names.get(name) ?? [];

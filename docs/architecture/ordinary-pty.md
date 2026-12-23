@@ -13,7 +13,7 @@
 | 入力直列化・境界 | `send` / `acquireSessionSendFileLock` / `withAgentNativeOperation` | 同sessionのordinary send lock、各作用直前のadmission。managed Claudeは通常sendを拒否し専用operationを保持 |
 | 入力作用 | POSIX load-buffer/paste-buffer、Windows direct worker | load/paste途中の失敗とEnter失敗を区別。先行chunkやprefaceが入った可能性は消えない。自動再送しない |
 | 待機 | `waitCompletion` / mark file / log size / foreground | is_complete、timeout、nested、dead、quiescent、command rc。処理成功、agent完了、画面反映とは同値でない |
-| 読取と表示 | `readOutput` / offset / `stripControl` / `reduceOutput` / `rtk.ts` | delta読取・offset更新とscreen読取を区別。raw、ANSI/control/CRと表示縮約を保持。1回の読取は8MiBまで（超えた未読は先頭を省き、省いたbyte数を返してoffsetは末尾へ進む）。`wait`は新しく増えた分だけを調べ、呼び出しの取消でoffsetとmarkを使わずに止まる |
+| 読取と表示 | `readOutput` / offset / `stripControl` / `reduceOutput` / `rtk.ts` | delta読取・offset更新とscreen読取を区別。raw、ANSI/control/CRと表示縮約を保持。1回の読取は4MiBまで（超えた未読は先頭を省き、省いたbyte数を返してoffsetは末尾へ進む）。さらに、返す本文（`mode: "terminal"`の`text`、`mode: "agent_transcript"`の`text`と表示）はそれぞれ、JSONにした時のUTF-8が4MiB以下になるまで先頭を文字の境目で切り、切ったbyte数を`[… first <N> [unread ]bytes omitted …]`の見出しへ足す（本文はcontentとstructuredContentに2回入るため、公式MCP SDKのstdio clientの受信上限10MBを超えない）。`wait`は新しく増えた分だけを調べ、`until_regex`が一致を探す窓は末尾1MiB（`WAIT_SCAN_REGEX_KEEP_BYTES`）までで、始まりと終わりの間が1MiBを超えてまたがる一致は見つからない。呼び出しの取消でoffsetとmarkを使わずに止まる |
 | 一覧と終了 | `listNativeSessions` / `listSessionsResult` / `closeSessionInternal` | nativeと保存会話席を併記。登録envキーだけを公開。一覧のagent_done=trueは管理方式であって現在turnの完了でない。保存会話席の記録が読めない・一覧の途中で閉じられて消えた時は、その席だけ載せず一覧全体は返す（0.70.61、BugHub d90f8b67） |
 
 正確な各関数の開始行・本体範囲・静的callerは対応表を参照する。MCPの入力schema、結果整形とisErrorは`src/index.ts`が所有し、CLI callerはcoreの例外を各入口へ返す。

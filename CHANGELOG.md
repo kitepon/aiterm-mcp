@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A stale migration lock is taken over by exactly one waiter at a time (a `<lock>.reap` doorway), the lock records a random token and is released only by its owner, concurrent startups in one process queue per lock path, and each migrating process works in its own staging directory (`<stage>.work-<pid>-<token>`) that a dead process's successor claims by rename. Several servers starting together after a killed migration can no longer remove each other's staged records. A staging left behind when the old root is gone is removed.
+- A second delivery owner in a process that has already pinned its state root no longer loops forever choosing a root again.
+- The saved-seat generation sweep reads the `agents` directory once, so the first `pty_list` after an update no longer stalls the server for seconds on a store with many generations.
+- One `pty_read` returns at most 4 MiB, and each returned text field is at most 4 MiB as serialized JSON, so a large raw read stays under the MCP SDK's 10 MB receive limit instead of closing the connection. The omitted-bytes header counts what was left out.
+- `until_regex` matches within a rolling window of the last 1 MiB of new output; a match that spans more than 1 MiB is not found (documented).
+- The packed release notes no longer name an internal runner host.
+
 ## [0.70.184] - 2026-12-21
 
 - Release candidate. Command-line help and English error text, a durable state root, and additive `_meta` on failed tool results; existing programmatic error codes are unchanged.

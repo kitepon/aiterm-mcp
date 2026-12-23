@@ -51,7 +51,7 @@ import { codexParentFromRequest, type CodexParent } from "./codex-parent-receive
 import { claudeParentFromRequest, discardClaudeHookRequest, type ClaudeParent } from "./claude-parent-receiver.js";
 import { parentDeliveryDiagnostic } from "./parent-hook-diagnostic.js";
 import { defaultStateRoots, stateBasePinned } from "./state-root.js";
-import { resolveStateRootAtStartup } from "./state-migration.js";
+import { resolveStateRootAtStartup, setMigrationWaitAbort } from "./state-migration.js";
 import { createRuntimeAdoption, RuntimeAdoptionError, type RuntimeAdoptionConfig, type RuntimeAdoption } from "./runtime-adoption.js";
 import { cursorParentFromRequest, isCursorMcpClient, type CursorParent } from "./cursor-parent-receiver.js";
 import { waitProcessCommandLine } from "./cursor-parent-receive.js";
@@ -132,6 +132,7 @@ async function handleTool(handler: (request: unknown, extra: { _meta?: unknown }
 }
 let startupReady: Promise<void> | null = null;
 let closing = false;
+setMigrationWaitAbort(() => closing);
 let parentDelivery: ParentDeliveryManager | null = null;
 // 別端末の子の配送。記録の保存場所を分けるため、この端末の子とは別のmanagerにする。
 let remoteParentDelivery: ParentDeliveryManager | null = null;

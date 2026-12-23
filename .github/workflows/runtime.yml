@@ -22,7 +22,7 @@ env:
 
 jobs:
   build:
-    # GitHub-hosted (free for this public repository): never build on the Owner's Mac.
+    # Linux and Windows are GitHub-hosted; macOS runs on the Owner-approved `macos-native` factory runner.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -30,7 +30,7 @@ jobs:
       matrix:
         include:
           - platform: darwin
-            runner: macos-latest
+            runner: [self-hosted, factory, macos-native]
             script: build-macos-runtime.mjs
           - platform: linux
             runner: ubuntu-latest
@@ -45,6 +45,18 @@ jobs:
         # them from the dispatched ref, so a build-script fix can supply a released version's missing assets.
         with:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
+      - name: factory macOS Node (dotagents host copy)
+        if: matrix.platform == 'darwin'
+        id: macos_runtime
+        shell: bash
+        run: /usr/local/libexec/dotagents/factory-node-runtime.sh 24.24.0 a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+      - name: macOS Node on PATH
+        if: matrix.platform == 'darwin'
+        shell: bash
+        # The runner account's login shell cannot run commands; tmux starts sessions with $SHELL, so they would end at once.
+        run: |
+          echo '${{ steps.macos_runtime.outputs.directory }}/bin' >> "$GITHUB_PATH"
+          echo "runner SHELL was ${SHELL:-unset}"; echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
       - name: resolve version
         shell: bash
         run: |

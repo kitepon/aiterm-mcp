@@ -22,10 +22,10 @@ const work = path.join(out, ".work");
 fs.mkdirSync(path.join(work, "dl"), { recursive: true });
 
 // Pinned inputs; bump together with their sha256.
-const NODE = "22.23.4";
+const NODE = "22.24.0";
 const SOURCES = {
-  "node-arm64": [`https://nodejs.org/dist/v${NODE}/node-v${NODE}-darwin-arm64.tar.gz`, "c9e1dbc748b33ed2d14f42445191ecaf14c56259c7a9a26d0042c49ec2b66428"],
-  "node-x64": [`https://nodejs.org/dist/v${NODE}/node-v${NODE}-darwin-x64.tar.gz`, "efcc2b0db6f94bf53eddb038fe2b370277a042bd29e4f19b8f8e23598795b819"],
+  "node-arm64": [`https://nodejs.org/dist/v${NODE}/node-v${NODE}-darwin-arm64.tar.gz`, "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"],
+  "node-x64": [`https://nodejs.org/dist/v${NODE}/node-v${NODE}-darwin-x64.tar.gz`, "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741"],
   tmux: ["https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz", "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e"],
   libevent: ["https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz", "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c"],
   utf8proc: ["https://github.com/JuliaStrings/utf8proc/releases/download/v2.12.0/utf8proc-2.12.0.tar.gz", "a393fbef160835fb315bc3e91ba8d86f7a73a7cec9e6198b6c60b848b498bfeb"],

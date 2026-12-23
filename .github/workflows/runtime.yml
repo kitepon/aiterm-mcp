@@ -14,7 +14,8 @@ on:
         required: true
 
 permissions:
-  contents: write
+  # The build jobs only read the repository; the publish job alone writes release assets.
+  contents: read
 
 env:
   VERSION_INPUT: ${{ github.event_name == 'release' && github.event.release.tag_name || format('v{0}', inputs.version) }}
@@ -98,6 +99,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

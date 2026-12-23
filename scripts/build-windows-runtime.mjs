@@ -22,9 +22,9 @@ const work = path.join(out, ".work");
 fs.mkdirSync(path.join(work, "dl"), { recursive: true });
 
 // Pinned like the other builders (same Node release); the zip must also match the published SHASUMS256.txt.
-const NODE = "22.23.4";
+const NODE = "22.24.0";
 const NODE_ZIP = `node-v${NODE}-win-x64.zip`;
-const NODE_SHA256 = "cbc74b5e0982c9dbb41525fd8fb5dcd32fbee237863f7829072f4639a1ce5f20";
+const NODE_SHA256 = "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366";
 const DIST = `https://nodejs.org/dist/v${NODE}`;
 // psmux: the version Aiterm requires at least (tmux-runtime.ts psmuxVersionSupported), official windows-x64 release zip.
 const PSMUX = "3.3.8";

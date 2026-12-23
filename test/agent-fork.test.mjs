@@ -118,3 +118,18 @@ test('a forked rollout before its first input stays undecided, so a waiter re-re
  assert.equal(codexTranscriptMatchesLaunch(file,meta),true);
  fs.rmSync(dir,{recursive:true,force:true});
 });
+
+test('SEC-304: sibling symlinks to the folder, a subfolder of it and an ancestor of it never make it writable',{skip:process.platform==='win32'},()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'fork-ban-link-')),a=path.join(root,'A'),b=path.join(a,'B'),inside=path.join(b,'project'),outside=path.join(root,'outside');
+ fs.mkdirSync(path.join(inside,'sub'),{recursive:true});fs.mkdirSync(outside);
+ fs.symlinkSync(inside,path.join(b,'to-folder'));fs.symlinkSync(path.join(inside,'sub'),path.join(b,'to-sub'));
+ fs.symlinkSync(b,path.join(a,'to-ancestor'));fs.symlinkSync(a,path.join(root,'to-grandparent'));
+ const ban=probeWriteBan(inside);
+ const [bin,...args]=writeBanPrefix(ban);
+ const paths=[path.join(b,'to-folder'),path.join(b,'to-sub'),path.join(a,'to-ancestor','project'),path.join(root,'to-grandparent','B','project'),inside];
+ const script=paths.map((p,i)=>`touch '${p}/w${i}' 2>/dev/null && echo WROTE${i};`).join(' ')+` echo y > '${outside}/o.txt' && echo OUTSIDE`;
+ const r=spawnSync(bin,[...args,'/bin/sh','-c',script],{encoding:'utf8'});
+ assert.equal(r.stdout.trim().split('\n').join(' '),'OUTSIDE',r.stderr);
+ assert.deepEqual(fs.readdirSync(inside),['sub']);assert.deepEqual(fs.readdirSync(path.join(inside,'sub')),[]);
+ fs.rmSync(root,{recursive:true,force:true});
+});

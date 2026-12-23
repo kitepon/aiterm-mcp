@@ -342,15 +342,25 @@ export function stateRootCandidates(): string[] {
   return [...new Set(bases.filter((base): base is string => typeof base === "string" && base !== "").map(base => path.join(base, name)))];
 }
 
+let ensuredRoot: string | null = null;
+/** One synchronous pass (a pty_list over many seats) resolves the state root once: every agentsDir() inside it returns that root. */
+export function withEnsuredStateRoot<T>(body: () => T): T {
+  if (ensuredRoot !== null) return body();
+  ensuredRoot = ensureStateRoot();
+  try { return body(); } finally { ensuredRoot = null; }
+}
+
 export function ensureStateRoot(): string {
+  if (ensuredRoot !== null) return ensuredRoot;
   // state root は AITERM_STATE_BASE／Windows隔離時TMPDIR／XDG_RUNTIME_DIR／持ち越せる<home>/.aiterm/state／os.tmpdir()（最後の手段）の順で選んだ基準の下に作る。
   // 以前はここで symlink・owner・mode を検査していたが、共有 /tmp に敵対的な同居主体がいる
   // 前提の防御であり、対応 OS の既定配置では成立しない（オーナー裁定 2026-08-19）。
   // 作成時の 0o700 は検査ではなく妥当な既定として残す。経路の異常は以降の
   // open/stat が OS エラーとしてそのまま露出させる。
-  const defaults = defaultStateRoots();
   // Also stamps a fresh durable root, so that an old Aiterm creating this os.tmpdir() root later cannot pull the state back there.
-  if (defaults && !stateBasePinned()) migrateStateRoot(defaults);
+  // A pinned process never migrates, so it does not even resolve the default roots.
+  const defaults = stateBasePinned() ? null : defaultStateRoots();
+  if (defaults) migrateStateRoot(defaults);
   const root = stateRoot(), agents = path.join(root, "agents");
   // Called thousands of times a second by pty_list/observe (mkdir was ~10% of the execution server's main thread, incident
   // runtime-supervisor-cpu): an existing directory needs one stat, not two mkdir calls.

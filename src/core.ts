@@ -144,6 +144,7 @@ import {
   agentsDir,
   agentFilesOf,
   withSeatFilesListed,
+  withEnsuredStateRoot,
   forgetRecord,
   readAgentGeneration, selectAgentMetadataFile, publishAgentGeneration,
   agentEventPath,
@@ -2791,6 +2792,9 @@ let lastSavedSessionSweepAt = 0;
  * cwd/harness/parent replaced them, or they are past Claude's own transcript retention. Oldest first. A name that is not clearly
  * dormant and readable is never listed. */
 export function savedSessionRetirees(live: ReadonlySet<string>, now = Date.now()): { name: string; launch_id: string; torn?: true }[] {
+  return withEnsuredStateRoot(() => savedSessionRetireesIn(live, now));
+}
+function savedSessionRetireesIn(live: ReadonlySet<string>, now: number): { name: string; launch_id: string; torn?: true }[] {
   const seats: { name: string; launch_id: string; created: number; idle: number; key: string | null; dormant: boolean; fork: boolean }[] = [];
   for (const name of savedAgentSessionNames()) {
     try {
@@ -2960,6 +2964,9 @@ const listedMeta = new WeakMap<ListedSession, AgentMetadata | null>();
 
 /** `vanished` is the public pty_list's view only: generation existence (observeSessionGeneration) and lineage keep native + dormant. */
 export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux, o: { vanished?: boolean } = {}): ReturnType<typeof listNativeSessionsResult> {
+  return withEnsuredStateRoot(() => listSessionsResultIn(envKeys, runTmux, o));
+}
+function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vanished?: boolean }): ReturnType<typeof listNativeSessionsResult> {
   const result = listNativeSessionsResult(envKeys, runTmux);
   const present = new Set(result.sessions.map(row => row.session_id));
   for (const name of savedAgentSessionNames()) {
@@ -2991,6 +2998,9 @@ export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux 
 }
 
 export function listSessions(result = listSessionsResult()): string {
+  return withEnsuredStateRoot(() => listSessionsIn(result));
+}
+function listSessionsIn(result: ReturnType<typeof listSessionsResult>): string {
   if (result.sessions.length) {
     return result.sessions
       .map((session) => {

@@ -7,19 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- A stale migration lock is taken over by exactly one waiter at a time (a `<lock>.reap` doorway), the lock records a random token and is released only by its owner, concurrent startups in one process queue per lock path, and each migrating process works in its own staging directory (`<stage>.work-<pid>-<token>`) that a dead process's successor claims by rename. Several servers starting together after a killed migration can no longer remove each other's staged records. A staging left behind when the old root is gone is removed.
-- A second delivery owner in a process that has already pinned its state root no longer loops forever choosing a root again.
-- The saved-seat generation sweep reads the `agents` directory once, so the first `pty_list` after an update no longer stalls the server for seconds on a store with many generations.
-- One `pty_read` returns at most 4 MiB, and each returned text field is at most 4 MiB as serialized JSON, so a large raw read stays under the MCP SDK's 10 MB receive limit instead of closing the connection. The omitted-bytes header counts what was left out.
-- `until_regex` matches within a rolling window of the last 1 MiB of new output; a match that spans more than 1 MiB is not found (documented).
-- The packed release notes no longer name an internal runner host.
-
 ## [0.70.184] - 2026-12-21
 
 - Release candidate. Command-line help and English error text, a durable state root, and additive `_meta` on failed tool results; existing programmatic error codes are unchanged.
+- A stale migration lock is taken over by exactly one waiter at a time (a `<lock>.reap` doorway), the lock records a random token and is released only by its owner, concurrent startups in one process queue per lock path, and each migrating process works in its own staging directory (`<stage>.work-<pid>-<token>`) that a dead process's successor claims by rename. Several servers starting together after a killed migration can no longer remove each other's staged records. A staging left behind when the old root is gone is removed.
+- A second delivery owner in a process that has already pinned its state root no longer loops forever choosing a root again.
+- The saved-seat generation sweep reads the `agents` directory once, so the first `pty_list` after an update no longer stalls the server for seconds on a store with many generations.
+- The packed release notes no longer name an internal runner host.
+- A server whose client has no delivery owner (Claude Desktop, Grok, Antigravity and other clients) now settles its state root once at startup and keeps it, so a migration lock held for more than 30 seconds no longer stalls every tool call for 30 seconds again and again. A server that stays on the old root registers itself there (`mcp-server-<pid>-<token>.lock`), so a migrating peer sees it and leaves the old root in place; a peer that is committing its move is waited for first. A server that is closing pins nothing and leaves no file. Two servers in one process no longer wait for each other inside a blocking call.
+- `pty_list` resolves the state root once per call instead of once per seat per lookup.
+- Taking over a stale migration lock never removes a lock that has just disappeared.
 - MCP startup no longer blocks: `initialize`, `tools/list` and `ping` answer while the state root is migrated or its lock is waited for; tool calls wait for it. The migration hard-links unchanged files on the same filesystem and resumes its staging directory after a kill.
 - Each seat keeps the machine stream files of its current launch and the one before; older ones are removed once a newer launch is ready. ACP `session/load` replay notifications are no longer written to the new stream.
-- One incremental `pty_read` returns at most 8 MiB and says how many unread bytes it left out. `wait` scans only new output and stops when the call is cancelled, without consuming output or a mark.
+- One incremental `pty_read` returns at most 4 MiB, and each returned text field is at most 4 MiB as serialized JSON (it is sent twice in the reply, and the official MCP SDK client closes the connection above 10 MB); the omitted-bytes header says how many bytes were left out. `wait` scans only new output and stops when the call is cancelled, without consuming output or a mark. `until_regex` matches within a rolling window of the last 1 MiB of new output; a match that spans more than 1 MiB is not found.
 - `pty_list` reuses parsed seat records while their files are unchanged.
 - `aiterm-runtime-errors`, `aiterm-wait` and `aiterm-remote-terminal` accept `--help` / `-h` and print English usage on stdout with exit 0 (`aiterm-wait` no longer rejects `--help` as an unknown flag; `aiterm-remote-terminal` no longer exits 64). `aiterm-setup` and `aiterm-update` print English usage. A mistyped `aiterm-runtime-errors` command now prints its usage and `{"ok":false,"code":"AITERM_RUNTIME_ERRORS_USAGE"}` instead of being reported as `AITERM_RUNTIME_ERROR_STORE_OPERATION_FAILED`.
 - The usage, help and error text of `aiterm-setup`, `aiterm-update`, `aiterm-wait` and `aiterm-runtime-errors`, the `agent_wait.include_answer` schema description, and the `AGENT_AUTH_INPUT_INVALID` messages are now English.

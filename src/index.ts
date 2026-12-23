@@ -51,7 +51,7 @@ import { codexParentFromRequest, type CodexParent } from "./codex-parent-receive
 import { claudeParentFromRequest, discardClaudeHookRequest, type ClaudeParent } from "./claude-parent-receiver.js";
 import { parentDeliveryDiagnostic } from "./parent-hook-diagnostic.js";
 import { defaultStateRoots, stateBasePinned } from "./state-root.js";
-import { resolveStateRootAtStartup, setMigrationWaitAbort } from "./state-migration.js";
+import { resolveStateRootAtStartup } from "./state-migration.js";
 import { createRuntimeAdoption, RuntimeAdoptionError, type RuntimeAdoptionConfig, type RuntimeAdoption } from "./runtime-adoption.js";
 import { cursorParentFromRequest, isCursorMcpClient, type CursorParent } from "./cursor-parent-receiver.js";
 import { waitProcessCommandLine } from "./cursor-parent-receive.js";
@@ -121,7 +121,8 @@ server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown,
   })) as typeof server.server.setRequestHandler;
 async function handleTool(handler: (request: unknown, extra: { _meta?: unknown }) => unknown, request: unknown, extra: { _meta?: unknown }) {
     // Every tool reads or writes state, so it waits for the startup to settle the state root; initialize, tools/list and ping do not.
-    if (startupReady && (request as { params?: { name?: unknown } })?.params?.name !== RUNTIME_ADOPTION_TOOL) await startupReady;
+    const ready = ensureStartup?.() ?? startupReady;
+    if (ready && (request as { params?: { name?: unknown } })?.params?.name !== RUNTIME_ADOPTION_TOOL) await ready;
     let result = await handler(request, extra) as { isError?: boolean; content?: { type: string; text?: string }[] } | undefined;
     const params = (request as { params?: { name?: string; arguments?: { session_id?: unknown } } } | null)?.params;
     if (params?.name === "pty_send") result = finalizePtySendError(result, params.arguments?.session_id,
@@ -132,7 +133,8 @@ async function handleTool(handler: (request: unknown, extra: { _meta?: unknown }
 }
 let startupReady: Promise<void> | null = null;
 let closing = false;
-setMigrationWaitAbort(() => closing);
+// Starts this server's startup when it is active; a tool call can arrive before notifications/initialized has started it.
+let ensureStartup: (() => Promise<void> | null) | null = null;
 let parentDelivery: ParentDeliveryManager | null = null;
 // 別端末の子の配送。記録の保存場所を分けるため、この端末の子とは別のmanagerにする。
 let remoteParentDelivery: ParentDeliveryManager | null = null;
@@ -2230,9 +2232,11 @@ registerAgentTool(
     }
   };
   // Once per server: migrate the state root without blocking the event loop, then start the delivery owners and the forward upkeep.
-  const startUp = () => startupReady ??= resolveStateRootAtStartup(stateBasePinned() ? null : defaultStateRoots(), () => { if (!closing) startParentManagers(); })
-    .then(() => { if (!closing) maintainSeatForwards(); })
+  let removeResidency: () => void = () => {};
+  const startUp = () => startupReady ??= resolveStateRootAtStartup(stateBasePinned() ? null : defaultStateRoots(), () => { if (!closing) startParentManagers(); }, { aborted: () => closing })
+    .then(detach => { removeResidency = detach; if (!closing) maintainSeatForwards(); })
     .catch(error => { process.stderr.write(`aiterm: startup failed: ${error instanceof Error ? error.message : String(error)}\n`); });
+  ensureStartup = () => (!adoption || adoption.state === "active") && server.server.getClientVersion() ? startUp() : null;
   server.server.oninitialized = () => {
     core.setParentClient(server.server.getClientVersion()?.name ?? null);
     // Standby must not start recovery/heartbeat timers or claim records; activation starts them.
@@ -2240,7 +2244,7 @@ registerAgentTool(
   };
   // One close per manager: retire awaits it, a later transport close reuses the same promise.
   let managersClosed: Promise<void> | null = null;
-  const closeAll = () => Promise.all([parentDelivery?.close(), remoteParentDelivery?.close()]).then(() => undefined);
+  const closeAll = () => Promise.all([parentDelivery?.close(), remoteParentDelivery?.close()]).then(() => removeResidency());
   // A shutdown during the startup waits for it, so that no timer or owner record is left behind.
   const closeParentManagers = () => { closing = true; return managersClosed ??= startupReady ? startupReady.then(closeAll) : closeAll(); };
   server.server.onclose = () => {

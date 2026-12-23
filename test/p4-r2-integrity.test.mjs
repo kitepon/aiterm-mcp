@@ -121,3 +121,70 @@ test('R2-D3: withSeatFilesListed serves the listed files to the async chain of o
   assert.deepEqual(inside, [listed, []], 'the listed seat is served without reading the directory; another seat reads it');
   assert.deepEqual(agentFilesOf(dir, 'seatA'), ['seatA.1.x'], 'outside the chain the directory is read');
 });
+
+// R3-F2: a server whose client has no delivery owner settles its base at startup and leaves a residency file on an old root that is in use.
+function startup(w, scenario) {
+  const body = `await import(${dist('core.js')});const sm=await import(${dist('state-migration.js')});const {defaultStateRoots,stateBasePinned,runtimeStateBase}=await import(${dist('state-root.js')});const fs=await import('node:fs');const path=await import('node:path');
+const r=defaultStateRoots();fs.mkdirSync(r.legacyRoot+'/agents',{recursive:true});
+${scenario}
+const detach=await sm.resolveStateRootAtStartup(r,()=>{},{aborted:()=>aborted});
+const residency=()=>fs.existsSync(r.legacyRoot)?fs.readdirSync(r.legacyRoot).filter(n=>/^mcp-server-.+\\.lock$/.test(n)):[];
+const out={pinned:stateBasePinned(),onLegacy:runtimeStateBase()===path.dirname(r.legacyRoot),onDurable:runtimeStateBase()===r.durableBase,residency:residency().length,legacyExists:fs.existsSync(r.legacyRoot)};
+detach();out.afterDetach=residency().length;console.log(JSON.stringify(out));process.exit(0);`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', body], { env: w.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout.trim().split('\n').at(-1));
+}
+test('R3-F2: an old root in use is kept, pinned and marked by the server, and the mark goes when the server closes', { skip: posixOnly }, t => {
+  const w = world(t);
+  const out = startup(w, `fs.writeFileSync(r.legacyRoot+'/x.lock',String(process.ppid));let aborted=false;`);
+  assert.deepEqual(out, { pinned: true, onLegacy: true, onDurable: false, residency: 1, legacyExists: true, afterDetach: 0 });
+});
+test('R3-F2: an idle old root is migrated at startup and nothing is left in it', { skip: posixOnly }, t => {
+  const w = world(t);
+  const out = startup(w, 'let aborted=false;');
+  assert.deepEqual(out, { pinned: true, onLegacy: false, onDurable: true, residency: 0, legacyExists: false, afterDetach: 0 });
+});
+test('R3-F2: a server that is closing pins nothing and writes nothing', { skip: posixOnly }, t => {
+  const w = world(t);
+  const out = startup(w, `fs.writeFileSync(r.legacyRoot+'/x.lock',String(process.ppid));let aborted=true;`);
+  assert.equal(out.pinned, false);
+  assert.equal(out.residency, 0);
+});
+test('R3-F2: the commit fence holds a caller that could not take the lock until the mover is done', { skip: posixOnly }, async t => {
+  const w = world(t);
+  fs.mkdirSync(w.durable, { recursive: true });
+  const committing = path.join(w.durable, `.aiterm-mcp-${w.uid}.migrate.lock.committing`);
+  fs.writeFileSync(committing, JSON.stringify({ pid: process.pid }));
+  // The mover finishes 400 ms after the waiting process says it has started waiting, however long its startup took.
+  const body = `await import(${dist('core.js')});const sm=await import(${dist('state-migration.js')});const {defaultStateRoots}=await import(${dist('state-root.js')});
+const r=defaultStateRoots();console.log('waiting');const t=Date.now();sm.waitForMigrationCommit(r);console.log(Date.now()-t);`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', body], { env: w.env });
+  t.after(() => child.kill());
+  let out = '', released = false;
+  const waited = await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => {
+      out += chunk;
+      if (!released && out.includes('waiting')) { released = true; setTimeout(() => fs.rmSync(committing, { force: true }), 400); }
+      const done = /\n(\d+)\n$/.exec(out); if (done) resolve(Number(done[1]));
+    });
+    child.on('close', () => reject(new Error(`no result: ${out}`)));
+  });
+  assert.ok(waited >= 350 && waited < 6000, `waited ${waited} ms`);
+});
+
+// R3-R1: one pass resolves the state root once.
+test('R3-R1: withEnsuredStateRoot resolves the root once for the whole pass', async () => {
+  const { withEnsuredStateRoot, ensureStateRoot } = await import('../dist/agent-shared.js');
+  const base = process.env.AITERM_STATE_BASE;
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'p4r3-base-'));
+  try {
+    const first = ensureStateRoot();
+    const seen = withEnsuredStateRoot(() => { const inside = ensureStateRoot(); process.env.AITERM_STATE_BASE = other; return [inside, ensureStateRoot()]; });
+    assert.deepEqual(seen, [first, first], 'inside the pass the root does not move');
+    assert.notEqual(ensureStateRoot(), first, 'after the pass it is resolved again');
+  } finally {
+    if (base === undefined) delete process.env.AITERM_STATE_BASE; else process.env.AITERM_STATE_BASE = base;
+    fs.rmSync(other, { recursive: true, force: true });
+  }
+});

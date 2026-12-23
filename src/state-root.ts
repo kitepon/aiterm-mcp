@@ -82,8 +82,8 @@ export function defaultStateRoots(): DefaultStateRoots | null {
 
 let pinned: string | null = null;
 /** A process that started delivering on a default root keeps it: a later fresh process migrates. */
-export function pinStateBase(): void {
-  if (defaultStateRoots()) pinned = runtimeStateBase();
+export function pinStateBase(base?: string): void {
+  if (defaultStateRoots()) pinned = base ?? runtimeStateBase();
 }
 export const stateBasePinned = (): boolean => pinned !== null;
 

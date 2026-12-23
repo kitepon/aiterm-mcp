@@ -9,6 +9,7 @@ import { AitermError } from "./errors.js";
 import { isWin } from "./tmux-runtime.js";
 import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
 import type { ExecutionActorObservation } from "./execution-inventory.js";
+import { powershellLiteral } from "./powershell-quote.js";
 
 export interface NativeProcessIdentity {
   pid: number;
@@ -414,7 +415,7 @@ export function idleClockCommand(delayMs: number, executable: string, args: stri
   if (!windows) return { executable: "/bin/sh", args: ["-c",
     'aiterm_delay=$1; shift; sleep "$aiterm_delay" || exit; while :; do "$@"; aiterm_status=$?; [ "$aiterm_status" -eq 75 ] || exit "$aiterm_status"; sleep 60 || exit; done',
     "aiterm-idle-clock", String(seconds), executable, ...args] };
-  const quote = (value: string) => "'" + value.replace(/'/g, "''") + "'";
+  const quote = powershellLiteral;
   const script = `$ErrorActionPreference='Stop'; Start-Sleep -Seconds ${seconds}; do { & ${[executable, ...args].map(quote).join(" ")}; if ($null -eq $LASTEXITCODE) { exit 2 }; $aiterm_status=$LASTEXITCODE; if ($aiterm_status -eq 75) { Start-Sleep -Seconds 60 } } while ($aiterm_status -eq 75); exit $aiterm_status`;
   return { executable: resolveWindowsPowerShell7(), args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")] };

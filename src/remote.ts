@@ -17,6 +17,7 @@ import { RemoteTerminalError, SshStdioTransport, classifySshFailure, pinnedSshAr
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string; bin: Record<string, string> };
 
 import { isAllowedSshOption, remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
+import { powershellLiteral } from "./powershell-quote.js";
 export { isAllowedSshOption, remoteTargetSchema, remoteInputSchema, remoteInputDescription, type RemoteTarget, type RemoteInput } from "./remote-contract.js";
 
 // 平文で受け取ったパスフレーズは、このMCP processのメモリにだけ置く。ControlMasterが落ちた後の再接続に使う。
@@ -230,7 +231,7 @@ export function posixCommand(script: string): string {
 export interface TerminalScript { posix: string; windows: string }
 
 /** PowerShellの単引用符literal。`'`だけが特別で、`$`・空白・二重引用符・非ASCIIはそのまま文字になる。 */
-export const powershellQuote = (value: string): string => `'${value.replace(/'/g, "''")}'`;
+export const powershellQuote = powershellLiteral;
 
 /** `& 'prog' 'arg'...`。引数は全て単引用符で包む。 */
 export const powershellInvoke = (argv: string[]): string => `& ${argv.map(powershellQuote).join(" ")}`;

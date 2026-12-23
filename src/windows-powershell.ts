@@ -5,13 +5,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { AitermError } from "./errors.js";
 import { runtimeStateBase } from "./state-root.js";
+import { powershellLiteral } from "./powershell-quote.js";
 
 export const WINDOWS_POWERSHELL_7_COMMAND = "pwsh.exe";
 export const WINDOWS_POWERSHELL_7_INSTALL = "winget install --id Microsoft.PowerShell --source winget";
 export const WINDOWS_POWERSHELL_7_FIXTURE = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
 
 export function powershellInvocation(command: string, args: string[]): string[] {
-  const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  const literal = powershellLiteral;
   const script = `& ${[command, ...args].map(literal).join(" ")}; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE`;
   return ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
 }

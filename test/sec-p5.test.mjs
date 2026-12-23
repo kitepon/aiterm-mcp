@@ -60,3 +60,34 @@ test('SEC-305: 4 MiB of spaces ending in a non-space is linear', () => {
 test('SEC-305: 4 MiB of repeated ESC ^ and ESC _ and ESC X without terminators is linear', () => {
   for (const kind of ['^', '_', 'X']) assert.equal(within(1000, () => stripControl(`\x1b${kind}a`.repeat(1.3 * MiB))), 'a'.repeat(1.3 * MiB));
 });
+
+// SEC-302: one shared PowerShell single-quote literal.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { powershellLiteral } from '../dist/powershell-quote.js';
+import { powershellInvocation, resolveWindowsPowerShell7 } from '../dist/windows-powershell.js';
+
+const QUOTES = ["'", '\u2018', '\u2019', '\u201a', '\u201b'];
+test('SEC-302: ASCII quotes are doubled as before and every PowerShell single-quote character is doubled', () => {
+  assert.equal(powershellLiteral('plain'), "'plain'");
+  assert.equal(powershellLiteral("it's"), "'it''s'");
+  for (const quote of QUOTES) {
+    assert.equal(powershellLiteral(`a${quote}b`), `'a${quote}${quote}b'`);
+    assert.equal(powershellLiteral(`${quote}; marker`), `'${quote}${quote}; marker'`);
+  }
+  assert.throws(() => powershellLiteral('a\u0000b'), /POWERSHELL_LITERAL_INVALID/);
+});
+test('SEC-302: Windows: a value with a curly single quote, alone or followed by a second statement, arrives unchanged and runs nothing', { skip: process.platform !== 'win32' && 'PowerShell on Windows' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec302-'));
+  try {
+    const marker = path.join(dir, 'ran.txt');
+    for (const quote of QUOTES) for (const tail of ['', `"; Set-Content -LiteralPath '${marker}' -Value x; "`, `'; Set-Content -LiteralPath '${marker}' -Value x; '`]) {
+      const value = `a${quote}${tail}b`;
+      const run = spawnSync(resolveWindowsPowerShell7(), powershellInvocation(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', value]), { encoding: 'utf8' });
+      assert.equal(run.stdout, value, `${JSON.stringify(value)} ${run.stderr}`);
+      assert.equal(fs.existsSync(marker), false, `second statement ran for ${JSON.stringify(value)}`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

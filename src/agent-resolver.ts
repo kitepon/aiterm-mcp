@@ -8,6 +8,7 @@ import { AitermError } from "./errors.js";
 import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
 import { isWin, spawnInMacGuiWhenOutsideAqua } from "./tmux-runtime.js";
 import type { AgentKind } from "./core.js";
+import { powershellLiteral } from "./powershell-quote.js";
 
 export function isUsableExecutableFile(candidate: string): boolean {
   try {
@@ -297,7 +298,7 @@ export function npmShimExecutable(shim: string): string | null {
 /** Owned Windows agent launch: PowerShell uses argv, without interactive MSYS input. */
 export function windowsAgentLaunchLine(cwd: string | null, env: [string, string | null][], argv: string[],
   exited?: { file: string; launch_id: string }): string {
-  const psq = (value: string) => `'${value.replace(/'/g, "''")}'`;
+  const psq = powershellLiteral;
   const parts: string[] = [];
   if (cwd) parts.push(`Set-Location -LiteralPath ${psq(cwd)}`);
   for (const [name, value] of env) {
@@ -316,7 +317,7 @@ export function windowsAgentLaunchLine(cwd: string | null, env: [string, string 
  * is not subject to ExecutionPolicy, unlike running a .ps1.
  */
 export function windowsLaunchIndirection(file: string): string {
-  const f = `'${file.replace(/'/g, "''")}'`;
+  const f = powershellLiteral(file);
   return `$aitermLaunch=[IO.File]::ReadAllText(${f}); Remove-Item -LiteralPath ${f}; Invoke-Expression $aitermLaunch`;
 }
 

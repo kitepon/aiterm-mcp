@@ -4,8 +4,9 @@ import { mkdirSync, lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
 import { CodexDeliveryError } from "./codex-delivery-error.js";
+import { powershellLiteral } from "./powershell-quote.js";
 
-export const quotePowerShell = (value: string): string => `'${value.replace(/'/g, "''")}'`;
+export const quotePowerShell = powershellLiteral;
 
 export function windowsPowerShellSync(script: string, timeout = 15_000): string {
   const source = "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n" + script;

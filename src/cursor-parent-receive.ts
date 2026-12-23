@@ -5,6 +5,7 @@ import * as steer from "aiterm-steer-delivery";
 import { cursorHookRoots } from "./cursor-parent-receiver.js";
 import { liveNodeExecutable } from "./live-node.js";
 import type { AgentWaitProcess } from "./core.js";
+import { powershellLiteral } from "./powershell-quote.js";
 
 export function cursorReceiveProcess(deliveryId: string, executable = liveNodeExecutable()): AgentWaitProcess {
   return steer.cursorReceiveProcess(fileURLToPath(import.meta.url), deliveryId, executable);
@@ -13,7 +14,7 @@ export function cursorReceiveProcess(deliveryId: string, executable = liveNodeEx
 /** 背景processの起動情報を、親のshellへ書ける1行にする（Windowsの既定shellはPowerShell）。 */
 export function waitProcessCommandLine(wait: { executable: string; args: string[] }, platform: NodeJS.Platform = process.platform): string {
   const values = [wait.executable, ...wait.args];
-  if (platform === "win32") return `& ${values.map(value => `'${value.replace(/'/g, "''")}'`).join(" ")}`;
+  if (platform === "win32") return `& ${values.map(powershellLiteral).join(" ")}`;
   return values.map(value => `'${value.replace(/'/g, "'\\''")}'`).join(" ");
 }
 

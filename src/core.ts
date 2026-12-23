@@ -729,6 +729,11 @@ function nativeKnownAbsent(name: string): boolean {
   return native.state === "known" && !native.sessions.some(row => row.session_id === name);
 }
 
+/** A live, hibernated or unfinished seat of this computer uses the name: another machine's answer must not take it over. */
+export function localSeatHoldsName(name: string): boolean {
+  return sessionExists(name) || !!tryLoadAgentMetadata(name) || isTornHibernatedRecord(name);
+}
+
 /** Windows: the full PowerShell launch command goes to a private file; only the short reader line is typed (and shown). */
 export function windowsLaunchTyped(name: string, launchId: string, full: string): string {
   const file = agentMetadataPath(name, launchId) + ".launch.ps1";

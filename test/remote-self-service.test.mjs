@@ -815,5 +815,5 @@ test("runtime assets: the publish job's fixed list holds the Windows zip, the wo
   assert.equal(spawnSync(process.execPath, ["--check", "scripts/build-windows-runtime.mjs"]).status, 0);
   const builder = fs.readFileSync("scripts/build-windows-runtime.mjs", "utf8");
   assert.match(builder, /"\\r\\n"/, "the .cmd wrappers are written with CRLF");
-  assert.match(builder, /cbc74b5e0982c9dbb41525fd8fb5dcd32fbee237863f7829072f4639a1ce5f20/);
+  assert.match(builder, /4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366/);
 });

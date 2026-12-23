@@ -11,6 +11,19 @@ function provenEffect(meta: any): SendEffect | null {
   return meta["aiterm/resume_pending"] || meta["aiterm/resume_unavailable"] || meta["aiterm/resume_secrets"] ? "not_started" : null;
 }
 
+// Refusals Aiterm only gives before any keystroke (external-contracts.md). Another machine's "not_started" counts with one of these.
+const PRE_SEND_CODES = new Set(["AGENT_INPUT_NOT_READY", "AGENT_INPUT_TARGET_UNAVAILABLE", "AGENT_SEND_BUSY", "AGENT_SESSION_REQUIRED",
+  "CLAUDE_SELECT_MENU_OPEN", "AGENT_TUI_BACKGROUNDED", "AGENT_TTY_COOKED", "REMOTE_IMAGE_UNSUPPORTED", "IMAGE_TOO_LARGE"]);
+
+/** A remote reply's send effect is never lowered on its word alone: without a typed pre-send refusal it is "possible". */
+export function distrustRemoteSendEffect(meta: any, text: string): any {
+  const claimed = meta?.[SEND_EFFECT_META];
+  if (claimed === undefined) return meta;
+  const code = meta[ERROR_CODE_META]?.code ?? errorCode(text);
+  if (claimed?.effect === "not_started" && (PRE_SEND_CODES.has(code) || provenEffect(meta) === "not_started")) return meta;
+  return { ...meta, [SEND_EFFECT_META]: { ...claimed, effect: "possible" } };
+}
+
 /** Adds the two keys a pty_send error lacks. Keys already present (a remote terminal's) stay; floor applies when nothing typed proves the effect. */
 export function finalizePtySendError(result: any, sessionId: unknown, floor: SendEffect): any {
   if (!result?.isError) return result;

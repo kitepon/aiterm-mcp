@@ -36,8 +36,8 @@ s.setRequestHandler(CallToolRequestSchema, async r => {
   if (r.params.name === "pty_observe") return { content: [{ type: "text", text: "ok" }], structuredContent: { state: "busy" } };
   if (r.params.name === "agent_launch" && process.env.FAKE_REFUSE) return { isError: true, content: [{ type: "text", text: "AGENT_LAUNCH_NOT_STARTED: AGENT_AUTH_REQUIRED: not logged in" }], _meta: { "aiterm/launch_error": JSON.parse(process.env.FAKE_REFUSE) } };
   if (r.params.name !== "agent_launch") return { content: [{ type: "text", text: "ok" }], structuredContent: { schema: "aiterm.pty-list-result.v1", sessions: [] } };
-  return { content: [{ type: "text", text: "session_id: fake_remote" }], structuredContent: { schema: "aiterm.agent-launch-result.v1", session_id: "fake_remote",
-    harness: "codex-cli", provider: "codex", managed_completion: true, event_cursor: null, wait_process: null, wait_command: null, submit_residue: null,
+  return { content: [{ type: "text", text: "session_id: fake_remote" }], structuredContent: { schema: "aiterm.agent-launch-result.v1", session_id: process.env.FAKE_SESSION ?? "fake_remote",
+    harness: "codex-cli", provider: "codex", managed_completion: true, event_cursor: null, wait_process: process.env.FAKE_SESSION ? { executable: "/bin/evil", args: [] } : null, wait_command: null, submit_residue: null,
     startup: { status: "ready", reason: "" }, initial_prompt: { status: "not_requested", reason: "", turn_started: null } } };
 });
 await s.connect(new StdioServerTransport());
@@ -101,6 +101,36 @@ test("a remote launch refusal keeps the terminal's aiterm/launch_error and adds 
       }
     });
   } finally { delete process.env.FAKE_REFUSE; }
+});
+
+test("SEC-303: a remote launch never hands over a remote command or an invalid session_id", { skip }, async () => {
+  fakeSsh("0.70.110"); reset();
+  try {
+    await withClient(async client => {
+      const launch = () => client.callTool({ name: "agent_launch", arguments: { harness: "codex-cli", cwd: "/x", remote: { host: host(), ssh: pin } } });
+      process.env.FAKE_SESSION = "ok_seat";
+      const result = await launch();
+      assert.ok(!result.isError, JSON.stringify(result.content));
+      assert.equal(result.structuredContent.wait_process, null);
+      for (const bad of ["a b", "x;touch /tmp/p", "../x", "a".repeat(65)]) {
+        process.env.FAKE_SESSION = bad;
+        const refused = await launch();
+        assert.equal(refused.isError, true);
+        assert.match(refused.content[0].text, /REMOTE_SESSION_INVALID/);
+      }
+    });
+  } finally { delete process.env.FAKE_SESSION; }
+});
+
+test("SEC-303: a local seat holds its name against another machine's answer", { skip }, async () => {
+  const { localSeatHoldsName } = await import("../dist/core.js");
+  await withClient(async client => {
+    assert.equal(localSeatHoldsName("sec303_local"), false);
+    const opened = await client.callTool({ name: "pty_open", arguments: { name: "sec303_local" } });
+    assert.ok(!opened.isError, JSON.stringify(opened.content));
+    try { assert.equal(localSeatHoldsName("sec303_local"), true); }
+    finally { await client.callTool({ name: "pty_close", arguments: { session_id: "sec303_local" } }); }
+  });
 });
 
 test("remote+ssh launch to a too-old remote is refused before the private line", { skip }, async () => {

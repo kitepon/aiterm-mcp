@@ -105,6 +105,7 @@ import {
   sendPsmuxPayload,
   loadPtyBufferChunk,
   pasteBufferBaseArgs,
+  pasteBufferSupportsNoSanitizeFlag,
   tmuxNewSession,
   withNativeSessionCreation, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued, withSendIssuance, nativeInputIssued,
   withNativeSessionSetupRollback, hasNativeSessionSetupRollback,
@@ -636,22 +637,6 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
 
 function paneCurrentCommandForMark(name: string): string {
   return paneShellForSubmission(name);
-}
-
-function pasteBufferSupportsNoSanitizeFlag(): boolean {
-  const listed = tmux("list-commands");
-  if (listed.code !== 0) {
-    throw new AitermError(
-      `Failed to check the tmux paste-buffer capability: ${listed.stderr.trim() || `code=${listed.code}`}`,
-      2,
-    );
-  }
-  // psmux の list-commands は行頭にインデントを持つため trim して突合する。
-  const usage = listed.stdout.split("\n").find((line) => line.trim().startsWith("paste-buffer"));
-  if (!usage) throw new AitermError("tmux list-commands does not include paste-buffer", 2);
-  // tmux 3.4は制御文字を無変換でpasteし、-S自体が無い。3.7は既定でvis(3)変換し、
-  // -Sが無変換を選ぶ。version文字比較で推測せず、実際のcommand usageにflagがあるかを見る。
-  return /\[-[^\]]*S[^\]]*\]/.test(usage);
 }
 
 function splitPtyText(text: string): string[] {

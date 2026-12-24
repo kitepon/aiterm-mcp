@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Security: the Windows fork write-ban covers existing and moved-in entries below the folder, including ones with inheritance switched off; the Linux kernel 6.2 minimum for banning truncation is documented (SEC-309).
 - Security: terminal session names match exactly, so `t1` never reaches `t10`; `aiterm-session-alive` rejects `.` and names over 64 characters (SEC-310).
 - Security: `hono` 4.13.28 (GHSA-fchq-xxfc-3c5m, SEC-311).
+- Fixed: on a busy macOS machine a seat check no longer fails on a 1 s `ps` time limit; process start times are read with one `ps`, tmux capabilities are probed once per binary, and stopping a seat no longer rereads the process table for nothing.
 
 ## [0.70.184] - 2026-12-21
 

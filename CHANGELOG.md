@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: when a fresh launch is refused by the terminal identity check before anything was typed (seen on an overloaded Mac), it is no longer recorded as `AITERM.VENDOR_LAUNCHER_FAILED`, and it answers `AGENT_LAUNCH_NOT_STARTED` once the new terminal is confirmed removed.
+
 ## [0.70.185] - 2026-12-24
 
 - Security: resuming a seat no longer passes saved environment values to `tmux set-environment`; the CLI gets them through the `0600` launch file only, and `pty_list` `env_keys` answers a resumed seat from its saved record (SEC-306).

@@ -6,7 +6,7 @@ import childProcess from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import path from 'node:path';
 import {core,skip} from './core-agent-support.mjs';
-import {SOCKDIR, SOCK, WIN_NS, resolveTmux, psmuxBin, paneCommandArgs} from '../dist/tmux-runtime.js';
+import {SOCKDIR, SOCK, WIN_NS, resolveTmux, psmuxBin, paneCommandArgs, NATIVE_PANE_FORMAT} from '../dist/tmux-runtime.js';
 
 const win=process.platform==='win32';
 // The conditional wrapper quotes its inner command with ' on POSIX and " on psmux.
@@ -132,4 +132,38 @@ for(const when of ['created','rollback'])test(`a same-name replacement survives 
   assert.equal(spawn(native,[...prefix,'has-session','-t',name],{encoding:'utf8'}).status,0,'replacement is not closed');
   assert.equal(fs.readFileSync(path.join(SOCKDIR,`${name}.log`),'utf8'),'replacement-owned-log');
   core.closeSession(name);core.closeSession(`rollback_anchor_${when}`);
+});
+
+// The identity check after the metadata is published, before the launch command is typed (or after its first paste).
+for(const [label,blankReads,afterPaste] of [['transient',4,false],['persistent',Infinity,false],['typed',4,true]])
+test(`a ${label} unreadable identity during the launch send is reported by what was typed and cleaned up`,{skip:skip||win},t=>{
+  const name=`preinput_${label}`,spawn=childProcess.spawnSync;
+  let left=blankReads,pasted=false,refused=false;
+  core.openSession(`preinput_anchor_${label}`);
+  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+    if(args.includes('display-message')&&args.includes(NATIVE_PANE_FORMAT)&&left>0
+      &&(refused||(pasted||!afterPaste)&&new Error().stack.includes('verifyAgentResumeNative'))){
+      refused=true;left--;return {status:0,stdout:'\t\t\t\t\t0\n',stderr:''};
+    }
+    if(args.some(arg=>String(arg).includes('paste-buffer')))pasted=true;
+    return spawn(binary,args,options);
+  });
+  syncBuiltinESMExports();
+  let failure;
+  try{core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
+  catch(error){failure=error;}
+  finally{t.mock.restoreAll();syncBuiltinESMExports();}
+  assert.equal(refused,true);
+  const present=spawn(resolveTmux(),['-S',SOCK,'has-session','-t',`=${name}`],{encoding:'utf8'}).status===0;
+  assert.equal(failure.telemetryCode,afterPaste?'AITERM.VENDOR_LAUNCHER_FAILED':undefined);
+  if(label==='transient'){
+    assert.match(failure.message,/^AGENT_LAUNCH_NOT_STARTED: /);
+    assert.deepEqual(failure.launchNotStarted,{harness:'claude-code'});
+    assert.equal(present,false);
+  }else{
+    assert.equal(failure.launchNotStarted,undefined,'typed input or a remaining terminal is never "not started"');
+    assert.match(failure.message,/AGENT_(?:LAUNCH|RESUME)_UNCONFIRMED: /);
+  }
+  if(present)core.closeSession(name);
+  core.closeSession(`preinput_anchor_${label}`);
 });

@@ -7,7 +7,8 @@ Aitermのreleaseはこのrepositoryが所有する。`.github/workflows/product-
 
 - push／pull request: 共通実装・CI自身・未分類の変更は`macos-native`、`linux-workstation`、`windows-native`を選ぶ。
   Windows固有ファイル（`src/windows-powershell.ts`、`src/psmux-send-worker.ts`、`test/windows-*.test.mjs`）だけの変更は
-  LinuxとWindowsを選ぶ。共通変更が混ざっても対象OSを落とさない。試験は依存graphから選び、依存を確定できない変更だけ全テストへ広げる。
+  LinuxとWindowsを選ぶ。共通変更が混ざっても対象OSを落とさない。試験は依存graphから選び、依存を確定できない変更と、選んだ試験が25件を超える変更は範囲を
+  全テスト（`test_scope=all`）にする。pull requestの全テストはtestgateを通して絞り、pushは全部流す。
 - 版番号だけの変更はJSONの実差分で識別し、Linuxでbuildと配布metadata・pack・文書確認を行う。依存や実行設定の変更は省略しない。
   文書だけなら文書検査、実装と文書の混在なら関連試験と文書検査を行う。
 - 手動実行の`test_files`へ既存試験fileのJSON配列を渡すと、指定OSでその試験だけを実行する。空欄は従来の全試験。

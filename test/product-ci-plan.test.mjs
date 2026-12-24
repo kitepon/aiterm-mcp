@@ -110,6 +110,22 @@ test('実装変更は依存するテストだけを選ぶ', () => {
   ]);
 });
 
+test('依存する試験が25件を超える変更は全試験の範囲にする（pull requestはtestgateが絞る）', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'aiterm-ci-fanout-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'));
+  await mkdir(join(root, 'test'));
+  await writeFile(join(root, 'src', 'core.ts'), '');
+  const add = (index) => writeFile(join(root, 'test', `${index}.test.mjs`), "import '../src/core.ts';\n");
+  for (let index = 0; index < 25; index += 1) await add(index);
+  git(root, 'init', '-q');
+  git(root, 'add', '.');
+  assert.equal(selectTestFiles(['src/core.ts'], root).testFiles.length, 25);
+  await add(25);
+  git(root, 'add', '.');
+  assert.deepEqual(selectTestFiles(['src/core.ts'], root), { testScope: 'all', testFiles: [] });
+});
+
 test('文書が混ざっても実装の関連試験を維持し文書検査を追加する', () => {
   const plan = selectTestFiles(['src/harnesses/cursor.ts', 'README.md'], resolve(import.meta.dirname, '..'));
   assert.equal(plan.testScope, 'selected');

@@ -186,6 +186,8 @@ async function withoutVerifiedEnvironments(plan, environment) {
   };
 }
 
+const SELECTED_TEST_LIMIT = 25;
+
 export function selectTestFiles(changedPaths, root = process.cwd()) {
   const hasDocumentation = changedPaths.some(isDocumentationPath);
   const changed = [...new Set(changedPaths)].filter((file) => !isDocumentationPath(file)).toSorted();
@@ -235,6 +237,8 @@ export function selectTestFiles(changedPaths, root = process.cwd()) {
     }
     if (!found) return Object.freeze({ testScope: 'all', testFiles: Object.freeze([]) });
   }
+  // Only test_scope=all goes through testgate on pull requests, so a broad fanout must not stay 'selected'.
+  if (selected.size > SELECTED_TEST_LIMIT) return Object.freeze({ testScope: 'all', testFiles: Object.freeze([]) });
   return Object.freeze({ testScope: 'selected', testFiles: Object.freeze([...selected].toSorted()) });
 }
 

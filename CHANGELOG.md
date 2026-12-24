@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.186] - 2026-12-24
+
 - Fixed: a remote call that gets no answer, or loses its SSH connection, after the request was sent now fails with `REMOTE_CALL_TIMEOUT` or `CONNECTION_LOST` (outcome unknown, nothing replayed) instead of an untyped error; a warm connect timeout also drops the stuck shared SSH connection.
 - Fixed: when a fresh launch is refused by the terminal identity check before anything was typed (seen on an overloaded Mac), it is no longer recorded as `AITERM.VENDOR_LAUNCHER_FAILED`, and it answers `AGENT_LAUNCH_NOT_STARTED` once the new terminal is confirmed removed.
 - Fixed: `pty_close` closes a hibernated seat whose resume had failed, instead of refusing it forever; a send lock left by a dead process is cleared first, and a refusal now ends with `close_reason=<token>`.
@@ -4057,7 +4059,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.185...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.186...HEAD
+[0.70.186]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.185...v0.70.186
 [0.70.185]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.184...v0.70.185
 [0.70.184]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.183...v0.70.184
 [0.70.183]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.182...v0.70.183

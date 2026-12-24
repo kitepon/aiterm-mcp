@@ -31,6 +31,19 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 - `reason`: `native_replaced` は証明できた時だけ（完全な一覧からsession/native idが消えた、tmuxが「sessionが無い／server無し」と答えた、serverまたはpaneの起動時刻・pane idが違う、起動世代の記録が違う）。一覧・`display-message`・process本人性の読み取りの失敗（busyなserver、書式の時間切れ、ps/procの失敗）、本人性の記録が読めない・無いは `identity_unknown`。読めない事を「置き換わった」と誤報しない。
 - `input`: この送信の最初の入力作用（send-keys / paste-buffer / load-buffer。Windowsのdirect worker送信を含む）より前の拒否は `not_sent`（呼び手は再送してよい）。最初の入力作用の後の拒否は `unknown`（呼び手は決して再送しない）。入力作用は、本人性の検査を通り、server側の条件に拒まれずに走った時に印が付く（拒まれた作用は走っていない）。
 
+作成・復帰したnativeの本人性を読めない時の文言は、末尾の ` native_reason=<token>` で場所を名乗る（tokenは `[a-z_]+`、詳しい事情は括弧内）。分類（`input`・`reason`・code）は変えない。
+
+| token | 場所 | 返り方 |
+|---|---|---|
+| `sessions_list_unreadable` | `verifyCreatedNative`: session一覧が読めない | `identity_unknown` |
+| `display_message_incomplete` | 同: `display-message`の欄が再読しても欠ける | `identity_unknown` |
+| `display_message_failed(status=N)` | 同: `display-message`が失敗し、消滅を証明できない | `identity_unknown` |
+| `process_start_unreadable(<detail>)` | 同: serverかpaneの出生が読めない | `identity_unknown` |
+| `creation_process_start_unreadable(<detail>)` | 新規起動の作成callback | `AGENT_LAUNCH_NOT_STARTED`／`UNCONFIRMED`の文言の中（`resume_error`は無い） |
+| `resume_process_start_unreadable(<detail>)` | 復帰の作成callback | `AGENT_RESUME_FAILED`、`input: not_sent`（`reason`は無い） |
+
+`<detail>`は `code=<OS code>`・`signal=<名前>`・`status=<終了値>`・`stdout_bytes=<数>`・`parse_failed`・`missing_pid` だけで、argv・stderr・env・command行は載せない。pidが無いだけでは `native_replaced` にしない。
+
 ```
 verify (before body, and at every tmux effect/targeted read inside the body)
   ├ listing/display/identity unreadable ─> NativeIdentityError(identity_unknown)
@@ -67,7 +80,7 @@ POSIXはLC_ALL=Cのpsで出生/CPU/commandを解釈し、Macのsession IDはkern
 
 空identity結果だけで不在を証明せず、private actor回復はnative kill(0)のESRCHも必要とする。親が子より新しいPID再利用は親系統から除く。background集計の既定60秒、probe/console/caffeinate等の分類条件は維持する。POSIX signalは既存group/PID、Windowsはprocess handleと出生を確認したCloseMainWindow/Killを使う。担当外ホストへのsignalを今回実行したわけではない。
 
-The shared `process-start.ts` birth reader gives Windows PowerShell a default 10000 ms per read, retaining explicit caller deadlines and the other platforms' 1000 ms default. It still returns null for unreadable identities. Managed creation and verification follow the [launch identity contract](launch-identity-input.md): a missing identity is distinct from a known replacement, and neither authorizes an operation on an unproven target.
+The shared `process-start.ts` birth reader gives Windows PowerShell a default 10000 ms per read, retaining explicit caller deadlines; the batched macOS/BSD `/bin/ps` read has the same 10000 ms default, and Linux reads `/proc` without a deadline. It still returns null for unreadable identities. Managed creation and verification follow the [launch identity contract](launch-identity-input.md): a missing identity is distinct from a known replacement, and neither authorizes an operation on an unproven target.
 
 ## 表示縮約
 

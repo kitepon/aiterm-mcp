@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import childProcess,{spawnSync} from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {core,readAgentMeta,writeAgentMeta,skip} from './core-agent-support.mjs';
 import {agentMetadataPath} from '../dist/agent-shared.js';
@@ -49,4 +49,35 @@ test('managed resume removes a native whose synchronous log setup fails while re
     .replace(/\.agent\.json$/,'.resume-failure.json'),'utf8'));
   assert.equal(failure.phase,'native_identity');
   assert.equal(failure.attempt_record,'failed');
+});
+
+test('a resume whose birth read fails names the cause and sends nothing',{skip,timeout:15000},async t=>{
+  const name='resume_birth_unreadable';
+  core.openSession('resume_birth_anchor');
+  core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME,
+    model:'claude-sonnet-4-5',reasoning_effort:'high'});
+  t.after(()=>core.closeSession('resume_birth_anchor'));
+  const previous=readAgentMeta(name);
+  previous.vendor_session_id='11111111-2222-4333-8444-555555555555';
+  writeAgentMeta(name,previous);
+  assert.equal(native('kill-session','-t',name).status,0);
+  const read=fs.readFileSync,spawn=childProcess.spawnSync;let created=false;
+  t.mock.method(fs,'readFileSync',function(file,...args){
+    if(created&&/^\/proc\/\d+\/stat$/.test(String(file)))throw Object.assign(new Error('fixture birth read failed'),{code:'EACCES'});
+    return read(file,...args);
+  });
+  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+    if(created&&((String(binary).endsWith('ps')&&args[1]?.endsWith('lstart='))||options?.env?.AITERMMCP_PROCESS_IDS))return {status:1,stdout:'',stderr:'fixture'};
+    const result=spawn(binary,args,options);
+    if(args.includes('new-session')&&args.includes(name)&&result.status===0)created=true;
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(core.openAgentWithInitialPrompt('claude',{session_name:name,require_existing_resume:true}),error=>{
+      assert.match(error.message,/AGENT_RESUME_FAILED.* native_reason=resume_process_start_unreadable\((code=EACCES|status=1 stdout_bytes=0)\)$/);
+      assert.equal(error.resumeFailure.input,'not_sent');
+      return true;
+    });
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
 });

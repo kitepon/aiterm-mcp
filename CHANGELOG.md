@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changed: a refusal because a new or resumed terminal's identity could not be read now ends with `native_reason=<token>` saying which read failed and why (OS code, signal, exit status, parse failure or missing process only).
+
 - Fixed: once a machine seat's host has consumed the input, a send or steer no longer probes the terminal again, so a failed probe can no longer report a delivered prompt as `input: "unknown"`.
 
 ## [0.70.186] - 2026-12-24

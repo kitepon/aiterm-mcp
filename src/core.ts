@@ -176,7 +176,7 @@ import type {
 } from "./agent-shared.js";
 import { AuthResponseError, authUi, authPromptDigest, authBindingSchema, authResponseSchema, type AuthBinding, type AuthResponse } from "./agent-auth-ui.js";
 import { processStartIdentity } from "./runtime-error-os.js";
-import { processStartIdentities } from "./process-start.js";
+import { processStartIdentities, readProcessStarts } from "./process-start.js";
 import type { AgentAuthMetadata, AgentAuthResult, AgentAuthPlan, AgentAuthStatus, AgentAuthPane , AgentAuthTerminal } from "./agent-auth.js";
 import { catalogUnavailable, type AgentModelCatalog } from "./model-catalog.js";
 import { FastModeError, fastModeFailure, launchContinuesWithoutFast, type FastModeFailure } from "./fast-mode.js";
@@ -9010,9 +9010,9 @@ function verifyAgentResumeNative(meta: AgentMetadata, native: AgentResumeNative,
 function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_id">, allowExitedPane = false): void {
   // native_replaced only when proven; an unreadable listing, display-message failure or identity read is identity_unknown (BugHub 7681ba25).
   const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The created native terminal has been replaced.", "native_replaced");
-  const unreadable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native terminal.", "identity_unknown");
+  const unreadable = (nativeReason: string) => new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native terminal. native_reason=${nativeReason}`, "identity_unknown");
   const sessions = observeExecutionNativeSessions();
-  if (sessions.state !== "known") throw unreadable();
+  if (sessions.state !== "known") throw unreadable("sessions_list_unreadable");
   if (!sessions.sessions.some(row => row.session_id === native.session_id && row.native_id === native.native_id)) throw unavailable();
   const read = () => tmux("display-message", "-p", "-t", nativePaneTarget(native), NATIVE_PANE_FORMAT);
   // tmux 3.7+ blanks a format past its 100 ms budget: an incomplete read is unknown, not a replaced native.
@@ -9022,20 +9022,21 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   };
   let pane = read();
   for (let attempt = 1; incomplete(pane) && attempt < 4; attempt++) { pauseSync(50); pane = read(); }
-  if (incomplete(pane)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native.", "identity_unknown");
+  if (incomplete(pane)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=display_message_incomplete", "identity_unknown");
   const fields = pane.stdout.trim().split("\t");
   const exited = allowExitedPane && fields[5] === "1";
   // macOS tmux clears pane_pid after exit; only the explicit dead-pane close admits that absence.
   // tmux itself saying the pane/session/server is gone is proof; any other failure (a busy server, a spawn error) is unknown.
-  if (pane.code !== 0) throw /can't find|no server running|no such (?:session|pane)/i.test(pane.stderr) ? unavailable() : unreadable();
+  if (pane.code !== 0) throw /can't find|no server running|no such (?:session|pane)/i.test(pane.stderr) ? unavailable() : unreadable(`display_message_failed(status=${pane.code})`);
   if (fields.length !== 6 || fields.slice(0, 4).join("\t") !== [native.native_id, native.session_id, native.server_pid, native.pane_id].join("\t")
     || (fields[4] !== String(native.pane_pid) && !(exited && fields[4] === ""))
     || !["0", "1"].includes(fields[5])) throw unavailable();
-  const [serverStarted, paneStarted] = processStartIdentities(exited ? [native.server_pid] : [native.server_pid, native.pane_pid], process.platform);
+  const births = readProcessStarts(exited ? [native.server_pid] : [native.server_pid, native.pane_pid], process.platform);
+  const [serverStarted, paneStarted] = births.map(birth => birth.start);
   if ((serverStarted !== null && serverStarted !== native.server_started_identity)
     || (!exited && paneStarted !== null && paneStarted !== native.pane_started_identity)) throw unavailable();
   if (!serverStarted || (!exited && !paneStarted))
-    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native.", "identity_unknown");
+    throw new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=process_start_unreadable(${births.find(birth => !birth.start)?.detail})`, "identity_unknown");
 }
 /** A native-identity refusal on an input path is typed: input not_sent before the first input effect of the send, unknown after it (caller must never replay). The Japanese message is kept. */
 function typedNativeIdentity(error: unknown, name: string, launchId: string, issued = nativeInputIssued()): unknown {
@@ -9583,8 +9584,14 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   let native: AgentResumeNative | null = null, published = false;
   const resume = () => withNativeSessionCreation(name, receipt => {
     phase = "native_identity";
-    const [server, pane] = processStartIdentities([receipt.server_pid, receipt.pane_pid], process.platform);
-    if (!next || !server || !pane) throw uncertain();
+    const births = readProcessStarts([receipt.server_pid, receipt.pane_pid], process.platform);
+    const [server, pane] = births.map(birth => birth.start);
+    if (!next) throw uncertain();
+    if (!server || !pane) {
+      const refused = uncertain();
+      refused.message += ` native_reason=resume_process_start_unreadable(${births.find(birth => !birth.start)?.detail})`;
+      throw refused;
+    }
     native = { schema: "aiterm.agent-resume-native.v1", launch_id: next.launch_id, ...receipt,
       server_started_identity: server, pane_started_identity: pane };
     writeAgentResumeNative(next, native);
@@ -9710,7 +9717,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     vendorReason = readClaudeMachineVendorReason(next);
     recordFailure(error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
-      `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
+      `同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}${
+        error instanceof Error ? / native_reason=resume_process_start_unreadable\([^)]*\)/.exec(error.message)?.[0] ?? "" : ""}`,
       name, next?.launch_id ?? previous.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }
   });
@@ -10923,8 +10931,9 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     if (hasExecutionCreationScope() || !agentDone || (!["claude", "codex"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine" && opts.antigravity_harness !== "antigravity-machine")) return create();
     try {
       return withNativeSessionCreation(opts.session_name ?? null, receipt => {
-        const [server, pane] = processStartIdentities([receipt.server_pid, receipt.pane_pid], process.platform);
-        if (!server || !pane) throw new AitermError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native.", 2);
+        const births = readProcessStarts([receipt.server_pid, receipt.pane_pid], process.platform);
+        const [server, pane] = births.map(birth => birth.start);
+        if (!server || !pane) throw new AitermError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=creation_process_start_unreadable(${births.find(birth => !birth.start)?.detail})`, 2);
         initialNative = { ...receipt, server_started_identity: server, pane_started_identity: pane };
         try {
           initialAdmission = { name: receipt.session_id };

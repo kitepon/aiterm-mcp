@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import os from "node:os";
-import {processStartIdentity} from "./process-start.js";
+import {processStartIdentity, safeErrorCode} from "./process-start.js";
 // OSのprocess表とnative PIDの所有者。argvは相関にだけ使い、公開identityにはdigestだけを載せる。
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { freshShared, spawnCollect } from "./spawn-collect.js";
@@ -117,10 +117,8 @@ export class ProcessProbeError extends AitermError {
 }
 
 function processReadError(probe: string, result: SpawnSyncReturns<string>): AitermError {
-  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
   // Native error messages and stderr can contain argv and credentials.
-  const detail = { probe, code: result.error
-    ? (code && ["ETIMEDOUT", "ENOBUFS", "EAGAIN", "ENOENT", "EACCES", "ENOMEM", "EMFILE", "ENFILE", "E2BIG", "EPERM"].includes(code) ? code : "UNKNOWN") : null,
+  const detail = { probe, code: result.error ? safeErrorCode(result.error) : null,
     status: result.status ?? null, signal: result.signal ?? null,
     stdout_bytes: Buffer.byteLength(result.stdout ?? ""), stderr_bytes: Buffer.byteLength(result.stderr ?? "") };
   return new ProcessProbeError(`Cannot get the ${isWin ? "Windows native process" : "OS process"} list ${JSON.stringify(detail)}`,

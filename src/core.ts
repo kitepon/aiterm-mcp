@@ -3201,13 +3201,27 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
     agentLaunchLines.delete(name);
     return `closed ${name}`;
   };
+  const refused = (reason: string) =>
+    new AitermError(`AGENT_RESUME_UNCONFIRMED: Cannot confirm the close target of the hibernated seat. close_reason=${reason}`, 2);
+  // A dead owner's lock is reaped first; a live one is refused at once (no wait).
+  const lockForClose = (): string => {
+    cleanupAgentSendLock(name);
+    const token = tryCreateOwnedLock(agentSendLockPath(name));
+    if (token) return token;
+    const guard = agentSendReapPath(name);
+    throw refused(fs.existsSync(guard) && agentSendReapMarkStuck(guard) ? "send_lock_stuck" : "send_lock_busy");
+  };
+  const assertNativeAbsent = (): void => {
+    const current = observeExecutionNativeSessions();
+    if (current.state !== "known") throw refused("native_list_unknown");
+    if (current.sessions.some(row => row.session_id === name)) throw refused("native_session_present");
+  };
   const meta = tryLoadAgentMetadata(name);
   if (!meta && isTornHibernatedRecord(name) && nativeKnownAbsent(name)) {
-    const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Cannot confirm the close target of the hibernated seat.", 2);
-    const token = tryCreateOwnedLock(agentSendLockPath(name));
-    if (!token) throw unavailable();
+    const token = lockForClose();
     try {
-      if (!nativeKnownAbsent(name) || tryLoadAgentMetadata(name) || !isTornHibernatedRecord(name)) throw unavailable();
+      assertNativeAbsent();
+      if (tryLoadAgentMetadata(name) || !isTornHibernatedRecord(name)) throw refused("torn_record_changed");
       return finish(false); // only the record is left: no native session to kill
     } finally { releaseOwnedLock(agentSendLockPath(name), token); }
   }
@@ -3217,15 +3231,18 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
   const absent = native?.state === "known" && !native.sessions.some(row => row.session_id === name);
   if (meta && (lifecycle || absent)) {
     if (lifecycle) assertExecutionResumeSupported();
-    const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Cannot confirm the close target of the hibernated seat.", 2);
     // A logical close must never kill a new same-name native terminal.
-    const token = tryCreateOwnedLock(agentSendLockPath(name));
-    if (!token) throw unavailable();
+    const attempt = readAgentResumeAttempt(meta);
+    const token = lockForClose();
     try {
-      const current = observeExecutionNativeSessions();
-      if ((lifecycle && (lifecycle.state !== "hibernated" || lifecycle.socket !== SOCK)) || readAgentResumeAttempt(meta)
-        || !isDeepStrictEqual(loadAgentMetadata(name), meta) || !isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)
-        || current.state !== "known" || current.sessions.some(row => row.session_id === name)) throw unavailable();
+      if (lifecycle && lifecycle.state !== "hibernated") throw refused(`lifecycle_state:${lifecycle.state}`);
+      if (lifecycle && lifecycle.socket !== SOCK) throw refused("lifecycle_socket_mismatch");
+      // A failed resume is over; only a running or published one still owns the seat.
+      if (attempt && attempt.state !== "failed") throw refused(`resume_attempt:${attempt.state}`);
+      if (!isDeepStrictEqual(loadAgentMetadata(name), meta)) throw refused("metadata_changed");
+      if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw refused("lifecycle_changed");
+      if (!isDeepStrictEqual(readAgentResumeAttempt(meta), attempt)) throw refused("resume_attempt_changed");
+      assertNativeAbsent();
       return finish(false);
     } finally { releaseOwnedLock(agentSendLockPath(name), token); }
   }

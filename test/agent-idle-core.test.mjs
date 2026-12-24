@@ -16,7 +16,7 @@ import {requireExecutionEffectScope,withExecutionEffectScope} from '../dist/exec
 import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
 import {readAgentActivity} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
-import {SOCK,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
+import {SOCK,SOCKDIR,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
 
 const skip=process.platform==='win32'?'POSIX tmux fixture':false;
 // core.failedCodexResumeRecipe recovers failed Codex resumes on Linux only (lifecycle-state-ownership.md); elsewhere the call stays unconfirmed.
@@ -1194,3 +1194,33 @@ for(const [label,options] of [['a recent record (a stop may still run)',{age:100
   assert.throws(()=>core.closeSessionResult(f.name),/AGENT_RESUME_UNCONFIRMED/);
   assert.equal(readAgentLifecycle(f.meta).state,'stopping');assert.equal(nativeAlive(f.name),true);
  });
+
+const resumeAttempt=(meta,state)=>writeAgentResumeAttempt(meta,{schema:'aiterm.agent-resume-attempt.v1',launch_id:meta.launch_id,
+ next_launch_id:'e'.repeat(32),recipe_digest:readAgentLifecycle(meta).recipe_digest,state,at:new Date().toISOString()});
+const attemptFile=f=>agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-attempt.json');
+const closeRefused=reason=>error=>error.message===`AGENT_RESUME_UNCONFIRMED: Cannot confirm the close target of the hibernated seat. close_reason=${reason}`;
+
+test('pty_close closes a hibernated seat whose resume failed, reaping a dead send lock',{skip,timeout:30000},async t=>{
+ const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ resumeAttempt(f.meta,'failed');
+ const dead=spawnSync(process.execPath,['-e','']).pid,lock=join(SOCKDIR,f.name+'.agent-send.lock');
+ fs.writeFileSync(lock,JSON.stringify({pid:dead,at:new Date().toISOString(),token:'t'})+'\n');
+ assert.equal(core.closeSessionResult(f.name).outcome,'closed');
+ assert.equal(fs.existsSync(attemptFile(f)),false);assert.equal(fs.existsSync(lock),false);
+ assert.equal(readAgentLifecycle(f.meta),null);
+});
+
+test('pty_close names why a dormant seat cannot be closed',{skip,timeout:30000},async t=>{
+ const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ for(const state of ['resuming','ready']){resumeAttempt(f.meta,state);assert.throws(()=>core.closeSessionResult(f.name),closeRefused('resume_attempt:'+state));}
+ resumeAttempt(f.meta,'failed');
+ const lock=join(SOCKDIR,f.name+'.agent-send.lock'),held=JSON.stringify({pid:process.ppid,at:new Date().toISOString(),token:'t'})+'\n';
+ fs.writeFileSync(lock,held);
+ assert.throws(()=>core.closeSessionResult(f.name),closeRefused('send_lock_busy'));
+ assert.equal(fs.readFileSync(lock,'utf8'),held,'a live owner keeps its lock');fs.unlinkSync(lock);
+ const native=(...args)=>spawnSync(resolveTmux(),['-S',SOCK,...args],{encoding:'utf8'});
+ assert.equal(native('new-session','-d','-s',f.name,...paneCommandArgs('bash')).status,0);
+ assert.throws(()=>core.closeSessionResult(f.name),closeRefused('native_session_present'));
+ assert.equal(native('has-session','-t','='+f.name).status,0,'the same-name terminal is not killed');
+ assert.equal(native('kill-session','-t','='+f.name).status,0);
+});

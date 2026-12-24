@@ -66,7 +66,7 @@ dispatchでは入力回復・既知のmodal/上限処理・readyを確認し、�
 
 `interruptSessionNow`は入力行列を待って繰返しキーを打つ処理ではない。現在native ID/任意expected launchを検証し、C-cでidle CLIを終了しないようidleを除外、busyが分からなければ拒否。受理されたキーの返りも`interruption:unconfirmed/session_preserved:unconfirmed`で、停止や会話保持を確定しない。close/killへ自動昇格しない。
 
-`closeSessionResult`はforeign live wait/sendの拒否を先に通す。hibernated論理席やnative不在のmanaged席は、generation/lifecycle/attemptと同名native不在を再照合した上でstateだけ片付ける。動くnativeがある場合は保存したnative proofへpinし、必要なClaude終了要求、kill-session、Windowsのserver終了確認を行う。closeの文字列/typed outcomeと実際の全file cleanupを同一視しない。
+`closeSessionResult`はforeign live wait/sendの拒否を先に通す。hibernated論理席やnative不在のmanaged席は、generation/lifecycle/attemptと同名native不在を再照合した上でstateだけ片付ける。resume attemptは無いか`failed`だけを閉じる（`resuming`/`ready`は拒否）。条件はlifecycleがあれば`hibernated`かつ`lifecycle.socket === SOCK`、native一覧がknownで同名が無いこと。満たせば`finish(false)`で記録（`.resume-attempt.json`を含む）を片付ける。持ち主が終了した`.agent-send.lock`はlockを取る前に片付け、生きたlockは待たずに拒否する。拒否は`AGENT_RESUME_UNCONFIRMED: Cannot confirm the close target of the hibernated seat. close_reason=<token>`。動くnativeがある場合は保存したnative proofへpinし、必要なClaude終了要求、kill-session、Windowsのserver終了確認を行う。closeの文字列/typed outcomeと実際の全file cleanupを同一視しない。
 
 ## 保持すべき現在の制限・未調査
 

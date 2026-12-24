@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: `pty_close` closes a hibernated seat whose resume had failed, instead of refusing it forever; a send lock left by a dead process is cleared first, and a refusal now ends with `close_reason=<token>`.
+
 ## [0.70.185] - 2026-12-24
 
 - Security: resuming a seat no longer passes saved environment values to `tmux set-environment`; the CLI gets them through the `0600` launch file only, and `pty_list` `env_keys` answers a resumed seat from its saved record (SEC-306).

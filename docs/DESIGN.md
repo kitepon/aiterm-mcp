@@ -104,7 +104,8 @@ psmuxが出力した余分な環境値を返さない。通常PTYとagentへ`AIT
 全sessionへ配るので、`new-session`の間だけ`update-environment`を差し替えてclientの環境をsessionへ写し、
 共通環境にしか無い変数はsessionで消す。`AITERM_SESSION_ID`・`AITERM_AGENT_*`・`TMUX`・`TMUX_PANE`は継がない。
 sessionの表には環境が丸ごと入るので、名指しで登録した名前をsessionのoption `@aiterm_env_keys`に控え、
-`env_keys`はその名前だけを返す。psmuxは端末ごとに呼び出し元の環境を継ぐが、3.3.8はPATHをregistry値で上書きする。
+`env_keys`はその名前だけを返す。再開した席の保存値はtmuxの引数へ載せず、0600の再開recipeから答える。
+POSIXのtmux命令の`-t`は、runnerの一か所で`=名前:`の完全一致にする（`t1`は`t10`に届かない）。psmuxは端末ごとに呼び出し元の環境を継ぐが、3.3.8はPATHをregistry値で上書きする。
 Windowsでは呼出元PATHだけをnew-sessionの`-e`で明示し、実行時に追加したtoolの場所を保つ。
 明示済みPATHは大文字小文字を問わず優先し、他の環境値を引数へ追加しない。
 
@@ -388,7 +389,7 @@ MCP要求の`_meta`は現地へ不透明なまま渡し、現地resultの`_meta`
 
 接続先はtool引数で毎回受け取り、Aitermは一覧も既定値も持たない（オーナー裁定 2026-09-26。管理まで持つと重くなるため）。
 配送記録には、パスフレーズ本文を除いた接続情報だけを残す。平文のパスフレーズはMCP processのメモリにだけ置き、
-`SSH_ASKPASS`でsshへ渡す。受け取っていない時は`BatchMode`で止め、端末での対話入力はしない。
+`SSH_ASKPASS`でsshへ渡す。答えるのは鍵のpassphraseの問いだけで、その接続はpassword認証を使わない。受け取っていない時は`BatchMode`で止め、端末での対話入力はしない。
 同じ接続先への呼び出しはControlMasterで1本のSSHに相乗りする。
 
 POSIXの共有ソケットは`/tmp/aiterm-ssh-<state rootのSHA-256先頭20桁>/cm-%C`に置く。

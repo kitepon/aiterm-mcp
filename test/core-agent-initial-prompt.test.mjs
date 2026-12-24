@@ -826,7 +826,7 @@ test("dispatchAgentTurn: 起動直後のClaudeはcomposer描画前に送信せ�
     const out = await core.readOutput(sid, { screen: true, raw: true });
     assert.doesNotMatch(out, /CLAUDE_COLD_START_PROMPT/);
     await markFakeAgentReady(sid, "claude");
-    const receipt = await core.dispatchAgentTurn(sid, "CLAUDE_COLD_START_PROMPT", { ready_timeout: 1000 });
+    const receipt = await core.dispatchAgentTurn(sid, "CLAUDE_COLD_START_PROMPT");
     assert.equal(receipt.harness, "claude-code");
     assert.match(fs.readFileSync(sessionLogPath(sid), "utf8"), /CLAUDE_COLD_START_PROMPT/);
   } finally {
@@ -1195,7 +1195,7 @@ test("dispatchAgentTurn: Grokは現在のidle composerが見えればtranscript�
       const [sid] = core.openAgent("grok", { agent_done: true });
       try {
         await core.readOutput(sid, { wait: true, until: "ready", timeout: 5, raw: true });
-        const receipt = await core.dispatchAgentTurn(sid, "SEND_WITH_VISIBLE_IDLE_COMPOSER", { ready_timeout: 1000 });
+        const receipt = await core.dispatchAgentTurn(sid, "SEND_WITH_VISIBLE_IDLE_COMPOSER");
         assert.equal(typeof receipt.event_cursor, "number");
         const out = await core.readOutput(sid, { wait: true, until: "SEND_WITH_VISIBLE_IDLE_COMPOSER", timeout: 5, raw: true });
         assert.match(out, /SEND_WITH_VISIBLE_IDLE_COMPOSER/);

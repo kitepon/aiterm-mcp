@@ -84,7 +84,9 @@ export async function stopProcessTree(root: NativeProcessIdentity, verify: () =>
     const alive = refresh();
     if (alive.length === 0) return true;
     if (until !== null && runtime.now() >= until) break;
-    pass(childrenFirst(alive).filter(row => !terminated.has(key(row))), "SIGTERM");
+    // An empty pass still costs a verify and a process-table read.
+    const unterminated = childrenFirst(alive).filter(row => !terminated.has(key(row)));
+    if (unterminated.length) pass(unterminated, "SIGTERM");
     if (until !== null && !hungUp && tree.length > 1 && alive.length === 1 && alive[0].pid === root.pid) { pass(alive, "SIGHUP"); hungUp = true; }
     until ??= runtime.now() + 5000;
     await runtime.pause(Math.min(100, Math.max(0, until - runtime.now())));

@@ -8,7 +8,8 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 
 export function sessionAliveExit(session: string | undefined, has: (name: string) => number | null): 0 | 1 | 2 {
-  if (!session || !/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,127}$/.test(session)) return 2;
+  // The same names Aiterm gives sessions (assertSessionName): "." and longer names are not one.
+  if (!session || !/^[A-Za-z0-9_-]{1,64}$/.test(session)) return 2;
   const code = has(session);
   return code === 0 ? 0 : code === 1 ? 1 : 2;
 }

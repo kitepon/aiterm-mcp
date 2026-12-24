@@ -105,10 +105,11 @@ import {
   sendPsmuxPayload,
   loadPtyBufferChunk,
   pasteBufferBaseArgs,
+  pasteBufferSupportsNoSanitizeFlag,
   tmuxNewSession,
   withNativeSessionCreation, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued, withSendIssuance, nativeInputIssued,
   withNativeSessionSetupRollback, hasNativeSessionSetupRollback,
-  registeredSessionEnvironment, registerSessionEnvironment,
+  registeredSessionEnvironment,
   attachCommand,
   normalizePaneCommand,
   atomicShellMultiline,
@@ -636,22 +637,6 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
 
 function paneCurrentCommandForMark(name: string): string {
   return paneShellForSubmission(name);
-}
-
-function pasteBufferSupportsNoSanitizeFlag(): boolean {
-  const listed = tmux("list-commands");
-  if (listed.code !== 0) {
-    throw new AitermError(
-      `Failed to check the tmux paste-buffer capability: ${listed.stderr.trim() || `code=${listed.code}`}`,
-      2,
-    );
-  }
-  // psmux の list-commands は行頭にインデントを持つため trim して突合する。
-  const usage = listed.stdout.split("\n").find((line) => line.trim().startsWith("paste-buffer"));
-  if (!usage) throw new AitermError("tmux list-commands does not include paste-buffer", 2);
-  // tmux 3.4は制御文字を無変換でpasteし、-S自体が無い。3.7は既定でvis(3)変換し、
-  // -Sが無変換を選ぶ。version文字比較で推測せず、実際のcommand usageにflagがあるかを見る。
-  return /\[-[^\]]*S[^\]]*\]/.test(usage);
 }
 
 function splitPtyText(text: string): string[] {
@@ -2945,8 +2930,15 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
   const sessions: ListedSession[] = [];
   for (const [name, command, attached, width, height] of listNativeSessionRows(runTmux)) {
     const environment: Record<string, string | null> = {};
+    const meta = tryLoadAgentMetadata(name);
     const registered = envKeys.length ? registeredSessionEnvironment(name) : null;
+    // A resumed seat's values never enter the multiplexer (its argv is listable): answer them from the 0600 saved recipe.
+    const saved = envKeys.length && meta?.resumed_from ? readAgentResumeRecipe(meta)?.environment : undefined;
     for (const key of envKeys) {
+      if (saved && key in saved) {
+        environment[key] = isSecretEnvName(key) ? null : saved[key];
+        continue;
+      }
       // sessionの表には開いたprocessの環境も入っている。返すのは名指しで登録した値だけ。
       if (registered && !registered.includes(key)) {
         environment[key] = null;
@@ -2959,7 +2951,6 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
       const selected = value.stdout.split(/\r?\n/).find(entry => entry.startsWith(`${key}=`));
       environment[key] = selected === undefined ? null : selected.slice(key.length + 1);
     }
-    const meta = tryLoadAgentMetadata(name);
     sessions.push({ session_id: name, current_command: normalizePaneCommand(command), attached: Number(attached) > 0,
       width: Number(width), height: Number(height), harness: meta ? agentHarness(meta) : null,
       launch_id: meta?.launch_id ?? null,
@@ -9657,13 +9648,6 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
         write(next, null, recipe.caller_mcp_template, key => seatEnv.get(key) ?? undefined);
         if (next.antigravity_caller_mcp_dir !== previous.antigravity_caller_mcp_dir) writeAgentMetadata(next);
       }
-      for (const [key, value] of environment) {
-        // Secret values never go on a multiplexer argv or into pty_list; the launch reads them from the 0600 file.
-        if (value !== null && secretNames.includes(key)) continue;
-        const stored = value === null ? tmux("set-environment", isWin ? "-u" : "-r", "-t", name, key) : tmux("set-environment", "-t", name, key, value);
-        if (stored.code !== 0) throw uncertain();
-      }
-      if (registerSessionEnvironment(true, name, [...(registeredSessionEnvironment(name) ?? []), ...Object.keys(recipe.environment)]).code !== 0) throw uncertain();
       phase = "vendor_start";
       if (isCodexMachine(next)) endOwnLeftoverTuiCodex(next.vendor_session_id);
       const resumeDriver = machineSeatDriver(next);

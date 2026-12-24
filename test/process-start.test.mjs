@@ -15,6 +15,15 @@ test('batched native births retain exact single-process identities and unknown e
  assert.deepEqual(processStartIdentities([],process.platform),[]);
 });
 
+test('the one-ps batch reports the same births as single POSIX reads',{skip:process.platform==='win32'},()=>{
+ const ids=[process.pid,process.ppid,process.pid,-1,2147483647];
+ const starts=processStartIdentities(ids,'darwin');
+ assert.equal(starts[0],processStartIdentity(process.pid,'darwin'));
+ assert.equal(starts[1],processStartIdentity(process.ppid,'darwin'));
+ assert.ok(starts[0]);assert.equal(starts[2],starts[0]);
+ assert.deepEqual(starts.slice(3),[null,null]);
+});
+
 test('Windows batched birth replies retain budgets and reject reordered, missing and malformed identities',t=>{
  let rows,readBudget;
  t.mock.method(childProcess,'spawnSync',(bin,args,options)=>{

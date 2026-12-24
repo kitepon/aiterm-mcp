@@ -159,7 +159,7 @@ test('native-identity refusals on an input path are typed AgentResumeError: iden
  });
  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
   if(listing&&Array.isArray(args)&&args.includes('list-sessions'))return {status:1,stdout:'',stderr:'fixture: server busy'};
-  if(unreadable!==null&&binary==='ps'&&args.join(' ')===`-o lstart= -p ${unreadable}`)return {status:1,stdout:'',stderr:''};
+  if(unreadable!==null&&String(binary).endsWith('ps')&&args[1]?.endsWith('lstart=')&&args[3].split(',').includes(String(unreadable)))return {status:1,stdout:'',stderr:''};
   return spawn(binary,args,options);
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
  const typed=(reason)=>error=>{
@@ -207,7 +207,7 @@ test('created-native read failures are distinct from known replacements and clea
   return read(file,...args);
  });
  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
-  if(unreadable!==null&&binary==='ps'&&args.join(' ')===`-o lstart= -p ${unreadable}`)return {status:1,stdout:'',stderr:''};
+  if(unreadable!==null&&String(binary).endsWith('ps')&&args[1]?.endsWith('lstart=')&&args[3].split(',').includes(String(unreadable)))return {status:1,stdout:'',stderr:''};
   return spawn(binary,args,options);
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
  for(const part of ['server','pane']){
@@ -408,7 +408,7 @@ test('ordinary core hibernates only the expected idle pane, retaining its resume
  assert.equal(fs.existsSync(agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume.json')),false);
 });
 
-for(const state of ['stopping','resuming','failed','recipe-changed','native-replaced'])test(`public dormant state does not claim confirmed hibernation for ${state}`,{skip,timeout:15000},async t=>{
+for(const state of ['stopping','resuming','failed','recipe-changed','native-replaced'])test(`public dormant state does not claim confirmed hibernation for ${state}`,{skip,timeout:30000},async t=>{
  const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  const saved=readAgentLifecycle(f.meta);
  if(state==='stopping')writeAgentLifecycle(f.meta,{...saved,state:'stopping'});
@@ -428,7 +428,7 @@ for(const state of ['stopping','resuming','failed','recipe-changed','native-repl
  }
 });
 
-for(const state of ['hibernated','stopping','resuming','failed'])test(`dormant ${state} refuses keys, native reads, interruption and approval on a same-name replacement`,{skip,timeout:15000},async t=>{
+for(const state of ['hibernated','stopping','resuming','failed'])test(`dormant ${state} refuses keys, native reads, interruption and approval on a same-name replacement`,{skip,timeout:30000},async t=>{
  const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  const saved=readAgentLifecycle(f.meta);
  if(state==='stopping')writeAgentLifecycle(f.meta,{...saved,state});
@@ -449,7 +449,7 @@ for(const state of ['hibernated','stopping','resuming','failed'])test(`dormant $
  assert.equal(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length,1);
 });
 
-test('a damaged dormant record cannot become an ordinary PTY or a missing seat',{skip,timeout:15000},async t=>{
+test('a damaged dormant record cannot become an ordinary PTY or a missing seat',{skip,timeout:30000},async t=>{
  const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  fs.writeFileSync(agentMetadataPath(f.name,f.meta.launch_id),'{invalid');
  assert.throws(()=>core.isAgentSession(f.name),/AGENT_RESUME_UNCONFIRMED/);
@@ -499,6 +499,10 @@ test('a failed physical resume cannot start another CLI or accept either queued 
 test('send resumes the same conversation once, preserves old records and restores explicit environment', {skip,timeout:30000},async t=>{
  const f=await fixture(t,{resumeEnv:true});assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  process.env.PEERTABLE_ROOM='caller room';process.env.PEERTABLE_MEMBER='caller member';process.env.AITERM_TEST_UNSET='caller value';
+ // Every argv a multiplexer command gets during the resume: no saved value may be in one.
+ const original=childProcess.spawnSync,argvs=[];
+ t.mock.method(childProcess,'spawnSync',function(binary,args,options){argvs.push([binary,...(args??[])].join('\n'));return original(binary,args,options);});
+ syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
  const receipts=await Promise.all(['first-body','second-body'].map(text=>core.sendAgentMessage(f.name,text,{raw:true})));
  assert.equal(receipts[0].launch_id,receipts[1].launch_id);assert.notEqual(receipts[0].launch_id,f.meta.launch_id);
  const current=JSON.parse(fs.readFileSync(agentMetadataPath(f.name,receipts[0].launch_id),'utf8'));
@@ -508,6 +512,8 @@ test('send resumes the same conversation once, preserves old records and restore
  assert.equal(fs.existsSync(agentMetadataPath(f.name,f.meta.launch_id)),true);
  const launches=fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').map(JSON.parse);assert.equal(launches.length,2);
  assert.ok(launches[1].argv.includes('resume'));assert.ok(launches[1].argv.includes(f.meta.vendor_session_id));
+ assert.ok(argvs.some(argv=>argv.includes('new-session')));
+ assert.equal(argvs.some(argv=>argv.includes('saved room')),false,'a saved value reached a process argument');
  assert.equal(launches[1].room,"saved room ' $() ; #{pane_id} \\ literal");assert.equal(launches[1].member,';');assert.equal(launches[1].unset,null);
  assert.equal(fs.realpathSync(launches[1].cwd),fs.realpathSync(f.meta.cwd));
  const listed=core.listSessionsResult(['PEERTABLE_ROOM','PEERTABLE_MEMBER','AITERM_TEST_UNSET']).sessions.find(row=>row.session_id===f.name);

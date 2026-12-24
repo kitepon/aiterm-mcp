@@ -29,7 +29,7 @@ for(const fault of ['identity','server_identity','log','offset',...(win?[]:['env
     return read(file,...args);
   });
   t.mock.method(childProcess,'spawnSync',function(binary,args,options){
-    if(['identity','server_identity'].includes(fault)&&pane!==null&&((binary==='ps'&&args.join(' ')===`-o lstart= -p ${pane}`)
+    if(['identity','server_identity'].includes(fault)&&pane!==null&&((String(binary).endsWith('ps')&&args[1]?.endsWith('lstart=')&&args[3].split(',').includes(String(pane)))
       ||options?.env?.AITERMMCP_PROCESS_IDS?.split(',').includes(String(pane)))){
       injected=true;return {status:1,stdout:'',stderr:'fixture birth read failed'};
     }

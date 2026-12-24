@@ -45,6 +45,8 @@ for (const key of Object.keys(process.env)) {
 // 試験の配送で、寝ている会話を起こす見張り（ADR 0108）を起こさない。見張りは、その端末のCodexのアプリにリンクを開かせる。
 // 試験の会話は一時の置き場にあり、開発機やrunnerのアプリには無い。
 process.env.AITERM_STEER_CODEX_WAKE = '0';
+// macOSのrunnerにはGUIのlogin sessionが無いことがあり、tmux serverを起こすたびのlaunchctlが失敗して時間だけ使う。
+process.env.AITERM_MACOS_GUI_SERVER = '0';
 // macOSのos.tmpdir()は長く、tmux socketの104 byte上限を超え得る。
 const inheritedRunRoot = process.platform === 'win32' ? process.env.AITERM_TEST_RUN_ROOT : undefined;
 if (inheritedRunRoot !== undefined && (!isAbsolute(inheritedRunRoot) || !lstatSync(inheritedRunRoot).isDirectory())) {

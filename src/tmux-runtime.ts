@@ -478,6 +478,9 @@ export function tmuxStartTransient(result: { error?: Error; signal?: NodeJS.Sign
 // 解決順: AITERM_TMUX（明示指定）→ PATH 上の tmux → Homebrew 既定パス。一度だけ実行しキャッシュする。
 // 見つからなければ tmuxMissingMessage で投げる（黙ってフォールバックせず、原因が見えるようにする）。
 let tmuxBin: string | null = null;
+// Capability probes, once per resolved binary (cleared with tmuxBin).
+const noSanitizeByBin = new Map<string, boolean>();
+const environmentFlagsByBin = new Map<string, boolean>();
 export function resolveTmux(observe = true, deadline?: number): string {
   if (tmuxBin) return tmuxBin;
   const override = process.env.AITERM_TMUX;
@@ -547,6 +550,7 @@ function runTmux(
 ): { code: number; stdout: string; stderr: string } {
   // Authorize the logical/native session before routing it to its pinned pane.
   args = nativeSessionArgs(guardTmuxExecution(args));
+  if (!isWin) args = exactTmuxTargets(args);
   args = nativeConditionalArgs(args);
   // maxBuffer は既定 1MiB。capture-pane（大きなスクロールバック）や多セッションの list-sessions で
   // 頭打ちになり stdout が切れる/空になる。Python の subprocess.run は無制限だったので 64MiB へ広げる。
@@ -598,9 +602,34 @@ function runTmux(
   }
 }
 
+// Commands whose -t does not name a target, or that never take one.
+const UNTARGETED_COMMANDS = new Set(["new-session", "list-sessions", "list-commands", "load-buffer", "delete-buffer", "save-buffer"]);
+
+/** POSIX tmux matches a bare session name by prefix ("t1" reaches "t10"): pin each command's -t to `=name:`. ids, window and
+ * pane forms stay as they are. psmux already looks a name up exactly and does nothing for a trailing colon. */
+export function exactTmuxTargets(args: string[]): string[] {
+  const out = [...args];
+  for (let start = 0; start < out.length; start++) {
+    let end = out.indexOf(";", start);
+    if (end < 0) end = out.length;
+    if (!UNTARGETED_COMMANDS.has(out[start])) {
+      // Only the first -t before "--": later arguments are payload (keys, text, shell commands).
+      for (let i = start + 1; i + 1 < end && out[i] !== "--"; i++) {
+        if (out[i] !== "-t") continue;
+        const name = /^=?([A-Za-z0-9_-]{1,64})$/.exec(out[i + 1]);
+        if (name) out[i + 1] = `=${name[1]}:`;
+        break;
+      }
+    }
+    start = end;
+  }
+  return out;
+}
+
 /** A read-only tmux command (display-message and the like) that does not block the event loop. Same routing, guards and failures as tmux(). */
 export async function tmuxReadAsync(...input: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const args = nativeConditionalArgs(nativeSessionArgs(guardTmuxExecution(input)));
+  const targeted = nativeSessionArgs(guardTmuxExecution(input));
+  const args = nativeConditionalArgs(isWin ? targeted : exactTmuxTargets(targeted));
   let bin: string, argv: string[];
   if (isWin) { ensureWinPsmux(true); bin = psmuxBin(); argv = ["-L", WIN_NS, ...args]; }
   else { bin = resolveTmux(true); argv = ["-u", "-S", SOCK, ...args]; }
@@ -633,6 +662,8 @@ function finishTmux(r: SpawnSyncReturns<string>, args: string[], observe: boolea
   // 通常は resolveTmux() が事前に弾くため発火しないが、mid-run 消滅に対する正直な防御。
   if (!isWin && r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") {
     tmuxBin = null; // 次回 resolveTmux で再解決を許す
+    noSanitizeByBin.clear();
+    environmentFlagsByBin.clear();
     ptyDependencyError(tmuxMissingMessage(), observe);
   }
   const native = nativeTargets.getStore();
@@ -815,6 +846,27 @@ export function pasteBufferBaseArgs(): string[] {
   return isWin ? ["paste-buffer", "-d"] : ["paste-buffer", "-d", "-r"];
 }
 
+export function pasteBufferSupportsNoSanitizeFlag(): boolean {
+  const bin = isWin ? psmuxBin() : resolveTmux();
+  const known = noSanitizeByBin.get(bin);
+  if (known !== undefined) return known;
+  const listed = tmuxCommand(true, "list-commands");
+  if (listed.code !== 0) {
+    throw new AitermError(
+      `Failed to check the tmux paste-buffer capability: ${listed.stderr.trim() || `code=${listed.code}`}`,
+      2,
+    );
+  }
+  // psmux の list-commands は行頭にインデントを持つため trim して突合する。
+  const usage = listed.stdout.split("\n").find((line) => line.trim().startsWith("paste-buffer"));
+  if (!usage) throw new AitermError("tmux list-commands does not include paste-buffer", 2);
+  // tmux 3.4は制御文字を無変換でpasteし、-S自体が無い。3.7は既定でvis(3)変換し、
+  // -Sが無変換を選ぶ。version文字比較で推測せず、実際のcommand usageにflagがあるかを見る。
+  const supported = /\[-[^\]]*S[^\]]*\]/.test(usage);
+  noSanitizeByBin.set(bin, supported);
+  return supported;
+}
+
 // new-session -f 用の空 config（端末個人の設定ファイルを読まない）。Windows は NUL デバイス。
 export const TMUX_EMPTY_CONFIG = isWin ? "NUL" : "/dev/null";
 
@@ -827,10 +879,15 @@ export function paneCommandArgs(shell: string): string[] {
 
 // tmux 3.2 で new-session -e と、update-environment のワイルドカードが入った。
 function tmuxHasSessionEnvironmentFlags(version?: string): boolean {
-  const observed = version ?? spawnSync(resolveTmux(), ["-V"], { encoding: "utf8", timeout: 5000 }).stdout;
+  const bin = version === undefined ? resolveTmux() : null;
+  const known = bin === null ? undefined : environmentFlagsByBin.get(bin);
+  if (known !== undefined) return known;
+  const observed = version ?? spawnSync(bin!, ["-V"], { encoding: "utf8", timeout: 5000 }).stdout;
   const match = /^tmux (\d+)\.(\d+)/.exec(observed ?? "");
   if (!match) throw new AitermError("Cannot determine tmux's environment variable support", 2);
-  return Number(match[1]) > 3 || (Number(match[1]) === 3 && Number(match[2]) >= 2);
+  const supported = Number(match[1]) > 3 || (Number(match[1]) === 3 && Number(match[2]) >= 2);
+  if (bin !== null) environmentFlagsByBin.set(bin, supported);
+  return supported;
 }
 
 export function sessionEnvironmentLaunch(shell: string, environment: string[], version?: string): {

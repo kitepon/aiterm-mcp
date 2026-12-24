@@ -528,6 +528,18 @@ MCPの本体を初めて使う時まで起こさない中継の後ろにAiterm�
 
 `agent_launch({ harness, cwd, trust_project: true })`はpromptなしでも既知のworkspace・project hooks・MCP初期同意を
 進め、入力受付とharness生存を確認して`startup.status="ready"`を返す。指定なしのpromptなし起動は`not_checked`。
+project の初期同意には `trust_project: true` が要ります。これは実行時のコマンドやMCPの恒久的な承認ではありません。管理する席は無人で動くため、指定が無くても次の同意は通ります。
+
+| Harness | `trust_project`なしで通るもの | `trust_project: true`が要るもの |
+|---|---|---|
+| Claude Code（`claude-machine`も同じ権限flagを付ける。画面は無い） | workspace信頼の画面、Bypass Permissionsの確認、初回の文字テーマ選択。席は`--dangerously-skip-permissions`で動き、user・project・localの設定を読む | project MCPサーバーの同意 |
+| Codex | 更新案内の延期（`codex-machine`は未信頼のhookを動かさず、起動の受領に一覧を載せる） | ディレクトリ／フォルダの信頼とproject hooksの確認 |
+| Grok Build | 席のcwdのfolder trust（`--trust`。`grok-machine`は信頼のflagを付けない） | Grokがなお出す信頼ダイアログ |
+| Cursor | workspace信頼、MCPサーバー、tool呼び出し（`--trust --approve-mcps --force`。`cursor-machine`は`--approve-mcps --trust`） | 追加なし |
+| Antigravity | tool権限（`--dangerously-skip-permissions`）。呼び手のfileを席へ書く時は、cwdと席のフォルダを`trustedWorkspaces`に載せる。`antigravity-machine`がtool権限を省くのは、書込み可の席で`auto_approve: true`の時だけ | cwdが一致するproject信頼ダイアログ |
+
+信頼できないprojectは隔離した環境で開いてください。
+
 起動準備は競合するmetadata保存が終わるのを待って続行する。端末回復と起動メニューの各キーでは世代・停止状態を再確認し、native起動が未確認になった場合は自動再実行せず診断用に保持する。
 Claude Code初回起動の文字表示テーマ選択では、画面で選択済みの項目を確定して起動を続ける。
 続いてログイン方式の選択が出た場合は`vendor_onboarding_required`を返す。公式の対話型Claude Code CLIで初回設定を完了する。

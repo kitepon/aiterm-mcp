@@ -73,16 +73,34 @@ Do not use it as a credential or secret-delivery mechanism. Missing names are
 omitted, invalid shell variable names fail before session creation, and aiterm
 does not copy the whole environment or mutate/restart the tmux server.
 
-`pty_list({ env_keys: [...] })` explicitly returns the requested session environment values to the caller.
+`pty_list({ env_keys: [...] })` explicitly returns the requested session environment values to the caller. A resumed seat's values are answered from its `0600` saved record; resume never puts them on a multiplexer argument.
 Only request non-secret ownership or routing keys; omitted keys are never included, including extra values emitted by psmux.
 This opt-in query is separate from `diagnostics`, which continues to return no environment values.
 `pty_observe` returns process identifiers, an argv digest, and activity measurements without raw argv or pane text.
 `agent_approval` exposes the current Codex approval subject for a caller's decision, but only one-time approval or denial.
-Project startup consent requires `trust_project: true`; it does not grant permanent runtime command or MCP approval.
+Project startup consent requires `trust_project: true`; it does not grant permanent runtime command or MCP approval. Managed seats run unattended, so some harnesses accept part of that consent without it:
+
+| Harness | Accepted without `trust_project` | Needs `trust_project: true` |
+|---|---|---|
+| Claude Code (`claude-machine` passes the same permission flag and has no screens) | Workspace trust screen, Bypass Permissions confirmation, first-run text style; the seat runs with `--dangerously-skip-permissions` and loads user, project and local settings | Project MCP server consent |
+| Codex | Deferring an update prompt (`codex-machine` runs no untrusted hook and lists them in the launch receipt) | Directory/folder trust and project hook review |
+| Grok Build | Folder trust for the seat's cwd (`--trust`; `grok-machine` passes no trust flag) | The trust dialog, if Grok still shows one |
+| Cursor | Workspace trust, MCP servers and tool calls (`--trust --approve-mcps --force`; the `cursor-machine` harness passes `--approve-mcps --trust`) | Nothing further |
+| Antigravity | Tool permissions (`--dangerously-skip-permissions`); when Aiterm writes caller files for the seat, its cwd and seat folder are listed in `trustedWorkspaces`. `antigravity-machine` skips tool permissions only with `auto_approve: true` on a writable seat | The project trust dialog for the exact cwd |
+
+Open an untrusted project only in an isolated environment.
 
 ### Local state in shared temporary folders
 
 On macOS and Linux, the terminal socket and the per-session `.log` / `.offset` / `.lastcmd` files are readable and writable by their owner only (`0700` folder, `0600` files). A folder in `/tmp` that is a symlink or belongs to another user is left untouched, and a private folder is used instead. The same owner check applies before an older state folder or the uploaded-image folder in the temporary directory is used or imported. If neither your home folder nor `XDG_RUNTIME_DIR` is usable, point `TMPDIR` or `AITERM_STATE_BASE` at a folder only you can write. The native Windows temporary folder is per user and is not checked this way.
+
+### SSH key passphrase
+
+A `remote` passphrase unlocks a local key and nothing else: the connection offers no password or keyboard-interactive authentication, and the askpass helper answers only a key-passphrase prompt.
+
+### Read-only fork seats
+
+The project write-ban of a `fork_from` seat (ADR 0140) on Linux needs kernel 6.2 (Landlock ABI 3) to refuse truncation. On an older kernel the other write routes are refused, but an existing file in the protected folder can still be truncated.
 
 ### No command filtering
 

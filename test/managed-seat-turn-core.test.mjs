@@ -77,7 +77,7 @@ test('real metadata producer projects four original rows from mocked live native
    if(args.includes('-V'))return result(process.platform==='win32'?'psmux 3.3.9\n':'tmux 3.5\n');
    if(args.includes('list-sessions'))return result(Object.values(metas).map(m=>args.at(-1).includes('#{pane_current_command}')
     ?`${m.aiterm_session}\t${m.kind}\t0\t80\t24`:`$1\t${m.aiterm_session}`).join('\n')+'\n');
-   const target=args[args.indexOf('-t')+1];activeKind=Object.keys(metas).find(k=>metas[k].aiterm_session===target)??activeKind;
+   const target=args[args.indexOf('-t')+1]?.replace(/^=|:$/g,'');activeKind=Object.keys(metas).find(k=>metas[k].aiterm_session===target)??activeKind;
    if(args.includes('display-message'))return result('222\t0\n');
    if(args.includes('capture-pane')){assert.equal(args.slice(args.indexOf('capture-pane')).includes('-S'),false,'No scrollback');if(replaceAtCapture)replaced=true;elapsed+=readCost;return result(screens[activeKind]);}
   }

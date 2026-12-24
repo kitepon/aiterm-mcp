@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.187] - 2026-12-24
+
 - Changed: a refusal because a new or resumed terminal's identity could not be read now ends with `native_reason=<token>` saying which read failed and why (OS code, signal, exit status, parse failure or missing process only).
 
 - Fixed: once a machine seat's host has consumed the input, a send or steer no longer probes the terminal again, so a failed probe can no longer report a delivered prompt as `input: "unknown"`.
@@ -4063,7 +4065,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.186...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.187...HEAD
+[0.70.187]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.186...v0.70.187
 [0.70.186]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.185...v0.70.186
 [0.70.185]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.184...v0.70.185
 [0.70.184]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.183...v0.70.184

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.185] - 2026-12-24
+
 - Security: resuming a seat no longer passes saved environment values to `tmux set-environment`; the CLI gets them through the `0600` launch file only, and `pty_list` `env_keys` answers a resumed seat from its saved record (SEC-306).
 - Security: an SSH key passphrase is given only to a key-passphrase prompt, and such a connection offers no password or keyboard-interactive authentication (SEC-307).
 - Docs: what each harness accepts without `trust_project` (SEC-308).
@@ -4051,7 +4053,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.184...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.185...HEAD
+[0.70.185]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.184...v0.70.185
 [0.70.184]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.183...v0.70.184
 [0.70.183]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.182...v0.70.183
 [0.70.182]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.181...v0.70.182

@@ -30,7 +30,7 @@ Aitermの作りを読み直した（0.57.1）。直す所は無かった。た�
 
 通信の失敗は、この道を通らない。呼んだ側へ、理由の分かる返りで返す。
 
-- **別端末（SSH）**: `REMOTE_CONNECT_FAILED`、`REMOTE_WAIT_FAILED`、`REMOTE_ANSWER_UNAVAILABLE`。完了待ちの途中でSSHが切れた時は、
+- **別端末（SSH）**: `REMOTE_CONNECT_FAILED`、`REMOTE_WAIT_FAILED`、`REMOTE_ANSWER_UNAVAILABLE`、`REMOTE_CALL_TIMEOUT`。完了待ちの途中でSSHが切れた時は、
   同じ読み位置でつなぎ直す（`observeRemoteAgentDone`）。
 - **止めた観測**: `REMOTE_OBSERVE_ABORTED`。
 - **AIのCLIが自分のサービスへつながらない**: 席の状態（Grokの`blocked`・`connection_failed`など）と、完了の`outcome`（`error`・`rate_limited`）。

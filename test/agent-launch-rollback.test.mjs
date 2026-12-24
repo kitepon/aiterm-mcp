@@ -65,6 +65,8 @@ for(const fault of ['identity','server_identity','log','offset',...(win?[]:['env
   assert.match(failure.message,/^AGENT_LAUNCH_NOT_STARTED: /);
   assert.doesNotMatch(failure.message,/AGENT_RESUME_UNCONFIRMED|creation_rollback_unconfirmed/);
   assert.deepEqual(failure.launchNotStarted,{harness:'claude-code'});
+  if(['identity','server_identity'].includes(fault))
+    assert.match(failure.message,/ native_reason=creation_process_start_unreadable\((code=EACCES|status=1 stdout_bytes=0)\)/);
   if(['marker','marker_ack'].includes(fault))
     assert.match(failure.message,new RegExp(`native_reason=creation_command_failed\\(set-option; rc=1 fixture marker ${fault==='marker'?'registration':'acknowledgement'} failed\\)`));
   if(fault==='rename')assert.match(failure.message,/native_reason=creation_command_failed\(set-window-option; rc=1 fixture rename registration failed\)/);

@@ -1,4 +1,5 @@
 import './seat-env.mjs';
+import {NATIVE_PANE_FORMAT} from '../dist/tmux-runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -152,23 +153,30 @@ for(const phase of ['created','metadata'])test(`a fresh launch never types into 
 test('native-identity refusals on an input path are typed AgentResumeError: identity_unknown for an unreadable listing or identity, native_replaced when proven, input not_sent before any effect',{skip,timeout:30000},async t=>{
  const f=await fixture(t),file=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json');
  const saved=fs.readFileSync(file,'utf8'),native=JSON.parse(saved);
- const read=fs.readFileSync,spawn=childProcess.spawnSync;let unreadable=null,listing=false;
+ const read=fs.readFileSync,spawn=childProcess.spawnSync;let unreadable=null,listing=false,pane=null;
  t.mock.method(fs,'readFileSync',function(file,...args){
   if(unreadable!==null&&String(file)===`/proc/${unreadable}/stat`)throw Object.assign(new Error('fixture identity read failed'),{code:'EACCES'});
   return read(file,...args);
  });
  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
   if(listing&&Array.isArray(args)&&args.includes('list-sessions'))return {status:1,stdout:'',stderr:'fixture: server busy'};
+  if(pane&&Array.isArray(args)&&args.includes('display-message')&&args.includes(NATIVE_PANE_FORMAT))return pane;
   if(unreadable!==null&&String(binary).endsWith('ps')&&args[1]?.endsWith('lstart=')&&args[3].split(',').includes(String(unreadable)))return {status:1,stdout:'',stderr:''};
   return spawn(binary,args,options);
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
- const typed=(reason)=>error=>{
+ const typed=(reason,token)=>error=>{
+  if(token)assert.match(error.message,token);
   assert.equal(error.constructor.name,'AgentResumeError');
   assert.equal(error.resumeFailure.code,'AGENT_RESUME_UNCONFIRMED');assert.equal(error.resumeFailure.input,'not_sent');assert.equal(error.resumeFailure.reason,reason);
   assert.match(error.message,/^AGENT_RESUME_UNCONFIRMED: /,'the Japanese message stays for old callers');return true;
  };
- listing=true;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown'));listing=false;
- unreadable=native.server_pid;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown'));unreadable=null;
+ listing=true;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown',/ native_reason=sessions_list_unreadable$/));listing=false;
+ unreadable=native.server_pid;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown',/ native_reason=process_start_unreadable\((code=EACCES|status=1 stdout_bytes=0)\)$/));unreadable=null;
+ for(const [reply,token] of [[{status:0,stdout:'\t\n',stderr:''},/ native_reason=display_message_incomplete$/],
+  [{status:1,stdout:'',stderr:'fixture: secret'},/ native_reason=display_message_failed\(status=1\)$/]]){
+  // Only the verification read (the plain pane format), not the send's conditional commands.
+  pane=reply;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown',token));pane=null;
+ }
  fs.writeFileSync(file,JSON.stringify({...native,server_started_identity:'known-other-birth'}));
  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('native_replaced'));
  fs.writeFileSync(file,JSON.stringify({...native,native_id:'$99999'}));

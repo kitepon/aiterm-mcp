@@ -107,7 +107,7 @@ import {
   pasteBufferBaseArgs,
   pasteBufferSupportsNoSanitizeFlag,
   tmuxNewSession,
-  withNativeSessionCreation, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued, withSendIssuance, nativeInputIssued,
+  withNativeSessionCreation, nativeSessionProvenAbsent, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued, withSendIssuance, nativeInputIssued,
   withNativeSessionSetupRollback, hasNativeSessionSetupRollback,
   registeredSessionEnvironment,
   attachCommand,
@@ -10867,7 +10867,11 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         if (!(e instanceof ExecutionError)) {
           process.stderr.write(formatVendorLauncherDiagnostic(kind, launchStage, e));
         }
-        const failure = e instanceof ExecutionError ? e : telemetryOwnedFailure(vendorLauncherFailureCode(launchStage), e);
+        // Refused by the native identity check before any input: the vendor launcher never ran.
+        const preInput = e instanceof AgentResumeError ? e.resumeFailure.input === "not_sent"
+          : e instanceof NativeIdentityError && !nativeInputIssued();
+        const failure = e instanceof ExecutionError || e instanceof AitermError && preInput ? e
+          : telemetryOwnedFailure(vendorLauncherFailureCode(launchStage), e);
         if (failure instanceof TelemetryOwnedError) failure.vendorLauncher = vendorLauncherDetail(
           opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind), launchStage, e);
         // 起動コマンドを投入できなかった session は空のまま残る＝残骸を作らない。片付けてから元エラーを伝える。
@@ -10876,6 +10880,8 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         } catch {
           /* 片付け失敗より元エラーの伝達を優先 */
         }
+        // R18: only a complete listing without this name turns the failure into "not started".
+        if (preInput && failure instanceof AitermError && nativeSessionProvenAbsent(sid)) failure.nativeSessionAbsent = sid;
         throw failure;
       }
       const launched = tryLoadAgentMetadata(sid);

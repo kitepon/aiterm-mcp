@@ -140,6 +140,12 @@ function nativeSessionRows(): string[][] | null {
   return /no server running|No such file or directory/i.test(listed.stderr) ? [] : null;
 }
 
+/** True only when a complete listing has no session of this name; an unavailable listing proves nothing. */
+export function nativeSessionProvenAbsent(name: string): boolean {
+  const rows = nativeSessionRows();
+  return rows !== null && !rows.some(row => row[1] === name);
+}
+
 // This scope is private to marker transfer and rollback; ordinary effects still require OS birth identity.
 function creationCommand(setup: NativeSetup, args: string[], allowRefusal = false): { code: number; stdout: string; stderr: string } {
   const target = setup.target!;

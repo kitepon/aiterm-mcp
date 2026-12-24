@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: when a fresh launch is refused by the terminal identity check before anything was typed (seen on an overloaded Mac), it is no longer recorded as `AITERM.VENDOR_LAUNCHER_FAILED`, and it answers `AGENT_LAUNCH_NOT_STARTED` once the new terminal is confirmed removed.
 - Fixed: `pty_close` closes a hibernated seat whose resume had failed, instead of refusing it forever; a send lock left by a dead process is cleared first, and a refusal now ends with `close_reason=<token>`.
 
 ## [0.70.185] - 2026-12-24

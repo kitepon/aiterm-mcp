@@ -8,6 +8,7 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import { agentMetadataPath } from "../dist/agent-shared.js";
+import { agentAcpMachineFilePath, readAcpMachineState } from "../dist/acp-machine-stream.js";
 import { closeSession, openAgentWithInitialPrompt, sendAgentMessage } from "../dist/core.js";
 const FMT="#{pane_pid}\t#{pane_dead}";
 const BODY="MACHINE-BODY";
@@ -106,6 +107,8 @@ rl.on("line", (raw) => {
     return;
   }
   if (msg.method === "session/prompt") {
+    // "HOLD" keeps the turn running so the next send takes the steer path.
+    const hold = (msg.params?.prompt ?? []).some(b => b.type === "text" && b.text.includes("HOLD")) ? 15000 : 0;
     const prompt = msg.params?.prompt ?? [];
     const textPart = prompt.filter(b => b.type === "text").map(b => b.text).join(" ");
     const imgCount = prompt.filter(b => b.type === "image" && typeof b.data === "string" && b.mimeType === "image/png").length;
@@ -115,12 +118,14 @@ rl.on("line", (raw) => {
       db.sessions[activeSessionId].history.push(reply);
       saveDb(db);
     }
-    send({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: { sessionId: activeSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } },
-    });
-    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    setTimeout(() => {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: activeSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }, hold);
   }
 });
 `;
@@ -135,7 +140,7 @@ rl.on("line", (raw) => {
 }
 
 
-for (const receipt of [true,false]) for (const mode of ["malformed","rcfail","vanish"]) for (const site of ["pre_input","post_consumed"]) if (receipt || mode!=="vanish") test("machine "+(receipt?"":"no receipt ")+mode+" @ "+site,{skip:process.platform==="win32"?"POSIX tmux fixture":false,timeout:90000},async t=>{
+for (const receipt of [true,false]) for (const mode of ["malformed","rcfail","vanish"]) for (const site of ["pre_input","post_consumed"]) for (const via of ["dispatch","steer"]) if (receipt || mode!=="vanish") test("machine "+(receipt?"":"no receipt ")+via+" "+mode+" @ "+site,{skip:process.platform==="win32"?"POSIX tmux fixture":false,timeout:90000},async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"p12-gm-"));
   const stateFile=path.join(dir,"db.json"),logFile=path.join(dir,"ev.jsonl");
   const fakeBin=makeFakeGrokCli(dir,stateFile,logFile);
@@ -144,13 +149,16 @@ for (const receipt of [true,false]) for (const mode of ["malformed","rcfail","va
   fs.writeFileSync(path.join(gh,"auth.json"),JSON.stringify({access_token:"t"}),{mode:0o600});
   const sid="grk-p12-"+process.pid+"-"+Math.random().toString(36).slice(2,6);
   try{
-    await openAgentWithInitialPrompt("grok",{session_name:sid,cwd:dir,grok_harness:"grok-machine",model:"grok-4.7",reasoning_effort:"xhigh",prompt:"T1"});
+    await openAgentWithInitialPrompt("grok",{session_name:sid,cwd:dir,grok_harness:"grok-machine",model:"grok-4.7",reasoning_effort:"xhigh",prompt:via==="steer"?"HOLD T1":"T1"});
     if(!receipt){const m=loadAgentMetadata(sid);fs.rmSync(agentMetadataPath(sid,m.launch_id).replace(/\.agent\.json$/,".resume-native.json"),{force:true});}
     const consumed=()=>fs.existsSync(logFile)&&fs.readFileSync(logFile,"utf8").includes(BODY);
-    const st={fired:false,count:0};const spawn=childProcess.spawnSync;
+    // The machine host's own receipt: its input cursor passed the line carrying BODY (a steer reaches the CLI only later).
+    const hostConsumed=()=>{const m=loadAgentMetadata(sid);const input=fs.readFileSync(agentAcpMachineFilePath(sid,m.launch_id,"input"),"utf8");
+      const at=input.indexOf(BODY);return at>=0&&(readAcpMachineState({aiterm_session:sid,launch_id:m.launch_id})?.input_bytes_consumed??0)>Buffer.byteLength(input.slice(0,at));};
+    const st={fired:false,count:0};let probing=false;const spawn=childProcess.spawnSync;
     t.mock.method(childProcess,"spawnSync",function(bin,args,o){
-      if(!st.fired&&Array.isArray(args)&&args.includes("display-message")&&args.includes(FMT)){
-        const want=site==="post_consumed"?consumed():!consumed();
+      if(!st.fired&&!probing&&Array.isArray(args)&&args.includes("display-message")&&args.includes(FMT)){
+        probing=true;let want;try{want=site==="post_consumed"?hostConsumed():!consumed();}catch{want=false;}finally{probing=false;}
         if(want){st.fired=true;st.consumedAtFire=consumed();
           if(mode==="malformed")return {status:0,stdout:"\t\n",stderr:"",signal:null,pid:0,output:[null,"\t\n",""]};
           if(mode==="rcfail")return {status:1,stdout:"",stderr:"fixture: busy\n",signal:null,pid:0,output:[null,"","fixture: busy\n"]};
@@ -159,14 +167,21 @@ for (const receipt of [true,false]) for (const mode of ["malformed","rcfail","va
       return spawn(bin,args,o);});
     syncBuiltinESMExports();
     let out;
-    try{await sendAgentMessage(sid,BODY);out={threw:false};}
+    try{const r=await sendAgentMessage(sid,BODY);out={threw:false,steered:r.schema.includes("steer")};}
     catch(e){out={threw:true,cls:e.constructor.name,code:String(e.message).split(":")[0].slice(0,40),input:e.resumeFailure?.input??null,reason:e.resumeFailure?.reason??null};}
-    const row={mode,site,fired:st.fired,consumed_at_fire:st.consumedAtFire,...out,body_consumed_by_host:consumed(),expected_input:site==="pre_input"?"not_sent":"unknown"};
-    assert.equal(st.fired,true);
-    assert.equal(out.threw,true);assert.equal(out.cls,"AgentResumeError");
-    assert.equal(out.input,row.expected_input,"input");
-    assert.equal(out.reason,mode==="vanish"?"native_replaced":"identity_unknown","reason");
-    assert.equal(consumed(),site==="post_consumed","effect: host consumed the body only after the append");
+    if(site==="pre_input"){
+      assert.equal(st.fired,true);
+      assert.equal(out.threw,true);assert.equal(out.cls,"AgentResumeError");
+      assert.equal(out.input,"not_sent","input");
+      assert.equal(out.reason,mode==="vanish"?"native_replaced":"identity_unknown","reason");
+      assert.equal(consumed(),false,"effect: nothing reached the host");
+    }else{
+      // Once the host consumed the body, a machine seat does no further native/tmux probe.
+      assert.equal(out.threw,false,JSON.stringify(out));
+      assert.equal(out.steered,via==="steer","path");
+      assert.equal(st.fired,false,"no post-consumption probe");
+      assert.equal(hostConsumed(),true,"effect: the host consumed the body");
+    }
     assert.equal(fs.readFileSync(logFile,"utf8").split(BODY).length-1<=1,true,"no replay: at most one prompt carries the body");
   }finally{t.mock.restoreAll();syncBuiltinESMExports();try{closeSession(sid)}catch{}
     if(prev===undefined)delete process.env.GROK_BIN;else process.env.GROK_BIN=prev;

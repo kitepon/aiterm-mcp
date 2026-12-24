@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: once a machine seat's host has consumed the input, a send or steer no longer probes the terminal again, so a failed probe can no longer report a delivered prompt as `input: "unknown"`.
+
 ## [0.70.186] - 2026-12-24
 
 - Fixed: a remote call that gets no answer, or loses its SSH connection, after the request was sent now fails with `REMOTE_CALL_TIMEOUT` or `CONNECTION_LOST` (outcome unknown, nothing replayed) instead of an untyped error; a warm connect timeout also drops the stuck shared SSH connection.

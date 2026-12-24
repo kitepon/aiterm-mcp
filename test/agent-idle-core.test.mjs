@@ -22,13 +22,6 @@ const skip=process.platform==='win32'?'POSIX tmux fixture':false;
 // core.failedCodexResumeRecipe recovers failed Codex resumes on Linux only (lifecycle-state-ownership.md); elsewhere the call stays unconfirmed.
 const linuxOnlyFailedRecovery=process.platform==='linux'?false:'failed Codex recovery is Linux-only';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-// Every tmux argv of this file, so that a test can prove that saved environment values never reach one.
-const tmuxArgvLog=join(process.env.HOME,'tmux-argv.log');
-if(!skip){
- const real=spawnSync('sh',['-c','command -v tmux'],{encoding:'utf8'}).stdout.trim(),shim=join(process.env.HOME,'tmux-argv.sh');
- fs.writeFileSync(shim,`#!/bin/sh\nprintf '%s\\n' "$@" >> '${tmuxArgvLog}'\nexec '${real}' "$@"\n`,{mode:0o700});
- process.env.AITERM_TMUX=shim;
-}
 let serial=0;
 async function fixture(t,{recipe=true,resumeEnv=false,resumeBlocked=false,resumeLater=false,resumeBusy=false,seatName,nativeSettings}={}){
  const tag='idle-core-'+ ++serial,bin=join(process.env.HOME,tag+'-codex.sh'),driver=join(process.env.HOME,tag+'-driver.mjs');
@@ -506,7 +499,10 @@ test('a failed physical resume cannot start another CLI or accept either queued 
 test('send resumes the same conversation once, preserves old records and restores explicit environment', {skip,timeout:30000},async t=>{
  const f=await fixture(t,{resumeEnv:true});assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  process.env.PEERTABLE_ROOM='caller room';process.env.PEERTABLE_MEMBER='caller member';process.env.AITERM_TEST_UNSET='caller value';
- fs.writeFileSync(tmuxArgvLog,'');
+ // Every argv a multiplexer command gets during the resume: no saved value may be in one.
+ const original=childProcess.spawnSync,argvs=[];
+ t.mock.method(childProcess,'spawnSync',function(binary,args,options){argvs.push([binary,...(args??[])].join('\n'));return original(binary,args,options);});
+ syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
  const receipts=await Promise.all(['first-body','second-body'].map(text=>core.sendAgentMessage(f.name,text,{raw:true})));
  assert.equal(receipts[0].launch_id,receipts[1].launch_id);assert.notEqual(receipts[0].launch_id,f.meta.launch_id);
  const current=JSON.parse(fs.readFileSync(agentMetadataPath(f.name,receipts[0].launch_id),'utf8'));
@@ -516,8 +512,8 @@ test('send resumes the same conversation once, preserves old records and restore
  assert.equal(fs.existsSync(agentMetadataPath(f.name,f.meta.launch_id)),true);
  const launches=fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').map(JSON.parse);assert.equal(launches.length,2);
  assert.ok(launches[1].argv.includes('resume'));assert.ok(launches[1].argv.includes(f.meta.vendor_session_id));
- const tmuxArgv=fs.readFileSync(tmuxArgvLog,'utf8');
- assert.ok(tmuxArgv.includes('new-session'));assert.ok(!tmuxArgv.includes('saved room'),'a saved value reached a tmux argument');
+ assert.ok(argvs.some(argv=>argv.includes('new-session')));
+ assert.equal(argvs.some(argv=>argv.includes('saved room')),false,'a saved value reached a process argument');
  assert.equal(launches[1].room,"saved room ' $() ; #{pane_id} \\ literal");assert.equal(launches[1].member,';');assert.equal(launches[1].unset,null);
  assert.equal(fs.realpathSync(launches[1].cwd),fs.realpathSync(f.meta.cwd));
  const listed=core.listSessionsResult(['PEERTABLE_ROOM','PEERTABLE_MEMBER','AITERM_TEST_UNSET']).sessions.find(row=>row.session_id===f.name);

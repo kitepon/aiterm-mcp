@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a remote call that gets no answer, or loses its SSH connection, after the request was sent now fails with `REMOTE_CALL_TIMEOUT` or `CONNECTION_LOST` (outcome unknown, nothing replayed) instead of an untyped error; a warm connect timeout also drops the stuck shared SSH connection.
 - Fixed: when a fresh launch is refused by the terminal identity check before anything was typed (seen on an overloaded Mac), it is no longer recorded as `AITERM.VENDOR_LAUNCHER_FAILED`, and it answers `AGENT_LAUNCH_NOT_STARTED` once the new terminal is confirmed removed.
 
 ## [0.70.185] - 2026-12-24

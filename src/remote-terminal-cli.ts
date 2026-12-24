@@ -31,7 +31,7 @@ function option(args: string[], name: string): string | undefined {
   return at >= 0 ? args[at + 1] : undefined;
 }
 
-function errorDto(error: unknown, schema: string): { schema: string; code: string; message: string; action?: string } {
+export function errorDto(error: unknown, schema: string): { schema: string; code: string; message: string; action?: string } {
   if (error instanceof RemoteTerminalError) return { schema, code: error.code, message: error.message, ...(error.action ? { action: error.action } : {}) };
   const message = error instanceof Error ? error.message : String(error);
   const code = /^([A-Z][A-Z0-9_]+):/.exec(message)?.[1] ?? "AITERM_FAILED";

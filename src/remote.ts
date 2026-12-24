@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { AitermError, observeAgentDone, readAgentTranscriptResult, windowsStartProcessArgumentList, type AgentWaitObservation } from "./core.js";
 import { ensureStateRoot, stateRoot } from "./agent-shared.js";
@@ -300,15 +300,16 @@ function retireWarm(ref: string, session: WarmSession): void {
 // lane: the terminal answers each warm session in one process, so a long wait or a slow close never freezes pty_send or pty_list.
 type WarmLane = "list" | "wait" | "main";
 function warmLane(name: string): WarmLane { return name === "pty_list" ? "list" : name === "agent_wait" ? "wait" : "main"; }
-function warmSession(target: RemoteTarget, sshArgs: string[], lane: WarmLane): WarmSession {
+function warmSession(target: RemoteTarget, sshArgs: string[], env: NodeJS.ProcessEnv, lane: WarmLane): WarmSession {
   const ref = `${target.trusted_ref!}\0${lane}`;
   const kept = warmSessions.get(ref);
   if (kept && !kept.dead && Date.now() - kept.born < WARM_MAX_AGE_MS) return kept;
   if (kept) retireWarm(ref, kept);
   const transport = new SshStdioTransport(sshArgs, ""), client = new Client({ name: REMOTE_CLIENT_NAME, version: pkg.version });
   const session: WarmSession = { client, transport, born: Date.now(), inflight: 0, idle: null, dead: false,
-    ready: client.connect(transport, { timeout: 60_000 }).catch(() => {
+    ready: client.connect(transport, { timeout: 60_000 }).catch((error: unknown) => {
       retireWarm(ref, session);
+      if ((error as { code?: number })?.code === ErrorCode.RequestTimeout) evictControlMaster(sshArgs, env);
       const failure = classifySshFailure(transport.stderr);
       throw new AitermError(`${failure.code}: ${failure.message}${failure.action ? ` (${failure.action})` : ""}`, 2);
     }) };
@@ -324,16 +325,31 @@ function requireRemoteVersion(client: Client, minimumVersion: string | undefined
   throw error;
 }
 
-async function callWarm(target: RemoteTarget, sshArgs: string[], request: Parameters<Client["callTool"]>[0], timeoutMs: number, minimumVersion?: string, signal?: AbortSignal) {
+/** A failure after tools/call was sent (remote-terminal.md, failure table): never a connect-phase code, never replayed.
+ *  null = not such a failure; the caller's own abort also arrives as RequestTimeout, so it is checked first. */
+function sentCallFailure(error: unknown, target: RemoteTarget, signal?: AbortSignal): AitermError | null {
+  if (signal?.aborted || !(error instanceof McpError)) return null;
+  const code = error.code === ErrorCode.RequestTimeout ? "REMOTE_CALL_TIMEOUT" : error.code === ErrorCode.ConnectionClosed ? "CONNECTION_LOST" : null;
+  if (!code) return null;
+  const what = code === "REMOTE_CALL_TIMEOUT" ? "did not answer in time" : "closed the connection";
+  return new AitermError(`${code}: Aiterm on ${remoteLabel(target)} ${what}. The request was sent, its outcome is unknown and nothing was replayed`, 2);
+}
+
+async function callWarm(target: RemoteTarget, sshArgs: string[], env: NodeJS.ProcessEnv, request: Parameters<Client["callTool"]>[0], timeoutMs: number, minimumVersion?: string, signal?: AbortSignal) {
   const lane = warmLane(request.name), key = `${target.trusted_ref!}\0${lane}`;
-  const session = warmSession(target, sshArgs, lane);
+  const session = warmSession(target, sshArgs, env, lane);
   session.inflight++;
   if (session.idle) { clearTimeout(session.idle); session.idle = null; }
   session.transport.hold(true);
   try {
     await session.ready;
     requireRemoteVersion(session.client, minimumVersion);
-    const result = await session.client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal });
+    const result = await session.client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
+      .catch((error: unknown) => {
+        const failure = sentCallFailure(error, target, signal);
+        if (failure) retireWarm(key, session);
+        throw failure ?? error;
+      });
     return { result, version: session.client.getServerVersion()?.version ?? null };
   } finally {
     if (--session.inflight === 0) {
@@ -367,7 +383,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
     remote_version: version,
   });
   if (target.trusted_ref && !privateEnv) {
-    const { result, version } = await callWarm(target, sshArgs, request, timeoutMs, minimumVersion, signal);
+    const { result, version } = await callWarm(target, sshArgs, env, request, timeoutMs, minimumVersion, signal);
     return shape(result, version);
   }
   const transport = privateEnv
@@ -389,7 +405,8 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
       throw new AitermError(`REMOTE_CONNECT_FAILED: Cannot connect to Aiterm on ${remoteLabel(target)} (${detail})`, 2);
     }
     requireRemoteVersion(client, minimumVersion);
-    const result = await client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal });
+    const result = await client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
+      .catch((error: unknown) => { throw sentCallFailure(error, target, signal) ?? error; });
     return shape(result, client.getServerVersion()?.version ?? null);
   } finally {
     await client.close().catch(() => {});

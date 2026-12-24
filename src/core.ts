@@ -5974,7 +5974,6 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     });
     if (!(await driver.waitInputConsumed(machine, end)))
       throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
-    o.checkInput?.(true);
     return;
   }
   await admit(() => {
@@ -6229,7 +6228,7 @@ async function sendInitialAgentPromptInLock(
     setInitialPromptState(meta, "failed");
     throw e;
   }
-  let residue = await detectAgentSubmitResidue(name, meta.kind, promptText);
+  let residue = isMachineSeat(meta) ? { residue: null, samples: 0 } : await detectAgentSubmitResidue(name, meta.kind, promptText);
   // Cursor現行UIは長いbracketed pasteの直後のEnterを取り落とすことがある。本文が入力欄へ残り続ける実測がある時だけ、
   // dispatchと同じ一度の再送（同じEnter）を行う。再送後も残る時は、起動時promptの失敗として返す。
   residue = await retryCursorSubmitIfResidue(name, meta.kind, promptText, residue);
@@ -9894,7 +9893,7 @@ async function dispatchAgentTurnInLock(
       }
     },
   });
-  let residue = await detectAgentSubmitResidue(name, meta.kind, dispatchText);
+  let residue = isMachineSeat(meta) ? { residue: null, samples: 0 } : await detectAgentSubmitResidue(name, meta.kind, dispatchText);
   // Cursorはcomposerへの貼付反映後でも最初のEnterを取り落とすことがある。本文残留を
   // 陽性観測した場合だけ同じEnterを一度再送し、再検査後も残る時は失敗として返す。
   residue = await retryCursorSubmitIfResidue(name, meta.kind, dispatchText, residue);
@@ -10232,7 +10231,7 @@ async function steerRunningTurn(
   }
   // Cursorだけは実行中でも入力欄の残留を確実に見分けられる（dispatchと同じ扱い）。Codex／Claudeは
   // 待ち行列に入った文が入力欄の近くへ表示されるため、残留判定で失敗にしない。
-  if (meta.kind === "cursor") {
+  if (meta.kind === "cursor" && !isMachineSeat(meta)) {
     let residue = await detectAgentSubmitResidue(name, meta.kind, text);
     residue = await retryCursorSubmitIfResidue(name, meta.kind, text, residue);
     if (residue.residue === true) {

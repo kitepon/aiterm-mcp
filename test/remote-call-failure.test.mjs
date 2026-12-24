@@ -2,11 +2,12 @@ import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 // Failures after tools/call was sent, and the warm connect timeout (remote-terminal.md failure table).
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 const skip = process.platform === "win32";
-const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR, "remote-call-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "remote-call-"));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const log = path.join(tmp, "ssh.log"), server = path.join(tmp, "server.mjs"), bin = path.join(tmp, "bin"), mute = path.join(tmp, "mute");
 const sdk = name => JSON.stringify(new URL(`../node_modules/@modelcontextprotocol/sdk/dist/esm/${name}`, import.meta.url).href);

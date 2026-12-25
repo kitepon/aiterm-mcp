@@ -1549,94 +1549,81 @@ test("host: child exit clears queued prompts and emits transport_error prompt_co
   assert.equal(t.lastState().state, "exited");
 });
 
-test("host: concurrentSteer dispatches overlapping user prompts immediately, suppresses superseded replies, and records steered + superseded_prompt_ids", () => {
-  const t = harness({ mode: "new", cwd: "/work", concurrentSteer: true });
-  t.host.start();
-  t.reply(t.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
-  t.reply(t.calls("session/new")[0], { sessionId: "S-LIVE-STEER" });
-
-  // Send prompt 1, then immediately steer twice with prompt 2 and prompt 3 while active.
-  t.input({ type: "user", uuid: "p-1", message: { role: "user", content: "initial" } });
-  t.input({ type: "user", uuid: "p-2", message: { role: "user", content: "steer 1" } });
-  t.input({ type: "user", uuid: "p-3", message: { role: "user", content: "steer 2" } });
-  assert.equal(t.calls("session/prompt").length, 3, "all overlapping prompts must be sent immediately to child");
-  assert.equal(t.lastState().state, "busy");
-  assert.equal(t.lastState().active_prompt_id, "p-3");
-
-  // Child supersedes p-1 and p-2 with early end_turn replies: host must NOT emit prompt_completed or go idle.
-  t.reply(t.calls("session/prompt")[0], { stopReason: "end_turn" });
-  t.reply(t.calls("session/prompt")[1], { stopReason: "end_turn" });
-  assert.equal(t.stream.map(l => JSON.parse(l)).filter(m => m.aiterm === "prompt_completed").length, 0);
-  assert.equal(t.lastState().state, "busy");
-
-  // Final reply for p-3 emits ONE prompt_completed with steered=true and superseded_prompt_ids=[p-1, p-2].
-  t.reply(t.calls("session/prompt")[2], { stopReason: "end_turn" });
-  const completions = t.stream.map(l => JSON.parse(l)).filter(m => m.aiterm === "prompt_completed");
-  assert.equal(completions.length, 1);
-  assert.equal(completions[0].prompt_id, "p-3");
-  assert.equal(completions[0].steered, true);
-  assert.deepEqual(completions[0].superseded_prompt_ids, ["p-1", "p-2"]);
-  assert.equal(t.lastState().state, "idle");
-
-  // A subsequent non-steered prompt has no steered/superseded metadata.
-  t.input({ type: "user", uuid: "p-4", message: { role: "user", content: "follow-up" } });
-  t.reply(t.calls("session/prompt")[3], { stopReason: "end_turn" });
-  const all = t.stream.map(l => JSON.parse(l)).filter(m => m.aiterm === "prompt_completed");
-  assert.equal(all.length, 2);
-  assert.equal(all[1].prompt_id, "p-4");
-  assert.equal(all[1].steered, undefined);
-  assert.equal(all[1].superseded_prompt_ids, undefined);
-});
-
-test("steer: ACP machine observeSteerDone returns same_turn for live concurrent steers (final and intermediate) and next_turn for separate turns", async t => {
+// Real agy acp withholds its reply while a second session/prompt is in flight, so a host that overlaps prompts never finishes.
+test("host: steers during a turn run one at a time as next_turn without an idle write between them", async t => {
   const { recordSteer, observeSteerDone, steerLedgerPath } = await import("../dist/steer-follow.js");
-  const { agentEventPath } = await import("../dist/agent-shared.js");
+  const { acpMachineTranscriptText } = await import("../dist/harnesses/acp-seat.js");
+  const sessionName = `acp-serial-steer-${process.pid}`;
   const launchId = "d1e2f30415263748596a7b8c9d0e1f20";
-  const sessionName = `acp-live-steer-${process.pid}`;
-  const vendorSessionId = "22222222-3333-4444-8555-666666666666";
+  const vendorSessionId = "S-SERIAL-STEER";
   const meta = {
-    schema: "aiterm.agent-session.v1",
     aiterm_session: sessionName,
     launch_id: launchId,
     kind: "antigravity",
     antigravity_harness: "antigravity-machine",
-    hook_route: "shared_antigravity_home",
-    antigravity_home: "/tmp/agy-home",
     vendor_session_id: vendorSessionId,
-    event_file: agentEventPath(sessionName, launchId),
-    agent_role: "subagent",
-    parent_session_id: "root-parent",
-    delegation_depth: 1,
-    lineage: `root-parent>${sessionName}`,
-    delegation_allowed: true,
-    created_at: "2026-12-03T00:00:00.000Z",
-    cwd: "/work",
   };
-  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
-  const ledgerFile = steerLedgerPath(meta.aiterm_session, meta.launch_id);
-  const metaFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
+  const streamFile = agentAcpMachineFilePath(sessionName, launchId, "stream");
   fs.mkdirSync(path.dirname(streamFile), { recursive: true });
   writeAgentMetadata(meta);
   t.after(() => {
-    fs.rmSync(streamFile, { force: true });
-    fs.rmSync(ledgerFile, { force: true });
-    fs.rmSync(metaFile, { force: true });
-    fs.rmSync(path.join(path.dirname(metaFile), `${meta.aiterm_session}.current.json`), { force: true });
+    for (const file of [streamFile, steerLedgerPath(sessionName, launchId), agentMetadataPath(sessionName, launchId)]) {
+      fs.rmSync(file, { force: true });
+    }
   });
 
-  fs.writeFileSync(streamFile, `${JSON.stringify({ aiterm: "session_opened", mode: "new", session_id: vendorSessionId })}\n`);
-  const cursor = fs.statSync(streamFile).size;
-  const entry2 = recordSteer(meta, { event_cursor: cursor, unit: "byte", boundary: cursor }, "steer 2", "p-steer-2");
-  const entry3 = recordSteer(meta, { event_cursor: cursor, unit: "byte", boundary: cursor }, "steer 3", "p-steer-3");
-  const entry4 = recordSteer(meta, { event_cursor: cursor, unit: "byte", boundary: cursor }, "separate 4", "p-sep-4");
+  const inFlight = new Map();
+  let maxInFlight = 0;
+  const writes = [];
+  let host;
+  host = new AcpMachineHost({
+    toChild: line => {
+      const message = JSON.parse(line);
+      if (message.method !== "session/prompt") return;
+      inFlight.set(message.id, message.params.prompt[0].text);
+      maxInFlight = Math.max(maxInFlight, inFlight.size);
+    },
+    appendStream: line => fs.appendFileSync(streamFile, `${line}\n`),
+    writeState: state => writes.push({ state: state.state, active: state.active_prompt_id, queued: host.queue.length }),
+    id: () => "unused",
+    now: () => "2026-12-26T00:00:00.000Z",
+  }, { mode: "new", cwd: "/work" });
+  const child = message => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", ...message }));
+  const input = (uuid, content) => {
+    const line = JSON.stringify({ type: "user", uuid, message: { role: "user", content } });
+    host.onInputLine(line, Buffer.byteLength(line) + 1);
+  };
+  host.start();
+  child({ id: 1, result: { protocolVersion: 1, agentCapabilities: {} } });
+  child({ id: 2, result: { sessionId: vendorSessionId } });
 
-  const lines = [
-    { jsonrpc: "2.0", method: "session/update", params: { sessionId: vendorSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "steered unified answer" } } } },
-    { aiterm: "prompt_completed", rpc_id: 3, at: "2026-12-03T00:00:02.000Z", prompt_id: "p-steer-3", session_id: vendorSessionId, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 1, steered: true, superseded_prompt_ids: ["p-active-1", "p-steer-2"] },
-    { jsonrpc: "2.0", method: "session/update", params: { sessionId: vendorSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "separate answer 4" } } } },
-    { aiterm: "prompt_completed", rpc_id: 4, at: "2026-12-03T00:00:03.000Z", prompt_id: "p-sep-4", session_id: vendorSessionId, stop_reason: "end_turn", error: null, is_error: false, transport_error: false, stream_cursor: 2 },
-  ];
-  fs.appendFileSync(streamFile, `${lines.map(l => JSON.stringify(l)).join("\n")}\n`);
+  input("p-1", "q1");
+  const cursor = fs.statSync(streamFile).size;
+  const entries = [2, 3, 4].map(n => {
+    const entry = recordSteer(meta, { event_cursor: cursor, unit: "byte", boundary: cursor }, `q${n}`, `p-${n}`);
+    input(`p-${n}`, `q${n}`);
+    return entry;
+  });
+
+  // The fake child answers only when exactly one prompt is in flight.
+  while (inFlight.size === 1) {
+    const [[id, text]] = inFlight;
+    inFlight.delete(id);
+    child({ method: "session/update", params: { sessionId: vendorSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `answer to ${text}` } } } });
+    child({ id, result: { stopReason: "end_turn" } });
+  }
+
+  // Running and resume records written by 0.70.187 still pass the retired flag.
+  assert.doesNotThrow(() => parseAcpHostArgs(["--concurrent-steer"]));
+  assert.equal(maxInFlight, 1);
+  const busyFrom = writes.findIndex(w => w.active === "p-1");
+  const firstIdle = writes.findIndex((w, i) => i > busyFrom && w.state === "idle");
+  assert.equal(writes[firstIdle - 1].active, "p-4", "the first idle write comes after the last queued turn");
+  assert.ok(writes.slice(busyFrom, firstIdle).every(w => w.state === "busy"));
+  assert.ok(writes.slice(firstIdle).every(w => w.state === "idle" && w.queued === 0));
+  const completions = fs.readFileSync(streamFile, "utf8").trim().split("\n")
+    .map(line => JSON.parse(line)).filter(m => m.aiterm === "prompt_completed");
+  assert.deepEqual(completions.map(m => m.prompt_id), ["p-1", "p-2", "p-3", "p-4"]);
 
   const deps = {
     plain: async () => { throw new Error("ACP machine steer must not fall back to plain"); },
@@ -1644,22 +1631,11 @@ test("steer: ACP machine observeSteerDone returns same_turn for live concurrent 
     rateLimit: () => null,
     turnIdle: () => true,
   };
-
-  // Intermediate superseded steer (p-steer-2) wakes on p-steer-3 as same_turn.
-  const obs2 = await observeSteerDone(meta, entry2, 1, deps);
-  assert.equal(obs2.outcome, "done");
-  assert.equal(obs2.turn_id, "p-steer-3");
-  assert.equal(obs2.steer?.placement, "same_turn");
-
-  // Final steer (p-steer-3) wakes on p-steer-3 as same_turn.
-  const obs3 = await observeSteerDone(meta, entry3, 1, deps);
-  assert.equal(obs3.outcome, "done");
-  assert.equal(obs3.turn_id, "p-steer-3");
-  assert.equal(obs3.steer?.placement, "same_turn");
-
-  // Non-steered separate turn (p-sep-4) still resolves as next_turn.
-  const obs4 = await observeSteerDone(meta, entry4, 1, deps);
-  assert.equal(obs4.outcome, "done");
-  assert.equal(obs4.turn_id, "p-sep-4");
-  assert.equal(obs4.steer?.placement, "next_turn");
+  for (const [index, entry] of entries.entries()) {
+    const observed = await observeSteerDone(meta, entry, 1, deps);
+    assert.equal(observed.outcome, "done");
+    assert.equal(observed.turn_id, `p-${index + 2}`);
+    assert.equal(observed.steer?.placement, "next_turn");
+    assert.equal(acpMachineTranscriptText(meta, observed.turn_id), `answer to q${index + 2}`);
+  }
 });

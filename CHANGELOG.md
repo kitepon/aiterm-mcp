@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: an `antigravity-machine` seat that received a message during a turn could stay `busy` forever. The host no longer sends a second `session/prompt` while one is running (`--concurrent-steer` is removed); the message is queued, runs as the next turn, and the seat no longer reports `idle` between queued turns.
+
 ## [0.70.187] - 2026-12-24
 
 - Changed: a refusal because a new or resumed terminal's identity could not be read now ends with `native_reason=<token>` saying which read failed and why (OS code, signal, exit status, parse failure or missing process only).

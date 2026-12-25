@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: following a message sent to a running Claude turn no longer waits until the timeout when the answer has leading or trailing whitespace or several text blocks. Claude Code trims the text it hands to the Stop hook, so the answer in the conversation record is now matched in those forms too.
+
 ## [0.70.188] - 2026-12-25
 
 - Fixed: an `antigravity-machine` seat that received a message during a turn could stay `busy` forever. The host no longer sends a second `session/prompt` while one is running (`--concurrent-steer` is removed); the message is queued, runs as the next turn, and the seat no longer reports `idle` between queued turns.

@@ -252,6 +252,23 @@ test("Claude Code: 道具の合間に取り込まれた文は、その番の終�
   assert.deepEqual(result.steer, { placement: "same_turn", taken_at: at(2) });
 });
 
+test("Claude Code: Stopがtrimして書いた答えのdigestでも、記録の行と一致して返る", async () => {
+  const blocks = (...texts) => ({ message: { role: "assistant", stop_reason: "end_turn", content: texts.map((text) => ({ type: "text", text })) } });
+  for (const [line, stopped] of [
+    [said(" 答え\n", "end_turn", 5), "答え"],
+    [said("", "end_turn", 5, blocks(" 一", "二\n")), "一\n二"],
+    [said("", "end_turn", 5, blocks("一", "二\n")), "一\n\n二"],
+  ]) {
+    const seat = claudeSeat(HEAD);
+    const entry = seat.steer();
+    seat.append(queue("enqueue", 1, { content: TEXT }), queue("remove", 2, { content: TEXT, reason: "absorbed_mid_turn" }), line);
+    seat.stop(stopped, 5.06);
+    const result = await waitSteer(seat, entry, { timeout: 0 }).result;
+    assert.equal(result.outcome, "done", JSON.stringify(stopped));
+    assert.equal(result.at, at(5.06));
+  }
+});
+
 test("Claude Code: 取り込まれずに番が終わった文は、前の番のStopでは返らず、その文が始めた番の終わりで返り、next_turn", async () => {
   const seat = claudeSeat(HEAD);
   const waiting = waitSteer(seat, seat.steer());

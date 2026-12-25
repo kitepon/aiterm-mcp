@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.188] - 2026-12-25
+
 - Fixed: an `antigravity-machine` seat that received a message during a turn could stay `busy` forever. The host no longer sends a second `session/prompt` while one is running (`--concurrent-steer` is removed); the message is queued, runs as the next turn, and the seat no longer reports `idle` between queued turns.
 
 ## [0.70.187] - 2026-12-24
@@ -4067,7 +4069,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.187...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.188...HEAD
+[0.70.188]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.187...v0.70.188
 [0.70.187]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.186...v0.70.187
 [0.70.186]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.185...v0.70.186
 [0.70.185]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.184...v0.70.185

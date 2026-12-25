@@ -465,6 +465,15 @@ function claudeTextBlocks(content: unknown): string {
   return content.map((part: any) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("");
 }
 
+/** Claude CodeはStopへ渡す前に最後の文をtrimし、複数のtext blockのつなぎ方も記録の行からは分からないので、あり得る形をすべて返す。 */
+function claudeAnswerDigests(content: unknown): string[] {
+  const blocks = Array.isArray(content)
+    ? content.flatMap((part: any) => (part?.type === "text" && typeof part.text === "string" ? [part.text as string] : []))
+    : [claudeTextBlocks(content)];
+  const texts = new Set(["", "\n", "\n\n"].map((separator) => blocks.join(separator)).flatMap((text) => [text, text.trim()]));
+  return [...texts].map((text) => createHash("sha256").update(text, "utf8").digest("hex"));
+}
+
 /** 番を始めた利用者の文の行（道具の結果の行、子の行、圧縮の要約は含めない）。文でなければnull。 */
 function claudePromptText(record: any): string | null {
   if (record?.type !== "user" || record.isSidechain === true || record.isCompactSummary === true || record.isMeta === true) return null;
@@ -480,7 +489,7 @@ function claudePromptText(record: any): string | null {
  * 道具の合間に取り込まれるとremove（reason: absorbed_mid_turn。contentは同じ）、取り込まれずに番が終わるとdequeueの後にuserの行になる。
  * 入力待ちの席へ打った文は、待ち行列を通らずにuserの行になる（2.1.296の実記録 2026-10-13）。
  * その番の終わりは、文が取られた行より後に書かれた答えを持つ完了。Stopのhookが書く知らせのresult_digestは、最後の文
- * （stop_reasonがend_turnの行のtext）のsha256と同じ（実物で3席）。時刻の近さで選ぶと、前の番のStop（次の番の開始と0.1秒しか
+ * （stop_reasonがend_turnの行のtext）をtrimしたもののsha256（claudeAnswerDigests）。時刻の近さで選ぶと、前の番のStop（次の番の開始と0.1秒しか
  * 離れない）を取り違える。
  */
 async function observeClaudeSteerDone(
@@ -569,9 +578,8 @@ async function observeClaudeSteerDone(
       if (failed && (failed.session_id === null || failed.session_id === meta.vendor_session_id)) return {
         ...observed("error", null, taken), at: failed.at, error: failed.text, error_kind: failed.status ? `http_${failed.status}` : null,
         failure: { category: claudeFailureCategory(failed), execution: "unknown", boundary: null, terminal: false, future_effects: "unknown" } };
-      const text = claudeTextBlocks(parsed.message?.content);
       const at = stamp ? Date.parse(stamp) : NaN;
-      answers.set(createHash("sha256").update(text, "utf8").digest("hex"), Number.isFinite(at) ? at : -Infinity);
+      for (const digest of claudeAnswerDigests(parsed.message?.content)) answers.set(digest, Number.isFinite(at) ? at : -Infinity);
     }
     const added = events.read();
     if (added === null) {

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: on Windows, a read-only fork was refused (`READONLY_UNENFORCEABLE`) while a build was creating and deleting files in the folder. The helper now stamps only the entries that need it instead of rewriting the whole tree, ignores files that vanish and retries briefly on locked ones. It also now refuses a live entry it cannot verify, and puts its Deny ahead of an explicit Allow on a child.
+
 ## [0.70.189] - 2026-12-26
 
 - Fixed: following a message sent to a running Claude turn no longer waits until the timeout when the answer has leading or trailing whitespace or several text blocks. Claude Code trims the text it hands to the Stop hook, so the answer in the conversation record is now matched in those forms too.

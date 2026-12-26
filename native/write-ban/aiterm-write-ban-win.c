@@ -40,8 +40,9 @@ static int has_ace(PACL dacl, PSID sid, BYTE type, ACCESS_MASK mask) {
   return 0;
 }
 
-// Whether an entry's effective DACL (explicit or inherited) already carries both ACEs.
-static int covered(PACL dacl, PSID marker, PSID owner_rights) {
+// Whether an entry's effective DACL (explicit or inherited) already refuses the marker: the marker's Deny comes before
+// every Allow of a banned right, and OWNER RIGHTS is there. On a folder both must also pass to new entries.
+static int covered(PACL dacl, PSID marker, PSID owner_rights, int is_dir) {
   ACL_SIZE_INFORMATION info;
   int deny = 0, own = 0;
   if (!dacl) return 0;
@@ -50,81 +51,118 @@ static int covered(PACL dacl, PSID marker, PSID owner_rights) {
     ACE_HEADER *h;
     if (!GetAce(dacl, i, (void **)&h) || (h->AceFlags & INHERIT_ONLY_ACE)) continue;
     ACCESS_ALLOWED_ACE *a = (ACCESS_ALLOWED_ACE *)h;
-    if (h->AceType == ACCESS_DENIED_ACE_TYPE && (a->Mask & BAN_MASK) == BAN_MASK && EqualSid((PSID)&a->SidStart, marker)) deny = 1;
-    if (h->AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid((PSID)&a->SidStart, owner_rights)) own = 1;
+    int passes_on = !is_dir || (h->AceFlags & INHERIT) == INHERIT;
+    if (h->AceType == ACCESS_DENIED_ACE_TYPE && passes_on && (a->Mask & BAN_MASK) == BAN_MASK && EqualSid((PSID)&a->SidStart, marker)) deny = 1;
+    if (h->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+      if (!deny && (a->Mask & BAN_MASK)) return 0;
+      if (passes_on && EqualSid((PSID)&a->SidStart, owner_rights)) own = 1;
+    }
   }
   return deny && own;
 }
 
-// Puts the two ACEs on the entry (once) and writes its DACL, which makes Windows propagate them over the tree below.
-static void write_acl(const wchar_t *path, PSID marker, PSID owner_rights) {
-  PACL dacl = NULL, next = NULL; PSECURITY_DESCRIPTOR sd = NULL;
-  DWORD r = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
-  if (r != ERROR_SUCCESS) die("read folder ACL", r);
-  if (!has_ace(dacl, marker, ACCESS_DENIED_ACE_TYPE, BAN_MASK) || !has_ace(dacl, owner_rights, ACCESS_ALLOWED_ACE_TYPE, READ_CONTROL | WRITE_DAC)) {
-    EXPLICIT_ACCESS_W e[2]; ZeroMemory(e, sizeof e);
-    e[0].grfAccessPermissions = BAN_MASK; e[0].grfAccessMode = DENY_ACCESS; e[0].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
-    e[0].Trustee.TrusteeForm = TRUSTEE_IS_SID; e[0].Trustee.ptstrName = (LPWSTR)marker;
-    e[1].grfAccessPermissions = READ_CONTROL | WRITE_DAC; e[1].grfAccessMode = GRANT_ACCESS; e[1].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
-    e[1].Trustee.TrusteeForm = TRUSTEE_IS_SID; e[1].Trustee.ptstrName = (LPWSTR)owner_rights;
-    r = SetEntriesInAclW(2, e, dacl, &next);
-    if (r != ERROR_SUCCESS) die("build folder ACL", r);
-  }
-  r = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, next ? next : dacl, NULL);
-  if (r != ERROR_SUCCESS) die("write folder ACL", r);
-  LocalFree(next); LocalFree(sd);
+// Reads the entry's DACL. The folder itself must also carry the two ACEs explicitly, so they do not depend on its parent.
+static DWORD read_entry(const wchar_t *path, PSID marker, PSID owner_rights, int is_dir, int is_root,
+                        PACL *dacl, PSECURITY_DESCRIPTOR *sd, int *ok) {
+  *dacl = NULL; *sd = NULL; *ok = 0;
+  DWORD r = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, dacl, NULL, sd);
+  if (r == ERROR_SUCCESS)
+    *ok = covered(*dacl, marker, owner_rights, is_dir) &&
+          (!is_root || (has_ace(*dacl, marker, ACCESS_DENIED_ACE_TYPE, BAN_MASK) && has_ace(*dacl, owner_rights, ACCESS_ALLOWED_ACE_TYPE, READ_CONTROL | WRITE_DAC)));
+  return r;
 }
 
-// Read-only walk below dir: how many entries lack the ACEs (an interrupted propagation, a moved-in entry, inheritance
-// switched off). With stamp, each of them gets its own. Junctions and symlinks are never followed or changed.
-static size_t uncovered(const wchar_t *dir, PSID marker, PSID owner_rights, int stamp) {
-  size_t n = wcslen(dir) + MAX_PATH + 3, count = 0;
+// Puts the two ACEs on the entry (once) and writes its DACL, which makes Windows propagate them over the tree below.
+static DWORD write_acl(const wchar_t *path, PACL dacl, PSID marker, PSID owner_rights) {
+  if (has_ace(dacl, marker, ACCESS_DENIED_ACE_TYPE, BAN_MASK) && has_ace(dacl, owner_rights, ACCESS_ALLOWED_ACE_TYPE, READ_CONTROL | WRITE_DAC))
+    return ERROR_SUCCESS;
+  PACL next = NULL;
+  EXPLICIT_ACCESS_W e[2]; ZeroMemory(e, sizeof e);
+  e[0].grfAccessPermissions = BAN_MASK; e[0].grfAccessMode = DENY_ACCESS; e[0].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+  e[0].Trustee.TrusteeForm = TRUSTEE_IS_SID; e[0].Trustee.ptstrName = (LPWSTR)marker;
+  e[1].grfAccessPermissions = READ_CONTROL | WRITE_DAC; e[1].grfAccessMode = GRANT_ACCESS; e[1].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+  e[1].Trustee.TrusteeForm = TRUSTEE_IS_SID; e[1].Trustee.ptstrName = (LPWSTR)owner_rights;
+  DWORD r = SetEntriesInAclW(2, e, dacl, &next);
+  if (r != ERROR_SUCCESS) die("build ACL", r);
+  r = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, next, NULL);
+  LocalFree(next);
+  return r;
+}
+
+static int not_found(DWORD err) { return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND; }
+static int busy(DWORD err) { return err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION; }
+static int vanished(const wchar_t *path) { return GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES && not_found(GetLastError()); }
+
+// A build deletes and locks files while the walk runs: wait about 1 s per entry, 10 s in all.
+static int backoff(int *attempt) {
+  static const DWORD wait[] = {4, 8, 16, 32, 64, 128, 250, 500};
+  static DWORD slept;
+  if (*attempt >= (int)(sizeof wait / sizeof *wait) || slept + wait[*attempt] > 10000) return 0;
+  Sleep(wait[*attempt]);
+  slept += wait[(*attempt)++];
+  return 1;
+}
+
+// Makes one entry covered. Returns 0 when an entry below the folder has vanished; dies when a live one stays uncovered.
+static int ensure_entry(const wchar_t *path, PSID marker, PSID owner_rights, int is_dir, int is_root) {
+  for (int attempt = 0;;) {
+    PACL dacl; PSECURITY_DESCRIPTOR sd; int ok, wrote = 0;
+    DWORD r = read_entry(path, marker, owner_rights, is_dir, is_root, &dacl, &sd, &ok);
+    if (r == ERROR_SUCCESS && !ok) {
+      r = write_acl(path, dacl, marker, owner_rights);
+      wrote = 1;
+      LocalFree(sd);
+      // A failed propagation below a folder can still have written the folder itself: the entry decides, not the result.
+      DWORD again = read_entry(path, marker, owner_rights, is_dir, is_root, &dacl, &sd, &ok);
+      if (r == ERROR_SUCCESS && again != ERROR_SUCCESS) { r = again; wrote = 0; }
+      else if (r == ERROR_SUCCESS && !ok) r = ERROR_INVALID_ACL;
+    }
+    LocalFree(sd);
+    if (ok) return 1;
+    // A write may report "not found" for something that vanished below a live folder.
+    if (!is_root && (vanished(path) || (!wrote && not_found(r)))) return 0;
+    if (!(busy(r) || (wrote && not_found(r))) || !backoff(&attempt)) die(wrote ? "write ACL" : "read ACL", r);
+  }
+}
+
+// One pre-order walk below dir: every entry gets covered before the walk goes into it (an interrupted propagation, a
+// moved-in entry, inheritance switched off). Junctions and symlinks are never followed or changed.
+static void stamp_tree(const wchar_t *dir, PSID marker, PSID owner_rights, int is_root) {
+  size_t n = wcslen(dir) + MAX_PATH + 3;
   wchar_t *path = malloc(n * sizeof *path);
   if (!path) die("walk", ERROR_OUTOFMEMORY);
-  swprintf(path, n, L"%ls\\*", dir);
-  WIN32_FIND_DATAW f;
-  HANDLE h = FindFirstFileExW(path, FindExInfoBasic, &f, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
-  if (h == INVALID_HANDLE_VALUE) {
-    DWORD err = GetLastError();
-    free(path);
-    // A folder this user cannot list cannot be checked; the fork's token is a subset of the user's and cannot either.
-    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_ACCESS_DENIED) return 0;
-    die("walk", err);
-  }
-  do {
-    if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..") || (f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
-    swprintf(path, n, L"%ls\\%ls", dir, f.cFileName);
-    PACL dacl = NULL; PSECURITY_DESCRIPTOR sd = NULL;
-    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd) == ERROR_SUCCESS) {
-      if (!covered(dacl, marker, owner_rights)) { count++; if (stamp) write_acl(path, marker, owner_rights); }
-      LocalFree(sd);
+  int attempt = 0;
+  for (;;) {
+    swprintf(path, n, L"%ls\\*", dir);
+    WIN32_FIND_DATAW f;
+    DWORD err;
+    HANDLE h = FindFirstFileExW(path, FindExInfoBasic, &f, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..") || (f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        swprintf(path, n, L"%ls\\%ls", dir, f.cFileName);
+        int is_dir = (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (ensure_entry(path, marker, owner_rights, is_dir, 0) && is_dir) stamp_tree(path, marker, owner_rights, 0);
+      } while (FindNextFileW(h, &f));
+      err = GetLastError();
+      FindClose(h);
+      if (err == ERROR_NO_MORE_FILES) break;
+    } else {
+      err = GetLastError();
+      if (!is_root && not_found(err)) break;
     }
-    if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) count += uncovered(path, marker, owner_rights, stamp);
-  } while (FindNextFileW(h, &f));
-  FindClose(h);
+    if (!is_root && vanished(dir)) break;
+    if (!busy(err) || !backoff(&attempt)) die("walk", err);
+  }
   free(path);
-  return count;
 }
 
-// The folder and everything already below it carry the two ACEs; new entries inherit them. A covered tree is only read.
-static void ensure_folder_acl(const wchar_t *folder, PSID marker) {
+// The folder and everything already below it carry the two ACEs; new entries inherit them. A covered entry is only read.
+static void ensure_folder_acl(const wchar_t *root, PSID marker) {
   PSID owner_rights = NULL;
   if (!ConvertStringSidToSidW(L"S-1-3-4", &owner_rights)) die("owner rights SID", GetLastError());
-  // \\?\ lets the walk reach paths over MAX_PATH; a network folder keeps its own form.
-  wchar_t root[MAX_PATH * 4 + 8];
-  swprintf(root, sizeof root / sizeof *root, folder[1] == L':' ? L"\\\\?\\%ls" : L"%ls", folder);
-  size_t len = wcslen(root);
-  while (len && root[len - 1] == L'\\') root[--len] = 0;
-  PACL dacl = NULL; PSECURITY_DESCRIPTOR sd = NULL;
-  DWORD r = GetNamedSecurityInfoW(folder, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
-  if (r != ERROR_SUCCESS) die("read folder ACL", r);
-  int folder_ok = has_ace(dacl, marker, ACCESS_DENIED_ACE_TYPE, BAN_MASK) && has_ace(dacl, owner_rights, ACCESS_ALLOWED_ACE_TYPE, READ_CONTROL | WRITE_DAC);
-  LocalFree(sd);
-  if (!folder_ok || uncovered(root, marker, owner_rights, 0)) {
-    write_acl(folder, marker, owner_rights);
-    // What propagation does not reach (inheritance switched off) gets the ACEs itself.
-    uncovered(root, marker, owner_rights, 1);
-  }
+  ensure_entry(root, marker, owner_rights, 1, 1);
+  stamp_tree(root, marker, owner_rights, 1);
   LocalFree(owner_rights);
 }
 
@@ -184,15 +222,20 @@ int main(void) {
   DWORD attrs = GetFileAttributesW(folder);
   if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) die("folder", ERROR_PATH_NOT_FOUND);
   if (!probe && (i + 1 >= argc || wcscmp(argv[i], L"--"))) { fprintf(stderr, "aiterm write-ban: missing -- CMD\n"); return 126; }
+  // \\?\ lets every call reach paths over MAX_PATH; a network folder keeps its own form.
+  wchar_t root[MAX_PATH * 4 + 8];
+  swprintf(root, sizeof root / sizeof *root, folder[1] == L':' ? L"\\\\?\\%ls" : L"%ls", folder);
+  size_t root_len = wcslen(root);
+  while (root_len && root[root_len - 1] == L'\\') root[--root_len] = 0;
   PSID marker = NULL;
   if (!ConvertStringSidToSidW(MARKER, &marker)) die("marker SID", GetLastError());
-  ensure_folder_acl(folder, marker);
+  ensure_folder_acl(root, marker);
   HANDLE token = restricted_token(marker);
 
   if (probe) {
     // Prove the ban: under the restricted token a new file inside the folder must be refused.
     wchar_t file[MAX_PATH * 4 + 64];
-    swprintf(file, sizeof file / sizeof *file, L"%ls\\.aiterm-write-ban-probe-%lu", folder, (unsigned long)GetCurrentProcessId());
+    swprintf(file, sizeof file / sizeof *file, L"%ls\\.aiterm-write-ban-probe-%lu", root, (unsigned long)GetCurrentProcessId());
     if (!ImpersonateLoggedOnUser(token)) die("impersonate", GetLastError());
     HANDLE h = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     DWORD err = GetLastError();

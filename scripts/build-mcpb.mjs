@@ -34,6 +34,8 @@ function copyRuntimeJs(sourceDir, targetDir) {
   }
 }
 copyRuntimeJs(distDir, serverDistDir);
+// The bundled helpers are resolved as ../native from the server's dist.
+cpSync(join(root, "native"), join(serverDir, "native"), { recursive: true });
 
 for (const name of ["package.json", "package-lock.json"]) {
   cpSync(join(root, name), join(serverDir, name));

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: on Windows, a read-only fork was refused (`READONLY_UNENFORCEABLE`) while a build was creating and deleting files in the folder. The helper now stamps only the entries that need it instead of rewriting the whole tree, ignores files that vanish and retries briefly on locked ones. It also now refuses a live entry it cannot verify, and puts its Deny ahead of an explicit Allow on a child.
+- Fixed (Windows): launching an agent started PowerShell 7 several times just to read process start times. A bundled helper (`aiterm-process-start.exe`, x64 and arm64) now reads them directly.
+- Fixed: when a launch without a prompt failed before its command was submitted, the terminal could be left behind and reported as unconfirmed. Aiterm now closes the terminal it created and reports `AGENT_LAUNCH_NOT_STARTED`. A launch that never ran no longer overwrites the fork source left by an earlier close.
 
 ## [0.70.189] - 2026-12-26
 

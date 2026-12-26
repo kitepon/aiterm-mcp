@@ -67,7 +67,7 @@ test('a resume whose birth read fails names the cause and sends nothing',{skip,t
     return read(file,...args);
   });
   t.mock.method(childProcess,'spawnSync',function(binary,args,options){
-    if(created&&((String(binary).endsWith('ps')&&args[1]?.endsWith('lstart='))||options?.env?.AITERMMCP_PROCESS_IDS))return {status:1,stdout:'',stderr:'fixture'};
+    if(created&&((String(binary).endsWith('ps')&&args[1]?.endsWith('lstart='))||String(binary).endsWith('aiterm-process-start.exe')))return {status:1,stdout:'',stderr:'fixture'};
     const result=spawn(binary,args,options);
     if(args.includes('new-session')&&args.includes(name)&&result.status===0)created=true;
     return result;

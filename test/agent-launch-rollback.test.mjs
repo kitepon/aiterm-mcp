@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import path from 'node:path';
-import {core,skip} from './core-agent-support.mjs';
+import {core,skip,agentStateDir} from './core-agent-support.mjs';
 import {SOCKDIR, SOCK, WIN_NS, resolveTmux, psmuxBin, paneCommandArgs, NATIVE_PANE_FORMAT} from '../dist/tmux-runtime.js';
 
 const win=process.platform==='win32';
@@ -30,7 +30,7 @@ for(const fault of ['identity','server_identity','log','offset',...(win?[]:['env
   });
   t.mock.method(childProcess,'spawnSync',function(binary,args,options){
     if(['identity','server_identity'].includes(fault)&&pane!==null&&((String(binary).endsWith('ps')&&args[1]?.endsWith('lstart=')&&args[3].split(',').includes(String(pane)))
-      ||options?.env?.AITERMMCP_PROCESS_IDS?.split(',').includes(String(pane)))){
+      ||(String(binary).endsWith('aiterm-process-start.exe')&&args.includes(String(pane))))){
       injected=true;return {status:1,stdout:'',stderr:'fixture birth read failed'};
     }
     if((fault==='environment'&&args.some(arg=>String(arg).includes('@aiterm_env_keys')))
@@ -136,11 +136,13 @@ for(const when of ['created','rollback'])test(`a same-name replacement survives 
   core.closeSession(name);core.closeSession(`rollback_anchor_${when}`);
 });
 
-// The identity check after the metadata is published, before the launch command is typed (or after its first paste).
-for(const [label,blankReads,afterPaste] of [['transient',4,false],['persistent',Infinity,false],['typed',4,true]])
-test(`a ${label} unreadable identity during the launch send is reported by what was typed and cleaned up`,{skip:skip||win},t=>{
+// R18: until the launch command is submitted with Enter, a failure closes the created native by its creation token
+// (no OS birth read) and is "not started". Identity reads fail before the paste, or on the Enter right after it.
+for(const [label,blankReads,afterPaste,closeFails] of [['transient',4,false],['persistent',Infinity,false],
+  ['typed',4,true],['unsubmitted',Infinity,true],['unclosable',Infinity,true,true]])
+test(`an unreadable identity before the launch Enter rolls back by creation token: ${label}`,{skip:skip||win},t=>{
   const name=`preinput_${label}`,spawn=childProcess.spawnSync;
-  let left=blankReads,pasted=false,refused=false;
+  let left=blankReads,pasted=false,refused=false,entered=false;
   core.openSession(`preinput_anchor_${label}`);
   t.mock.method(childProcess,'spawnSync',function(binary,args,options){
     if(args.includes('display-message')&&args.includes(NATIVE_PANE_FORMAT)&&left>0
@@ -148,6 +150,8 @@ test(`a ${label} unreadable identity during the launch send is reported by what 
       refused=true;left--;return {status:0,stdout:'\t\t\t\t\t0\n',stderr:''};
     }
     if(args.some(arg=>String(arg).includes('paste-buffer')))pasted=true;
+    if(args.some(arg=>/send-keys.*Enter/.test(String(arg))))entered=true;
+    if(closeFails&&inner(args,'kill-session'))return {status:1,stdout:'',stderr:'fixture close failed'};
     return spawn(binary,args,options);
   });
   syncBuiltinESMExports();
@@ -156,16 +160,38 @@ test(`a ${label} unreadable identity during the launch send is reported by what 
   catch(error){failure=error;}
   finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.equal(refused,true);
+  assert.equal(entered,false,'the launch command was never submitted');
   const present=spawn(resolveTmux(),['-S',SOCK,'has-session','-t',`=${name}`],{encoding:'utf8'}).status===0;
-  assert.equal(failure.telemetryCode,afterPaste?'AITERM.VENDOR_LAUNCHER_FAILED':undefined);
-  if(label==='transient'){
+  const records=fs.readdirSync(agentStateDir()).filter(file=>file.startsWith(`${name}.`)&&file.endsWith('.agent.json'));
+  assert.equal(failure.telemetryCode,undefined);
+  if(closeFails){
+    assert.equal(failure.launchNotStarted,undefined,'a remaining terminal is never "not started"');
+    assert.match(failure.message,/^AGENT_(?:LAUNCH|RESUME)_UNCONFIRMED: /);
+    assert.equal(present,true);
+    assert.equal(records.length,1,'the metadata of a remaining terminal is kept');
+    core.closeSession(name);
+  }else{
     assert.match(failure.message,/^AGENT_LAUNCH_NOT_STARTED: /);
     assert.deepEqual(failure.launchNotStarted,{harness:'claude-code'});
     assert.equal(present,false);
-  }else{
-    assert.equal(failure.launchNotStarted,undefined,'typed input or a remaining terminal is never "not started"');
-    assert.match(failure.message,/AGENT_(?:LAUNCH|RESUME)_UNCONFIRMED: /);
+    assert.deepEqual(records,[]);
+    assert.equal(fs.existsSync(path.join(SOCKDIR,`${name}.log`)),false);
   }
-  if(present)core.closeSession(name);
   core.closeSession(`preinput_anchor_${label}`);
+});
+
+test('a failure after the launch Enter is never "not started"',{skip:skip||win},t=>{
+  const name='postinput_enter',spawn=childProcess.spawnSync;
+  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+    if(args.some(arg=>/send-keys.*Enter/.test(String(arg))))return {status:1,stdout:'',stderr:'fixture enter failed'};
+    return spawn(binary,args,options);
+  });
+  syncBuiltinESMExports();
+  let failure;
+  try{core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
+  catch(error){failure=error;}
+  finally{t.mock.restoreAll();syncBuiltinESMExports();}
+  assert.match(failure.message,/fixture enter failed/);
+  assert.equal(failure.launchNotStarted,undefined);
+  assert.equal(failure.telemetryCode,'AITERM.VENDOR_LAUNCHER_FAILED');
 });

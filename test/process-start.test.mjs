@@ -6,6 +6,8 @@ import {syncBuiltinESMExports} from 'node:module';
 import {processStartIdentity,processStartIdentities,readProcessStarts} from '../dist/process-start.js';
 import fs from 'node:fs';
 
+const isHelper=bin=>String(bin).endsWith('aiterm-process-start.exe');
+
 test('batched native births retain exact single-process identities and unknown entries',()=>{
  const ids=[process.pid,process.ppid,process.pid,-1,2147483647];
  const starts=processStartIdentities(ids,process.platform);
@@ -28,11 +30,8 @@ test('the one-ps batch reports the same births as single POSIX reads',{skip:proc
 test('Windows batched birth replies retain budgets and reject reordered, missing and malformed identities',t=>{
  let rows,readBudget;
  t.mock.method(childProcess,'spawnSync',(bin,args,options)=>{
-  if(options?.env?.AITERMMCP_PROCESS_IDS)readBudget=options.timeout;
-  const stdout=bin==='where.exe'?'C:\\Program Files\\PowerShell\\7\\pwsh.exe\r\n'
-   :options?.env?.AITERMMCP_PROCESS_IDS?JSON.stringify(rows)
-   :'{"edition":"Core","major":7}';
-  return {status:0,stdout,stderr:''};
+  assert.ok(isHelper(bin),bin);readBudget=options.timeout;
+  return {status:0,stdout:JSON.stringify(rows),stderr:''};
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
  rows=[{pid:11,start:'638976834123456789'},{pid:22,start:null}];
  assert.deepEqual(processStartIdentities([11,22],'win32'),['win32:638976834123456789',null]);
@@ -58,8 +57,7 @@ const causes=[
  ['non-zero status',{status:1,signal:null,stdout:'',stderr:'secret'},'status=1 stdout_bytes=0'],
 ];
 const mockProbe=(t,reply)=>{
- t.mock.method(childProcess,'spawnSync',(bin,args,options)=>bin==='where.exe'?{status:0,stdout:'C:\\Program Files\\PowerShell\\7\\pwsh.exe\r\n',stderr:''}
-  :bin==='/bin/ps'||options?.env?.AITERMMCP_PROCESS_IDS?reply():{status:0,stdout:'{"edition":"Core","major":7}',stderr:''});
+ t.mock.method(childProcess,'spawnSync',bin=>{assert.ok(bin==='/bin/ps'||isHelper(bin),bin);return reply();});
  syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
 };
 for(const [cause,reply,detail] of [...causes,['parse failure',{status:0,signal:null,stdout:'garbage\n',stderr:''},'parse_failed stdout_bytes=8']])
@@ -72,6 +70,20 @@ test('a missing pid is named missing_pid on every platform',t=>{
  mockProbe(t,()=>({status:0,signal:null,stdout:'[{"pid":11,"start":null}]',stderr:''}));
  assert.deepEqual(readProcessStarts([11],'win32'),[{start:null,detail:'missing_pid'}]);
  if(process.platform!=='win32')assert.deepEqual(readProcessStarts([2147483647],'darwin'),[{start:null,detail:'missing_pid'}]);
+});
+test('a Windows row the helper could not read names its code and nothing else',t=>{
+ mockProbe(t,()=>({status:0,signal:null,stdout:'[{"pid":11,"start":null,"code":"EACCES"}]',stderr:''}));
+ assert.deepEqual(readProcessStarts([11],'win32'),[{start:null,detail:'code=EACCES'}]);
+});
+test('a Windows row with an unlisted code is not echoed',t=>{
+ mockProbe(t,()=>({status:0,signal:null,stdout:'[{"pid":11,"start":null,"code":"secret"}]',stderr:''}));
+ assert.match(readProcessStarts([11],'win32')[0].detail,/^parse_failed /);
+});
+test('the Windows helper reports the same births as .NET and nothing for an exited process',{skip:process.platform!=='win32'},()=>{
+ const ticks=childProcess.execFileSync('pwsh',['-NoProfile','-Command',`(Get-Process -Id ${process.pid}).StartTime.ToUniversalTime().Ticks.ToString()`],{encoding:'utf8'}).trim();
+ assert.equal(processStartIdentity(process.pid,'win32'),`win32:${ticks}`);
+ const exited=childProcess.spawnSync(process.execPath,['-e','']).pid;
+ assert.deepEqual(readProcessStarts([exited],'win32'),[{start:null,detail:'missing_pid'}]);
 });
 test('a Linux birth read reports the OS code or a parse failure',{skip:process.platform!=='linux'},t=>{
  const read=fs.readFileSync;let fault;

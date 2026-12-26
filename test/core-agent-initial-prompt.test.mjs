@@ -853,6 +853,8 @@ test("sendAgentMessage: 実行中のCodexへは現在ターンへ差し込む", 
   await withFakeCodexHome(async () => {
     const [sid] = core.openAgent("codex", { agent_done: true });
     try {
+      // The fake CLI must be up before anything is typed at it.
+      await core.readOutput(sid, { wait: true, until: "AITERM_FAKE_ARGV_DONE", timeout: 30, raw: true });
       core.send(sid, agentFixturePrint("OpenAI Codex\n• Working (1s • esc to interrupt)\n"), {
         force: true,
         raw: true,
@@ -879,6 +881,8 @@ test("sendAgentMessage: followを頼んだ差し込みは、打つ直前の位�
     const [sid] = core.openAgent("codex", { agent_done: true });
     let closed = false;
     try {
+      // The fake CLI must be up before anything is typed at it.
+      await core.readOutput(sid, { wait: true, until: "AITERM_FAKE_ARGV_DONE", timeout: 30, raw: true });
       core.send(sid, agentFixturePrint("OpenAI Codex\n• Working (1s • esc to interrupt)\n"), {
         force: true,
         raw: true,

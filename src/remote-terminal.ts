@@ -866,7 +866,7 @@ function forwardNeeded(ref: string): boolean {
   return until > Date.now() || Object.values(readSeats()).includes(ref);
 }
 
-function storedIngress(ref: string): number | undefined {
+export function storedIngress(ref: string): number | undefined {
   try { return forwardSource(ref).ingress; } catch { return undefined; }
 }
 

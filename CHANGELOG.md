@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.191] - 2026-12-26
+
 - Added: a seat on a bound terminal now has `AITERM_SEAT_FORWARD_PORT` (the terminal-local port of its route back) in its environment, on launch and resume. The terminal needs 0.70.191 or later; older terminals still pass it to the post-launch command only.
 ## [0.70.190] - 2026-12-26
 
@@ -4080,7 +4082,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.190...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.191...HEAD
+[0.70.191]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.190...v0.70.191
 [0.70.190]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.189...v0.70.190
 [0.70.189]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.188...v0.70.189
 [0.70.188]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.187...v0.70.188

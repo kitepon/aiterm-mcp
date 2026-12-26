@@ -227,7 +227,7 @@ diagnostics、recovery、update、releaseを所有します。このREADMEと[�
 
 28ツール: 1個の永続端末を開いて操作・観測する7つのPTYツール（`pty_open`／`pty_send`／`pty_read`／`pty_key`／`pty_close`／`pty_list`／`pty_observe`）。正規のagent起動入口`agent_launch`は、実行基盤harnessをmodelと別に選ぶ。対象はClaude Code、Codex CLI、Grok CLI、Cursor Agent CLI、Antigravity CLIで、対話TUI（`claude-code`／`codex-cli`／`grok-cli`／`cursor-cli`／`antigravity-cli`）と、プロトコルの行をデータのまま受け渡すmachine席（`claude-machine`／`codex-machine`／`grok-machine`／`cursor-machine`／`antigravity-machine`）がある。ほかに移行用の旧3alias、`agent_models`、`agent_configure`、`agent_goal`、`agent_auth`、`agent_approval`、`claude_turn`、`claude_approval`、`agent_wait`（1席のターン終了を待つ）、`agent_stop`（指定sessionとその呼出先へ末端から通常の停止キーを送る。端末の席はそのSSHで。`pause_goals`は利用者のgoalの出所がある時だけ）、`stream_read`／`stream_send`（machine席のデータ路。プロトコルの生の行を読み、`expected_launch_id`を指定して回答先の起動を固定できる）、`image_read`／`image_put`（席の端末にある画像を読む／Aiterm同士の画像中継）、`ensure_forward`／`release_forward`／`forward_status`（逆向きSSH転送を切り離したprocessで保ち、相手側のportを返す）、`diagnostics`。backendはPOSIXのtmux／Windows nativeのpsmuxなので、MCPサーバやAIクライアントが再起動してもsessionは生き残る。
 
-**状態:** 開発継続中 · 現行公開版 **v0.70.188** · 動作対象は Linux · WSL2 · macOS · Windows ネイティブ · MIT · [変更履歴](CHANGELOG.md)。
+**状態:** 開発継続中 · 現行公開版 **v0.70.189** · 動作対象は Linux · WSL2 · macOS · Windows ネイティブ · MIT · [変更履歴](CHANGELOG.md)。
 
 ### 更新と巻き戻し
 

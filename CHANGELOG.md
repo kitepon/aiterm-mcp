@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.189] - 2026-12-26
+
 - Fixed: following a message sent to a running Claude turn no longer waits until the timeout when the answer has leading or trailing whitespace or several text blocks. Claude Code trims the text it hands to the Stop hook, so the answer in the conversation record is now matched in those forms too.
 
 ## [0.70.188] - 2026-12-25
@@ -4071,7 +4073,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.188...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.189...HEAD
+[0.70.189]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.188...v0.70.189
 [0.70.188]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.187...v0.70.188
 [0.70.187]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.186...v0.70.187
 [0.70.186]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.185...v0.70.186

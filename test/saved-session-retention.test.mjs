@@ -2,6 +2,8 @@ import './seat-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import {claudeProjectSlug} from '../dist/harnesses/claude.js';
 import {agentEventPath,writeAgentMetadata,agentMetadataPath,agentsDir} from '../dist/agent-shared.js';
 import {agentManagedClaudeSettingsPath,agentClaudeResultPath} from '../dist/harnesses/claude.js';
 import {writeAgentLifecycle} from '../dist/agent-lifecycle.js';
@@ -27,7 +29,9 @@ function seat(name,{cwd,idleDays,state='hibernated',fork=false}){
 const files=name=>fs.readdirSync(agentsDir()).filter(f=>f.startsWith(name+'.'));
 
 test('saved-session retention: a superseded or expired dormant name is retired, everything else stays',async()=>{
- seat('ret_old_a',{cwd:'/ret/a',idleDays:40});                        // past 30 days, no successor
+ const old=seat('ret_old_a',{cwd:'/ret/a',idleDays:40});              // past 30 days, no successor
+ const transcript=path.join(process.env.HOME,'projects',claudeProjectSlug(old.cwd),old.vendor_session_id+'.jsonl');
+ fs.mkdirSync(path.dirname(transcript),{recursive:true});fs.writeFileSync(transcript,'{}\n');
  seat('ret_sup_b',{cwd:'/ret/b',idleDays:5});                         // replaced by ret_new_b
  seat('ret_new_b',{cwd:'/ret/b',idleDays:2});
  seat('ret_keep_c',{cwd:'/ret/c',idleDays:5});                        // nothing replaced it, under 30 days

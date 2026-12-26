@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed (Windows): launching an agent started PowerShell 7 several times just to read process start times. A bundled helper (`aiterm-process-start.exe`, x64 and arm64) now reads them directly.
+- Fixed: when a launch without a prompt failed before its command was submitted, the terminal could be left behind and reported as unconfirmed. Aiterm now closes the terminal it created and reports `AGENT_LAUNCH_NOT_STARTED`. A launch that never ran no longer overwrites the fork source left by an earlier close.
+
 ## [0.70.189] - 2026-12-26
 
 - Fixed: following a message sent to a running Claude turn no longer waits until the timeout when the answer has leading or trailing whitespace or several text blocks. Claude Code trims the text it hands to the Stop hook, so the answer in the conversation record is now matched in those forms too.

@@ -68,6 +68,7 @@
     "dist/harnesses/*.js",
     "native/write-ban/linux-*/aiterm-write-ban",
     "native/write-ban/win32-x64/aiterm-write-ban.exe",
+    "native/process-start/win32-*/aiterm-process-start.exe",
     "runtime-overlap.json",
     "state-compat.json",
     "README.md",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.190] - 2026-12-26
+
 - Fixed: on Windows, a read-only fork was refused (`READONLY_UNENFORCEABLE`) while a build was creating and deleting files in the folder. The helper now stamps only the entries that need it instead of rewriting the whole tree, ignores files that vanish and retries briefly on locked ones. It also now refuses a live entry it cannot verify, and puts its Deny ahead of an explicit Allow on a child.
 - Fixed (Windows): launching an agent started PowerShell 7 several times just to read process start times. A bundled helper (`aiterm-process-start.exe`, x64 and arm64) now reads them directly.
 - Fixed: when a launch without a prompt failed before its command was submitted, the terminal could be left behind and reported as unconfirmed. Aiterm now closes the terminal it created and reports `AGENT_LAUNCH_NOT_STARTED`. A launch that never ran no longer overwrites the fork source left by an earlier close.
@@ -4077,7 +4079,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.189...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.190...HEAD
+[0.70.190]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.189...v0.70.190
 [0.70.189]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.188...v0.70.189
 [0.70.188]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.187...v0.70.188
 [0.70.187]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.186...v0.70.187

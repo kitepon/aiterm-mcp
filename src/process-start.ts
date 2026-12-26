@@ -1,7 +1,7 @@
 // OS process birth identity, shared by native ownership and runtime store.
 import * as fs from "node:fs";
 import {spawnSync, type SpawnSyncReturns} from "node:child_process";
-import {resolveWindowsPowerShell7} from "./windows-powershell.js";
+import {fileURLToPath} from "node:url";
 
 /** OS error code of a failed spawn or read, from a fixed list: native messages can contain argv and credentials. */
 export function safeErrorCode(error: unknown): string {
@@ -53,20 +53,22 @@ export function readProcessStarts(pids: number[], platform: NodeJS.Platform, tim
       return lost(births.size < lines.length ? `parse_failed stdout_bytes=${Buffer.byteLength(listed.stdout)}` : "missing_pid");
     });
   }
-  const script = "$rows=@(foreach($id in ($env:AITERMMCP_PROCESS_IDS -split ',')){ $start=$null; try { $p=Get-Process -Id ([int]$id) -ErrorAction Stop; $start=$p.StartTime.ToUniversalTime().Ticks.ToString() } catch {}; [ordered]@{pid=[int]$id;start=$start} }); ConvertTo-Json -InputObject $rows -Compress";
-  const result = spawnSync(resolveWindowsPowerShell7(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
-    encoding: "utf8", timeout: timeoutMs, maxBuffer: 4096, windowsHide: true,
-    env: { ...process.env, AITERMMCP_PROCESS_IDS: wanted.join(",") },
-  });
+  // Native helper instead of PowerShell: a cold pwsh start per read cost several seconds on every launch.
+  const helper = fileURLToPath(new URL(`../native/process-start/win32-${process.arch === "arm64" ? "arm64" : "x64"}/aiterm-process-start.exe`, import.meta.url));
+  const result = spawnSync(helper, wanted.map(String), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 4096, windowsHide: true });
   if (result.status !== 0) return pids.map(() => lost(spawnDetail(result)));
   let rows: unknown;
   try { rows = JSON.parse(result.stdout ?? ""); } catch { rows = null; }
   if (!Array.isArray(rows) || rows.length !== wanted.length
     || rows.some((row, i) => !row || row.pid !== wanted[i]
+      || row.code !== undefined && (row.start !== null || row.code !== "EACCES" && row.code !== "UNKNOWN")
       || row.start !== null && (typeof row.start !== "string" || !/^\d+$/.test(row.start))))
     return pids.map(() => lost(`parse_failed stdout_bytes=${Buffer.byteLength(result.stdout ?? "")}`));
-  const starts = new Map(rows.map(row => [row.pid, row.start as string | null]));
-  return pids.map(pid => { const start = starts.get(pid); return start ? found(`win32:${start}`) : lost("missing_pid"); });
+  const byPid = new Map((rows as { pid: number; start: string | null; code?: string }[]).map(row => [row.pid, row]));
+  return pids.map(pid => {
+    const row = byPid.get(pid);
+    return row?.start ? found(`win32:${row.start}`) : lost(row?.code ? `code=${row.code}` : "missing_pid");
+  });
 }
 
 export function processStartIdentities(pids: number[], platform: NodeJS.Platform, timeoutMs = 10000): (string | null)[] {

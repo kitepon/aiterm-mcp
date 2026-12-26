@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { claudeProjectSlug } from "../dist/harnesses/claude.js";
 import {
   hasTmux, savedHome, fakeHome, argvPrinterBin, fakeClaudeBin, fakeGrokBin, core, codexHarness, skip,
   testUid, skipAgentDone, skipGrokFakeBin, agentStateDir, makeFakeCodexHome, makeFakeGrokHome,
@@ -510,7 +511,14 @@ test("closing a Claude seat leaves its last conversation for a later fork (ADR 0
   const saved = path.join(agentStateDir(), `${sid}.fork-source.json`);
   try {
     const meta = readAgentMeta(sid);
+    const transcript = path.join(meta.claude_home, "projects", claudeProjectSlug(meta.cwd), `${meta.vendor_session_id}.jsonl`);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, "{}\n");
     core.closeSession(sid);
+    // A later seat of the same name that never ran must not overwrite that copy.
+    core.openAgent("claude", { session_name: sid, agent_done: true });
+    core.closeSession(sid);
+    fs.rmSync(transcript);
     assert.deepEqual(JSON.parse(fs.readFileSync(saved, "utf8")),
       { kind: "claude", cwd: meta.cwd, vendor_session_id: meta.vendor_session_id, claude_home: meta.claude_home });
     assert.equal(fs.statSync(saved).mode & 0o777, process.platform === "win32" ? fs.statSync(saved).mode & 0o777 : 0o600);

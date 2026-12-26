@@ -109,6 +109,7 @@ import {
   tmuxNewSession,
   withNativeSessionCreation, nativeSessionProvenAbsent, withNativeSessionTarget, hasVerifiedNativeSessionTarget, markNativeInputIssued, withSendIssuance, nativeInputIssued,
   withNativeSessionSetupRollback, hasNativeSessionSetupRollback,
+  createdNativeRollback, withUnsubmittedInput,
   registeredSessionEnvironment,
   attachCommand,
   normalizePaneCommand,
@@ -739,7 +740,10 @@ function saveForkSource(dir: string, name: string): void {
   let rollout: string | null = null;
   try { rollout = meta.kind === "codex" ? codexRootTranscript(meta) : null; } catch { rollout = null; }
   const vendor = meta.kind === "codex" ? (rollout ? codexRolloutSessionId(meta, rollout) : null) : meta.vendor_session_id;
-  if (!vendor || (meta.kind === "claude" && !meta.claude_home)) return;
+  if (!vendor) return;
+  // A Claude launch that never ran has no conversation: it must not overwrite the copy an earlier close left.
+  if (meta.kind === "claude" && (!meta.claude_home
+    || !fs.existsSync(path.join(meta.claude_home, "projects", claudeProjectSlug(meta.cwd), `${vendor}.jsonl`)))) return;
   const source: ForkSource = { kind: meta.kind, cwd: meta.cwd, vendor_session_id: vendor,
     ...(meta.kind === "claude" ? { claude_home: meta.claude_home! } : { rollout: rollout! }) };
   writeText0600(forkSourcePath(dir, name), JSON.stringify(source));
@@ -1234,6 +1238,8 @@ export interface SendOpts {
    * 前置きだけを印なしで入れると、前置きが包みの外へ出る（ADR 0099）。公開引数にはせず、agentの送信経路だけが立てる。
    */
   typedPreface?: string;
+  /** Internal launch only: the text is not submitted until Enter, so typing it is not yet input to the agent. */
+  unsubmittedLaunchLine?: boolean;
   /** Internal owned-shell startup only; no foreground inference or TUI encoding. */
   launchShell?: "pwsh" | "bash";
 }
@@ -1429,6 +1435,8 @@ export function send(name: string, text: string, o: SendOpts = {}): string {
         }
         throw error;
       }
+    } else if (o.unsubmittedLaunchLine && !o.bracketedPaste && !/[\x00-\x1f\x7f]/.test(text)) {
+      withUnsubmittedInput(() => writePty(text, false, ""));
     } else writePty(text, !!o.bracketedPaste, "");
     if (enter) {
       o.beforePtyWrite?.();
@@ -3168,6 +3176,21 @@ function letClaudeExitBeforeClose(name: string): void {
   } catch { /* 終了を頼めなかった席は、今までどおり止める */ }
 }
 
+/** Every file and in-memory record of a session whose native terminal is gone. */
+function removeSessionState(name: string): void {
+  for (const p of [logpath(name), offsetpath(name), lastcmdpath(name), markpath(name), sendLockPath(name)]) {
+    try {
+      fs.unlinkSync(p);
+    } catch {
+      /* noop */
+    }
+  }
+  cleanupAgentSendLock(name);
+  cleanupAgentState(name);
+  authEchoed.delete(name);
+  agentLaunchLines.delete(name);
+}
+
 function closeSessionInternal(name: string, observeDependency = true, o: { letHarnessExit?: boolean } = {}): string {
   assertSessionName(name);
   assertSessionClosable(name);
@@ -3188,17 +3211,7 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
         pauseSync(SESSION_LIST_EXITING_POLL_MS);
       }
     }
-    for (const p of [logpath(name), offsetpath(name), lastcmdpath(name), markpath(name), sendLockPath(name)]) {
-      try {
-        fs.unlinkSync(p);
-      } catch {
-        /* noop */
-      }
-    }
-    cleanupAgentSendLock(name);
-    cleanupAgentState(name);
-    authEchoed.delete(name);
-    agentLaunchLines.delete(name);
+    removeSessionState(name);
     return `closed ${name}`;
   };
   const refused = (reason: string) =>
@@ -10884,6 +10897,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
           rtk: false,
           raw: true,
           launchShell: paneShell,
+          unsubmittedLaunchLine: !opts.prompt,
           preserveAgentOperation: meta?.kind === "claude",
           ...(meta && opts.prompt ? { beforePtyWrite: () => recordAgentInput(meta) } : {}),
         });
@@ -10899,13 +10913,24 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
         if (failure instanceof TelemetryOwnedError) failure.vendorLauncher = vendorLauncherDetail(
           opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind), launchStage, e);
         // 起動コマンドを投入できなかった session は空のまま残る＝残骸を作らない。片付けてから元エラーを伝える。
+        // Nothing was submitted: close the created native by its creation token, so a failing identity read cannot block it.
+        const rollback = preInput ? createdNativeRollback() : null;
+        let absent = false;
         try {
-          closeSessionInternal(sid, false);
+          if (rollback) {
+            rollback();
+            absent = nativeSessionProvenAbsent(sid);
+            // Still listed or unlisted: keep the metadata, the terminal may be running.
+            if (absent) removeSessionState(sid);
+          } else {
+            closeSessionInternal(sid, false);
+            absent = preInput && nativeSessionProvenAbsent(sid);
+          }
         } catch {
           /* 片付け失敗より元エラーの伝達を優先 */
         }
         // R18: only a complete listing without this name turns the failure into "not started".
-        if (preInput && failure instanceof AitermError && nativeSessionProvenAbsent(sid)) failure.nativeSessionAbsent = sid;
+        if (absent && failure instanceof AitermError) failure.nativeSessionAbsent = sid;
         throw failure;
       }
       const launched = tryLoadAgentMetadata(sid);

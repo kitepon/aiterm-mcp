@@ -20,7 +20,7 @@ import { ensureOwnerSockDir, selectSockDir } from "./sock-dir.js";
 export type { NativeSessionReceipt } from "./native-session.js";
 type NativeTarget = { session: string | null; target: NativeSessionReceipt | null; verify: () => void;
   created?: (receipt: NativeSessionReceipt) => void; checking?: boolean; allowExitedPane?: boolean;
-  setup?: NativeSetup; creationCondition?: string; allowRefusal?: boolean;
+  setup?: NativeSetup; completedSetup?: NativeSetup; creationCondition?: string; allowRefusal?: boolean;
   /** Shared by every nested frame of one send: set (never cleared) once an input command passed its identity check and ran unrefused, a direct worker send began, or a machine append began. */
   issuance: { issued: boolean };
   inputPending?: boolean };
@@ -41,7 +41,13 @@ export function withSendIssuance<T>(body: (record: { issued: boolean }) => T): T
 /** Call immediately BEFORE an input effect that does not pass through runTmux (machine append): from then on every refusal in this send is `unknown`. */
 /** Whether input may already have been issued by the send this code runs in. */
 export function nativeInputIssued(): boolean { return (sendIssuance.getStore() ?? nativeTargets.getStore()?.issuance)?.issued === true; }
-export function markNativeInputIssued(): void { const record = sendIssuance.getStore() ?? nativeTargets.getStore()?.issuance; if (record) record.issued = true; noteWatchedInput(); }
+export function markNativeInputIssued(): void { const record = sendIssuance.getStore() ?? nativeTargets.getStore()?.issuance; if (record && !unsubmittedInput) record.issued = true; noteWatchedInput(); }
+let unsubmittedInput = false;
+/** Synchronous writes of text that cannot run without a later Enter (a control-free launch line): they are not input issuance. */
+export function withUnsubmittedInput<T>(body: () => T): T {
+  unsubmittedInput = true;
+  try { return body(); } finally { unsubmittedInput = false; }
+}
 function hasInputCommand(args: string[]): boolean { return args.some((word, i) => INPUT_COMMANDS.has(word) && (i === 0 || args[i - 1] === ";")); }
 const nativeReads = new Set(["list-sessions", "list-commands", "list-panes", "list-windows", "has-session", "display-message", "capture-pane", "show-environment", "show-options"]);
 const nativePanes = new Set(["send-keys", "paste-buffer", "pipe-pane", "capture-pane", "display-message", "list-panes", "rename-window", "set-window-option"]);
@@ -94,23 +100,41 @@ export function withNativeSessionSetupRollback<T>(shell: string, body: () => T):
   const token = randomBytes(16).toString("hex");
   const setup: NativeSetup = { token, window: `aiterm-create-${token}`, shell: path.basename(shell), target: null };
   frame.setup = setup;
-  try { return body(); }
-  catch (error) {
+  try {
+    const result = body();
+    frame.completedSetup = setup;
+    return result;
+  } catch (error) {
     const created = setup.target, name = created?.session_id ?? frame.session;
-    let rows: string[][] | null = null;
-    try {
-      if (created) creationCommand(setup, ["kill-session", "-t", created.session_id], true);
-      rows = nativeSessionRows();
-    } catch { /* an unavailable listing proves nothing */ }
-    // psmux 3.3.8 delists a killed session at once, but its server holds the session name until it exits: a same-name
-    // create in between fails with "failed to create session" (psmux 3b48a75). Wait for that exit, bounded.
-    if (isWin && created && rows && !rows.some(row => row[1] === name)) waitForProcessExit(created.server_pid, PSMUX_EXIT_WAIT_MS);
+    const rows = killCreatedNative(setup, name);
     // Only a complete listing proves absence; an already absent native (the created callback may have closed it) is a finished rollback.
     if (rows && name !== null && !rows.some(row => row[1] === name)) { if (error instanceof AitermError) error.nativeSessionAbsent = name; }
     else if (created && (!rows || rows.some(row => row[0] === created.native_id)) && error instanceof Error)
       error.message += "\ncreation_rollback_unconfirmed: Cannot confirm cleanup of the created terminal.";
     throw error;
   } finally { delete frame.setup; }
+}
+
+/** Closes only the native this creation made (tuple + token, no OS birth read) and returns the listing taken after it. */
+function killCreatedNative(setup: NativeSetup, name: string | null): string[][] | null {
+  const created = setup.target;
+  let rows: string[][] | null = null;
+  try {
+    if (created) creationCommand(setup, ["kill-session", "-t", created.session_id], true);
+    rows = nativeSessionRows();
+  } catch { /* an unavailable listing proves nothing */ }
+  // psmux 3.3.8 delists a killed session at once, but its server holds the session name until it exits: a same-name
+  // create in between fails with "failed to create session" (psmux 3b48a75). Wait for that exit, bounded.
+  if (isWin && created && rows && !rows.some(row => row[1] === name)) waitForProcessExit(created.server_pid, PSMUX_EXIT_WAIT_MS);
+  return rows;
+}
+
+/** The rollback of a setup that already succeeded, for a launch that fails before its command is submitted. Null without one. */
+export function createdNativeRollback(): (() => void) | null {
+  const setup = nativeTargets.getStore()?.completedSetup;
+  if (!setup?.target) return null;
+  // Outside the creation frame: its verify is what just failed.
+  return () => nativeTargets.exit(() => { killCreatedNative(setup, setup.target!.session_id); });
 }
 
 const PSMUX_EXIT_WAIT_MS = 10_000;
@@ -587,7 +611,7 @@ function runTmux(
   for (let attempt = 1; ; attempt++) {
     const r = spawnOnce();
     const refused = !!frame?.target && args[0] === "if-shell" && (r.stdout ?? "").trim() === NATIVE_REFUSED;
-    if (frame?.inputPending) { frame.inputPending = false; if (!refused) frame.issuance.issued = true; }
+    if (frame?.inputPending) { frame.inputPending = false; if (!refused && !unsubmittedInput) frame.issuance.issued = true; }
     if (!refused) return finishTmux(r, args, observe);
     if (!frame?.target) throw new Error("unreachable: a refusal needs a native frame");
     // The refusal branch ran, so the effect did not: issuing the same conditional command again is not a second effect.

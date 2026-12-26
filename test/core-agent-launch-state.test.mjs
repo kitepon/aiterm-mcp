@@ -112,7 +112,7 @@ test("openAgent claude agent_done: 通常settingsへStop hookとlineageを追加
     const { hookNodeExecutable } = await import("../dist/harnesses/claude.js");
     assert.ok(settings.hooks.Stop[0].hooks[0].command.startsWith(`'${hookNodeExecutable()}' `), "PATHにnodeが無い環境でも動くよう、nodeを絶対pathで呼ぶ");
     assert.doesNotMatch(settings.hooks.Stop[0].hooks[0].command, /\/Cellar\//u, "Homebrewの版付きnode実体を焼き付けない");
-    const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true });
+    const out = await core.readOutput(sid, { wait: true, until: "AITERM_FAKE_ARGV_DONE", timeout: 20, raw: true });
     assert.match(out, /--setting-sources\s+user,project,local\s+--settings/);
     assert.match(out, /--dangerously-skip-permissions/);
     assert.match(out, /--settings/);
@@ -144,7 +144,7 @@ test("openAgent claude agent_done: user MCPをsnapshotせず通常configへ委�
     const settings = JSON.parse(fs.readFileSync(meta.claude_settings, "utf8"));
     assert.deepEqual(Object.keys(settings), ["fastMode", "hooks"], "aiterm所有fileは、通常の速度の明示と追加Stop hookだけを持つ");
     assert.equal(settings.fastMode, false, "席は通常の速度で始める（ADR 0114）");
-    const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true });
+    const out = await core.readOutput(sid, { wait: true, until: "AITERM_FAKE_ARGV_DONE", timeout: 20, raw: true });
     assert.doesNotMatch(out, /--mcp-config/);
     assert.doesNotMatch(out, /fixture-only/, "MCP定義や秘密値をargvへ展開しない");
     assert.equal(fs.readFileSync(userConfig, "utf8"), before);
@@ -185,7 +185,7 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
       launch_operation_id: operationId,
     });
     assert.equal(first[0], sid);
-    await core.readOutput(sid, { wait: true, timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "AITERM_FAKE_ARGV_DONE", timeout: 20, raw: true });
     const before = fs.readFileSync(sessionLogPath(sid), "utf8");
     const meta = readAgentMeta(sid);
     assert.equal(meta.launch_operation_id, operationId);

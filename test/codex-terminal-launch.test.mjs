@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 const rt = await import("../dist/remote-terminal.js");
+const { ensureStateRoot } = await import("../dist/agent-shared.js");
 const codex = await import("../dist/harnesses/codex.js");
 const { createAitermServer } = await import("../dist/index.js");
 
@@ -44,6 +45,7 @@ if (env) process.stdin.resume();
 const fakeBin = path.join(tmp, "bin");
 fs.mkdirSync(fakeBin);
 const fakeSsh = version => fs.writeFileSync(path.join(fakeBin, "ssh"), `#!/bin/sh
+case "$*" in *" -R "*) echo 'Allocated port 61000 for remote forward to x' >&2; echo AITERM_FORWARD_READY; exec cat >/dev/null;; esac
 case "$*" in *uname*) printf 'aiterm-probe %%OS%%\\nDarwin\\n'; exit 0;; *aiterm-probe*) echo posix; exit 0;; esac
 case "$*" in *--private-env-stdin*) export FAKE_PRIVATE=1;; esac
 FAKE_VERSION=${version} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverFile)}
@@ -167,6 +169,46 @@ test("codex terminal launch: needs Aiterm 0.70.7 on the terminal, then goes to i
     const meta = sse._meta["aiterm/launch_error"];
     assert.deepEqual([meta.code, meta.harness, meta.phase, meta.effect, meta.session_created], ["AGENT_LAUNCH_NOT_STARTED", "codex-cli", "input", "not_started", false]);
     assert.ok(recorded().slice(before).every(call => call.name === "pty_list"), "nothing but the version probe was sent");
+  });
+});
+
+test("terminal launch puts the seat forward port on the private line only (never in env_vars), when the binding has a route back", { skip }, async t => {
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
+  const refs = [];
+  // The forward is held by a detached keeper; stop it by its lock.
+  const stopKeepers = () => {
+    for (const ref of refs) {
+      try { process.kill(JSON.parse(fs.readFileSync(path.join(ensureStateRoot(), `terminal-forward-${ref}.lock`), "utf8")).pid, "SIGKILL"); } catch { /* gone */ }
+    }
+  };
+  t.after(() => { for (const ref of refs) rt.releaseForward(ref); stopKeepers(); process.env.PATH = savedPath; });
+  fakeSsh("0.70.190");
+  await withClient(async client => {
+    const launch = async terminal => {
+      const before = recorded().length;
+      const result = await client.callTool({ name: "agent_launch", arguments: { harness: "codex-cli", terminal, cwd: "/Users/k/p" } });
+      assert.equal(result.isError, undefined, text(result));
+      rt.unbindTerminalSession("fake_codex");
+      return recorded().slice(before).find(call => call.name === "agent_launch");
+    };
+    const none = await launch(terminalFor());
+    assert.equal(none.private_env?.AITERM_SEAT_FORWARD_PORT, undefined, "no ingress: no variable, no default");
+
+    const terminal = terminalFor();
+    refs.push(terminal.ref);
+    await rt.ensureSeatForward(terminal.ref, 4183, 10000);
+    const ready = await launch(terminal);
+    assert.equal(ready.private_env.AITERM_SEAT_FORWARD_PORT, "61000");
+    assert.ok(!(ready.arguments.env_vars ?? []).includes("AITERM_SEAT_FORWARD_PORT"));
+
+    rt.releaseForward(terminal.ref);
+    stopKeepers();
+    for (const until = Date.now() + 5000; Date.now() < until && rt.forwardStatus(terminal.ref).ready;) await new Promise(r => setTimeout(r, 50));
+    assert.equal(rt.forwardStatus(terminal.ref).ready, false);
+    const restarted = await launch(terminal);
+    assert.equal(restarted.private_env.AITERM_SEAT_FORWARD_PORT, "61000", "a stored ingress is brought up again");
+    assert.ok(!(restarted.arguments.env_vars ?? []).includes("AITERM_SEAT_FORWARD_PORT"));
   });
 });
 

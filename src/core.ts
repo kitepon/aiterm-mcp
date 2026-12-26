@@ -54,7 +54,7 @@ import { z } from "zod";
 import * as path from "node:path";
 import * as os from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { launchEnvValue } from "./private-env.js";
+import { launchEnvValue, privateEnvValue } from "./private-env.js";
 import { applyCallerPrecedence, assertCallerEnv, jsonMcpServerNames, tomlMcpServerNames } from "./harnesses/caller-mcp.js";
 import { fileURLToPath } from "node:url";
 import * as rtk from "./rtk.js";
@@ -9579,6 +9579,11 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   if (caller) interfaced.caller_mcp_template = caller.config;
   // Values of this launch only; null = unset in the seat (the Claude login: it resumes on the root's own login).
   const recipe = { ...interfaced, environment: { ...interfaced.environment, ...Object.fromEntries(secretNames.map(key => [key, secretValues![key] ?? null])) } };
+  // The route back may have changed since the seat was saved. A recipe that holds the name (env_vars) takes the new P;
+  // any other seat gets it for this process only (below), so it never enters the recipe.
+  const seatForwardPort = privateEnvValue(SEAT_FORWARD_PORT_ENV)
+    ?? (Object.hasOwn(recipe.environment, SEAT_FORWARD_PORT_ENV) ? launchEnvValue(SEAT_FORWARD_PORT_ENV) : undefined);
+  if (seatForwardPort !== undefined && Object.hasOwn(recipe.environment, SEAT_FORWARD_PORT_ENV)) recipe.environment[SEAT_FORWARD_PORT_ENV] = seatForwardPort;
   // What goes to disk: the names still set, never their values.
   const saved = withoutSecretValues(recipe, secretNames.filter(key => recipe.environment[key] != null));
   if (sessionExists(name)) throw uncertain();
@@ -9677,7 +9682,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       const environment: [string, string | null][] = [...Object.entries(recipe.environment),
         ...(next.kind === "codex" ? [["CODEX_HOME", recipe.configuration_root] as [string, string]] : []),
         ...(next.kind === "grok" ? grokEnvEntries(next) : []),
-        ...agentEnvEntries(next, name)];
+        ...agentEnvEntries(next, name),
+        ...seatForwardEntries(Object.keys(recipe.environment))];
       if (recipe.caller_mcp_template && (next.kind === "grok" || next.kind === "antigravity")) {
         const seatEnv = new Map(environment);
         const write = next.kind === "grok" ? writeGrokCallerFiles : writeAntigravityCallerFiles;
@@ -10463,6 +10469,15 @@ function agentEnvEntries(meta: AgentMetadata | null, sid: string, envVars: strin
   ];
 }
 
+const SEAT_FORWARD_PORT_ENV = "AITERM_SEAT_FORWARD_PORT";
+
+/** A terminal-bound launch's route back (private line only). Passed by the 0600 launch file, never saved in the recipe;
+ * a caller that lists the name in env_vars already has it through the inherited entries. */
+function seatForwardEntries(envVars: string[]): [string, string][] {
+  const port = privateEnvValue(SEAT_FORWARD_PORT_ENV);
+  return port === undefined || envVars.includes(SEAT_FORWARD_PORT_ENV) ? [] : [[SEAT_FORWARD_PORT_ENV, port]];
+}
+
 /** POSIX shellの起動行に前置する環境変数。Grokは自分の認証の正本と自動更新停止の値を、共通の一覧の前に置く。 */
 function agentEnvPrefix(meta: AgentMetadata | null, sid: string, envVars: string[] = []): string {
   const tokens = [
@@ -10869,7 +10884,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
             : kind === "antigravity" ? antigravityAgentArgv(bin, model, effort, prompt, meta)
             : grokAgentArgv(kind, bin, model, effort, prompt, meta);
           full = windowsAgentLaunchLine(cwd, [
-            ...claudeRootEntries, ...(meta?.kind === "grok" ? grokEnvEntries(meta) : []), ...agentEnvEntries(meta, sid, envVars),
+            ...claudeRootEntries, ...(meta?.kind === "grok" ? grokEnvEntries(meta) : []), ...agentEnvEntries(meta, sid, envVars), ...seatForwardEntries(envVars),
           ],
             (cli => meta?.fork_of ? windowsWriteBanArgv(meta.fork_of.write_ban, cli) : cli)(windowsAgentArgv(argv, () => resolveWinPaneShell("bash"))),
             meta?.windows_launch_exit_tracked ? { file: agentMetadataPath(sid, meta.launch_id) + ".launch-exited", launch_id: meta.launch_id } : undefined);
@@ -10878,7 +10893,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
           const cmd = (meta?.fork_of ? writeBanPrefix(meta.fork_of.write_ban).map(shq).join(" ") + " " : "")
             + buildAgentCmd(kind, binForCmd, model, effort, opts.prompt ?? null, meta, cursorFast);
           const envPrefix = (!claudeRoot ? "" : claudeRoot.selector === null ? "unset CLAUDE_CONFIG_DIR && "
-            : `CLAUDE_CONFIG_DIR=${shq(claudeRoot.selector)} `) + launchEnvSource(sid, agentEnvEntries(null, sid, envVars)) + agentEnvPrefix(meta, sid);
+            : `CLAUDE_CONFIG_DIR=${shq(claudeRoot.selector)} `) + launchEnvSource(sid, [...agentEnvEntries(null, sid, envVars), ...seatForwardEntries(envVars)]) + agentEnvPrefix(meta, sid);
           const command = cwdForCmd ? `cd ${shq(cwdForCmd)} && ${envPrefix}${cmd}` : `${envPrefix}${cmd}`;
           // このpaneのbashはAitermが自分で選んだ。sub-agent instructionのLFを含む起動commandは、
           // 利用者のshell送信と同じknown-shell適合で1物理行にしてから打つ（sanitizeはしない）。

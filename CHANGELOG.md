@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added: a seat on a bound terminal now has `AITERM_SEAT_FORWARD_PORT` (the terminal-local port of its route back) in its environment, on launch and resume. The terminal needs 0.70.191 or later; older terminals still pass it to the post-launch command only.
 ## [0.70.190] - 2026-12-26
 
 - Fixed: on Windows, a read-only fork was refused (`READONLY_UNENFORCEABLE`) while a build was creating and deleting files in the folder. The helper now stamps only the entries that need it instead of rewriting the whole tree, ignores files that vanish and retries briefly on locked ones. It also now refuses a live entry it cannot verify, and puts its Deny ahead of an explicit Allow on a child.

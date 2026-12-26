@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { loadAgentMetadata } from "./agent-metadata-reader.js";
 import { FORWARD_ID, forwardRemoteSchema, parseCompactArgument, remoteInputDescription, remoteInputSchema, terminalArgumentDescription, terminalArgumentSchema, type RemoteTarget, type TerminalArgument } from "./remote-contract.js";
-import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION, ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
+import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, storedIngress, ensureSeatForward, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION, ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
   checkTerminalPlatform, closeEndsTerminalSeat, terminalRemoteTarget, unbindTerminalSession, versionAtLeast } from "./remote-terminal.js";
 import { terminalCwdFits } from "./remote-path.js";
 import { launchEnvValue } from "./private-env.js";
@@ -1875,6 +1875,17 @@ function remotePrivateInputs(harness: core.AgentHarness, args: any): { privateEn
   return { privateEnv, mcpConfig };
 }
 
+/** The terminal-local port of this binding's live route back, else undefined (R25: never a default port). */
+async function terminalForwardPort(ref: string): Promise<number | undefined> {
+  const status = forwardStatus(ref);
+  if (status.ready && status.port !== null) return status.port;
+  const ingress = storedIngress(ref);
+  if (ingress === undefined) return undefined;
+  // A route that does not come up leaves the seat without the variable; it never stops the launch.
+  try { return await ensureSeatForward(ref, ingress); }
+  catch (e) { process.stderr.write(`aiterm: AITERM_SEAT_FORWARD_PORT unset (${(e as Error).message})\n`); return undefined; }
+}
+
 /** A seat on a BellTeam terminal (remote-terminal.md "One launch path"). Same launch arguments plus terminal + cwd. */
 async function launchTerminalAgent(harness: core.AgentHarness, terminal: TerminalArgument, args: any, extra: { _meta?: unknown }): Promise<any> {
   try {
@@ -1899,9 +1910,11 @@ async function launchTerminalAgent(harness: core.AgentHarness, terminal: Termina
     const { privateEnv, mcpConfig: extractedConfig } = remotePrivateInputs(harness, args);
     const mcpConfig = extractedConfig;
     const envVars = [...new Set([...(args.env_vars ?? []), ...Object.keys(privateEnv)])];
+    // After envVars: the port goes on the private line only, so the terminal never saves it in the resume recipe.
+    const port = await terminalForwardPort(target.trusted_ref);
     const result = await launchRemoteAgent(target, harness,
       { ...args, ...(envVars.length ? { env_vars: envVars } : {}), ...(mcpConfig ? { mcp_config: mcpConfig } : {}) }, extra,
-      privateEnv);
+      port === undefined ? privateEnv : { ...privateEnv, AITERM_SEAT_FORWARD_PORT: String(port) });
     const session = result?.structuredContent?.session_id;
     if (typeof session === "string") bindTerminalSession(session, target.trusted_ref);
     return withErrorCode(withTerminalLaunchAction(result, harness));
@@ -2155,7 +2168,7 @@ server.registerTool(
       append_system_prompt: z.string().min(1).optional().describe("Launch instructions added to the system prompt; kept in Aiterm state, not in the project or home. Never put secrets here. Codex: appended to developer_instructions after Aiterm's marker; Grok: appended to --rules; Antigravity: an always-on rule in the seat's own --add-dir folder; at most 64 KiB for these. Cursor has no system-prompt channel: the text goes in front of the first prompt, or of the first input sent to a promptless seat (at most 64 KiB)"),
       mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat. Secret header values: write ${NAME} and list NAME in env_vars. Codex, Grok, Cursor and Antigravity take only http servers {type?: \"http\", url, headers, replace?: boolean}: a literal header, 'Authorization: Bearer ${NAME}' or a header whose whole value is ${NAME}; other shapes, and a ${NAME} with no value at launch, are refused before the seat starts. A server the seat's own harness config already defines under the same name is dropped for this seat (listed in caller_mcp.dropped) unless its entry has replace: true; then it replaces that server (Codex: a user stdio server of that name runs Aiterm's relay to the given url instead). Cursor runs a server as plugin-aiterm-caller-<name> beside a same-name user server, so nothing is dropped there"),
       settings_env: z.record(z.string(), z.string()).optional().describe("claude-code only. Environment values (name -> value) written into this seat's per-launch Claude settings `env` block on every machine, and again on resume. Nothing is set when omitted. Not for secrets: AITERM_*, CLAUDE_CONFIG_DIR and names ending TOKEN/KEY/SECRET/PASSWORD/CREDENTIAL/AUTH are refused (use env_vars by name). A remote below 0.70.76 refuses with REMOTE_AITERM_TOO_OLD"),
-      post_launch: postLaunchSchema.optional().describe("A command {command: string[]} run once after every launch and resume of this seat, by the Aiterm that created the native seat (a terminal-bound launch: the terminal's), as the seat's user in its cwd, no shell, 10 s (argv[0] \"node\" = the Node this Aiterm runs on). Environment: AITERM_SESSION_ID, AITERM_HOOK_EVENT (launch/resume), AITERM_SEAT_FORWARD_PORT (terminal-bound, when the seat has a route back), AITERM_SESSION_ALIVE (JSON argv of aiterm-session-alive), and the private values this launch consumed (env_vars, ${NAME} header references): never argv. It never fails the launch; the result carries post_launch {status, exit_code}. Not saved: send it on every launch and resume. Needs Aiterm 0.70.100 on the terminal."),
+      post_launch: postLaunchSchema.optional().describe("A command {command: string[]} run once after every launch and resume of this seat, by the Aiterm that created the native seat (a terminal-bound launch: the terminal's), as the seat's user in its cwd, no shell, 10 s (argv[0] \"node\" = the Node this Aiterm runs on). Environment: AITERM_SESSION_ID, AITERM_HOOK_EVENT (launch/resume), AITERM_SEAT_FORWARD_PORT (terminal-bound, when the seat has a route back; the seat itself has it too from terminal 0.70.191), AITERM_SESSION_ALIVE (JSON argv of aiterm-session-alive), and the private values this launch consumed (env_vars, ${NAME} header references): never argv. It never fails the launch; the result carries post_launch {status, exit_code}. Not saved: send it on every launch and resume. Needs Aiterm 0.70.100 on the terminal."),
       seat_role: z.enum(["delegated", "resident"]).optional().describe("Role of the launched seat. Omitted or \"delegated\" keeps the previous reporting instructions for sub-agents. \"resident\" is for top-level host-managed resident seats (host-root/depth 1): technical lineage and actual delegation are kept, the instructions to report to the parent are removed, and the reporting destination rules are left to the caller (append_system_prompt). Refused for nested delegated child seats (depth>=2). On another machine requires 0.70.134 or later"),
       fork_from: z.object({
         session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).describe("The main Aiterm seat on the same machine (the terminal or remote when given)"),

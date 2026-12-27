@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { readAcpMachineState } from "../dist/acp-machine-stream.js";
 
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import { agentAcpMachineFilePath } from "../dist/acp-machine-stream.js";
@@ -515,5 +516,38 @@ enabled = false
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("grok-machine auto_approve is saved, reaches the host, and follows the caller's choice on resume", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-grok-approve-"));
+  const bin = makeFakeGrokCli(dir, path.join(dir, "db.json"), path.join(dir, "events.jsonl"));
+  const previous = process.env.GROK_BIN;
+  process.env.GROK_BIN = bin;
+  fs.mkdirSync(path.join(process.env.HOME, ".grok"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(process.env.HOME, ".grok", "auth.json"), JSON.stringify({ access_token: "test-token" }), { mode: 0o600 });
+  const sid = `grok-approve-${process.pid}`;
+  const open = extra => openAgentWithInitialPrompt("grok", { session_name: sid, cwd: dir, grok_harness: "grok-machine", ...extra });
+  const turn = async () => {
+    const sent = await sendAgentMessage(sid, "TURN");
+    assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: sent.event_cursor })).outcome, "done");
+  };
+  const hostApproves = () => readAcpMachineState(loadAgentMetadata(sid)).current.auto_approve;
+  try {
+    await open({ auto_approve: true });
+    assert.equal(loadAgentMetadata(sid).auto_approve, true);
+    for (const [extra, expected] of [[{}, true], [{ auto_approve: false }, false], [{}, false]]) {
+      await turn();
+      assert.equal((await hibernateAgentSession(sid)).outcome, "hibernated");
+      await open({ require_existing_resume: true, ...extra });
+      await turn();
+      assert.equal(loadAgentMetadata(sid).auto_approve === true, expected);
+      assert.equal(hostApproves(), expected);
+    }
+  } finally {
+    try { closeSession(sid); } catch { /* already closed */ }
+    if (previous === undefined) delete process.env.GROK_BIN;
+    else process.env.GROK_BIN = previous;
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });

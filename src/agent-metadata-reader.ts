@@ -156,7 +156,8 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ...(typeof m.write_scope === "string" ? { write_scope: m.write_scope } : {}),
       ...(m.antigravity_caller_mcp_dir === agentAntigravityCallerDir(name) ? { antigravity_caller_mcp_dir: m.antigravity_caller_mcp_dir } : {}),
       ...(m.antigravity_harness === "antigravity-machine" ? { antigravity_harness: "antigravity-machine" as const,
-        ...(m.antigravity_auto_approve === true && m.write_scope !== "read-only" ? { antigravity_auto_approve: true as const } : {}) } : {}),
+        // Records written before 0.70.192 name it antigravity_auto_approve.
+        ...((m.auto_approve === true || (m as { antigravity_auto_approve?: unknown }).antigravity_auto_approve === true) && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}) } : {}),
       ...deliveryFields, ...executableFields, ...fastFields, ...callerMcpFields, ...resumeFields, ...startupFields, ...loadAgentLineageFields(m, true) };
   }
   if (m.kind === "claude") {
@@ -274,7 +275,8 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ...(m.cursor_caller_prompt_file === agentCursorCallerPromptPath(name) ? { cursor_caller_prompt_file: m.cursor_caller_prompt_file } : {}),
       ...(m.cursor_caller_mcp_dir === agentCursorCallerPluginDir(name) ? { cursor_caller_mcp_dir: m.cursor_caller_mcp_dir } : {}),
       cursor_home: recordedHome,
-      ...(m.cursor_harness === "cursor-machine" ? { cursor_harness: "cursor-machine" as const } : {}),
+      ...(m.cursor_harness === "cursor-machine" ? { cursor_harness: "cursor-machine" as const,
+        ...(m.auto_approve === true && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}) } : {}),
     };
   }
   // grok_home も codex_home と同じ理由で per-launch の記録値を正とする（席専用 GROK_HOME）。
@@ -320,7 +322,8 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     ...(m.grok_caller_mcp_file === agentGrokCallerAgentPath(name) ? { grok_caller_mcp_file: m.grok_caller_mcp_file } : {}),
     grok_home: recordedGrokHome,
     grok_auth_path: expectedAuthPath,
-    ...(isGrokMachineRecord ? { grok_harness: "grok-machine" as const } : {}),
+    ...(isGrokMachineRecord ? { grok_harness: "grok-machine" as const,
+      ...(m.auto_approve === true && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}) } : {}),
   };
 }
 

@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { readAcpMachineState } from "../dist/acp-machine-stream.js";
 
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import { agentEventPath, writeAgentMetadata } from "../dist/agent-shared.js";
@@ -279,6 +280,10 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
     assert.equal(launchArgv[launchArgv.indexOf("--initial-mode") + 1], "ask");
     assert.equal(launchArgv[launchArgv.indexOf("--mode") + 1], "new");
     assert.ok(launchArgv.includes("acp"));
+    assert.ok(launchArgv.includes("--concurrent-steer"));
+    assert.ok(!launchArgv.includes("--auto-approve"), "read-only never auto-approves");
+    assert.ok(cursorMachineLaunchArgv("/usr/bin/cursor-agent", null, null, null, { ...meta, write_scope: undefined, auto_approve: true }).includes("--auto-approve"));
+    assert.ok(cursorMachineResumeArgv("/usr/bin/cursor-agent", null, null, { ...meta, write_scope: undefined, auto_approve: true, vendor_session_id: "saved" }).includes("--auto-approve"));
 
     assert.throws(
       () => cursorMachineResumeArgv("/usr/bin/cursor-agent", null, null, meta),
@@ -682,6 +687,37 @@ test("ACP transcript extraction binds to selected prompt_id across a concurrent 
   } finally {
     try { fs.rmSync(agentAcpMachineFilePath(sid, launchId, "stream"), { force: true }); } catch { /* ignore */ }
     try { fs.rmSync(agentAcpMachineFilePath(sid, launchId, "state"), { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
+  }
+});
+
+test("cursor-machine auto_approve is saved, reaches the host, and follows the caller's choice on resume", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-cursor-approve-"));
+  const bin = makeFakeCursorCli(dir, path.join(dir, "db.json"), path.join(dir, "events.jsonl"));
+  const previous = process.env.CURSOR_AGENT_BIN;
+  process.env.CURSOR_AGENT_BIN = bin;
+  const sid = `cursor-approve-${process.pid}`;
+  const open = extra => openAgentWithInitialPrompt("cursor", { session_name: sid, cwd: dir, cursor_harness: "cursor-machine", ...extra });
+  const turn = async () => {
+    const sent = await sendAgentMessage(sid, "TURN");
+    assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: sent.event_cursor })).outcome, "done");
+  };
+  const hostApproves = () => readAcpMachineState(loadAgentMetadata(sid)).current.auto_approve;
+  try {
+    await open({ auto_approve: true });
+    assert.equal(loadAgentMetadata(sid).auto_approve, true);
+    for (const [extra, expected] of [[{}, true], [{ auto_approve: false }, false], [{}, false]]) {
+      await turn();
+      assert.equal((await hibernateAgentSession(sid)).outcome, "hibernated");
+      await open({ require_existing_resume: true, ...extra });
+      await turn();
+      assert.equal(loadAgentMetadata(sid).auto_approve === true, expected);
+      assert.equal(hostApproves(), expected);
+    }
+  } finally {
+    try { closeSession(sid); } catch { /* already closed */ }
+    if (previous === undefined) delete process.env.CURSOR_AGENT_BIN;
+    else process.env.CURSOR_AGENT_BIN = previous;
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });

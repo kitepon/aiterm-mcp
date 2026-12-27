@@ -1549,7 +1549,6 @@ test("host: child exit clears queued prompts and emits transport_error prompt_co
   assert.equal(t.lastState().state, "exited");
 });
 
-// Real agy acp withholds its reply while a second session/prompt is in flight, so a host that overlaps prompts never finishes.
 test("host: steers during a turn run one at a time as next_turn without an idle write between them", async t => {
   const { recordSteer, observeSteerDone, steerLedgerPath } = await import("../dist/steer-follow.js");
   const { acpMachineTranscriptText } = await import("../dist/harnesses/acp-seat.js");
@@ -1613,8 +1612,6 @@ test("host: steers during a turn run one at a time as next_turn without an idle 
     child({ id, result: { stopReason: "end_turn" } });
   }
 
-  // Running and resume records written by 0.70.187 still pass the retired flag.
-  assert.doesNotThrow(() => parseAcpHostArgs(["--concurrent-steer"]));
   assert.equal(maxInFlight, 1);
   const busyFrom = writes.findIndex(w => w.active === "p-1");
   const firstIdle = writes.findIndex((w, i) => i > busyFrom && w.state === "idle");
@@ -1638,4 +1635,157 @@ test("host: steers during a turn run one at a time as next_turn without an idle 
     assert.equal(observed.steer?.placement, "next_turn");
     assert.equal(acpMachineTranscriptText(meta, observed.turn_id), `answer to q${index + 2}`);
   }
+});
+
+// Concurrent steer (agy acp, cursor-agent acp): a user line during a turn is sent at once.
+function steerSeat(t, name, kind = "antigravity") {
+  const meta = {
+    aiterm_session: `${name}-${process.pid}`,
+    launch_id: "e1f2031425364758697a8b9cadbecfd0",
+    kind,
+    [`${kind}_harness`]: `${kind}-machine`,
+    vendor_session_id: "S-STEER",
+  };
+  const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
+  fs.mkdirSync(path.dirname(streamFile), { recursive: true });
+  fs.writeFileSync(streamFile, "");
+  writeAgentMetadata(meta);
+  const h = harness({ mode: "new", cwd: "/work", concurrentSteer: true },
+    { appendStream: line => fs.appendFileSync(streamFile, `${line}\n`) });
+  h.host.start();
+  h.reply(h.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
+  h.reply(h.calls("session/new")[0], { sessionId: "S-STEER" });
+  t.after(async () => {
+    const { steerLedgerPath } = await import("../dist/steer-follow.js");
+    for (const file of [streamFile, steerLedgerPath(meta.aiterm_session, meta.launch_id), agentMetadataPath(meta.aiterm_session, meta.launch_id)]) {
+      fs.rmSync(file, { force: true });
+    }
+  });
+  return {
+    ...h,
+    meta,
+    send: uuid => h.input({ type: "user", uuid, message: { role: "user", content: uuid } }),
+    update: update => h.child({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "S-STEER", update } }),
+    say: text => h.child({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "S-STEER", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } }),
+    answer: (n, stopReason = "end_turn") => h.reply(h.calls("session/prompt")[n], { stopReason }),
+    completions: () => fs.readFileSync(streamFile, "utf8").split("\n").filter(l => l.includes('"prompt_completed"')).map(JSON.parse)
+      .map(c => [c.prompt_id, c.superseded_prompt_ids ?? []]),
+    cursor: () => fs.statSync(streamFile).size,
+  };
+}
+const toolDone = seat => {
+  seat.update({ sessionUpdate: "tool_call", toolCallId: "c1", status: "in_progress" });
+  seat.update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" });
+};
+
+test("steer host: agy steer during a tool or a later thinking step is absorbed into the running turn", t => {
+  for (const during of ["tool", "thinking"]) {
+    const seat = steerSeat(t, `steer-mid-${during}`);
+    seat.send("p10");
+    if (during === "tool") seat.update({ sessionUpdate: "tool_call", toolCallId: "c1", status: "in_progress" });
+    else {
+      toolDone(seat);
+      seat.say("step 1");
+      seat.update({ sessionUpdate: "usage_update", used: 1 });
+      seat.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "step 2" } });
+    }
+    seat.send("p11");
+    assert.equal(seat.calls("session/prompt").length, 2);
+    assert.equal(seat.lastState().active_prompt_id, "p11");
+    seat.answer(0);
+    assert.deepEqual(seat.completions(), []);
+    assert.equal(seat.lastState().state, "busy");
+    seat.answer(1);
+    assert.deepEqual(seat.completions(), [["p11", ["p10"]]]);
+    assert.equal(seat.lastState().state, "idle");
+  }
+});
+
+test("steer host: a turn parked on a background task ends as its own turn when the next prompt releases its reply", t => {
+  const seat = steerSeat(t, "steer-parked");
+  seat.send("p10");
+  // agy 1.6.4: the background task's call stays in_progress while the turn waits for it.
+  seat.update({ sessionUpdate: "usage_update", used: 1 });
+  seat.update({ sessionUpdate: "tool_call", toolCallId: "bg", status: "in_progress" });
+  seat.say("waiting on the background task");
+  seat.update({ sessionUpdate: "usage_update", used: 1 });
+  seat.send("p11");
+  seat.answer(0);
+  assert.deepEqual(seat.completions(), [["p10", []]]);
+  assert.equal(seat.lastState().state, "busy");
+  assert.equal(seat.lastState().active_prompt_id, "p11");
+  seat.answer(1);
+  assert.deepEqual(seat.completions(), [["p10", []], ["p11", []]]);
+  assert.equal(seat.lastState().state, "idle");
+});
+
+test("steer host: cursor-agent answers the superseded prompt cancelled and the turn carries on", async t => {
+  const { recordSteer, observeSteerDone } = await import("../dist/steer-follow.js");
+  const seat = steerSeat(t, "steer-cursor", "cursor");
+  seat.send("p1");
+  seat.say("working");
+  const cursor = seat.cursor();
+  const entry = recordSteer(seat.meta, { event_cursor: cursor, unit: "byte", boundary: cursor }, "p2", "p2");
+  seat.send("p2");
+  seat.answer(0, "cancelled");
+  seat.answer(1);
+  assert.deepEqual(seat.completions(), [["p2", ["p1"]]]);
+  const seen = await observeSteerDone(seat.meta, entry, 1, {});
+  assert.deepEqual([seen.outcome, seen.turn_id, seen.steer?.placement], ["done", "p2", "same_turn"]);
+});
+
+test("steer host: a steer that started its own turn and was then steered keeps the answer (next_turn)", async t => {
+  const { recordSteer, observeSteerDone } = await import("../dist/steer-follow.js");
+  const { acpMachineTranscriptText } = await import("../dist/harnesses/acp-seat.js");
+  const seat = steerSeat(t, "steer-chain");
+  seat.send("p10");
+  seat.say("parked");
+  seat.update({ sessionUpdate: "usage_update", used: 1 });
+  const cursor = seat.cursor();
+  const record = id => recordSteer(seat.meta, { event_cursor: cursor, unit: "byte", boundary: cursor }, id, id);
+  const s11 = record("p11");
+  seat.send("p11");
+  seat.answer(0);
+  seat.update({ sessionUpdate: "tool_call", toolCallId: "c2", status: "in_progress" });
+  const s12 = record("p12");
+  seat.send("p12");
+  seat.answer(1);
+  seat.say("second answer");
+  seat.answer(2);
+  assert.deepEqual(seat.completions(), [["p10", []], ["p12", ["p11"]]]);
+  const first = await observeSteerDone(seat.meta, s11, 1, {});
+  assert.deepEqual([first.turn_id, first.steer?.placement], ["p12", "next_turn"]);
+  assert.equal(acpMachineTranscriptText(seat.meta, first.turn_id), "second answer");
+  const second = await observeSteerDone(seat.meta, s12, 1, {});
+  assert.deepEqual([second.turn_id, second.steer?.placement], ["p12", "same_turn"]);
+});
+
+test("steer host: replies out of order, cancel and child exit each end a steer chain once", t => {
+  const early = steerSeat(t, "steer-order");
+  for (const id of ["p1", "p2", "p3"]) early.send(id);
+  early.answer(2);
+  early.answer(0);
+  early.answer(1);
+  assert.deepEqual(early.completions(), [["p3", ["p1", "p2"]]]);
+  assert.equal(early.lastState().state, "idle");
+
+  const cancel = steerSeat(t, "steer-cancel");
+  cancel.send("p1");
+  cancel.send("p2");
+  cancel.input({ type: "control", request_id: "stop", request: { subtype: "cancel" } });
+  const reply = cancel.completions();
+  assert.deepEqual(reply, []);
+  cancel.answer(0, "cancelled");
+  cancel.answer(1, "cancelled");
+  assert.deepEqual(cancel.completions(), [["p2", ["p1"]]]);
+  assert.equal(cancel.lastState().state, "idle");
+
+  const exit = steerSeat(t, "steer-exit");
+  exit.send("p1");
+  exit.say("parked");
+  exit.update({ sessionUpdate: "usage_update", used: 1 });
+  exit.send("p2");
+  exit.send("p3");
+  exit.host.onChildExit();
+  assert.deepEqual(exit.completions(), [["p1", []], ["p3", ["p2"]]]);
 });

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a message sent during a turn of an `antigravity-machine` seat steers the running turn again (0.70.188 queued it), and `cursor-machine` now steers mid-turn too. A turn that had already answered and was waiting on a background task ends as its own turn, so the seat no longer stays `busy`. `grok-machine` still queues.
+- Added: `auto_approve` on `cursor-machine` and `grok-machine`, kept on resume. A remote terminal needs 0.70.192 or later.
+- Fixed: a remote launch with several version requirements (for example `seat_role: "resident"` with `auto_approve`) now checks the highest one.
+
 ## [0.70.191] - 2026-12-26
 
 - Added: a seat on a bound terminal now has `AITERM_SEAT_FORWARD_PORT` (the terminal-local port of its route back) in its environment, on launch and resume. The terminal needs 0.70.191 or later; older terminals still pass it to the post-launch command only.

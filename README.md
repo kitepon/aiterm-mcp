@@ -555,7 +555,7 @@ What each harness accepts with and without it:
 | Codex | Deferring an update prompt (`codex-machine` runs no untrusted hook and lists them in the launch receipt) | Directory/folder trust and project hook review |
 | Grok Build | Folder trust for the seat's cwd (`--trust`; `grok-machine` passes no trust flag) | The trust dialog, if Grok still shows one |
 | Cursor | Workspace trust, MCP servers and tool calls (`--trust --approve-mcps --force`; the `cursor-machine` harness passes `--approve-mcps --trust`) | Nothing further |
-| Antigravity | Tool permissions (`--dangerously-skip-permissions`); when Aiterm writes caller files for the seat, its cwd and seat folder are listed in `trustedWorkspaces`. `antigravity-machine` skips tool permissions only with `auto_approve: true` on a writable seat | The project trust dialog for the exact cwd |
+| Antigravity | Tool permissions (`--dangerously-skip-permissions`); when Aiterm writes caller files for the seat, its cwd and seat folder are listed in `trustedWorkspaces`. `antigravity-machine`, `cursor-machine` and `grok-machine` approve tool permissions automatically only with `auto_approve: true` on a writable seat | The project trust dialog for the exact cwd |
 
 Open an untrusted project only in an isolated environment.
 

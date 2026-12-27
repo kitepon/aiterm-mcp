@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.193] - 2026-12-28
+
 - Added: `mcp_config` for Codex, Grok, Cursor and Antigravity harnesses takes stdio servers (`command`, `args`, `env`) as well as http. A secret goes in `env` as `"NAME": "${NAME}"` with NAME in `env_vars`. A remote terminal needs 0.70.193 or later; a seat launched with a stdio server cannot be resumed by an older version.
 - Changed: resuming a Claude or Codex seat with a different set of `mcp_config` server names no longer fails. Saved servers are kept or take the new definition; new names are not added and are listed in `caller_mcp.dropped`.
 - Fixed: a resumed Claude or Codex seat keeps the `caller_mcp` record of its launch.
@@ -4092,7 +4094,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.192...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.193...HEAD
+[0.70.193]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.192...v0.70.193
 [0.70.192]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.191...v0.70.192
 [0.70.191]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.190...v0.70.191
 [0.70.190]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.189...v0.70.190

@@ -4088,7 +4088,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.191...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.192...HEAD
+[0.70.192]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.191...v0.70.192
 [0.70.191]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.190...v0.70.191
 [0.70.190]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.189...v0.70.190
 [0.70.189]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.188...v0.70.189

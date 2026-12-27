@@ -9443,7 +9443,7 @@ function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" 
   return recipe;
 }
 
-type AntigravityResumeOverrides = { auto_approve?: boolean; mcp_config?: Record<string, unknown>; retired_headers?: Set<string> };
+type AcpResumeOverrides = { auto_approve?: boolean; mcp_config?: Record<string, unknown>; retired_headers?: Set<string> };
 
 function antigravityCallerSecretNames(config: Record<string, unknown> | null | undefined): Set<string> {
   return new Set(checkAntigravityCallerInput(null, config).flatMap(({ headers }) =>
@@ -9519,7 +9519,7 @@ async function settlePendingResume(name: string, current: AgentMetadata, attempt
 }
 
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
-  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AntigravityResumeOverrides, seatRole?: AgentSeatRole): Promise<AgentMetadata> {
+  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AcpResumeOverrides, seatRole?: AgentSeatRole): Promise<AgentMetadata> {
   const previous = loadAgentMetadata(name);
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
@@ -9647,10 +9647,10 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       if (recipe.harness === "grok-machine") next.grok_harness = "grok-machine";
       if (recipe.harness === "antigravity-machine") {
         next.antigravity_harness = "antigravity-machine";
-        if (antigravity?.auto_approve ?? previous.antigravity_auto_approve) next.antigravity_auto_approve = true;
         if (caller) next.caller_mcp = caller.precedence;
         else if (previous.caller_mcp) next.caller_mcp = previous.caller_mcp;
       }
+      if (isAcpMachineSeat(next) && (antigravity?.auto_approve ?? previous.auto_approve) === true && previous.write_scope !== "read-only") next.auto_approve = true;
       if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
       if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
       if (previous.codex_caller_prompt_file) next.codex_caller_prompt_file = previous.codex_caller_prompt_file;
@@ -10842,8 +10842,8 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
             }
             if (opts.antigravity_harness === "antigravity-machine" && meta.kind === "antigravity") {
               meta.antigravity_harness = "antigravity-machine";
-              if (opts.auto_approve === true) meta.antigravity_auto_approve = true;
             }
+            if (opts.auto_approve === true && isAcpMachineSeat(meta)) meta.auto_approve = true;
             if (isWin && (["claude", "codex", "grok", "antigravity"].includes(kind) || isAcpMachineSeat(meta))) meta.windows_launch_exit_tracked = true;
             if (kind === "claude" || kind === "codex" || isAcpMachineSeat(meta)) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
             // 席は通常の速度で始まる（Claude Code・Codexは起動の引数で明示する）。fast版のmodel IDで起こした時だけtrue。
@@ -11103,8 +11103,8 @@ function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: strin
   if (opts.cursor_harness != null && kind !== "cursor") throw launchInputRefusal(harness, "The cursor-machine harness is for Cursor only");
   if (opts.grok_harness != null && kind !== "grok") throw launchInputRefusal(harness, "The grok-machine harness is for Grok only");
   if (opts.antigravity_harness != null && kind !== "antigravity") throw launchInputRefusal(harness, "The antigravity-machine harness is for Antigravity only");
-  if (opts.auto_approve !== undefined && opts.antigravity_harness !== "antigravity-machine")
-    throw launchInputRefusal(harness, "auto_approve can only be used with the antigravity-machine harness.");
+  if (opts.auto_approve !== undefined && !["antigravity-machine", "cursor-machine", "grok-machine"].includes(harness))
+    throw launchInputRefusal(harness, "auto_approve can only be used with the antigravity-machine, cursor-machine and grok-machine harnesses.");
   if (opts.auto_approve === true && opts.write_scope === "read-only")
     throw launchInputRefusal(harness, "auto_approve:true cannot be specified for a read-only seat.");
   if (opts.grok_harness === "grok-machine" && opts.write_scope !== undefined) {
@@ -11235,7 +11235,7 @@ export async function openAgentWithInitialPrompt(
           || (opts.env_vars !== undefined && !isDeepStrictEqual(resumeEnvNames(kind, opts.env_vars), resumeEnvNames(kind, expectedEnv))))
           throw opts.require_existing_resume ? new AgentResumeUnavailableError(name) : new AitermError("AGENT_RESUME_CONFLICT: A hibernated seat of the same name resumes with its saved harness, settings, project, and explicit env. Make changes after resuming.", 2);
         if (opts.auto_approve === true && previous.write_scope === "read-only")
-          throw launchInputRefusal("antigravity-machine", "auto_approve:true cannot be specified for a read-only seat.");
+          throw launchInputRefusal(recipe.harness ?? agentHarness(previous), "auto_approve:true cannot be specified for a read-only seat.");
         // A Claude root can change when it holds this conversation's transcript.
         const rootChange = claudeRoot && (claudeRoot.root !== recipe.configuration_root
           || (recipe.environment.CLAUDE_CONFIG_DIR ?? null) !== claudeRoot.selector) ? claudeRoot : undefined;
@@ -11270,7 +11270,8 @@ export async function openAgentWithInitialPrompt(
         let resumed: AgentMetadata;
         try {
           resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined,
-            agyResume ? { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders } : undefined, opts.seat_role);
+            // mcp_config and retired_headers are empty except for antigravity-machine.
+            { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders }, opts.seat_role);
         } catch (error) {
           // Not a failure: the seat stays open and finishes the resume itself; the prompt is not sent (docs/architecture/claude-machine-stream.md).
           if (error instanceof AgentResumePendingError) return [name, `Resuming ${agentLabel(kind)} is on hold until Claude can read the organization settings (the seat stays open and it continues automatically). The body was not sent. Send it after the seat is waiting for input.\n${attachHint(name)}`,

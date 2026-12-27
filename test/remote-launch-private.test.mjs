@@ -165,6 +165,19 @@ test("agent_stop with remote sends one stop key over that ssh while the seat is 
 });
 
 
+test("auto_approve with seat_role resident needs the newer of both minimum versions on cursor/grok-machine", { skip }, async () => {
+  await withClient(async client => {
+    for (const harness of ["cursor-machine", "grok-machine"]) {
+      for (const [version, ok] of [["0.70.191", false], ["0.70.192", true]]) {
+        fakeSsh(version); reset();
+        const result = await client.callTool({ name: "agent_launch", arguments: { harness, remote: { host: host() }, cwd: "/x", seat_role: "resident", auto_approve: true } });
+        if (ok) assert.equal(result.isError, undefined, JSON.stringify(result.content));
+        else assert.equal(result._meta["aiterm/error_code"].code, "REMOTE_AITERM_TOO_OLD");
+      }
+    }
+  });
+});
+
 test("Antigravity existing remote preflights require 0.70.130 and session-only configure remains compatible", { skip }, async () => {
   await withClient(async client => {
     for (const version of ["0.70.128", "0.70.129", "0.70.130"]) {

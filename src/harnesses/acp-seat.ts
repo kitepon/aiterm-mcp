@@ -78,6 +78,7 @@ interface AcpPromptCompletedRecord {
   error: string | null;
   is_error: boolean;
   transport_error: boolean;
+  superseded_prompt_ids?: string[];
 }
 
 function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
@@ -95,6 +96,9 @@ function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
       error: typeof parsed.error === "string" ? parsed.error : null,
       is_error: parsed.is_error === true,
       transport_error: parsed.transport_error === true,
+      ...(Array.isArray(parsed.superseded_prompt_ids)
+        ? { superseded_prompt_ids: parsed.superseded_prompt_ids.filter((v): v is string => typeof v === "string" && v.length > 0) }
+        : {}),
     };
   } catch {
     return null;
@@ -304,13 +308,15 @@ export async function observeAcpDone(
         }
         // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
         if (targetPromptId != null) {
-          if (completed.prompt_id !== targetPromptId) {
+          if (completed.prompt_id !== targetPromptId && !completed.superseded_prompt_ids?.includes(targetPromptId)) {
             previousQuotaLine = null;
             previousReplyLine = null;
             agyText = "";
             agyDisqualified = false;
             continue;
           }
+          // Ids are chronological: only the prompt that started the turn has an answer of its own.
+          if (outMeta) outMeta.sameTurn = targetPromptId !== (completed.superseded_prompt_ids?.[0] ?? completed.prompt_id);
         }
         if (completed.is_error) {
           if (isCursor && quotaCursor !== null && previousReplyLine !== null && completed.rpc_id !== null
@@ -515,6 +521,7 @@ export interface AcpHostLaunchOptions {
   initialConfigs?: Array<{ configId: string; value: string }>;
   verifyLoadViaList?: boolean;
   autoApprove?: boolean;
+  concurrentSteer?: boolean;
   prompt?: string | Array<Record<string, unknown>> | null;
   mcpServers?: Array<Record<string, unknown>> | null;
 }
@@ -545,6 +552,7 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   }
   if (opts.verifyLoadViaList) extraFlags.push("--verify-load-list");
   if (opts.autoApprove) extraFlags.push("--auto-approve");
+  if (opts.concurrentSteer) extraFlags.push("--concurrent-steer");
 
   if (opts.mcpServers && opts.mcpServers.length > 0) {
     const mcpFile = `${stateFile}.mcp-servers`;

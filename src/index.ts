@@ -4,6 +4,7 @@ import { loadAgentMetadata } from "./agent-metadata-reader.js";
 import { FORWARD_ID, forwardRemoteSchema, parseCompactArgument, remoteInputDescription, remoteInputSchema, terminalArgumentDescription, terminalArgumentSchema, type RemoteTarget, type TerminalArgument } from "./remote-contract.js";
 import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, storedIngress, ensureSeatForward, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION, ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
   checkTerminalPlatform, closeEndsTerminalSeat, terminalRemoteTarget, unbindTerminalSession, versionAtLeast } from "./remote-terminal.js";
+import { isAcpMachineSeat } from "./machine-seat.js";
 import { terminalCwdFits } from "./remote-path.js";
 import { launchEnvValue } from "./private-env.js";
 import { registerAgentStop, type StopDependencies } from "./agent-stop.js";
@@ -1741,8 +1742,9 @@ const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "b
 
 async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown }, privateEnv?: Record<string, string>): Promise<any> {
   if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: attaching images to another machine is not supported", 2);
-  if (args.auto_approve !== undefined && harness !== "antigravity-machine")
-    throw launchInputRefusal(harness, "auto_approve can be used only with the antigravity-machine harness.");
+  const acpAutoApprove = harness === "cursor-machine" || harness === "grok-machine";
+  if (args.auto_approve !== undefined && harness !== "antigravity-machine" && !acpAutoApprove)
+    throw launchInputRefusal(harness, "auto_approve can be used only with the antigravity-machine, cursor-machine and grok-machine harnesses.");
   if (args.auto_approve === true && args.write_scope === "read-only")
     throw launchInputRefusal(harness, "auto_approve:true cannot be specified on a read-only seat.");
   if (args.write_scope !== undefined && harness === "grok-machine") {
@@ -1756,18 +1758,23 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   // An Aiterm without fork_from would drop it and start a writable seat (ADR 0140), and one without Codex caller fields
   // would drop or refuse them: check the version first.
   // A remote that does not know the harness cannot name the refusal itself (its schema rejects the value): say it here, before anything is sent.
-  const needs = args.seat_role === "resident" ? { minimum: SEAT_ROLE_MINIMUM_VERSION, what: "seat_role resident" }
-    : args.auto_approve !== undefined ? { minimum: ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "auto_approve" }
-    : harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
+  // Several requirements can apply at once; the highest one decides.
+  const requirements = [
+    args.seat_role === "resident" ? { minimum: SEAT_ROLE_MINIMUM_VERSION, what: "seat_role resident" } : null,
+    args.auto_approve !== undefined ? { minimum: acpAutoApprove ? ACP_AUTO_APPROVE_MINIMUM_VERSION : ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "auto_approve" } : null,
+    harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
     : harness === "codex-machine" ? { minimum: CODEX_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness codex-machine" }
     : harness === "cursor-machine" ? { minimum: CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness cursor-machine" }
     : harness === "grok-machine" ? { minimum: GROK_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness grok-machine" }
-    : harness === "antigravity-machine" ? { minimum: ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "harness antigravity-machine" }
-    : args.fork_from ? { minimum: FORK_MINIMUM_VERSION, what: "fork_from" }
-    : args.post_launch !== undefined ? { minimum: POST_LAUNCH_MINIMUM_VERSION, what: "post_launch" }
-    : args.settings_env !== undefined ? { minimum: SETTINGS_ENV_MINIMUM_VERSION, what: "settings_env" }
-    : harness === "codex-cli" && (args.append_system_prompt !== undefined || args.mcp_config !== undefined)
-      ? { minimum: CODEX_REMOTE_MINIMUM_VERSION, what: "append_system_prompt / mcp_config for codex-cli" } : null;
+    : harness === "antigravity-machine" ? { minimum: ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "harness antigravity-machine" } : null,
+    args.fork_from ? { minimum: FORK_MINIMUM_VERSION, what: "fork_from" } : null,
+    args.post_launch !== undefined ? { minimum: POST_LAUNCH_MINIMUM_VERSION, what: "post_launch" } : null,
+    args.settings_env !== undefined ? { minimum: SETTINGS_ENV_MINIMUM_VERSION, what: "settings_env" } : null,
+    harness === "codex-cli" && (args.append_system_prompt !== undefined || args.mcp_config !== undefined)
+      ? { minimum: CODEX_REMOTE_MINIMUM_VERSION, what: "append_system_prompt / mcp_config for codex-cli" } : null,
+  ].filter(entry => entry !== null);
+  const needs = requirements.reduce<{ minimum: string; what: string } | null>(
+    (highest, entry) => highest === null || !versionAtLeast(highest.minimum, entry.minimum) ? entry : highest, null);
   if (needs) {
     const version = (await callRemoteTool(target, "pty_list", {}, 60_000)).remote_version ?? "0.0.0";
     if (!versionAtLeast(version, needs.minimum))
@@ -1837,6 +1844,7 @@ const CODEX_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.124";
 const CURSOR_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 /** First release with the grok-machine ACP harness. An older Aiterm's agent_launch schema rejects the harness value. */
 const GROK_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
+const ACP_AUTO_APPROVE_MINIMUM_VERSION = "0.70.192";
 /** First release with stream_read / stream_send (a471, ruling 13). */
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 /** First release with single-seat MCP agent_wait over the dedicated remote wait lane (F9). */
@@ -1995,7 +2003,7 @@ async function launchAgent(
       schema: "aiterm.agent-launch-result.v1" as const,
       provider: kind,
       harness: core.agentHarness(launched),
-      ...(launched.antigravity_harness === "antigravity-machine" ? { auto_approve: launched.antigravity_auto_approve === true } : {}),
+      ...(isAcpMachineSeat(launched) ? { auto_approve: launched.auto_approve === true } : {}),
       session_id: sid,
       managed_completion: true,
       event_cursor: eventCursor,
@@ -2156,7 +2164,7 @@ server.registerTool(
       model: z.string().nullish().describe("Model the harness selects. A model ID in the live catalog, not a provider name"),
       reasoning_effort: z.string().nullish().describe("Thinking level the harness adapter converts to the standard CLI expression. Cursor requires model to be specified too"),
       fast: z.boolean().nullish().describe(fastModeLaunchDesc),
-      auto_approve: z.boolean().optional().describe("Antigravity machine only. Auto-approve all native tool permissions. Defaults to false on a fresh seat; omit on resume to keep the saved choice. Incompatible with read-only."),
+      auto_approve: z.boolean().optional().describe("antigravity-machine, cursor-machine and grok-machine only. Auto-approve all native tool permissions. Defaults to false on a fresh seat; omit on resume to keep the saved choice. Incompatible with read-only."),
       env_vars: z.array(z.string()).optional().describe("Environment variable names inherited from the current MCP process"),
       trust_project: z.boolean().optional().describe("Trust the target project and proceed with the known workspace, project hooks, and initial MCP consent during launch"),
       cwd: z.string().nullish().describe("Working directory (absolute path, optional). Required when terminal is given: the absolute path of the project folder on that terminal"),

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added: `mcp_config` for Codex, Grok, Cursor and Antigravity harnesses takes stdio servers (`command`, `args`, `env`) as well as http. A secret goes in `env` as `"NAME": "${NAME}"` with NAME in `env_vars`. A remote terminal needs 0.70.193 or later; a seat launched with a stdio server cannot be resumed by an older version.
+- Changed: resuming a Claude or Codex seat with a different set of `mcp_config` server names no longer fails. Saved servers are kept or take the new definition; new names are not added and are listed in `caller_mcp.dropped`.
+- Fixed: a resumed Claude or Codex seat keeps the `caller_mcp` record of its launch.
+
 ## [0.70.192] - 2026-12-27
 
 - Fixed: a message sent during a turn of an `antigravity-machine` seat steers the running turn again (0.70.188 queued it), and `cursor-machine` now steers mid-turn too. A turn that had already answered and was waiting on a background task ends as its own turn, so the seat no longer stays `busy`. `grok-machine` still queues.

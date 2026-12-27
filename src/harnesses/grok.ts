@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { AitermError } from "../errors.js";
 import { runAgentProtocolCommand, spawnAgentControlCommand } from "../agent-resolver.js";
-import { assertCallerEnv, checkCallerInput, readCallerText, resolveCallerHeader, type CallerServer } from "./caller-mcp.js";
+import { assertCallerEnv, checkCallerInput, readCallerText, resolveCallerHeader, resolveStdioEnv, type CallerServer } from "./caller-mcp.js";
 import { catalogInvalid, catalogUnavailable, checkedCatalog, findJsonLine, processSummary, type AgentModelCatalog, type AgentModelChoice } from "../model-catalog.js";
 import {
   shq,
@@ -55,6 +55,7 @@ export function agentGrokCallerAgentPath(name: string): string {
  * drops the whole file); the body stays empty so the default agent's prompt and tools are unchanged. YAML flow style is JSON. */
 export function grokCallerAgentDefinition(servers: CallerServer[], valueOf: (name: string) => string | undefined): string {
   const entries = servers.map(server => {
+    if (server.transport === "stdio") return { name: server.name, command: server.command, args: server.args, env: resolveStdioEnv("GROK", server, valueOf) };
     const headers: Record<string, string> = {};
     let bearer: string | undefined;
     for (const header of server.headers) {

@@ -29,7 +29,11 @@ flowchart LR
   - `write_scope` (including `read-only`): live probing on `grok 1.0.92` proved `grok agent stdio` ignores both `--sandbox read-only` and `GROK_SANDBOX=read-only` (silently writing files to disk) and advertises no ACP `modes`. `agent_launch(harness: "grok-machine", write_scope: ...)` therefore returns an explicit typed refusal (`AGENT_LAUNCH_NOT_STARTED` / `aiterm.agent-launch-error.v1`, phase `"input"`) before creating a seat.
   - TUI screen `agent_approval`, `session/set_mode`, `fork_from`, and `configuration_root`.
 
+Caller stdio entries (0.70.193) are read from the same agent file and sent as `{name, command, args, env: [{name, value}]}` with no `type`, on both `session/new` and `session/load`.
+
 ## Caller MCP on a new launch of a saved session
+
+A resume uses the saved set and ignores `mcp_config` ([resume rule](launch-identity-input.md)).
 
     Caller MCP template (header references) → Aiterm resume recipe
     Resume recipe + new launch environment → vendor caller config → vendor process

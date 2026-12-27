@@ -22,8 +22,8 @@ function grokAcpChildArgv(bin: string): string[] {
 }
 
 /**
- * Convert Aiterm's stored Grok caller MCP definition (`grok_caller_mcp_file`) into ACP v1 HTTP
- * `mcpServers` entries (`headers: [{ name, value }]` + deferred `bearer_token_env_var` resolved
+ * Convert Aiterm's stored Grok caller MCP definition (`grok_caller_mcp_file`) into ACP v1
+ * `mcpServers` entries: stdio (`env: [{ name, value }]`, no `type`) or HTTP (`headers: [{ name, value }]` + deferred `bearer_token_env_var` resolved
  * inside `acp-machine-host` from the seat's private environment). Fails closed if a configured
  * binding is missing, unreadable, or malformed.
  */
@@ -55,6 +55,13 @@ export function grokAcpCallerMcpServers(meta: Pick<AgentMetadata, "grok_caller_m
     }
     const rec = item as Record<string, unknown>;
     const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (typeof rec.command === "string") {
+      const args = Array.isArray(rec.args) ? rec.args : [];
+      const env = Object.entries((rec.env ?? {}) as Record<string, unknown>);
+      if (!name || !rec.command || args.some(arg => typeof arg !== "string") || env.some(([, value]) => typeof value !== "string"))
+        throw new AitermError(`AGENT_CALLER_MCP_INVALID: Invalid stdio Grok caller MCP entry [${idx}]`, 2);
+      return { name, command: rec.command, args, env: env.map(([key, value]) => ({ name: key, value })) };
+    }
     const type = typeof rec.type === "string" ? rec.type : "http";
     const url = typeof rec.url === "string" ? rec.url.trim() : "";
     if (!name || !url || (type !== "http" && type !== "sse")) {

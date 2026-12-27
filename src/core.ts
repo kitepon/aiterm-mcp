@@ -55,7 +55,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { launchEnvValue, privateEnvValue } from "./private-env.js";
-import { applyCallerPrecedence, assertCallerEnv, jsonMcpServerNames, tomlMcpServerNames } from "./harnesses/caller-mcp.js";
+import { applyCallerPrecedence, assertCallerEnv, jsonMcpServerNames, mergeResumeCallerServers, stdioEnvRefs, tomlMcpServerNames, type CallerMcpPrecedence } from "./harnesses/caller-mcp.js";
 import { fileURLToPath } from "node:url";
 import * as rtk from "./rtk.js";
 import { manageClaudeAgentGoal, manageGrokAgentGoal, type AgentGoalWireResult } from "./agent-goal-native-result.js";
@@ -237,6 +237,8 @@ import {
   writeCodexCallerFiles,
   cleanupCodexCallerProfile,
   refuseCodexCallerInput,
+  assertCodexStdioEnv,
+  codexUserServers,
   codexLaunchNote,
   codexPaneObservation,
   CODEX_INTERRUPT_KEY,
@@ -9443,11 +9445,11 @@ function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" 
   return recipe;
 }
 
-type AcpResumeOverrides = { auto_approve?: boolean; mcp_config?: Record<string, unknown>; retired_headers?: Set<string> };
+type AcpResumeOverrides = { auto_approve?: boolean; mcp_config?: Record<string, unknown>; retired_headers?: Set<string>; caller_mcp?: CallerMcpPrecedence };
 
 function antigravityCallerSecretNames(config: Record<string, unknown> | null | undefined): Set<string> {
-  return new Set(checkAntigravityCallerInput(null, config).flatMap(({ headers }) =>
-    headers.filter(header => header.kind !== "literal" && isSecretEnvName(header.value)).map(header => header.value)));
+  return new Set(checkAntigravityCallerInput(null, config).flatMap(server => server.transport === "stdio" ? stdioEnvRefs(server)
+    : server.headers.filter(header => header.kind !== "literal").map(header => header.value)).filter(isSecretEnvName));
 }
 
 /** A claude-machine resume is pending while the host restarts claude on the policy-read refusal (docs/architecture/claude-machine-stream.md): no fixed window, the host retries until claude reads the policy. */
@@ -9645,11 +9647,9 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
       if (recipe.harness === "cursor-machine") next.cursor_harness = "cursor-machine";
       if (recipe.harness === "grok-machine") next.grok_harness = "grok-machine";
-      if (recipe.harness === "antigravity-machine") {
-        next.antigravity_harness = "antigravity-machine";
-        if (caller) next.caller_mcp = caller.precedence;
-        else if (previous.caller_mcp) next.caller_mcp = previous.caller_mcp;
-      }
+      if (recipe.harness === "antigravity-machine") next.antigravity_harness = "antigravity-machine";
+      const callerMcp = caller?.precedence ?? antigravity?.caller_mcp ?? previous.caller_mcp;
+      if (callerMcp) next.caller_mcp = callerMcp;
       if (isAcpMachineSeat(next) && (antigravity?.auto_approve ?? previous.auto_approve) === true && previous.write_scope !== "read-only") next.auto_approve = true;
       if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
       if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
@@ -10816,12 +10816,16 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
             // Caller name precedence: a server the seat's own config defines stays its own unless the entry says replace.
             let callerMcp = opts.mcp_config ?? null;
             if (callerMcp !== null) {
-              const applied = applyCallerPrecedence(callerMcp, ownMcpNames(meta, claudeEnv));
+              const applied = applyCallerPrecedence(callerMcp, ownMcpNames(meta, claudeEnv), ownHttpOnlyNames(meta));
               callerMcp = applied.config;
               meta.caller_mcp = applied.precedence;
             }
             if (meta.kind === "claude") writeClaudeCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
-            if (meta.kind === "codex") writeCodexCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
+            if (meta.kind === "codex") {
+              const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
+              assertCodexStdioEnv(callerMcp, name => seatEnv.get(name));
+              writeCodexCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
+            }
             if (meta.kind === "grok" || meta.kind === "cursor" || meta.kind === "antigravity") {
               // The seat's own environment: what ${NAME} in a header resolves to (and what a harness reads at run time).
               const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
@@ -11086,6 +11090,11 @@ function ownMcpNames(meta: AgentMetadata, claudeEnv: NodeJS.ProcessEnv): Set<str
   return new Set();
 }
 
+/** Own servers a stdio caller entry cannot replace: Codex merges `-c` into the user's table and refuses `command` + `url`. */
+function ownHttpOnlyNames(meta: AgentMetadata): Set<string> | undefined {
+  return meta.kind === "codex" ? new Set([...codexUserServers(meta.codex_home ?? realCodexHome())].flatMap(([name, transport]) => transport === "http" ? [name] : [])) : undefined;
+}
+
 /** Caller launch fields refused from the arguments alone, before any session or file exists (phase "input"). */
 function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: string | null; mcp_config?: Record<string, unknown> | null;
   prompt?: string | null; throughline_source_session?: string | null; env_vars?: string[]; settings_env?: Record<string, string> | null;
@@ -11114,7 +11123,8 @@ function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: strin
     if (kind !== "claude") throw launchInputRefusal(harness, "settings_env can only be used with the Claude (claude-code, claude-machine) harnesses. Remove it");
     try { checkSettingsEnv(opts.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
   }
-  if (kind === "codex") return refuseCodexCallerInput(opts.append_system_prompt, opts.mcp_config);
+  const namedValue = (name: string) => opts.env_vars?.includes(name) ? launchEnvValue(name) : undefined;
+  if (kind === "codex") return refuseCodexCallerInput(opts.append_system_prompt, opts.mcp_config, namedValue);
   if (kind === "claude" && opts.mcp_config != null) {
     try { applyCallerPrecedence(opts.mcp_config, new Set()); }
     catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
@@ -11122,8 +11132,7 @@ function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: strin
   if (kind !== "grok" && kind !== "cursor" && kind !== "antigravity") return;
   try {
     const servers = (kind === "grok" ? checkGrokCallerInput : kind === "cursor" ? checkCursorCallerInput : checkAntigravityCallerInput)(opts.append_system_prompt, opts.mcp_config);
-    const envVars = opts.env_vars ?? [];
-    assertCallerEnv(kind.toUpperCase() as "GROK" | "CURSOR" | "ANTIGRAVITY", servers, name => envVars.includes(name) ? launchEnvValue(name) : undefined, true);
+    assertCallerEnv(kind.toUpperCase() as "GROK" | "CURSOR" | "ANTIGRAVITY", servers, namedValue, true);
   } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
 }
 
@@ -11254,24 +11263,24 @@ export async function openAgentWithInitialPrompt(
           isLogin(key) && opts.env_vars !== undefined && !opts.env_vars.includes(key) ? null : launchEnvValue(key) ?? null]));
         const missing = secretNames.filter(key => secretValues[key] === null && !isLogin(key));
         if (missing.length) throw new AgentResumeSecretsError("AGENT_RESUME_SECRET_MISSING", name, missing);
-        // A terminal seat's forward port P may have changed: the caller MCP file takes the new URLs, same servers only.
-        if (opts.mcp_config != null && (kind === "claude" ? previous.claude_caller_mcp_file : previous.codex_caller_mcp_file)) {
-          const file = (kind === "claude" ? previous.claude_caller_mcp_file : previous.codex_caller_mcp_file)!;
-          const serverNames = (config: unknown) => Object.keys(((config ?? {}) as { mcpServers?: object }).mcpServers ?? {}).sort();
-          // The names the launch dropped stay dropped (Caller name precedence): saved + dropped = the caller's names.
-          const dropped = new Set(previous.caller_mcp?.dropped ?? []);
-          if (!isDeepStrictEqual([...serverNames(JSON.parse(fs.readFileSync(file, "utf8"))), ...dropped].sort(), serverNames(opts.mcp_config)))
-            throw new AitermError("AGENT_RESUME_CONFLICT: A hibernated seat of the same name resumes with the saved MCP server names.", 2);
-          const kept = { ...opts.mcp_config, mcpServers: Object.fromEntries(Object.entries((opts.mcp_config.mcpServers ?? {}) as Record<string, unknown>)
-            .filter(([server]) => !dropped.has(server))) };
-          (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, kept);
+        // Claude and Codex resume with the saved server set; a name the caller also gives takes its new definition (a terminal
+        // seat's forward port P may have changed). Names the seat does not have are not added and are listed as dropped
+        // (launch-identity-input.md "Resume and caller servers").
+        let resumedCallerMcp: CallerMcpPrecedence | undefined;
+        if (opts.mcp_config != null && (kind === "claude" || kind === "codex")) {
+          const file = kind === "claude" ? previous.claude_caller_mcp_file : previous.codex_caller_mcp_file;
+          const saved = (file ? JSON.parse(fs.readFileSync(file, "utf8")).mcpServers : {}) as Record<string, unknown>;
+          const merged = mergeResumeCallerServers(saved, (opts.mcp_config.mcpServers ?? {}) as Record<string, unknown>,
+            previous.caller_mcp?.dropped ?? [], ownHttpOnlyNames(previous));
+          if (file) (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, { ...opts.mcp_config, mcpServers: merged.servers });
+          resumedCallerMcp = { dropped: merged.dropped, replaced: previous.caller_mcp?.replaced ?? [] };
         }
         if (preparedLifecycle) commitWorkingAgentResume(previous, preparedLifecycle);
         let resumed: AgentMetadata;
         try {
           resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined,
             // mcp_config and retired_headers are empty except for antigravity-machine.
-            { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders }, opts.seat_role);
+            { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders, caller_mcp: resumedCallerMcp }, opts.seat_role);
         } catch (error) {
           // Not a failure: the seat stays open and finishes the resume itself; the prompt is not sent (docs/architecture/claude-machine-stream.md).
           if (error instanceof AgentResumePendingError) return [name, `Resuming ${agentLabel(kind)} is on hold until Claude can read the organization settings (the seat stays open and it continues automatically). The body was not sent. Send it after the seat is waiting for input.\n${attachHint(name)}`,

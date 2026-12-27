@@ -42,7 +42,7 @@ test("parseCallerMcp: Bearer / whole ${NAME} / literal, and everything else is r
     ["call-bridge", []]]);
   const server = extra => ({ mcpServers: { s: { url: "http://127.0.0.1:1/m", ...extra } } });
   for (const bad of [
-    server({ type: "sse" }), server({ type: "stdio" }), { mcpServers: { s: { command: "x" } } }, server({ command: "x" }), server({ url: "ftp://x" }), server({ url: "nope" }),
+    server({ type: "sse" }), server({ type: "stdio" }), server({ command: "x" }), server({ url: "ftp://x" }), server({ url: "nope" }),
     server({ headers: { Authorization: "Bearer ${A} extra" } }), server({ headers: { "X-A": "pre-${A}" } }), server({ headers: { "X-A": "${A}${B}" } }),
     server({ headers: { "X-A": "${a-b}" } }), server({ headers: { "X-A": "${}" } }), server({ headers: { "X A": "v" } }), server({ headers: { "X-A": 1 } }),
     server({ headers: { authorization: "Bearer ${A}", Authorization: "${B}" } }), server({ headers: [] }),
@@ -103,7 +103,7 @@ test("grok: buildGrokAgentCmd types every value as one shell word", { skip: proc
 test("grok: a missing ${NAME}, an inexpressible server and a bad text are refused before anything is written", () => {
   const m = meta("grok", { aiterm_session: "caller_grok3" });
   assert.throws(() => grok.writeGrokCallerFiles(m, null, mcp, name => name === "BELLTEAM_MCP_TOKEN" ? undefined : valueOf(name)), /GROK_MCP_ENV_UNAVAILABLE/);
-  assert.throws(() => grok.writeGrokCallerFiles(m, null, { mcpServers: { s: { type: "stdio", command: "x" } } }, valueOf), /GROK_MCP_CONFIG_UNSUPPORTED/);
+  assert.throws(() => grok.writeGrokCallerFiles(m, null, { mcpServers: { s: { type: "stdio", command: "x", cwd: "/x" } } }, valueOf), /GROK_MCP_CONFIG_UNSUPPORTED/);
   assert.throws(() => grok.writeGrokCallerFiles(m, "  ", null, valueOf), /non-empty/);
   assert.throws(() => grok.writeGrokCallerFiles(m, "x".repeat(64 * 1024 + 1), null, valueOf), /64 KiB/);
   assert.equal(m.grok_caller_prompt_file, undefined);
@@ -248,7 +248,7 @@ test("agent_launch: every harness takes the fields; an inexpressible shape and a
   const launchError = result => result._meta?.["aiterm/launch_error"];
   const call = args => client.callTool({ name: "agent_launch", arguments: args });
   try {
-    const stdio = { mcpServers: { s: { type: "stdio", command: "x" } } };
+    const stdio = { mcpServers: { s: { type: "stdio", command: "x", cwd: "/x" } } };
     const needsEnv = { mcpServers: { s: { url: "http://127.0.0.1:1/m", headers: { Authorization: "Bearer ${HARNESS_CALLER_UNSET_TOKEN}" } } } };
     for (const [harness, label] of [["grok-cli", "GROK"], ["cursor-cli", "CURSOR"], ["antigravity-cli", "ANTIGRAVITY"]]) {
       const refused = await call({ harness, cwd: tmp, mcp_config: stdio });

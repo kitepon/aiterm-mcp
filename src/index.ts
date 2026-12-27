@@ -32,8 +32,7 @@ import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLa
 import { distrustRemoteSendEffect, finalizePtySendError, type SendEffect } from "./send-effect.js";
 import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
 import { readSeatTurnsOffLoop } from "./seat-turns-worker.js";
-import { codexMcpOverrides } from "./harnesses/codex.js";
-import { withoutReplaceKeys } from "./harnesses/caller-mcp.js";
+import { parseCallerMcp, withoutReplaceKeys, type CallerLabel } from "./harnesses/caller-mcp.js";
 import { CallToolRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { agentModelsResult } from "./model-catalog.js";
@@ -1772,6 +1771,8 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
     args.settings_env !== undefined ? { minimum: SETTINGS_ENV_MINIMUM_VERSION, what: "settings_env" } : null,
     harness === "codex-cli" && (args.append_system_prompt !== undefined || args.mcp_config !== undefined)
       ? { minimum: CODEX_REMOTE_MINIMUM_VERSION, what: "append_system_prompt / mcp_config for codex-cli" } : null,
+    !harness.startsWith("claude-") && Object.values(args.mcp_config?.mcpServers ?? {}).some(server => (server as { command?: unknown } | null)?.command !== undefined)
+      ? { minimum: CALLER_STDIO_MINIMUM_VERSION, what: "a stdio mcp_config server" } : null,
   ].filter(entry => entry !== null);
   const needs = requirements.reduce<{ minimum: string; what: string } | null>(
     (highest, entry) => highest === null || !versionAtLeast(highest.minimum, entry.minimum) ? entry : highest, null);
@@ -1862,6 +1863,8 @@ const SETTINGS_ENV_MINIMUM_VERSION = "0.70.76";
 const SEAT_ROLE_MINIMUM_VERSION = "0.70.134";
 /** First release whose agent_launch takes append_system_prompt / mcp_config for codex-cli, and the first a terminal may run a Codex seat on. */
 const CODEX_REMOTE_MINIMUM_VERSION = "0.70.7";
+/** First release that takes a stdio (`command`) mcp_config server for the non-Claude harnesses. */
+const CALLER_STDIO_MINIMUM_VERSION = "0.70.193";
 /** Oldest terminal Aiterm per harness, checked before the private line. */
 const TERMINAL_MINIMUM_VERSION: Record<string, string> = {
   "claude-code": REMOTE_MINIMUM_VERSION, "claude-machine": CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, "codex-cli": CODEX_REMOTE_MINIMUM_VERSION, "codex-machine": CODEX_MACHINE_HARNESS_MINIMUM_VERSION,
@@ -1877,8 +1880,9 @@ function remotePrivateInputs(harness: core.AgentHarness, args: any): { privateEn
     const extracted = extractMcpHeaders(mcpConfig);
     Object.assign(privateEnv, extracted.env);
     mcpConfig = extracted.config;
-    // Codex cannot say every header shape: refuse here, not on the remote after the private line was sent.
-    if (harness === "codex-cli") try { codexMcpOverrides(mcpConfig); } catch (e) { throw launchInputRefusal(harness, (e as Error).message); }
+    // Not every server shape can be carried: refuse here, not on the remote after the private line was sent (Claude reads its own).
+    if (!harness.startsWith("claude-")) try { parseCallerMcp(mcpConfig, harness.split("-")[0]!.toUpperCase() as CallerLabel); }
+    catch (e) { throw launchInputRefusal(harness, (e as Error).message); }
   }
   return { privateEnv, mcpConfig };
 }
@@ -2110,7 +2114,7 @@ function registerAgentTool(
         session_name: z.string().nullish().describe("Session name (numbered automatically if omitted)"),
         ...(kind === "claude" ? {
           append_system_prompt: z.string().min(1).optional().describe("Launch instructions added to the system prompt; kept in Aiterm state, not in the project or home"),
-          mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat; write secrets as ${ENV} names given in env_vars. A same-name server of the seat's own config wins and the entry is dropped (caller_mcp.dropped) unless it has replace: true"),
+          mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat; write secrets as ${ENV} names given in env_vars, never as literals. A same-name server of the seat's own config wins and the entry is dropped (caller_mcp.dropped) unless it has replace: true"),
           settings_env: z.record(z.string(), z.string()).optional().describe("claude-code only. Environment values (name -> value) written into this seat's per-launch Claude settings `env` block on every machine, and again on resume. Nothing is set when omitted. Not for secrets: AITERM_*, CLAUDE_CONFIG_DIR and names ending TOKEN/KEY/SECRET/PASSWORD/CREDENTIAL/AUTH are refused (use env_vars by name). A remote below 0.70.76 refuses with REMOTE_AITERM_TOO_OLD"),
         } : {}),
         ...writeScopeInputSchema,
@@ -2174,7 +2178,7 @@ server.registerTool(
       remote: remoteInputField,
       terminal: terminalArgumentSchema.optional().describe(terminalArgumentDescription),
       append_system_prompt: z.string().min(1).optional().describe("Launch instructions added to the system prompt; kept in Aiterm state, not in the project or home. Never put secrets here. Codex: appended to developer_instructions after Aiterm's marker; Grok: appended to --rules; Antigravity: an always-on rule in the seat's own --add-dir folder; at most 64 KiB for these. Cursor has no system-prompt channel: the text goes in front of the first prompt, or of the first input sent to a promptless seat (at most 64 KiB)"),
-      mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat. Secret header values: write ${NAME} and list NAME in env_vars. Codex, Grok, Cursor and Antigravity take only http servers {type?: \"http\", url, headers, replace?: boolean}: a literal header, 'Authorization: Bearer ${NAME}' or a header whose whole value is ${NAME}; other shapes, and a ${NAME} with no value at launch, are refused before the seat starts. A server the seat's own harness config already defines under the same name is dropped for this seat (listed in caller_mcp.dropped) unless its entry has replace: true; then it replaces that server (Codex: a user stdio server of that name runs Aiterm's relay to the given url instead). Cursor runs a server as plugin-aiterm-caller-<name> beside a same-name user server, so nothing is dropped there"),
+      mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat. Secrets: write ${NAME} and list NAME in env_vars, never a literal. Codex, Grok, Cursor and Antigravity take http servers {type?: \"http\", url, headers?, replace?: boolean} (a literal header, 'Authorization: Bearer ${NAME}' or a header whose whole value is ${NAME}) and stdio servers {type?: \"stdio\", command, args?: string[], env?: {NAME: string}, replace?: boolean} (an env value is a literal or exactly ${NAME} with the key NAME; no ${} in command or args; no cwd or other key). Other shapes, and a ${NAME} with no value at launch, are refused before the seat starts. A server the seat's own harness config already defines under the same name is dropped for this seat (listed in caller_mcp.dropped) unless its entry has replace: true; then it replaces that server (Codex: over a user stdio server of that name, an http entry runs Aiterm's relay to the given url and a stdio entry runs as given with cwd set to the seat's; a stdio entry over a user http server is dropped instead). Cursor runs a server as plugin-aiterm-caller-<name> beside a same-name user server, so nothing is dropped there"),
       settings_env: z.record(z.string(), z.string()).optional().describe("claude-code only. Environment values (name -> value) written into this seat's per-launch Claude settings `env` block on every machine, and again on resume. Nothing is set when omitted. Not for secrets: AITERM_*, CLAUDE_CONFIG_DIR and names ending TOKEN/KEY/SECRET/PASSWORD/CREDENTIAL/AUTH are refused (use env_vars by name). A remote below 0.70.76 refuses with REMOTE_AITERM_TOO_OLD"),
       post_launch: postLaunchSchema.optional().describe("A command {command: string[]} run once after every launch and resume of this seat, by the Aiterm that created the native seat (a terminal-bound launch: the terminal's), as the seat's user in its cwd, no shell, 10 s (argv[0] \"node\" = the Node this Aiterm runs on). Environment: AITERM_SESSION_ID, AITERM_HOOK_EVENT (launch/resume), AITERM_SEAT_FORWARD_PORT (terminal-bound, when the seat has a route back; the seat itself has it too from terminal 0.70.191), AITERM_SESSION_ALIVE (JSON argv of aiterm-session-alive), and the private values this launch consumed (env_vars, ${NAME} header references): never argv. It never fails the launch; the result carries post_launch {status, exit_code}. Not saved: send it on every launch and resume. Needs Aiterm 0.70.100 on the terminal."),
       seat_role: z.enum(["delegated", "resident"]).optional().describe("Role of the launched seat. Omitted or \"delegated\" keeps the previous reporting instructions for sub-agents. \"resident\" is for top-level host-managed resident seats (host-root/depth 1): technical lineage and actual delegation are kept, the instructions to report to the parent are removed, and the reporting destination rules are left to the caller (append_system_prompt). Refused for nested delegated child seats (depth>=2). On another machine requires 0.70.134 or later"),

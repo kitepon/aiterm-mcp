@@ -22,6 +22,7 @@ flowchart LR
 - **Launch & MCP wiring**:
   - Spawns `cursor-agent --approve-mcps --trust [--plugin-dir <caller_plugin_dir>] acp` under `acp-machine-host`.
   - User/project Cursor MCP configuration and Aiterm caller `--plugin-dir` work alongside ACP `session/new`.
+  - The plugin's `mcp.json` holds http servers and (0.70.193) stdio servers `{command, args, env}` with `${env:NAME}`; a resume keeps the saved folder and ignores `mcp_config`.
   - `write_scope: "read-only"` passes `--write-scope read-only` and `--initial-mode ask` to `acp-machine-host` on both fresh and resumed launches. The host applies `session/set_mode("ask")` before marking `ready: true`, and refuses subsequent `set_mode` and mode-changing `set_config_option` controls (`WRITE_SCOPE_READ_ONLY`) while keeping non-mode controls (`set_model`, non-mode config options) and writable-seat controls available.
   - Explicit `model` is enforced via ACP `session/set_model` before marking `ready: true` (CLI `--model` is ignored by `cursor-agent acp`). Startup permission requests remain visible and answerable via `stream_read`/`stream_send`, while `ready` stays `false` and user prompts stay queued until all startup settings succeed. Any rejected startup setting fails open (`session_open_failed`) with no `session_opened`, no first prompt, and no launch receipt.
 - **Mid-turn steer**: the host runs with `--concurrent-steer`; `cursor-agent acp` answers the running `session/prompt` with `stopReason: "cancelled"` and the new one carries the turn on ([acp-machine-host](acp-machine-host.md)).

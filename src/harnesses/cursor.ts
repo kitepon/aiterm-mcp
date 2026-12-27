@@ -591,9 +591,12 @@ export function agentCursorCallerPluginDir(name: string): string {
   return path.join(agentsDir(), `${name}.cursor-plugin`, "aiterm-caller");
 }
 
-/** Cursor expands ${env:NAME} in headers from the seat's environment, so no secret value is written. */
+/** Cursor expands ${env:NAME} in headers and stdio env from the seat's environment, so no secret value is written. */
 export function cursorCallerMcpJson(servers: CallerServer[]): { mcpServers: Record<string, unknown> } {
-  return { mcpServers: Object.fromEntries(servers.map(server => [server.name, {
+  return { mcpServers: Object.fromEntries(servers.map(server => [server.name, server.transport === "stdio" ? {
+    command: server.command, args: server.args,
+    env: Object.fromEntries(Object.entries(server.env).map(([key, value]) => [key, value === `\${${key}}` ? `\${env:${key}}` : value])),
+  } : {
     url: server.url,
     ...(server.headers.length ? { headers: Object.fromEntries(server.headers.map(header => [header.name,
       header.kind === "bearer" ? `Bearer \${env:${header.value}}` : header.kind === "env" ? `\${env:${header.value}}` : header.value])) } : {}),

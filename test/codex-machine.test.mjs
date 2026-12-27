@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { codexMachineMarker, codexMachineMarkerLine } from "../dist/codex-machine.js";
 import { CodexMachineHost, parseHostArgs } from "../dist/codex-machine-host.js";
 import { appendCodexInput, readCodexStream, codexMachineView, codexMachineObserverScreen, readCodexStreamLine, waitCodexInputConsumed } from "../dist/codex-machine-stream.js";
@@ -774,7 +774,8 @@ test("public agent_launch with explicit empty prompt and image submits localImag
   try {
     await call("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
     // 1. Fresh seat with explicit empty prompt + image
-    const fresh = await call("tools/call", { name: "agent_launch", arguments: { harness: "codex-machine", session_name: sid, cwd: workDir, model: "gpt-6.1-sol", reasoning_effort: "low", prompt: "", image: [pngPath] } });
+    const fresh = await call("tools/call", { name: "agent_launch", arguments: { harness: "codex-machine", session_name: sid, cwd: workDir, model: "gpt-6.1-sol", reasoning_effort: "low", prompt: "", image: [pngPath],
+      mcp_config: { mcpServers: { web: { url: "http://127.0.0.1:1/a" }, local: { command: "node", args: ["v1.mjs"] } } } } });
     assert.equal(fresh.isError, undefined, JSON.stringify(fresh));
     assert.equal(fresh.structuredContent.initial_prompt.status, "started");
     await new Promise(r => setTimeout(r, 500));
@@ -782,10 +783,17 @@ test("public agent_launch with explicit empty prompt and image submits localImag
     // 2. Hibernate seat, then resume via public agent_launch with explicit empty prompt + image
     const hib = spawnSync(process.execPath, ["--input-type=module", "-e", `import * as c from ${JSON.stringify(coreEntry)}; console.log(JSON.stringify(await c.hibernateAgentSession(${JSON.stringify(sid)}, "idle")));`], { env, encoding: "utf8" });
     assert.equal(hib.status, 0, hib.stderr);
-    const resumed = await call("tools/call", { name: "agent_launch", arguments: { harness: "codex-machine", session_name: sid, cwd: workDir, model: "gpt-6.1-sol", reasoning_effort: "low", prompt: "", image: [pngPath] } });
+    const resumed = await call("tools/call", { name: "agent_launch", arguments: { harness: "codex-machine", session_name: sid, cwd: workDir, model: "gpt-6.1-sol", reasoning_effort: "low", prompt: "", image: [pngPath],
+      mcp_config: { mcpServers: { local: { command: "node", args: ["v2.mjs"] }, extra: { command: "node" } } } } });
     assert.equal(resumed.isError, undefined, JSON.stringify(resumed));
     assert.equal(resumed.structuredContent.initial_prompt.status, "started");
     await new Promise(r => setTimeout(r, 500));
+    // Resume rule: saved + given takes the new definition, saved only stays, given only is not added and is listed.
+    assert.deepEqual(resumed.structuredContent.caller_mcp, { dropped: ["extra"], replaced: [] });
+    const reader = pathToFileURL(path.join(here, "..", "dist", "agent-metadata-reader.js")).href;
+    const file = spawnSync(process.execPath, ["--input-type=module", "-e", `import * as m from ${JSON.stringify(reader)}; process.stdout.write(m.loadAgentMetadata(${JSON.stringify(sid)}).codex_caller_mcp_file)`], { env, encoding: "utf8" }).stdout;
+    const saved = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers;
+    assert.deepEqual(saved, { web: { url: "http://127.0.0.1:1/a" }, local: { command: "node", args: ["v2.mjs"] } });
 
     const recorded = fs.readFileSync(logPath, "utf8").trim().split("\n").map(l => JSON.parse(l));
     assert.equal(recorded.length, 2, "both fresh and resumed launches must submit a turn");

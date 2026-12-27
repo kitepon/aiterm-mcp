@@ -11,7 +11,7 @@ import { spawnAgentControlCommand } from "../agent-resolver.js";
 import { liveNodeExecutable } from "../live-node.js";
 import { powershellInvocation } from "../windows-powershell.js";
 import { agentEventPath, agentLineageFields, agentsDir, assertSessionName, createEmpty0600, writeText0600, readFileRange, safeStatSize, shq, writeAgentMetadata, writeJson0600, type AgentMetadata, type AgentLineageContext, type InitialPromptState, type HarnessPaneObservation, type AgentDoneEvent, type StartupAction } from "../agent-shared.js";
-import { assertCallerEnv, checkCallerInput, resolveCallerHeader, writeCallerJson, type CallerServer } from "./caller-mcp.js";
+import { assertCallerEnv, checkCallerInput, resolveCallerHeader, resolveStdioEnv, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 import { authUrl, type AgentAuthPane, type AgentAuthStatus } from "../agent-auth.js";
 
 // agy 1.4.10 exposes effort-specific IDs; overriding an ID's effort is rejected by the CLI.
@@ -234,9 +234,11 @@ export function agentAntigravityCallerDir(name: string): string {
   return path.join(agentsDir(), `${name}.antigravity-caller`);
 }
 
-/** agy does not expand header references, so every ${NAME} is written as the seat's value. */
+/** agy does not expand header or stdio env references, so every ${NAME} is written as the seat's value. */
 export function antigravityCallerMcpJson(servers: CallerServer[], valueOf: (name: string) => string | undefined): { mcpServers: Record<string, unknown> } {
-  return { mcpServers: Object.fromEntries(servers.map(server => [server.name, {
+  return { mcpServers: Object.fromEntries(servers.map(server => [server.name, server.transport === "stdio" ? {
+    command: server.command, args: server.args, env: resolveStdioEnv("ANTIGRAVITY", server, valueOf),
+  } : {
     serverUrl: server.url,
     ...(server.headers.length ? { headers: Object.fromEntries(server.headers.map(header => [header.name, resolveCallerHeader("ANTIGRAVITY", header, valueOf)])) } : {}),
   }])) };

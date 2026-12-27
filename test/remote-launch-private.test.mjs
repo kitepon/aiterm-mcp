@@ -87,6 +87,26 @@ test("remote+ssh launch: private values on the private line, mcp_config passed w
   assert.ok(launch.arguments.env_vars.includes("AITERM_MCP_HEADER_0"));
 });
 
+test("a stdio server needs a 0.70.193 remote, refused before any private value is sent", { skip }, async () => {
+  process.env.STDIO_TOKEN = "tok-stdio";
+  const args = { harness: "grok-cli", cwd: "/x", env_vars: ["STDIO_TOKEN"], mcp_config: { mcpServers: { s: { command: "srv", env: { STDIO_TOKEN: "${STDIO_TOKEN}" } } } } };
+  await withClient(async client => {
+    for (const [version, ok] of [["0.70.192", false], ["0.70.193", true]]) {
+      fakeSsh(version); reset();
+      const result = await client.callTool({ name: "agent_launch", arguments: { ...args, remote: { host: host(), user: "kite", ssh: pin } } });
+      assert.equal(!result.isError, ok, JSON.stringify(result.content));
+      if (ok) {
+        const launch = recorded().find(call => call.name === "agent_launch");
+        assert.deepEqual(launch.arguments.mcp_config, args.mcp_config);
+        assert.equal(launch.private_env.STDIO_TOKEN, "tok-stdio");
+      } else {
+        assert.match(result.content[0].text, /REMOTE_AITERM_TOO_OLD.*0\.70\.193/);
+        assert.ok(recorded().every(call => call.name === "pty_list" && !call.private_env), JSON.stringify(recorded()));
+      }
+    }
+  });
+});
+
 test("a remote launch refusal keeps the terminal's aiterm/launch_error and adds aiterm/error_code", { skip }, async () => {
   fakeSsh("0.70.130"); reset();
   const refusal = { schema: "aiterm.agent-launch-error.v1", harness: "antigravity-machine", code: "AGENT_AUTH_REQUIRED", phase: "input", effect: "not_started", session_created: false, action: "ログインしてください。" };

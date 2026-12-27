@@ -33,7 +33,7 @@ test("mcp_config: Bearer -> bearer_token_env_var, a whole ${NAME} -> env_http_he
 test("mcp_config: what Codex's http server table cannot say is refused, never guessed", () => {
   const server = extra => ({ mcpServers: { s: { url: "http://127.0.0.1:1/m", ...extra } } });
   for (const bad of [
-    server({ type: "sse" }), server({ type: "stdio" }), { mcpServers: { s: { command: "x" } } }, server({ command: "x" }), server({ url: "ftp://x" }), server({ url: "nope" }),
+    server({ type: "sse" }), server({ type: "stdio" }), server({ command: "x" }), server({ url: "ftp://x" }), server({ url: "nope" }),
     server({ headers: { Authorization: "Bearer ${A} extra" } }), server({ headers: { "X-A": "pre-${A}" } }), server({ headers: { "X-A": "${A}${B}" } }),
     server({ headers: { "X-A": "${a-b}" } }), server({ headers: { "X-A": "${}" } }), server({ headers: { "X A": "v" } }), server({ headers: { "X-A": 1 } }),
     server({ headers: { authorization: "Bearer ${A}", Authorization: "${B}" } }), server({ headers: [] }),
@@ -48,9 +48,9 @@ test("a same-name user stdio server is taken over with Aiterm's relay; an http o
     "[mcp_servers.aiterm]", 'command = "/x"', "[mcp_servers.aiterm.env]", 'A = "b"', "",
     "[mcp_servers.bellteam]", 'url = "http://127.0.0.1:4181/mcp"', 'env_http_headers = { "X-Bellteam-Seat" = "AITERM_SESSION_ID" }', "",
     '[mcp_servers."quoted-stdio"]', "command = 'y'", ""].join("\n"));
-  const stdio = codex.codexUserStdioServers(home);
-  assert.deepEqual([...stdio].sort(), ["aiterm", "quoted-stdio"]);
-  assert.deepEqual(codex.codexUserStdioServers(path.join(tmp, "no-such-home")), new Set(), "no user config, nothing to take over");
+  const stdio = codex.codexUserServers(home);
+  assert.deepEqual([...stdio].sort(), [["aiterm", "stdio"], ["bellteam", "http"], ["quoted-stdio", "stdio"]]);
+  assert.deepEqual(codex.codexUserServers(path.join(tmp, "no-such-home")), new Map(), "no user config, nothing to take over");
   const [http, relayed] = codex.codexMcpOverrides({ mcpServers: { bellteam, aiterm: bellteam } }, stdio);
   assert.match(http, /^mcp_servers\.bellteam=\{url=/);
   const bridge = fileURLToPath(new URL("../dist/mcp-http-bridge.js", import.meta.url));
@@ -79,7 +79,7 @@ test("the relay carries a tool call between stdio and the http server with the s
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${server.address().port}/mcp`;
-  const [override] = codex.codexMcpOverrides({ mcpServers: { s: { url, headers: { Authorization: "Bearer ${TOK}", "X-Seat": "${SEAT}", "X-Fixed": "v1" } } } }, new Set(["s"]));
+  const [override] = codex.codexMcpOverrides({ mcpServers: { s: { url, headers: { Authorization: "Bearer ${TOK}", "X-Seat": "${SEAT}", "X-Fixed": "v1" } } } }, new Map([["s", "stdio"]]));
   const args = JSON.parse(/args=(\[.*?\]),env_vars/.exec(override)[1]);
   const client = new Client({ name: "relay-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args, env: { TOK: "t0k", SEAT: "seat-1" }, stderr: "pipe" }));
@@ -144,7 +144,7 @@ test("caller files: written 0600 in Aiterm state, never in the Codex home", () =
       assert.ok(!file.startsWith(home), "not in the Codex home");
       fs.rmSync(file);
     }
-    assert.throws(() => codex.writeCodexCallerFiles(meta({ codex_home: home }), null, { mcpServers: { s: { command: "x" } } }), /CODEX_MCP_CONFIG_UNSUPPORTED/);
+    assert.throws(() => codex.writeCodexCallerFiles(meta({ codex_home: home }), null, { mcpServers: { s: { command: "x", cwd: "/x" } } }), /CODEX_MCP_CONFIG_UNSUPPORTED/);
   }
 });
 
@@ -170,7 +170,7 @@ test("input refusal: AGENT_LAUNCH_NOT_STARTED with phase input for every harness
   try {
     // grok-cli, cursor-cli and antigravity-cli take the fields since 0.70.9 (test/harness-caller-fields.test.mjs).
     // Codex: an inexpressible MCP shape is refused before any session exists, with the reason after the code.
-    const codexRefused = await call({ harness: "codex-cli", cwd: tmp, mcp_config: { mcpServers: { s: { type: "stdio", command: "x" } } } });
+    const codexRefused = await call({ harness: "codex-cli", cwd: tmp, mcp_config: { mcpServers: { s: { type: "stdio", command: "x", cwd: "/x" } } } });
     assert.match(codexRefused.content[0].text, /^aiterm: AGENT_LAUNCH_NOT_STARTED: CODEX_MCP_CONFIG_UNSUPPORTED: /);
     assert.deepEqual([launchError(codexRefused).harness, launchError(codexRefused).phase, launchError(codexRefused).effect], ["codex-cli", "input", "not_started"]);
     // write_scope on claude-code and a bad resume request are input refusals too.

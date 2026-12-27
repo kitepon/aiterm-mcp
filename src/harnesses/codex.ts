@@ -12,6 +12,7 @@ import { AitermError, launchInputRefusal } from "../errors.js";
 import { CODEX_MACHINE_ORIGINATOR } from "../codex-machine.js";
 import { spawnAgentControlCommand } from "../agent-resolver.js";
 import * as steer from "aiterm-steer-delivery";
+import { assertCallerEnv, parseCallerMcp, stdioEnvRefs } from "./caller-mcp.js";
 import { AITERM_PROFILE } from "../steer-profile.js";
 import { setupNodeExecutable } from "../setup-node.js";
 import { catalogInvalid, catalogUnavailable, checkedCatalog, type AgentModelCatalog, type AgentModelChoice } from "../model-catalog.js";
@@ -1006,75 +1007,61 @@ export function agentCodexCallerMcpPath(name: string): string {
 
 // The prompt travels in one argv element (Linux caps one at 128 KiB) and the typed launch line.
 const CODEX_CALLER_PROMPT_MAX = 64 * 1024;
-const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/;
-const HEADER_NAME = /^[A-Za-z0-9-]{1,128}$/;
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const toml = (value: string): string => JSON.stringify(value); // JSON strings are valid TOML basic strings
+const tomlTable = (values: Record<string, string>): string => `{${Object.entries(values).map(([key, value]) => `${toml(key)}=${toml(value)}`).join(",")}}`;
 
-/** `mcp_config` -> one `-c` value per server. Refuses (CODEX_MCP_CONFIG_UNSUPPORTED) what Codex's http server table cannot say.
+/** `mcp_config` -> one `-c` value per server. Refuses (CODEX_MCP_CONFIG_UNSUPPORTED) what parseCallerMcp refuses.
  * A same-name user server reaches here only with `replace: true` (core.ts drops the others, launch-identity-input.md "Caller name precedence").
- * `userStdio`: names the user's config.toml already defines as stdio servers. `-c` merges key by key into that table and
- * Codex refuses `command` + `url`, so such a server is taken over as stdio running Aiterm's relay to the same url and headers
- * (mcp-http-bridge.ts); the user's other keys of that table (env, cwd, timeouts, enabled_tools) still apply. */
-export function codexMcpOverrides(mcp: unknown, userStdio: ReadonlySet<string> = new Set()): string[] {
-  const refuse = (message: string): never => { throw new AitermError(`CODEX_MCP_CONFIG_UNSUPPORTED: ${message}`, 2); };
-  const servers = (mcp as { mcpServers?: unknown } | null)?.mcpServers;
-  if (!mcp || typeof mcp !== "object" || Object.keys(mcp).some(key => key !== "mcpServers") || !servers || typeof servers !== "object" || Array.isArray(servers))
-    return refuse("mcp_config must be {mcpServers: {...}}");
-  return Object.entries(servers as Record<string, unknown>).map(([name, server]) => {
-    if (!MCP_SERVER_NAME.test(name)) return refuse(`server name '${name}' must be letters, digits, '_' or '-'`);
-    const spec = server as { type?: unknown; url?: unknown; headers?: unknown } | null;
-    if (!spec || typeof spec !== "object" || Array.isArray(spec)) return refuse(`server '${name}' must be an object`);
-    if (Object.keys(spec).some(key => !["type", "url", "headers", "replace"].includes(key))) return refuse(`server '${name}' may only have type, url, headers and replace`);
-    if ((spec as { replace?: unknown }).replace !== undefined && typeof (spec as { replace?: unknown }).replace !== "boolean") return refuse(`server '${name}': replace must be true or false`);
-    if (spec.type !== undefined && spec.type !== "http") return refuse(`server '${name}': Codex takes only type 'http' here (got '${String(spec.type)}')`);
-    let url: URL | null = null;
-    try { url = typeof spec.url === "string" ? new URL(spec.url) : null; } catch { /* refused below */ }
-    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return refuse(`server '${name}': url must be an http(s) URL`);
-    const fields = [`url=${toml(spec.url as string)}`];
-    const envHeaders: string[] = [], literalHeaders: string[] = [], seen = new Set<string>(), bridgeArgs: string[] = [], envNames: string[] = [];
-    let bearer: string | null = null;
-    if (spec.headers !== undefined && (!spec.headers || typeof spec.headers !== "object" || Array.isArray(spec.headers))) return refuse(`server '${name}': headers must be an object`);
-    for (const [header, value] of Object.entries((spec.headers ?? {}) as Record<string, unknown>)) {
-      if (!HEADER_NAME.test(header) || typeof value !== "string") return refuse(`server '${name}': header '${header}' must be a plain name with a string value`);
-      if (seen.has(header.toLowerCase())) return refuse(`server '${name}': header '${header}' is given twice`);
-      seen.add(header.toLowerCase());
-      const bearerName = header.toLowerCase() === "authorization" ? /^Bearer \$\{([^}]*)\}$/.exec(value)?.[1] : undefined;
-      const wholeName = /^\$\{([^}]*)\}$/.exec(value)?.[1];
-      if (bearerName !== undefined || wholeName !== undefined) {
-        const envName = (bearerName ?? wholeName)!;
-        if (!ENV_NAME.test(envName)) return refuse(`server '${name}': header '${header}' names an invalid environment variable`);
-        if (bearerName !== undefined) bearer = envName; else envHeaders.push(`${toml(header)}=${toml(envName)}`);
-        bridgeArgs.push(...(bearerName !== undefined ? ["--bearer-env", envName] : ["--env-header", `${header}=${envName}`]));
-        envNames.push(envName);
-      } else if (value.includes("${")) return refuse(`server '${name}': header '${header}' mixes text with \${NAME}; only the whole value or 'Bearer \${NAME}' can be given`);
-      else { literalHeaders.push(`${toml(header)}=${toml(value)}`); bridgeArgs.push("--header", `${header}=${value}`); }
+ * `user`: the transport of each server table in the user's config.toml. `-c` merges key by key into that table and
+ * Codex refuses `command` + `url`, so: an http caller server over a user stdio one is taken over as stdio running Aiterm's relay to
+ * the same url and headers (mcp-http-bridge.ts); a stdio caller server over a user stdio one also sets `cwd` to the seat's, so the
+ * user's cwd cannot break it; a stdio caller server over a user http one is skipped (the user's stays; core.ts records it as dropped,
+ * this covers a config.toml that changed since). The user's other keys of a replaced table (env, timeouts, enabled_tools) still apply. */
+export function codexMcpOverrides(mcp: unknown, user: ReadonlyMap<string, "stdio" | "http"> = new Map(), cwd?: string): string[] {
+  return parseCallerMcp(mcp, "CODEX").flatMap(server => {
+    const name = server.name;
+    if (server.transport === "stdio") {
+      if (user.get(name) === "http") return [];
+      const refs = stdioEnvRefs(server);
+      const literals = Object.fromEntries(Object.entries(server.env).filter(([key]) => !refs.includes(key)));
+      return [`mcp_servers.${name}={command=${toml(server.command)},args=[${server.args.map(toml).join(",")}],env=${tomlTable(literals)},env_vars=[${refs.map(toml).join(",")}],`
+        + `${user.get(name) === "stdio" && cwd ? `cwd=${toml(cwd)},` : ""}enabled=true,disabled_tools=[]}`];
     }
-    if (userStdio.has(name)) {
-      const args = [fileURLToPath(new URL("../mcp-http-bridge.js", import.meta.url)), spec.url as string, ...bridgeArgs];
-      return `mcp_servers.${name}={command=${toml(setupNodeExecutable(process.execPath))},args=[${args.map(toml).join(",")}],env_vars=[${envNames.map(toml).join(",")}],enabled=true,disabled_tools=[]}`;
+    const fields = [`url=${toml(server.url)}`];
+    const envHeaders: Record<string, string> = {}, literalHeaders: Record<string, string> = {}, bridgeArgs: string[] = [], envNames: string[] = [];
+    let bearer: string | null = null;
+    for (const header of server.headers) {
+      if (header.kind === "literal") { literalHeaders[header.name] = header.value; bridgeArgs.push("--header", `${header.name}=${header.value}`); continue; }
+      if (header.kind === "bearer") bearer = header.value; else envHeaders[header.name] = header.value;
+      bridgeArgs.push(...(header.kind === "bearer" ? ["--bearer-env", header.value] : ["--env-header", `${header.name}=${header.value}`]));
+      envNames.push(header.value);
+    }
+    if (user.get(name) === "stdio") {
+      const args = [fileURLToPath(new URL("../mcp-http-bridge.js", import.meta.url)), server.url, ...bridgeArgs];
+      return [`mcp_servers.${name}={command=${toml(setupNodeExecutable(process.execPath))},args=[${args.map(toml).join(",")}],env_vars=[${envNames.map(toml).join(",")}],enabled=true,disabled_tools=[]}`];
     }
     if (bearer !== null) fields.push(`bearer_token_env_var=${toml(bearer)}`);
-    if (envHeaders.length) fields.push(`env_http_headers={${envHeaders.join(",")}}`);
-    if (literalHeaders.length) fields.push(`http_headers={${literalHeaders.join(",")}}`);
-    return `mcp_servers.${name}={${fields.join(",")}}`;
+    if (Object.keys(envHeaders).length) fields.push(`env_http_headers=${tomlTable(envHeaders)}`);
+    if (Object.keys(literalHeaders).length) fields.push(`http_headers=${tomlTable(literalHeaders)}`);
+    return [`mcp_servers.${name}={${fields.join(",")}}`];
   });
 }
 
-/** Names of the stdio MCP servers in the user's config.toml (codexMcpOverrides takes those over with the relay).
+/** The transport of each server table in the user's config.toml (codexMcpOverrides and caller precedence).
  * shortcut: reads only `[mcp_servers.NAME]` section headers, an inline or dotted-key definition is not seen (Codex then refuses that seat's config at start); upgrade with a TOML parser. */
-export function codexUserStdioServers(codexHome: string): Set<string> {
+export function codexUserServers(codexHome: string): Map<string, "stdio" | "http"> {
   let body = "";
   try { body = fs.readFileSync(path.join(codexHome, "config.toml"), "utf8"); } catch { /* no user config: nothing to conflict with */ }
   let inside: string | null = null;
-  const stdio = new Set<string>();
+  const servers = new Map<string, "stdio" | "http">();
   for (const line of body.split(/\r?\n/)) {
     const header = /^\s*\[\s*mcp_servers\s*\.\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*\]\s*(?:#.*)?$/.exec(line);
     if (header) { inside = header[1] ?? header[2] ?? header[3]; continue; }
     if (/^\s*\[/.test(line)) { inside = null; continue; }
-    if (inside && /^\s*command\s*=/.test(line)) stdio.add(inside);
+    const key = inside ? /^\s*(command|url)\s*=/.exec(line)?.[1] : undefined;
+    if (key) servers.set(inside!, key === "command" ? "stdio" : "http");
   }
-  return stdio;
+  return servers;
 }
 
 /** Pre-start check of the caller fields for a Codex launch: the text size and the server shapes. */
@@ -1100,9 +1087,14 @@ export function writeCodexCallerFiles(meta: AgentMetadata, prompt: string | null
   }
 }
 
+/** Every `${NAME}` of a stdio server's env needs a value, or Codex would start the server without it (headers stay as before). */
+export function assertCodexStdioEnv(mcp: unknown, valueOf: (name: string) => string | undefined, preStart = false): void {
+  if (mcp != null) assertCallerEnv("CODEX", parseCallerMcp(mcp, "CODEX").filter(server => server.transport === "stdio"), valueOf, preStart);
+}
+
 /** The caller launch fields of a Codex input, refused as a not-started input refusal (phase "input"). */
-export function refuseCodexCallerInput(prompt: string | null | undefined, mcp: unknown): void {
-  try { checkCodexCallerInput(prompt, mcp); }
+export function refuseCodexCallerInput(prompt: string | null | undefined, mcp: unknown, valueOf: (name: string) => string | undefined): void {
+  try { checkCodexCallerInput(prompt, mcp); assertCodexStdioEnv(mcp, valueOf, true); }
   catch (e) { throw e instanceof AitermError ? launchInputRefusal("codex-cli", e.message) : e; }
 }
 
@@ -1157,7 +1149,7 @@ export function codexAgentArgv(
     }
   }
   if (meta?.kind === "codex" && meta.codex_caller_mcp_file)
-    for (const override of codexMcpOverrides(JSON.parse(fs.readFileSync(meta.codex_caller_mcp_file, "utf8")), codexUserStdioServers(meta.codex_home ?? realCodexHome()))) parts.push("-c", override);
+    for (const override of codexMcpOverrides(JSON.parse(fs.readFileSync(meta.codex_caller_mcp_file, "utf8")), codexUserServers(meta.codex_home ?? realCodexHome()), meta.cwd ?? undefined)) parts.push("-c", override);
   if (prompt) parts.push(prompt); // 初手プロンプト（任意）
   return parts;
 }

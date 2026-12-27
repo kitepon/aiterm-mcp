@@ -951,7 +951,8 @@ export function resolveAcpMcpServers(entries: unknown, env: NodeJS.ProcessEnv = 
       return { type, name, url, headers };
     }
     if (typeof entry.command === "string" && entry.command.trim().length > 0) {
-      return { ...entry, name };
+      // ACP v1 stdio server: exactly these keys, args and env always arrays.
+      return { name, command: entry.command, args: entry.args ?? [], env: entry.env ?? [] };
     }
     throw new Error(`MCP server "${name}" has unsupported transport type "${type}"`);
   });

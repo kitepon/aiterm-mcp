@@ -29,7 +29,6 @@ type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-ex
 type PendingEntry = AcpMachinePending & { rpcId: string | number };
 
 const VALID_STOP_REASONS = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
-const TERMINAL_TOOL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
 /** One `session/prompt` RPC that has no response yet (docs/architecture/acp-machine-host.md). */
 interface InFlightPrompt {
@@ -37,7 +36,6 @@ interface InFlightPrompt {
   rpcId: number;
   promptId: string;
   sessionId: string | null;
-  openToolCallIds: Set<string>;
   replyTextSinceLastTool: boolean;
   usageSinceLastTool: boolean;
   supersededPromptIds: Array<{ seq: number; promptId: string }>;
@@ -434,8 +432,6 @@ export class AcpMachineHost {
       rpcId: 0,
       promptId,
       sessionId: this.sessionId,
-      // A steer joins the running turn, so tool calls still open there stay open for it.
-      openToolCallIds: new Set(prior?.openToolCallIds),
       replyTextSinceLastTool: false,
       usageSinceLastTool: false,
       supersededPromptIds: [],
@@ -446,8 +442,7 @@ export class AcpMachineHost {
     entry.rpcId = this.call("session/prompt", { sessionId: entry.sessionId, prompt }, reply => this.onPromptReply(entry.rpcId, reply));
     if (prior) {
       prior.successorRpcId = entry.rpcId;
-      prior.parkedAtSuccessor = prior.openToolCallIds.size === 0 && this.pending.length === 0
-        && prior.replyTextSinceLastTool && prior.usageSinceLastTool;
+      prior.parkedAtSuccessor = this.pending.length === 0 && prior.replyTextSinceLastTool && prior.usageSinceLastTool;
     }
     this.inFlight.set(entry.rpcId, entry);
   }
@@ -514,21 +509,18 @@ export class AcpMachineHost {
     const reset = () => { turn.replyTextSinceLastTool = false; turn.usageSinceLastTool = false; };
     switch (update.sessionUpdate) {
       case "tool_call":
-      case "tool_call_update": {
-        const id = String(update.toolCallId);
-        if (TERMINAL_TOOL_STATUSES.has(update.status)) turn.openToolCallIds.delete(id);
-        else turn.openToolCallIds.add(id);
+      case "tool_call_update":
+        // Open tool calls do not matter: agy keeps a background task's call in_progress after the turn has answered.
         reset();
         break;
-      }
       case "agent_thought_chunk":
         if (turn.usageSinceLastTool) reset();
         break;
       case "agent_message_chunk":
-        if (turn.openToolCallIds.size === 0 && update.content?.text) turn.replyTextSinceLastTool = true;
+        if (update.content?.text) turn.replyTextSinceLastTool = true;
         break;
       case "usage_update":
-        if (turn.openToolCallIds.size === 0) turn.usageSinceLastTool = true;
+        turn.usageSinceLastTool = true;
         break;
     }
   }

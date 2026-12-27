@@ -1704,7 +1704,9 @@ test("steer host: agy steer during a tool or a later thinking step is absorbed i
 test("steer host: a turn parked on a background task ends as its own turn when the next prompt releases its reply", t => {
   const seat = steerSeat(t, "steer-parked");
   seat.send("p10");
-  toolDone(seat);
+  // agy 1.6.4: the background task's call stays in_progress while the turn waits for it.
+  seat.update({ sessionUpdate: "usage_update", used: 1 });
+  seat.update({ sessionUpdate: "tool_call", toolCallId: "bg", status: "in_progress" });
   seat.say("waiting on the background task");
   seat.update({ sessionUpdate: "usage_update", used: 1 });
   seat.send("p11");

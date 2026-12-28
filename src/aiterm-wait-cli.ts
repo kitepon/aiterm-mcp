@@ -10,7 +10,7 @@
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import { AitermError, detectAgentRateLimit, observeAgentDone, type AgentWaitObservation } from "./core.js";
-import { AgentMetadataError, AgentWaitInputError, SAFE_DIAG_TOKEN } from "./errors.js";
+import { AgentMetadataError, AgentWaitInputError, AgentWaitInputChangedError, SAFE_DIAG_TOKEN } from "./errors.js";
 import { ExecutionError } from "./execution-wire.js";
 import { ProcessProbeError } from "./process-runtime.js";
 import { PtyDiagnosticError } from "./tmux-runtime.js";
@@ -86,7 +86,7 @@ export function parseArgs(argv: string[]): WaitCommand {
   return { session, operationId, timeout: timeout ?? 600, cursor, steer, ...(expectedLaunchId ? { expectedLaunchId } : {}), ...(inputId ? { inputId } : {}) };
 }
 
-export type WaitFailureKind = "process_probe" | "tmux" | "metadata" | "stale_generation" | "input_invalid" | "other";
+export type WaitFailureKind = "process_probe" | "tmux" | "metadata" | "stale_generation" | "input_invalid" | "input_changed" | "other";
 /** Why the wait could not answer. Closed words only (no message text, path, argv or prompt); all four keys are always present (BellTeam contract, t00c1). */
 export interface WaitFailure { kind: WaitFailureKind; probe: string | null; code: string | null; signal: string | null }
 
@@ -103,6 +103,7 @@ export function waitFailure(e: unknown): WaitFailure {
   if (e instanceof PtyDiagnosticError) return failure("tmux", { code: TMUX_CODES.has(e.reasonCode) ? e.reasonCode : null });
   if (e instanceof ExecutionError && e.code === "EXECUTION_STALE_GENERATION") return failure("stale_generation");
   if (e instanceof AgentMetadataError) return failure("metadata");
+  if (e instanceof AgentWaitInputChangedError) return failure("input_changed");
   if (e instanceof AgentWaitInputError || (e instanceof Error && e.message.includes(USAGE))) return failure("input_invalid");
   return failure("other");
 }

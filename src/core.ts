@@ -16,9 +16,9 @@ import { AGENT_TUI_READY_TIMEOUT_MS, AGENT_TUI_FIRST_DRAW_TIMEOUT_MS, AGENT_TUI_
 export { launchEchoIsLastOnScreen, __testSetAgentTuiReadyStableSamples } from "./agent-screen-observation.js";
 export type { AgentSubmitResidueResult, CursorPromptVisibleResult } from "./agent-screen-observation.js";
 import { parseClaudeOperationMarker, type ClaudeOperationMarker } from "./claude-operation-marker.js";
-import { claudeMachineMarker } from "./claude-machine.js";
-import { settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
-import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings } from "./harnesses/claude-machine.js";
+import { claudeInputUuid, claudeMachineForeignTurn, claudeMachineMarker } from "./claude-machine.js";
+import { releaseStaleMachineMarker, settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
+import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings, agentClaudeMachineFilePath, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import { agentCodexMachineFilePath, isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { isCursorMachine } from "./harnesses/cursor-machine.js";
 import { isGrokMachine } from "./harnesses/grok-machine.js";
@@ -89,7 +89,7 @@ import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLog
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
-import { AitermError, PaneReadFailure, AgentWaitInputError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
+import { AitermError, PaneReadFailure, AgentWaitInputError, AgentWaitInputChangedError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
 import { helperExecutable } from "./windows-exec.js";
 import { writePaneFile } from "./sock-dir.js";
 import {
@@ -3678,6 +3678,7 @@ function readClaudeOperationMarker(meta: AgentMetadata): ClaudeOperationMarker |
 
 function reserveClaudeOperation(meta: AgentMetadata, operationId: string, eventCursor?: number, inputId?: string): void {
   const validated = validateOperationId(operationId);
+  releaseStaleClaudeMachineTurn(meta);
   const active = readClaudeOperationMarker(meta);
   if (active?.operationId === validated) {
     throw new AitermError(
@@ -3709,7 +3710,18 @@ function reserveClaudeOperation(meta: AgentMetadata, operationId: string, eventC
   }
 }
 
+/** A leftover marker on an idle claude-machine host would refuse every later send. */
+function releaseStaleClaudeMachineTurn(meta: AgentMetadata): void {
+  releaseStaleMachineMarker(meta, inputId => latestAgentDoneEvent(meta, null, inputId) !== null);
+}
+
+/** True when the machine seat's marker reserves an input that the turn now ending did not take. */
+function claudeMarkerOfAnotherTurn(meta: AgentMetadata): boolean {
+  return isClaudeMachine(meta) && claudeMachineForeignTurn(readClaudeMachineState(meta), readClaudeOperationMarker(meta)?.inputId);
+}
+
 function reserveAnonymousClaudeTurn(meta: AgentMetadata, eventCursor?: number, inputId?: string): void {
+  releaseStaleClaudeMachineTurn(meta);
   const active = readClaudeOperationMarker(meta);
   if (active) {
     throw new AitermError(
@@ -3741,6 +3753,7 @@ function pendingClaudeOperation(meta: AgentMetadata): ClaudeOperationMarker | nu
   let at: number;
   try { at = fs.statSync(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id)).mtimeMs; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  if (claudeMarkerOfAnotherTurn(meta)) return marker;
   return claudeApiErrorAfter(meta, at) || claudeInterruptedAfter(meta, at) || (isClaudeMachine(meta) && claudeMachineInterruptedAfter(meta, at)) ? null : marker;
 }
 
@@ -3753,7 +3766,7 @@ function clearClaudeApiErrorOperation(meta: AgentMetadata): void {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  if (!claudeApiErrorAfter(meta, marker.mtimeMs)) return;
+  if (!claudeApiErrorAfter(meta, marker.mtimeMs) || claudeMarkerOfAnotherTurn(meta)) return;
   // 読取中にStopや次のturnが印を置換した場合は、その新しい印を消さない。
   try {
     const current = fs.statSync(file);
@@ -4577,6 +4590,12 @@ function parseAgentDoneEvent(line: string, meta: AgentMetadata): AgentDoneParseR
   };
 }
 
+/** The record releaseStaleMachineMarker leaves for an input that will never complete. */
+function isInputReleasedLine(line: string, inputId: string): boolean {
+  if (!line.includes('"input_released"')) return false;
+  try { const record = JSON.parse(line); return record?.type === "input_released" && record.input_id === inputId; } catch { return false; }
+}
+
 function scanAgentDoneLines(
   lines: string[],
   meta: AgentMetadata,
@@ -4624,6 +4643,15 @@ function bindAgentHarnessSession(meta: AgentMetadata, ev: AgentDoneEvent): void 
 // per-launch 新規作成＋launch_id フィルタ付き走査なので、0 起点は取りこぼしゼロかつ安全。
 function bindCompletedInitialPrompt(meta: AgentMetadata): void {
   if (meta.initial_prompt !== "pending" && meta.initial_prompt !== "sent") return;
+  // An interrupted or failed startup turn on a machine seat ends without a Stop: once its marker is released, it is over.
+  if (isClaudeMachine(meta)) {
+    releaseStaleClaudeMachineTurn(meta);
+    const state = readClaudeMachineState(meta);
+    if (state?.started_commands && state.state === "idle" && state.last_result && !readClaudeOperationMarker(meta) && !latestAgentDoneEvent(meta)) {
+      setInitialPromptState(meta, "done");
+      return;
+    }
+  }
   if (meta.kind === "codex") {
     const done = latestCodexCompletion(meta, readTranscriptLines);
     if (!done) {
@@ -4861,7 +4889,7 @@ function claudeCompletionWasPublishedAfterMarker(
     return false;
   }
   if (resultStat.mtimeMs < markerStat.mtimeMs) return false;
-  const done = latestAgentDoneEvent(meta, marker.operationId);
+  const done = latestAgentDoneEvent(meta, marker.operationId, marker.inputId);
   return done !== null && done.operation_id === marker.operationId;
 }
 
@@ -5099,7 +5127,7 @@ export async function readAgentTranscriptResult(
   };
   // 入力に束縛した回収は、その入力の完了だけを読む。後の番のmarkerはこの回収と無関係。
   if (meta.kind === "claude" && !o.completion && bound === null) {
-    settleMachineTurnWithoutStop(meta, () => latestAgentDoneEvent(meta) !== null);
+    settleMachineTurnWithoutStop(meta, inputId => latestAgentDoneEvent(meta, null, inputId) !== null);
     let active = readClaudeOperationMarker(meta);
     if (active) active = await settlePublishedClaudeCompletionMarker(meta, active);
     if (active) {
@@ -5461,6 +5489,10 @@ async function observeAgentDoneInternal(
   // Legacy waits start at EOF and never acquire a missing input binding.
   const transcriptFile = claudeSessionTranscriptPath(meta);
   let marker = meta.kind === "claude" ? readClaudeOperationMarker(meta) : null;
+  // A dispatch wait that carries only its cursor is bound to the input reserved at that cursor.
+  const inputId = o.input_id ?? (isClaudeMachine(meta) && marker && o.cursor != null && marker.eventCursor === o.cursor
+    && marker.operationId === operationId ? marker.inputId : undefined);
+  let otherInputEnded = false;
   let capturedTranscript = marker?.transcript;
   let matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
     && marker!.operationId === operationId && (o.cursor != null ? marker!.eventCursor === o.cursor : operationId !== null);
@@ -5513,7 +5545,7 @@ async function observeAgentDoneInternal(
   for (;;) {
     o.signal?.throwIfAborted();
     if (!fs.existsSync(metadataFile)) return observation("closed");
-    if (marker && meta.kind === "claude") settleMachineTurnWithoutStop(meta, () => latestAgentDoneEvent(meta, operationId, o.input_id) !== null);
+    if (marker && meta.kind === "claude") settleMachineTurnWithoutStop(meta, held => latestAgentDoneEvent(meta, operationId, held) !== null);
     if (o.input_id && !marker) {
       marker = readClaudeOperationMarker(meta);
       capturedTranscript = marker?.transcript;
@@ -5538,13 +5570,16 @@ async function observeAgentDoneInternal(
       cursor = size;
       const parts = carry.split("\n");
       carry = parts.pop() ?? "";
-      const scanned = scanAgentDoneLines(parts, meta, operationId, o.input_id);
+      const scanned = scanAgentDoneLines(parts, meta, operationId, inputId);
       malformedEvents += scanned.malformedEvents;
       if (scanned.ambiguousHarnessSession) {
         throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
       }
-      if (o.input_id && !scanned.event && parts.some(line => parseAgentDoneEvent(line, meta).event !== null))
-        throw new AitermError("AGENT_WAIT_INPUT_CHANGED: completion belongs to another or unconfirmed input", 2);
+      // A machine seat also ends turns it started by itself: those carry no input_id and say nothing about this input.
+      if (inputId && !scanned.event) otherInputEnded ||= parts.some(line => {
+        const other = parseAgentDoneEvent(line, meta).event;
+        return (other !== null && (!isClaudeMachine(meta) || other.input_id !== undefined)) || isInputReleasedLine(line, inputId);
+      });
       // 利用上限ではStopも走る。その番の最後の記録がAPIエラーなら、doneでなく誤りとして返す。
       const ended = scanned.event && meta.kind === "claude" ? claudeApiErrorEndingTurn(meta, scanned.event.at) : null;
       if (ended) return observation(claudeFailureCategory(ended) === "rate_limited" ? "rate_limited" : "error", null, null, ended);
@@ -5558,13 +5593,13 @@ async function observeAgentDoneInternal(
       }
       if (scanned.event) return observation("done", scanned.event);
     }
-    if (o.input_id) {
+    if (inputId) {
       const current = readClaudeOperationMarker(meta);
-      if ((current && (current.inputId !== o.input_id || current.eventCursor !== o.cursor)) || (!current && marker)) {
+      if ((current && (current.inputId !== inputId || current.eventCursor !== o.cursor)) || (!current && (marker || otherInputEnded))) {
         // Stop saves its event before consuming the marker; capture that event
         // if it arrived after this iteration's event-file read.
         if (safeStatSize(meta.event_file) > cursor) continue;
-        throw new AitermError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced", 2);
+        throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
       }
       if (!current) {
         if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
@@ -6031,6 +6066,7 @@ async function sendAgentPromptText(
   inputMeta?: AgentMetadata,
   images?: readonly string[],
   preparedClaudeContent?: string | Array<Record<string, unknown>>,
+  promptUuid?: string,
 ): Promise<void> {
   // 起動時の文にも、包みになる長さなら出所の1行を包みの外へ出す（ADR 0116）。
   const prefaced = kind === undefined ? { body: text } : splitAgentPreface(kind, null, text, { defaultForWrapped: true });
@@ -6040,6 +6076,7 @@ async function sendAgentPromptText(
     inputMeta,
     images,
     preparedClaudeContent,
+    promptUuid,
   });
 }
 
@@ -6214,7 +6251,7 @@ async function sendInitialAgentPromptInLock(
   await o.after_ready?.(name, meta);
   const promptText = meta.kind === "cursor" ? cursorPromptWithLineage(meta, text) : text;
   const startOffset = agentCompletionCursor(meta);
-  const inputId = meta.kind === "claude" ? randomBytes(16).toString("hex") : undefined;
+  const inputId = meta.kind === "claude" ? randomUUID().replaceAll("-", "") : undefined;
   try {
     prepareSendText(promptText, { raw: false });
     const machineImages = isMachineSeat(meta) ? o.images : undefined;
@@ -6237,7 +6274,7 @@ async function sendInitialAgentPromptInLock(
       reserveAnonymousClaudeTurn(meta, startOffset, inputId);
     }
     setInitialDelivery(meta, { status: "submitted_unconfirmed", reason: "dispatch_in_progress", turn_started: null }, startOffset);
-    await sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages, preparedClaudeContent);
+    await sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages, preparedClaudeContent, inputId ? claudeInputUuid(inputId) : undefined);
     setInitialPromptState(meta, "pending");
   } catch (e) {
     setInitialPromptState(meta, "failed");
@@ -9022,6 +9059,8 @@ function verifyAgentResumeNative(meta: AgentMetadata, native: AgentResumeNative,
     || !isDeepStrictEqual(readAgentResumeNative(meta), native)) throw unavailable();
   verifyCreatedNative(native, allowExitedPane);
 }
+/** A stalled macOS /bin/ps must not hold the server for the 10 s default on every tmux effect. */
+const VERIFY_DARWIN_PS_TIMEOUT_MS = 1000;
 function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_id">, allowExitedPane = false): void {
   // native_replaced only when proven; an unreadable listing, display-message failure or identity read is identity_unknown (BugHub 7681ba25).
   const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The created native terminal has been replaced.", "native_replaced");
@@ -9046,12 +9085,15 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   if (fields.length !== 6 || fields.slice(0, 4).join("\t") !== [native.native_id, native.session_id, native.server_pid, native.pane_id].join("\t")
     || (fields[4] !== String(native.pane_pid) && !(exited && fields[4] === ""))
     || !["0", "1"].includes(fields[5])) throw unavailable();
-  const births = readProcessStarts(exited ? [native.server_pid] : [native.server_pid, native.pane_pid], process.platform);
+  const births = readProcessStarts(exited ? [native.server_pid] : [native.server_pid, native.pane_pid], process.platform,
+    process.platform === "darwin" ? VERIFY_DARWIN_PS_TIMEOUT_MS : undefined);
   const [serverStarted, paneStarted] = births.map(birth => birth.start);
   if ((serverStarted !== null && serverStarted !== native.server_started_identity)
     || (!exited && paneStarted !== null && paneStarted !== native.pane_started_identity)) throw unavailable();
-  if (!serverStarted || (!exited && !paneStarted))
-    throw new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=process_start_unreadable(${births.find(birth => !birth.start)?.detail})`, "identity_unknown");
+  // All five tmux ids matched above: a birth probe that did not answer proves nothing and does not refuse. A missing pid still does.
+  const refused = births.find(birth => !birth.start && !birth.unanswered);
+  if (refused)
+    throw new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=process_start_unreadable(${refused.detail})`, "identity_unknown");
 }
 /** A native-identity refusal on an input path is typed: input not_sent before the first input effect of the send, unknown after it (caller must never replay). The Japanese message is kept. */
 function typedNativeIdentity(error: unknown, name: string, launchId: string, issued = nativeInputIssued()): unknown {
@@ -9896,13 +9938,14 @@ async function dispatchAgentTurnInLock(
       ? buildAcpMachineUserContent(`${prefaced.typedPreface ?? ""}${dispatchText}`, o.images)
       : buildClaudeMachineUserContent(`${prefaced.typedPreface ?? ""}${dispatchText}`, o.images))
     : undefined;
-  const inputId = meta.kind === "claude" ? randomBytes(16).toString("hex") : undefined;
+  const inputId = meta.kind === "claude" ? randomUUID().replaceAll("-", "") : undefined;
   await o.before_send?.({ session_id: name, launch_id: meta.launch_id, vendor: meta.kind,
     harness: agentHarness(meta), event_cursor: startOffset, operation_id: operationId, ...(inputId ? { input_id: inputId } : {}) });
   await submitAgentComposerText(name, meta.kind, dispatchText, {
     inputMeta: meta,
     force: o.force, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
     admission: "native", subject: "prompt",
+    promptUuid: inputId ? claudeInputUuid(inputId) : undefined,
     images: o.images,
     preparedClaudeContent,
     ...(pendingSend ? { checkInput: (started: boolean) => assertAgentSendHarness(name, meta, started) } : {}),
@@ -10090,6 +10133,8 @@ async function sendAgentMessageInLock(
   const paneInputRecovery = await ensureAgentOwnsPaneInput(name, meta.kind);
   if (meta.kind === "claude") paneInputRecovery.push(...await clearClaudeSelectMenuBeforeInput(name));
   const screen = captureScreen(name, AGENT_TUI_READY_LINES);
+  // The host's state speaks for the earlier sends only once it has taken their input.
+  if (isClaudeMachine(meta)) await waitClaudeInputConsumed(meta, safeStatSize(agentClaudeMachineFilePath(meta.aiterm_session, meta.launch_id, "input")));
   let running = agentSendTurnRunning(meta, screen);
   // Codexは回答を流している間、画面に動作中の行を出さない。その間に届いた文を、Codexは動いているturnへ取り込む（ADR 0101）。
   if (!running && meta.kind === "codex" && await codexTurnRunningBehindIdleScreen(name, meta, screen)) running = true;
@@ -10125,6 +10170,10 @@ function agentSendTurnRunning(meta: AgentMetadata, screen: string): boolean {
   // Claude's operation marker survives tool work without a busy indicator.
   if (meta.kind === "claude") {
     clearClaudeApiErrorOperation(meta);
+    // A machine host also reports the turns claude started by itself, which reserve no marker.
+    const state = isClaudeMachine(meta) ? readClaudeMachineState(meta)?.state : undefined;
+    if (state === "busy" || state === "blocked") return true;
+    if (state === "idle") return false;
     return readClaudeOperationMarker(meta) !== null;
   }
   const running = isAgentTuiBusy(meta.kind, screen);

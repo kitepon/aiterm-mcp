@@ -104,6 +104,26 @@ setInterval(()=>{if(delayed&&fs.existsSync(${JSON.stringify(keys+'-allow-ready')
 // Two sequential hibernate+resume fixtures: 27s on a passing macOS runner, so 30s left no margin and a cancelled
 // subtest's cleanup then killed the next test's seat. The budget is for both subtests, not a product deadline.
 
+// Native identity when the macOS birth probe stalls: only an answer can refuse (native-runtime.md). /bin/ps is the darwin reader alone.
+for(const [name,reply,reason] of [
+ ['timeout',()=>({error:Object.assign(new Error('timeout'),{code:'ETIMEDOUT'}),status:null,signal:'SIGTERM',stdout:'',stderr:''}),null],
+ ['different birth',args=>({status:0,signal:null,stderr:'',stdout:args.at(-1).split(',').map(pid=>pid+' Thu Jan  1 00:00:00 1970').join('\n')}),'native_replaced'],
+ ['missing pid',()=>({status:0,signal:null,stderr:'',stdout:''}),'identity_unknown'],
+]){
+ test('darwin birth probe: '+name,{skip:process.platform==='darwin'?false:'/bin/ps identity is macOS',timeout:90000},async t=>{
+  const f=await fixture(t);const spawn=childProcess.spawnSync;const budgets=new Set();
+  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+   if(binary!=='/bin/ps'||args[1]!=='pid=,lstart=')return spawn(binary,args,options);
+   budgets.add(options.timeout);return reply(args);
+  });
+  syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+  const sent=core.sendAgentMessage(f.name,'PROBE-BODY',{raw:true});
+  if(reason)await assert.rejects(sent,error=>error.resumeFailure?.reason===reason);
+  else await sent;
+  assert.ok(budgets.has(1000),'the verification probe is bounded to 1 s');
+ });
+}
+
 // ---- corrected evidence: deterministic site/effect matrix + pinned-bypass trace (temporary file; saved under docs/evidence) ----
 const BODY='MATRIX-BODY';
 Error.stackTraceLimit=80;

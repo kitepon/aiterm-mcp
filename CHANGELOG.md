@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: on a `claude-machine` seat, a turn that Claude started by itself (or an earlier turn) no longer completes, fails or releases the input you are waiting for, and no longer makes the seat report `idle` while that input is queued. A send while such a turn runs is taken into it. A running seat gets this after its host restarts (close or hibernate and wake it).
+- Added: `aiterm-wait` reports `failure.kind: "input_changed"` when the input it was bound to was released or replaced without a completion of its own.
+- Fixed: on macOS, a `/bin/ps` that does not answer no longer refuses input to a seat whose terminal identity matches, and the check waits for it 1 s instead of 10 s.
+
 ## [0.70.193] - 2026-12-28
 
 - Added: `mcp_config` for Codex, Grok, Cursor and Antigravity harnesses takes stdio servers (`command`, `args`, `env`) as well as http. A secret goes in `env` as `"NAME": "${NAME}"` with NAME in `env_vars`. A remote terminal needs 0.70.193 or later; a seat launched with a stdio server cannot be resumed by an older version.

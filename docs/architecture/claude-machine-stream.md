@@ -19,7 +19,9 @@
 | --- | --- | --- |
 | `<session>.<launch>.claude-stream.jsonl` | host | claudeのstdoutの**1行＝1 JSON**を、改変せず追記（0600）。改行まで書けた行だけが読める |
 | `<session>.<launch>.claude-input.jsonl` | Aiterm（stream_sendと既存の送信路） | claudeへ渡すJSON行。hostが先頭から順に1度だけ読み、そのままstdinへ書く |
-| `<session>.<launch>.claude-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.claude-machine-state.v1", state, reason, pending:[{request_id, subtype, tool_name}], input_bytes_consumed, last_result, started?, current?:{model,effort,permission_mode,plan_auto_approve?}, exited, at}` |
+| `<session>.<launch>.claude-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.claude-machine-state.v1", state, reason, pending:[{request_id, subtype, tool_name}], input_bytes_consumed, last_result:{at, subtype, terminal_reason, is_error, user_message_uuids}, started_commands:[uuid], started?, current?:{model,effort,permission_mode,plan_auto_approve?}, exited, at}` |
+
+`started_commands` は直前の `result` より後に claude が `command_lifecycle` `started` で知らせた command の uuid、`last_result.user_message_uuids` はその `result` が覆った uuid（claude がその欄を出さない時は、直前の `result` より後に始まった uuid）。
 
 新しい起動（resume・wake）は新しい `<launch>` のfileを作る。cursorは起動をまたがない。
 
@@ -100,9 +102,31 @@ Aiterm resume wait: ready(ready_timeout or 30s) ─ ready ─> ready_save, attem
   not ready & anything else ─> AGENT_RESUME_FAILED + seat closed
 ```
 
-Stop hookが失敗した番（a535、0.70.121）: `agent_done` を書くのはStop hookだけなので、hookが落ちた（入れ替えで消えた置き場を指した、など）番は、待つ側にとって終わらない。hostの状態が `idle`（`pending` 空、`last_result` が今の入力の印より新しく、状態の更新から3秒以上）で、番の印（`claude-operation.json`）が残り、その番の `agent_done` が無い時、待つ側と `agent_transcript` の読み手（`claude-machine-settle.settleMachineTurnWithoutStop`）は、streamの最後の `result` の本文を `last_assistant_message` にして、現行codeのStop hookを一度走らせる。書かれるeventと結果fileと印の消費はhookの通常の出力と同じ。hostがidleと出すのは、その番のStop hookが全部答えた後（上の表）なので、生きたhookとは競合しない。
+Stop hookが失敗した番（a535、0.70.121）: `agent_done` を書くのはStop hookだけなので、hookが落ちた（入れ替えで消えた置き場を指した、など）番は、待つ側にとって終わらない。hostの状態が `idle`（`pending` 空、`last_result` が今の入力の印より新しく、状態の更新から3秒以上）で、番の印（`claude-operation.json`）が残り、印の uuid がその `result` にあり（上の対応）、`last_result` が中断（`aborted…`）でなく、その `input_id` の `agent_done` が無い時、待つ側と `agent_transcript` の読み手（`claude-machine-settle.settleMachineTurnWithoutStop`）は、streamの最後の `result` の本文を `last_assistant_message` にして、現行codeのStop hookを一度走らせる。書かれるeventと結果fileと印の消費はhookの通常の出力と同じ。hostがidleと出すのは、その番のStop hookが全部答えた後（上の表）なので、生きたhookとは競合しない。
 
 自力で出る道: 前のturnのStop hookが答えないまま次のturnが始まったら、hostはその答えを待たない（次のturnが始まる＝前のturnのhookは古い）。次のturnの始まりは、claudeの `command_lifecycle`（`state:"started"`）、または、turnが開いていない時にhostが受けた入力の `user`。その時、hostは未応答のStop hookを捨てる。未応答のhookは claude が応答しないまま残る事がある（本番の席4つ、2026-11-24、キロ氏の測定。`hook_started` 4つ・応答2つ・`result`・応答1つ・次の `command_lifecycle started`、1つは最後まで無応答）。それまでは、idleに戻る道が無く、席はbusyのまま残り、BellTeamは稼働中と出す。interruptはclaudeが `result` を返す。hostに時計は無い（inboxの見張りは、fileの変化と低頻度の読みで、何も断らない）。
+
+## 入力と番の対応
+
+Aiterm が予約する入力は、番の印の `input_id` をハイフン区切りにした uuid を `user` の行に付けて送る（`claudeInputUuid`）。claude は自分で番を始める（background task の通知など）ので、番の終わりがその入力の物かは、この uuid が `started_commands` か `last_result.user_message_uuids` にあるかで決める（`claudeMachineForeignTurn`）。どちらにも無い番は、印を持つ入力の物ではない。`started_commands` を出さない古い host の席は、従来どおり印だけで数える。
+
+```
+host: owed = 送った uuid（uuid の無い行は本数だけ）
+  user 行 ─> owed += uuid, busy
+  command_lifecycle started ─> started_commands += uuid, state file を書く
+  command_lifecycle cancelled ─> owed -= uuid
+  result ─> covered = user_message_uuids ?? started_commands ; owed -= covered ; started_commands = []
+            （claude が command_lifecycle を一度も出さず欄も無い時だけ、1 result = 1 入力）
+  owed 空 & Stop hook 全応答 ─> idle（claude が自分で始めた番の result は、待ち行列の入力を減らさない）
+
+次の送信（dispatch か差し込みか、`agentSendTurnRunning`）: host に入力が届くのを待つ（`waitClaudeInputConsumed`）
+  host busy|blocked ─> 差し込み（印が無くても） ; idle ─> dispatch ; starting・state 不読 ─> 印の有無
+
+番の予約の直前（`releaseStaleMachineMarker`。host idle、input file を読み切り済み、印の uuid が started に無い）
+  印の uuid が last_result にある ─> Stop hook が落ちた番として確定（下。中断の番は確定しない）
+  印が残る ─> events へ {type:"input_released", input_id} を書き、印を消す（この input の待ちは input_changed で終わる）
+  起動時の指示が pending のまま中断・失敗で終わった席は、この解放の後 initial_prompt を done にする
+```
 
 ## 失敗の扱い
 

@@ -12,13 +12,26 @@ export interface ClaudeMachineStateFile {
   reason: ClaudeMachineReason | null;
   pending: ClaudeMachinePending[];
   input_bytes_consumed: number;
-  last_result: { at: string; subtype: unknown; terminal_reason: unknown; is_error: boolean } | null;
+  /** `user_message_uuids`: the commands that result covered (claude's field, or those started since the previous result). Absent from a host older than the input correlation. */
+  last_result: { at: string; subtype: unknown; terminal_reason: unknown; is_error: boolean; user_message_uuids?: string[] } | null;
+  /** The command uuids claude reported started since the last result. Its presence says this host publishes the ids. */
+  started_commands?: string[];
   /** The model and effort claude reports as applied (control_request get_settings, asked once at start); absent until answered. A default-launched seat's resume recipe is made from it (a477). */
   started?: { model: string; effort: string | null };
   /** Live effective model, effort, permission mode, and optional host plan auto-approve policy tracked from init/status/get_settings/control requests. */
   current?: { model: string | null; effort: string | null; permission_mode: string | null; plan_auto_approve?: boolean };
   exited: boolean;
   at: string;
+}
+
+/** The uuid of the user line that carries a dispatched input: the marker's input_id, hyphenated. */
+export const claudeInputUuid = (inputId: string): string => inputId.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+
+/** True when the host publishes command ids and neither set names this input: the turn that is ending is not this input's. */
+export function claudeMachineForeignTurn(state: Pick<ClaudeMachineStateFile, "started_commands" | "last_result"> | null, inputId: string | null | undefined): boolean {
+  if (!inputId || !state?.started_commands) return false;
+  const uuid = claudeInputUuid(inputId);
+  return !state.started_commands.includes(uuid) && !state.last_result?.user_message_uuids?.includes(uuid);
 }
 
 /** Flags added to the TUI argv for the machine process. */

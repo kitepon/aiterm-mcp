@@ -9,6 +9,7 @@ import { AITERM_PROFILE } from "./steer-profile.js";
 import { findCodexMachineSeat, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { appendCodexInput, waitCodexInputConsumed } from "./codex-machine-stream.js";
 import type { AgentMetadata } from "./agent-shared.js";
+import { readDarwinProcessTable } from "./process-runtime.js";
 export { CodexDeliveryError };
 
 export type CodexParent = steer.CodexParent;
@@ -28,11 +29,14 @@ function machineParent(parent: CodexParent): AgentMetadata | null {
   return seat;
 }
 
-function relaySocket(runtime?: CodexReceiverRuntime): string | null {
+async function relaySocket(runtime?: CodexReceiverRuntime): Promise<string | null> {
   if (runtime) return runtime.socket_path ?? null;
   if (readCodexHookConfig()?.enabled) return null;
   const config = readRelayConfig();
-  return config?.enabled ? parentRelaySocket(config) : null;
+  if (!config?.enabled) return null;
+  const table = await readDarwinProcessTable();
+  if (table && "error" in table) throw table.error;
+  return parentRelaySocket(config, table?.rows);
 }
 
 export async function withCodexReceiver<T>(
@@ -46,7 +50,7 @@ export async function withCodexReceiver<T>(
 /** 子へ送る前に、同じstoreの宛先と公式キューの対応を確認する。本文は保存・表示しない。 */
 export async function verifyCodexParent(parent: CodexParent, runtime?: CodexReceiverRuntime): Promise<void> {
   if (!runtime && machineParent(parent)) return;
-  const socket = relaySocket(runtime);
+  const socket = await relaySocket(runtime);
   if (socket) {
     await withCodexRelay(socket, request => verifyLoadedParent(request, parent.thread_id), runtime?.timeout_ms);
     return;
@@ -67,7 +71,7 @@ export interface CodexParentCheck {
  */
 export async function checkCodexParent(parent: CodexParent, runtime?: CodexReceiverRuntime): Promise<CodexParentCheck> {
   if (!runtime && machineParent(parent)) return { thread: { thread_id: parent.thread_id, cwd: null, source: null }, steer: "enabled" };
-  const socket = relaySocket(runtime);
+  const socket = await relaySocket(runtime);
   if (socket) {
     await withCodexRelay(socket, request => verifyLoadedParent(request, parent.thread_id), runtime?.timeout_ms);
     return { thread: { thread_id: parent.thread_id, cwd: null, source: null }, steer: "enabled" };
@@ -91,7 +95,7 @@ export async function submitCodexParentAnswer(
       throw new CodexDeliveryError("CODEX_RECEIVER_TIMEOUT", "The codex-machine parent's host did not accept the delivery", true);
     return { queued_submission_id: null };
   }
-  const socket = relaySocket(runtime);
+  const socket = await relaySocket(runtime);
   if (socket) {
     return withCodexRelay(socket, async request => {
       await verifyLoadedParent(request, parent.thread_id);

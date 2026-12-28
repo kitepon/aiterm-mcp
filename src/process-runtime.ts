@@ -168,8 +168,16 @@ export function readRuntimeProcesses(includeSession = false): RuntimeProcess[] {
 /** The process table without blocking the event loop; checks arriving together share one read that began after each call. */
 export const readRuntimeProcessesShared = freshShared(() => {
   const [bin, args, options] = isWin ? windowsTableRun() : posixTableRun(false);
-  return spawnCollect(bin, args, options).then(result => parseRuntimeTable(result, false));
+  // A missed deadline is "unknown" (ProcessProbeError), never "exited"; it also frees the shared slot.
+  return spawnCollect(bin, args, { timeout: 60_000, ...options }).then(result => parseRuntimeTable(result, false));
 });
+
+/** One table read for synchronous checks on macOS, where a stalled ps must not block the server. Undefined elsewhere: those read in place. */
+export type ProcessTable = { rows: RuntimeProcess[] } | { error: unknown };
+export async function readDarwinProcessTable(): Promise<ProcessTable | undefined> {
+  if (process.platform !== "darwin") return undefined;
+  return readRuntimeProcessesShared().then(rows => ({ rows }), error => ({ error }));
+}
 
 /** A held Process handle on Windows prevents a PID replacement from becoming the target. */
 export function signalRuntimeProcess(target: NativeProcessIdentity, signal: "SIGTERM" | "SIGHUP" | "SIGKILL", group: boolean): void {
@@ -220,6 +228,28 @@ function pidExists(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
+const posixIdentityOptions = () => ({ encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" }, timeout: 10000, maxBuffer: 1024 * 1024 });
+function parsePosixIdentities(result: SpawnSyncReturns<string>): { pid: number; started_identity: string }[] {
+  // 該当するprocessが一つも無い時、psは何も出さずstatus 1で終わる。
+  if (result.error || (result.status !== 0 && !(result.status === 1 && !result.stdout.trim()))) {
+    throw processReadError("identity", result);
+  }
+  return result.stdout.split("\n").filter(line => line.trim()).map(line => {
+    const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s*$/.exec(line);
+    if (!match) throw new AitermError("Unrecognized process list format", 2);
+    return { pid: Number(match[1]), started_identity: match[2].trim() };
+  });
+}
+
+/** readProcessIdentities without blocking the event loop on macOS; the other OSes read as before. */
+export async function readProcessIdentitiesAsync(pids: number[]): Promise<{ pid: number; started_identity: string | null }[]> {
+  if (process.platform !== "darwin") return readProcessIdentities(pids);
+  if (pids.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new AitermError("Invalid pid in process query", 2);
+  const wanted = [...new Set(pids)].filter(pidExists);
+  if (wanted.length === 0) return [];
+  return parsePosixIdentities(await spawnCollect(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], posixIdentityOptions()));
+}
+
 /**
  * 指定したpidの開始時刻だけを引く。readRuntimeProcessesと同じ開始時刻を返し、存在しないpidは結果に含めない。
  * process表にpidはあるが開始時刻を読めない時は、started_identityをnullで返す（pidが無いのとは区別する）。
@@ -231,20 +261,7 @@ export function readProcessIdentities(pids: number[]): { pid: number; started_id
   // macOSのpsは、範囲の外のpidが1つ混ざると、居るprocessの分も出さずに誤りで終わる。
   const wanted = [...new Set(pids)].filter(pidExists);
   if (wanted.length === 0) return [];
-  if (!isWin) {
-    const result = spawnSync(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], {
-      encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: 10000,
-    });
-    // 該当するprocessが一つも無い時、psは何も出さずstatus 1で終わる。
-    if (result.error || (result.status !== 0 && !(result.status === 1 && !result.stdout.trim()))) {
-      throw processReadError("identity", result);
-    }
-    return result.stdout.split("\n").filter(line => line.trim()).map(line => {
-      const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s*$/.exec(line);
-      if (!match) throw new AitermError("Unrecognized process list format", 2);
-      return { pid: Number(match[1]), started_identity: match[2].trim() };
-    });
-  }
+  if (!isWin) return parsePosixIdentities(spawnSync(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], posixIdentityOptions()));
   // CommandLineの読めないprocess（別の権限のserviceなど）も返す。pidが使い回された先を「別のprocess」と確かめるのに要る。
   // 開始時刻を読めない行も、pidがprocess表にある印として返す。
   // WMI（Win32_Process）は使わない。絞っても1回に0.1〜0.3秒かかり、WMIの側のprocess（wmiprvse）のCPUを使う

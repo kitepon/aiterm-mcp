@@ -65,6 +65,13 @@ test('nothing is changed while any proof is missing',()=>{
  assert.equal(fs.existsSync(published.abandoned),false);
 });
 
+test('a birth read that did not answer never abandons the resume; an absent pid does',()=>{
+ const unread=dead({pane:{pid:process.pid,identity:'darwin:fixture'}});
+ assert.equal(settleInterruptedResume(unread.meta,{start:null,detail:'code=ETIMEDOUT',unanswered:true}),false);
+ assert.ok(readAgentResumeAttempt(unread.meta));
+ assert.equal(settleInterruptedResume(unread.meta,{start:null,detail:'missing_pid'}),true);
+});
+
 test('pty_close of such a hibernated seat no longer answers AGENT_RESUME_UNCONFIRMED',async()=>{
  const {meta}=dead();
  const client=new Client({name:'resume-abandoned',version:'1'});

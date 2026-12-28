@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readProcessIdentities, idleClockCommand, signalRuntimeProcess } from "./process-runtime.js";
+import { readProcessIdentities, readProcessIdentitiesAsync, idleClockCommand, signalRuntimeProcess } from "./process-runtime.js";
 import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { readAgentIdleClock, readAgentResumeNative, writeAgentIdleClock, type AgentIdleClock } from "./agent-lifecycle.js";
@@ -47,7 +47,7 @@ async function detached(command: { executable: string; args: string[] }): Promis
   const child = spawn(command.executable, command.args, { stdio: "ignore", detached: true, env });
   child.unref();
   await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
-  const owner = child.pid === undefined ? undefined : readProcessIdentities([child.pid]).find(row => row.pid === child.pid);
+  const owner = child.pid === undefined ? undefined : (await readProcessIdentitiesAsync([child.pid])).find(row => row.pid === child.pid);
   if (!owner?.started_identity) { if (child.exitCode === null) child.kill(); throw new Error("idle_clock_owner_unconfirmed"); }
   return { pid: owner.pid, started_identity: owner.started_identity };
 }
@@ -58,18 +58,23 @@ export function isAgentIdleClockOwner(clock: AgentIdleClock): boolean {
 /** A closed seat's sleep worker ends with it; the caller's own clock (its checker or that checker's sh) is left alone. */
 export function endAgentIdleClock(clock: AgentIdleClock): void {
   const { pid, started_identity } = clock.owner;
-  if ([process.pid, process.ppid].includes(pid)
-    || !readProcessIdentities([pid]).some(row => row.started_identity === started_identity)) return;
-  // POSIX workers are spawned detached (setsid), so the owner leads a group holding its sleep and any waking checker.
-  const windows = process.platform === "win32";
-  signalRuntimeProcess({ pid, started_identity, process_group_id: pid, argv_digest: "" }, windows ? "SIGKILL" : "SIGTERM", !windows);
+  if ([process.pid, process.ppid].includes(pid)) return;
+  const end = (rows: { started_identity: string | null }[]) => {
+    if (!rows.some(row => row.started_identity === started_identity)) return;
+    // POSIX workers are spawned detached (setsid), so the owner leads a group holding its sleep and any waking checker.
+    const windows = process.platform === "win32";
+    signalRuntimeProcess({ pid, started_identity, process_group_id: pid, argv_digest: "" }, windows ? "SIGKILL" : "SIGTERM", !windows);
+  };
+  if (process.platform !== "darwin") return end(readProcessIdentities([pid]));
+  // Seat cleanup is synchronous; macOS reads the owner without blocking it. An unended worker exits at wake: its token is gone.
+  void readProcessIdentitiesAsync([pid]).then(end).catch(() => { process.stderr.write("aiterm: idle_clock_state_unconfirmed\n"); });
 }
 /** Called under the existing seat send lock; the record is not an independent admission. */
 export async function armAgentIdleClock(meta: AgentMetadata, anchor: string | null, wakeAt: number,
   replaceToken?: string): Promise<"armed" | "existing" | "superseded"> {
   const previous = readAgentIdleClock(meta);
   if (replaceToken !== undefined && previous?.token !== replaceToken) return "superseded";
-  if (replaceToken === undefined && previous && readProcessIdentities([previous.owner.pid])
+  if (replaceToken === undefined && previous && (await readProcessIdentitiesAsync([previous.owner.pid]))
     .some(row => row.started_identity === previous.owner.started_identity)) return "existing";
   const token = randomBytes(16).toString("hex");
   const owner = await detached(idleClockCommand(wakeAt - Date.now(), liveNodeExecutable(), [CLI,
@@ -81,7 +86,7 @@ export async function armAgentIdleClock(meta: AgentMetadata, anchor: string | nu
     return "armed";
   } catch (error) {
     // Only this newly spawned sleeper is ours; an older or uncertain owner is never killed.
-    if (readProcessIdentities([owner.pid]).some(row => row.started_identity === owner.started_identity))
+    if ((await readProcessIdentitiesAsync([owner.pid])).some(row => row.started_identity === owner.started_identity))
       signalRuntimeProcess({ ...owner, process_group_id: null, argv_digest: "" }, "SIGKILL", false);
     throw error;
   }
@@ -107,9 +112,8 @@ export function requestAgentIdleClocks(seats: { session: string; launchId: strin
     } catch { process.stderr.write("aiterm: idle_clock_state_unconfirmed\n"); }
   }
   const owners = wanted.flatMap(seat => seat.clock ? [seat.clock.owner.pid] : []);
-  let alive: Set<string>;
-  try { alive = new Set(owners.length ? readProcessIdentities(owners).map(row => `${row.pid}:${row.started_identity}`) : []); }
-  catch { process.stderr.write("aiterm: idle_clock_state_unconfirmed\n"); return; }
+  const start = (rows: { pid: number; started_identity: string | null }[]) => {
+  const alive = new Set(rows.map(row => `${row.pid}:${row.started_identity}`));
   const now = Date.now(), seen = new Set<string>();
   let started = 0;
   for (const { session, launchId, clock } of wanted) {
@@ -127,4 +131,12 @@ export function requestAgentIdleClocks(seats: { session: string; launchId: strin
       .catch(() => { process.stderr.write("aiterm: idle_clock_start_failed\n"); });
   }
   if (o.sweep) for (const key of sweepRetry.keys()) if (!seen.has(key)) sweepRetry.delete(key);
+  };
+  const unconfirmed = () => { process.stderr.write("aiterm: idle_clock_state_unconfirmed\n"); };
+  // macOS reads the owners without blocking the caller (pty_list and launch sweep from the server).
+  if (process.platform === "darwin" && owners.length) { void readProcessIdentitiesAsync(owners).then(start).catch(unconfirmed); return; }
+  let rows: { pid: number; started_identity: string | null }[];
+  try { rows = owners.length ? readProcessIdentities(owners) : []; }
+  catch { unconfirmed(); return; }
+  start(rows);
 }

@@ -136,7 +136,7 @@ export function launchEchoIsLastOnScreen(screen: string, launchLine: string): bo
 
 export async function waitAgentTuiReadyImpl(
   kind: AgentKind,
-  sample: () => string,
+  sample: () => string | Promise<string>,
   sleepFn: (ms: number) => Promise<void>,
   opts: {
     timeoutMs?: number;
@@ -170,7 +170,8 @@ export async function waitAgentTuiReadyImpl(
   // Synchronous screen/identity and transcript reads can return after the deadline.
   const inTime = () => timeoutMs === 0 || now() < deadline;
   for (;;) {
-    lastScreen = sample();
+    const sampled = sample();
+    lastScreen = typeof sampled === "string" ? sampled : await sampled;
     samples++;
     if (kind === "grok") assertGrokSandboxNotRejected(lastScreen);
     if (opts.selectSteer?.(lastScreen)) return { ready: false, samples, lastScreen, ...(inTime() ? { steer: true as const } : {}) };

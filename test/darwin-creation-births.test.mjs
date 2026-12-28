@@ -10,7 +10,7 @@ import {SOCK,resolveTmux} from '../dist/tmux-runtime.js';
 const tmux=(...args)=>spawnSync(resolveTmux(),['-S',SOCK,...args],{encoding:'utf8'});
 
 test('a fresh launch whose birth read gets no answer types nothing and leaves no seat; the next launch works',
- {skip,timeout:60000},async t=>{
+ {skip:process.platform==='win32'?'POSIX tmux fixture':skip,timeout:60000},async t=>{
   const name='darwin_unread_birth';
   core.openSession('darwin_birth_anchor');
   t.after(()=>core.killAll());

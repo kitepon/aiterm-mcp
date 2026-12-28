@@ -11,6 +11,7 @@ import { recordAgentTurnEnd } from "./agent-activity.js";
 const LAUNCH_ID_RE = /^[0-9a-f]{32}$/;
 const SESSION_RE = /^[A-Za-z0-9_-]{1,64}$/;
 import { parseClaudeOperationMarker } from "./claude-operation-marker.js";
+import { claudeMachineForeignTurn, type ClaudeMachineStateFile } from "./claude-machine.js";
 const MAX_STDIN_BYTES = 8 * 1024 * 1024;
 const MAX_RESULT_BYTES = 4 * 1024 * 1024;
 
@@ -129,6 +130,11 @@ function readOperationMarker(file: string): OperationMarker | null {
   }
 }
 
+/** The claude-machine host's state, or null (no such seat, or unreadable: the marker rule then stands as it was). */
+function readMachineState(file: string): ClaudeMachineStateFile | null {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")) as ClaudeMachineStateFile; } catch { return null; }
+}
+
 function consumeOperationMarker(file: string, marker: OperationMarker): void {
   let st: fs.Stats;
   try {
@@ -194,7 +200,10 @@ async function main(): Promise<void> {
   const resultFile = path.join(agents, `${session}.${launchId}.claude-result.json`);
   const eventFile = path.join(agents, `${session}.${launchId}.events.jsonl`);
   const operationFile = path.join(agents, `${session}.${launchId}.claude-operation.json`);
-  const operationMarker = readOperationMarker(operationFile);
+  const heldMarker = readOperationMarker(operationFile);
+  // A machine turn that did not take the marker's input (claude started it by itself, or it is an earlier one) leaves the marker alone.
+  const operationMarker = heldMarker && !claudeMachineForeignTurn(readMachineState(path.join(agents, `${session}.${launchId}.claude-machine-state.json`)), heldMarker.inputId)
+    ? heldMarker : null;
   const operationId = operationMarker?.operationId ?? null;
 
   writeResult(resultFile, {

@@ -89,7 +89,10 @@ export class ClaudeMachineHost {
   private exited = false;
   private startupPolicyRefusal = false; // the last result is claude's "could not read the organization policy" refusal of a resume
   private turnOpen = false; // a result is still owed for something claude accepted or started
-  private awaiting = 0; // user messages sent that no result has covered yet
+  private owed = new Set<string>(); // uuids of user messages sent that no result has covered yet
+  private unnamed = 0; // the same for user lines sent without a uuid
+  private startedCommands = new Set<string>(); // command_lifecycle started since the last result
+  private sawLifecycle = false;
   private stopHooks = new Set<string>();
   private started: { model: string; effort: string | null } | null = null; // from the get_settings answer
   private currentModel: string | null = null;
@@ -107,10 +110,12 @@ export class ClaudeMachineHost {
     this.now = ports.now ?? (() => new Date().toISOString());
   }
 
+  private get awaiting(): number { return this.owed.size + this.unnamed; }
+
   private publish(): void {
     const hasCurrent = this.currentModel !== null || this.currentEffort !== null || this.permissionMode !== null || this.planAutoApprove !== null || this.started !== null;
     this.ports.writeState({ schema: "aiterm.claude-machine-state.v1", state: this.state, reason: this.reason, pending: this.pending,
-      input_bytes_consumed: this.inputBytes, last_result: this.lastResult, exited: this.exited, at: this.now(),
+      input_bytes_consumed: this.inputBytes, last_result: this.lastResult, started_commands: [...this.startedCommands], exited: this.exited, at: this.now(),
       ...(this.started ? { started: this.started } : {}),
       ...(hasCurrent ? { current: {
         model: this.currentModel ?? this.started?.model ?? null,
@@ -154,7 +159,7 @@ export class ClaudeMachineHost {
       return;
     }
     this.ports.toClaude(raw);
-    if (line?.type === "user") { this.beginTurn(); this.awaiting++; this.turnOpen = true; if (this.pending.length === 0) this.set("busy"); }
+    if (line?.type === "user") { this.beginTurn(); this.owe(line.uuid); this.turnOpen = true; if (this.pending.length === 0) this.set("busy"); }
     else if (line?.type === "control_request") {
       const req = line.request as Json | undefined;
       if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
@@ -189,6 +194,19 @@ export class ClaudeMachineHost {
   /** A new turn starting while no turn is open: the Stop hooks still unanswered belong to the previous turn. claude can leave one unanswered for good
    * (measured 2026-11-24), and waiting for it would keep the seat busy forever. */
   private beginTurn(): void { if (!this.turnOpen) this.stopHooks.clear(); }
+
+  private owe(uuid: unknown): void { if (typeof uuid === "string" && uuid) this.owed.add(uuid); else this.unnamed++; }
+
+  /** Takes off what this result covered. A turn claude started by itself covers none of the caller's queued inputs. */
+  private cover(covered: string[] | null): void {
+    if (!covered) { // a claude that reports no command ids: one result, one input
+      const oldest = this.owed.values().next().value;
+      if (this.unnamed > 0) this.unnamed--; else if (oldest !== undefined) this.owed.delete(oldest);
+      return;
+    }
+    const matched = covered.filter(uuid => this.owed.delete(uuid)).length;
+    this.unnamed = Math.max(0, this.unnamed - (matched ? covered.length - matched : Math.max(1, covered.length)));
+  }
 
   private settleAfterAnswer(): void {
     if (this.pending.length > 0) {
@@ -292,7 +310,10 @@ export class ClaudeMachineHost {
       }
       case "command_lifecycle": {
         // A queued command starts only after the previous one completed, so what is still unanswered is the previous turn's.
-        if (event.state === "started") this.stopHooks.clear();
+        this.sawLifecycle = true;
+        if (event.state === "started") { this.stopHooks.clear(); this.startedCommands.add(String(event.command_uuid)); this.publish(); }
+        // A command claude dropped gets no result of its own.
+        if (event.state === "cancelled") this.owed.delete(String(event.command_uuid));
         return;
       }
       case "system": {
@@ -316,10 +337,13 @@ export class ClaudeMachineHost {
         return;
       }
       case "result": {
-        this.lastResult = { at: this.now(), subtype: event.subtype ?? null, terminal_reason: event.terminal_reason ?? null, is_error: event.is_error === true };
+        const covered = Array.isArray(event.user_message_uuids) ? event.user_message_uuids.map(String) : this.sawLifecycle ? [...this.startedCommands] : null;
+        this.lastResult = { at: this.now(), subtype: event.subtype ?? null, terminal_reason: event.terminal_reason ?? null, is_error: event.is_error === true,
+          user_message_uuids: covered ?? [] };
+        this.startedCommands.clear();
         this.startupPolicyRefusal = event.subtype === "error_during_execution" && event.num_turns === 0
           && Array.isArray(event.errors) && event.errors.some((e: unknown) => TRANSIENT_POLICY_READ.test(String(e)));
-        this.awaiting = Math.max(0, this.awaiting - Math.max(1, Array.isArray(event.user_message_uuids) ? event.user_message_uuids.length : 1));
+        this.cover(covered);
         this.turnOpen = this.awaiting > 0;
         if (this.startupPolicyRefusal && this.state === "starting" && this.inputBytes === 0) { this.publish(); return; } // claude exits next; the seat never looks idle
         // Independent MCP elicitations can outlive an unrelated user turn; keep them pending until answered, cancelled, or exit.
@@ -334,8 +358,9 @@ export class ClaudeMachineHost {
   }
 
   private sendUser(text: string): void {
-    this.beginTurn(); this.awaiting++; this.turnOpen = true; this.set("busy");
-    this.ports.toClaude(JSON.stringify({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid: this.id() }));
+    const uuid = this.id();
+    this.beginTurn(); this.owe(uuid); this.turnOpen = true; this.set("busy");
+    this.ports.toClaude(JSON.stringify({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid }));
   }
 
   private reply(requestId: string, response: Json): void {
@@ -354,7 +379,7 @@ export class ClaudeMachineHost {
     if (this.exited) return false;
     if (canRetry && this.startupPolicyRefusal && this.inputBytes === 0 && this.awaiting === 0) {
       this.startupPolicyRefusal = false;
-      this.state = "starting"; this.reason = null; this.pending = []; this.lastResult = null; this.turnOpen = false; this.stopHooks.clear();
+      this.state = "starting"; this.reason = null; this.pending = []; this.lastResult = null; this.turnOpen = false; this.stopHooks.clear(); this.startedCommands.clear();
       this.publish();
       return true;
     }

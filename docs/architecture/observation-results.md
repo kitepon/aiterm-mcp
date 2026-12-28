@@ -10,7 +10,11 @@ Codexは既task_complete.errorの種類/固定capacity文言から分類する�
 
 Claudeは初手/dispatchの入力前、既operation marker v3へ生成したinput_id、元event_cursor/op、vendor会話、transcript cursor/BigInt由来のdevice/inode文字列を必須保存する。保存失敗なら入力前に拒否する。before_sendの親watchがmarker作成より先でも、期限/signal内で出現を待ってから送信前位置を採用する。APIエラーはroot・同sessionの記録だけを読み、最初のuser以後のparent UUID鎖を照合する。後続の別user入力は対応を失効し、tool_resultだけは同じ鎖として追う。正規root user/error鎖が欠ければboundary=null/terminal=false。画面上限だけでも同様。CLIの`error`欄が`rate_limit`のAPIエラー記録は、文面やHTTP状態の有無に依らず`rate_limited`。`error`欄が`authentication_failed`か`apiErrorStatus`が401の記録は`authentication`（0.70.23。実測2.1.310/2.1.319はapiErrorStatus無しで`Login expired · Please run /login`／`Not logged in · Please run /login`）。両方とも無い記録だけ、文の`Please run /login`・`OAuth token revoked`・`Invalid API key`で`authentication`。利用上限の判定が先。利用上限ではStopも走るため、done eventを得た時はStopの時刻までの最後のroot・同session記録を見て、それがAPIエラーのassistant行ならdoneでなくerrorを返す（先にuser行が来たら判定しない。前の番の誤りを持ち出さない）。これはnativeの本文受理/旧producer停止receiptではない。
 
-Stop hookはv3 markerのinput_idをagent_doneへ保持し、bound waiterは成功eventも同じIDだけを読む。markerが次の入力へ変われば拒否する。hookが記録したIDはその時のAiterm予約との対応で、native turn取消/非波及/将来作用fenceへは使わない。旧v1/v2 markerは互換読取し、旧StopにIDを後付けしない。新しい呼出元は返りのwait_processをそのまま実行する。remoteも同じinput IDを転送し、親watch/beforeChange/再構築は保存した元IDを保持する。
+Stop hookはv3 markerのinput_idをagent_doneへ保持し、bound waiterは成功eventも同じIDだけを読む。markerが次の入力へ変われば拒否する。hookが記録したIDはその時のAiterm予約との対応で、native turn取消/非波及/将来作用fenceへは使わない。旧v1/v2 markerは互換読取し、旧StopにIDを後付けしない。
+
+`claude-machine` 席では、番の終わりを印の入力の物と数えるのは、印の uuid を host がその番で見た時だけ（[対応](claude-machine-stream.md)）。違う番の Stop は `input_id`・`operation_id` の無い `agent_done` を書き、印を残す。APIエラー・中断の記録と、Stop無しの確定も同じ条件で判定する。束縛した待ちは、自分の印が残る間は違う番の完了を飛ばして待ち続ける。cursorだけの待ちは、同じ `event_cursor` の印から `input_id` を取る。印が消えた・解放された（`input_released`）入力に自分の完了が無い時だけ、`AGENT_WAIT_INPUT_CHANGED` で終わる。
+
+限界: `claude-code`（TUI）席は印だけで数えるので、claude が自分で始めた番の Stop が、待っている入力の完了になり得る。新しい呼出元は返りのwait_processをそのまま実行する。remoteも同じinput IDを転送し、親watch/beforeChange/再構築は保存した元IDを保持する。
 
 基準Aiterm ce575ce8。図は [観測と結果](observation-results.svg) / [PNG](observation-results.png)。公開index全文、agent-shared/resolver/screen-observationとwait CLIを初読し、coreの観測・metadata・完了・回答取得の該当本体を辿った。通常5harnessとsteer-follow/interimの全parserも初読し、[vendor詳細](harness-contracts.md)へ分岐を追記した。全fixture照合は未完。
 
@@ -39,6 +43,7 @@ Data flow: `aiterm-wait argv` → parseArgs → observeAgentDone → outcome JSO
 | `metadata` | AgentMetadataError (loadAgentMetadata) | all null |
 | `stale_generation` | ExecutionError EXECUTION_STALE_GENERATION | all null |
 | `input_invalid` | AgentWaitInputError or bad CLI arguments | all null |
+| `input_changed` | AgentWaitInputChangedError: the bound input's marker is gone or released and it has no completion of its own | all null |
 | `other` | anything else | all null |
 
 ## metadataと本人性

@@ -3,6 +3,8 @@
 // idle): run the same hook, from this code, with the stream's result text. docs/architecture/claude-machine-stream.md.
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import { claudeInputUuid, claudeMachineForeignTurn } from "./claude-machine.js";
+import { parseClaudeOperationMarker } from "./claude-operation-marker.js";
 import { agentClaudeOperationPath, claudeHookScriptPath } from "./harnesses/claude.js";
 import { agentClaudeMachineFilePath, isClaudeMachine, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import type { AgentMetadata } from "./agent-shared.js";
@@ -31,19 +33,49 @@ function lastStreamResult(meta: AgentMetadata): { text: string; at: number } | n
   return null;
 }
 
-/** True when it wrote the turn's completion. Only for a seat whose operation marker is still open while the host says idle. */
-export function settleMachineTurnWithoutStop(meta: AgentMetadata, hasDone: () => boolean, now = Date.now()): boolean {
+/** The input the open marker reserves: null without a marker, inputId absent for the older marker forms or an unreadable file. */
+function heldMarker(meta: AgentMetadata): { inputId?: string; mtimeMs: number } | null {
+  const file = agentClaudeOperationPath(meta.aiterm_session, meta.launch_id);
+  let mtimeMs: number;
+  try { mtimeMs = fs.lstatSync(file).mtimeMs; } catch { return null; }
+  try { return { inputId: parseClaudeOperationMarker(JSON.parse(fs.readFileSync(file, "utf8"))).inputId, mtimeMs }; } catch { return { mtimeMs }; }
+}
+
+/** True when it wrote the turn's completion. Only for a seat whose operation marker is still open while the host says idle.
+ * `hasDone` is asked for the marker's own input, so an older turn's agent_done does not stand for it. */
+export function settleMachineTurnWithoutStop(meta: AgentMetadata, hasDone: (inputId?: string) => boolean, now = Date.now()): boolean {
   if (!isClaudeMachine(meta) || !meta.vendor_session_id) return false;
   const state = readClaudeMachineState(meta);
   if (!state || state.state !== "idle" || state.exited || state.pending.length > 0 || !state.last_result) return false;
   if (now - Date.parse(state.at) < MACHINE_SETTLE_GRACE_MS) return false;
-  let marker: fs.Stats;
-  try { marker = fs.lstatSync(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id)); } catch { return false; }
-  if (Date.parse(state.last_result.at) < marker.mtimeMs || hasDone()) return false;
+  // An interrupted turn has no answer: the stream's last text belongs to an earlier one.
+  if (String(state.last_result.terminal_reason).startsWith("aborted")) return false;
+  const marker = heldMarker(meta);
+  if (!marker || claudeMachineForeignTurn(state, marker.inputId)) return false;
+  if (Date.parse(state.last_result.at) < marker.mtimeMs || hasDone(marker.inputId)) return false;
   const result = lastStreamResult(meta);
   if (!result) return false;
   const run = spawnSync(process.execPath, [claudeHookScriptPath()], { timeout: 10_000, encoding: "utf8",
     input: JSON.stringify({ hook_event_name: "Stop", session_id: meta.vendor_session_id, last_assistant_message: result.text, stop_hook_active: false }),
     env: { ...process.env, AITERM_AGENT_KIND: "claude", AITERM_SESSION_ID: meta.aiterm_session, AITERM_AGENT_LAUNCH_ID: meta.launch_id } });
   return run.status === 0;
+}
+
+/** Before the next reservation: an idle host that neither owes nor runs the marker's input will never end it. Settle it when its
+ * result is in, otherwise release it and record the release for its input_id, which ends any waiter bound to it. */
+export function releaseStaleMachineMarker(meta: AgentMetadata, hasDone: (inputId?: string) => boolean): void {
+  if (!isClaudeMachine(meta)) return;
+  const state = readClaudeMachineState(meta);
+  if (!state?.started_commands || state.state !== "idle" || state.exited) return;
+  const inputId = heldMarker(meta)?.inputId;
+  if (!inputId) return;
+  // An input still in the file, not yet taken by the host, is about to be owed.
+  let size = 0;
+  try { size = fs.statSync(agentClaudeMachineFilePath(meta.aiterm_session, meta.launch_id, "input")).size; } catch { /* nothing was sent */ }
+  if (size > state.input_bytes_consumed || state.started_commands.includes(claudeInputUuid(inputId))) return;
+  settleMachineTurnWithoutStop(meta, hasDone, Infinity);
+  if (heldMarker(meta)?.inputId !== inputId) return;
+  if (!hasDone(inputId)) fs.appendFileSync(meta.event_file!, `${JSON.stringify({ type: "input_released", vendor: "claude", aiterm_session: meta.aiterm_session,
+    launch_id: meta.launch_id, input_id: inputId, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  fs.unlinkSync(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id));
 }

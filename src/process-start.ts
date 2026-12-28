@@ -9,10 +9,12 @@ export function safeErrorCode(error: unknown): string {
   return code && ["ETIMEDOUT", "ENOBUFS", "EAGAIN", "ENOENT", "EACCES", "ENOMEM", "EMFILE", "ENFILE", "E2BIG", "EPERM"].includes(code) ? code : "UNKNOWN";
 }
 
-/** `detail` says why `start` is null (never argv, stderr or env). */
-export type ProcessStart = { start: string | null; detail: string | null };
+/** `detail` says why `start` is null (never argv, stderr or env). `unanswered`: the probe itself gave no reply (timeout, signal, spawn failure). */
+export type ProcessStart = { start: string | null; detail: string | null; unanswered?: true };
 const found = (start: string): ProcessStart => ({ start, detail: null });
 const lost = (detail: string): ProcessStart => ({ start: null, detail });
+const failed = (result: SpawnSyncReturns<string>): ProcessStart =>
+  ({ ...lost(spawnDetail(result)), ...(result.error || result.signal ? { unanswered: true as const } : {}) });
 const spawnDetail = (result: SpawnSyncReturns<string>): string => [
   result.error ? `code=${safeErrorCode(result.error)}` : null, result.signal ? `signal=${result.signal}` : null,
   result.status ? `status=${result.status}` : null, `stdout_bytes=${Buffer.byteLength(result.stdout ?? "")}`,
@@ -49,14 +51,14 @@ export function readProcessStarts(pids: number[], platform: NodeJS.Platform, tim
       const start = births.get(pid);
       if (start) return found(start);
       if (!listed || !present.includes(pid)) return lost("missing_pid");
-      if (listed.status !== 0) return lost(spawnDetail(listed));
+      if (listed.status !== 0) return failed(listed);
       return lost(births.size < lines.length ? `parse_failed stdout_bytes=${Buffer.byteLength(listed.stdout)}` : "missing_pid");
     });
   }
   // Native helper instead of PowerShell: a cold pwsh start per read cost several seconds on every launch.
   const helper = fileURLToPath(new URL(`../native/process-start/win32-${process.arch === "arm64" ? "arm64" : "x64"}/aiterm-process-start.exe`, import.meta.url));
   const result = spawnSync(helper, wanted.map(String), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 4096, windowsHide: true });
-  if (result.status !== 0) return pids.map(() => lost(spawnDetail(result)));
+  if (result.status !== 0) return pids.map(() => failed(result));
   let rows: unknown;
   try { rows = JSON.parse(result.stdout ?? ""); } catch { rows = null; }
   if (!Array.isArray(rows) || rows.length !== wanted.length

@@ -66,6 +66,8 @@ export function launchAuthRequired(harness: string, reason: string): AitermError
 export class AgentMetadataError extends AitermError {}
 /** A wait argument the observation refuses (input_id, operation_id, cursor, steer, an unknown input ref). aiterm-wait names it `input_invalid`. */
 export class AgentWaitInputError extends AitermError {}
+/** The bound input's marker is gone or was released and it has no completion of its own. aiterm-wait names it `input_changed`. */
+export class AgentWaitInputChangedError extends AitermError {}
 
 /** Admission refusal before the requested resume starts. */
 export class AgentResumeUnavailableError extends AitermError {

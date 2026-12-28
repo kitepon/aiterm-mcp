@@ -63,7 +63,8 @@ const mockProbe=(t,reply)=>{
 for(const [cause,reply,detail] of [...causes,['parse failure',{status:0,signal:null,stdout:'garbage\n',stderr:''},'parse_failed stdout_bytes=8']])
  for(const platform of ['darwin','win32'])test(`a ${platform} birth read says why: ${cause}, without stderr or messages`,{skip:platform==='darwin'&&process.platform==='win32'},t=>{
   mockProbe(t,()=>reply);
-  assert.deepEqual(readProcessStarts([process.pid],platform),[{start:null,detail}]);
+  const unanswered=cause==='ETIMEDOUT'||cause==='signal'?{unanswered:true}:{};
+  assert.deepEqual(readProcessStarts([process.pid],platform),[{start:null,detail,...unanswered}]);
  });
 test('a missing pid is named missing_pid on every platform',t=>{
  assert.deepEqual(readProcessStarts([2147483647],'linux'),[{start:null,detail:'missing_pid'}]);

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.194] - 2026-12-28
+
 - Fixed: on a `claude-machine` seat, a turn that Claude started by itself (or an earlier turn) no longer completes, fails or releases the input you are waiting for, and no longer makes the seat report `idle` while that input is queued. A send while such a turn runs is taken into it. A running seat gets this after its host restarts (close or hibernate and wake it).
 - Added: `aiterm-wait` reports `failure.kind: "input_changed"` when the input it was bound to was released or replaced without a completion of its own.
 - Fixed: on macOS, a `/bin/ps` that does not answer no longer refuses input to a seat whose terminal identity matches, and the check waits for it 1 s instead of 10 s.
@@ -4098,7 +4100,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.193...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.194...HEAD
+[0.70.194]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.193...v0.70.194
 [0.70.193]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.192...v0.70.193
 [0.70.192]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.191...v0.70.192
 [0.70.191]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.190...v0.70.191

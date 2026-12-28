@@ -2293,10 +2293,10 @@ registerAgentTool(
   // そのホストの実際の起動形で名指しする（実測: claude-code は initialize → notifications/initialized
   // → tools/list の順で送るため、どの tool 呼び出しより先に確定する）。取れない時は汎用文へ落ちるだけ。
   const startParentManagers = async () => {
-    const own_process = await ownDeliveryProcess();
-    if (closing) return;
     const name = server.server.getClientVersion()?.name;
     if (name === "codex-mcp-client" || name === "claude-code" || isCursorMcpClient(name)) {
+      const own_process = await ownDeliveryProcess();
+      if (closing) return;
       parentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(name), own_process });
       remoteParentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(name), remote: true, own_process });
     }

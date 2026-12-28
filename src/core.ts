@@ -4889,7 +4889,7 @@ function claudeCompletionWasPublishedAfterMarker(
     return false;
   }
   if (resultStat.mtimeMs < markerStat.mtimeMs) return false;
-  const done = latestAgentDoneEvent(meta, marker.operationId, marker.inputId);
+  const done = latestAgentDoneEvent(meta, marker.operationId);
   return done !== null && done.operation_id === marker.operationId;
 }
 

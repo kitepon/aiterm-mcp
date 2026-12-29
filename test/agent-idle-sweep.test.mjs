@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { syncBuiltinESMExports } from 'node:module';
 
 // The sweep runs only outside test fixtures (AGENT_IDLE_ENABLED reads NODE_TEST_CONTEXT at import).
@@ -38,6 +39,11 @@ test('idle sweep: only live seats, one process read for all clocks, a checker on
     return oldSync(command, args, options);
   };
   childProcess.spawn = (command, args) => {
+    if (command.endsWith('ps')) {
+      ps.push(args.at(-1)); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      setImmediate(() => { child.stdout.end(`${process.pid} Wed Nov 11 00:00:00 2026\n`); child.stdout.on('end', () => child.emit('close', 0, null)); });
+      return child;
+    }
     started.push(args.join(' ')); const child = new EventEmitter(); child.pid = undefined; child.exitCode = 0; child.unref = () => {};
     setImmediate(() => child.emit('spawn')); return child;
   };
@@ -47,7 +53,7 @@ test('idle sweep: only live seats, one process read for all clocks, a checker on
   writeAgentIdleClock(timed, { schema: 'aiterm.agent-idle-clock.v1', launch_id: timed.launch_id, token: 'd'.repeat(32),
     owner: { pid: process.pid, started_identity: 'Wed Nov 11 00:00:00 2026' }, anchor: null, wake_at: new Date(Date.now() + 60_000).toISOString() });
   await maintainAgentIdleClocks();
-  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 100 && !started.length; i++) await new Promise(resolve => setImmediate(resolve)); // macOS reads ps asynchronously
   assert.equal(ps.length, 1, 'one process read for the whole sweep');
   assert.equal(started.length, 1, 'a checker only for the live seat without a clock');
   assert.match(started[0], new RegExp(`--session ${live.aiterm_session} --launch ${live.launch_id}`));

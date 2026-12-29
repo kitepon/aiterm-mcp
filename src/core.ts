@@ -5,7 +5,7 @@ import { lineCounts, type AgentModelUi } from "./agent-model-ui.js";
 import { stripControl, scanWindow, reduceOutput, estimateTokens, stripAnsi, CTRL_RE } from "./pty-output.js";
 export { stripControl, reduceOutput } from "./pty-output.js";
 import { loadAgentMetadata, tryLoadAgentMetadata } from "./agent-metadata-reader.js";
-import { nativePaneTarget } from "./native-session.js";
+import { nativePaneTarget, type NativeSessionReceipt } from "./native-session.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { inspectIdleSettings, inspectCodexResumeSettings, codexRecoveryComposer, type IdleSettings } from "./harnesses/idle-settings.js";
 import { AGENT_TUI_READY_TIMEOUT_MS, AGENT_TUI_FIRST_DRAW_TIMEOUT_MS, AGENT_TUI_READY_POLL_MS,
@@ -82,7 +82,7 @@ import { isCursorMcpClient } from "aiterm-steer-delivery";
 import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
-import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readDarwinProcessTable, type ProcessTable, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 import { recordRuntimeError, type RuntimeErrorCode } from "./runtime-error-store.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
@@ -177,7 +177,8 @@ import type {
 } from "./agent-shared.js";
 import { AuthResponseError, authUi, authPromptDigest, authBindingSchema, authResponseSchema, type AuthBinding, type AuthResponse } from "./agent-auth-ui.js";
 import { processStartIdentity } from "./runtime-error-os.js";
-import { processStartIdentities, readProcessStarts } from "./process-start.js";
+import { processStartIdentities, readProcessStarts, readProcessStartsAsync, type ProcessStart } from "./process-start.js";
+import { spawnCollect } from "./spawn-collect.js";
 import type { AgentAuthMetadata, AgentAuthResult, AgentAuthPlan, AgentAuthStatus, AgentAuthPane , AgentAuthTerminal } from "./agent-auth.js";
 import { catalogUnavailable, type AgentModelCatalog } from "./model-catalog.js";
 import { FastModeError, fastModeFailure, launchContinuesWithoutFast, type FastModeFailure } from "./fast-mode.js";
@@ -579,13 +580,13 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
   if (!tty) return [];
   const ttyId = tty.replace(/^\/dev\//, "");
   const psEnv = { ...process.env, LC_ALL: "C" };
-  const observe = (): PaneTtyProcessState =>
+  const observe = async (): Promise<PaneTtyProcessState> =>
     classifyPaneTtyProcesses(
-      spawnSync("/bin/ps", ["-t", ttyId, "-o", "stat=,command="], { encoding: "utf8", timeout: 5000, env: psEnv }).stdout ?? "",
+      (await spawnCollect("/bin/ps", ["-t", ttyId, "-o", "stat=,command="], { timeout: 5000, maxBuffer: 1024 * 1024, env: psEnv })).stdout,
       AGENT_COMMAND_PATTERNS[kind],
     );
   const recovery: string[] = [];
-  let state = observe();
+  let state = await observe();
   // agent が起動したツール／子 shell が前面なら、その tty 状態はツールの物。fg も stty も触らず ready gate に任せる。
   if (state.toolForeground) return [];
   if (state.agentPresent && !state.agentForeground) {
@@ -598,7 +599,7 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
     const deadline = performance.now() + AGENT_FOREGROUND_RECOVERY_TIMEOUT_MS;
     for (;;) {
       await sleep(AGENT_FOREGROUND_RECOVERY_POLL_MS);
-      state = observe();
+      state = await observe();
       if (state.agentForeground) break;
       if (performance.now() >= deadline) {
         throw Object.assign(new AitermError(
@@ -2268,12 +2269,12 @@ function agentDormantState(meta: AgentMetadata): "hibernated" | "stopping" | "re
   return null;
 }
 
-export function observeSession(name: string, cursor?: string): SessionObservation {
+export function observeSession(name: string, cursor?: string, table?: ProcessTable): SessionObservation {
   assertSessionName(name);
   const meta = tryLoadAgentMetadata(name);
-  if (!meta) { isAgentSession(name); return observeNativeSession(name, cursor); }
+  if (!meta) { isAgentSession(name); return observeNativeSession(name, cursor, false, table); }
   const state = agentDormantState(meta);
-  if (!state) return observeNativeSession(name, cursor);
+  if (!state) return observeNativeSession(name, cursor, false, table);
   if (cursor !== undefined) decodeActivityCursor(cursor, name);
   const result = emptySessionObservation(name, true);
   result.harness = agentHarness(meta); result.launch_id = meta.launch_id;
@@ -2307,7 +2308,14 @@ export function absentHarnessAlive(meta: AgentMetadata, platform: NodeJS.Platfor
 }
 
 // Input admission needs the same native ownership proof, without activity capture or child-delivery scans.
-function observeSessionNative(name: string, tableUnknown = false) {
+/** The table an async caller read ahead on macOS; otherwise read in place. */
+function tableRows(table?: ProcessTable): RuntimeProcess[] {
+  if (table && "error" in table) throw table.error;
+  return table ? table.rows : readRuntimeProcesses();
+}
+
+/** `table` is the macOS table read ahead by an async caller (readDarwinProcessTable); without it the table is read in place. */
+function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable) {
   assertSessionName(name);
   const listed = nativeSessionExists(name);
   const result: SessionObservation = {
@@ -2334,7 +2342,7 @@ function observeSessionNative(name: string, tableUnknown = false) {
     return { result, native: null };
   }
   let rows: RuntimeProcess[];
-  try { rows = readRuntimeProcesses(); }
+  try { rows = tableRows(table); }
   catch (error) {
     // Input admission (b740c850): a process table that cannot be read in time is unknown, never a proven exit.
     if (!tableUnknown || !(error instanceof ProcessProbeError)) throw error;
@@ -2366,10 +2374,10 @@ function observeSessionNative(name: string, tableUnknown = false) {
   return { result, native: { rows, root, subtree, meta, agent } };
 }
 
-function observeNativeSession(name: string, cursor?: string, tableUnknown = false): SessionObservation {
+function observeNativeSession(name: string, cursor?: string, tableUnknown = false, table?: ProcessTable): SessionObservation {
   assertSessionName(name);
   const previous = cursor === undefined ? null : decodeActivityCursor(cursor, name);
-  const { result, native } = observeSessionNative(name, tableUnknown);
+  const { result, native } = observeSessionNative(name, tableUnknown, table);
   if (!native) return result;
   const { rows, root, subtree, meta, agent } = native;
   const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
@@ -4457,8 +4465,9 @@ async function withAgentSendLock<T>(name: string, run: () => Promise<T>, untouch
       if (current?.launch_id !== launchId && !resumed) throw new ExecutionError("EXECUTION_STALE_GENERATION");
       return await agentSendOwner.run(mine, async () => {
         const held = tryLoadAgentMetadata(name);
-        try { if (held) settleInterruptedStop(held); }
-        catch (error) {
+        try {
+          if (held) settleInterruptedStop(held, readAgentLifecycle(held)?.state === "stopping" ? await readDarwinProcessTable() : undefined);
+        } catch (error) {
           // Kept (protects a live stop's pane from a wrong-target close): "stopping" stays until the table reads again, so not sent, try again.
           if (!(error instanceof ProcessProbeError)) throw error;
           throw Object.assign(new AitermError(`AGENT_SEND_BUSY: agent session '${name}' は止める処理の記録が残っていて、その片付けを確かめられません（${error.message}）。${untouched}`, 2), { sendEffect: "not_started" as const });
@@ -4476,12 +4485,15 @@ async function withAgentSendLock<T>(name: string, run: () => Promise<T>, untouch
             const native = observeExecutionNativeSessions();
             if (native.state !== "known") throw uncertain();
             if (!native.sessions.some(row => row.session_id === name)) return await run();
+            try { await verifyDarwinBirths(meta); } catch { throw uncertain(); }
             let entered = false;
             try { return await withAgentResumeTarget(meta, () => { entered = true; return run(); }); }
             catch (error) { if (entered) throw error; throw uncertain(); }
           }
           // A vanished native (e.g. container restart) is not pinned: adopt it as a restart hibernation, then resume.
           if (vanishedAgentNative(meta)) { adoptVanishedAgentNative(meta); return await run(); }
+          try { await verifyDarwinBirths(meta); }
+          catch (error) { throw typedNativeIdentity(error, name, meta.launch_id, false); }
           return await withAgentResumeTarget(meta, run);
         }
         return await run();
@@ -5691,12 +5703,13 @@ async function waitAgentTuiReady(
   name: string,
   meta: AgentMetadata,
   timeoutMs = AGENT_TUI_READY_TIMEOUT_MS,
-  o: { settledTurn?: boolean; codexRateLimitRecovery?: boolean; checkInput?: () => boolean | void;
+  o: { settledTurn?: boolean; codexRateLimitRecovery?: boolean; checkInput?: (table?: ProcessTable) => boolean | void;
     selectSteer?: (screen: string) => boolean } = {},
 ): Promise<AgentTuiReadyWaitResult> {
   const result = await waitAgentTuiReadyImpl(
     meta.kind,
-    () => o.checkInput?.() === false ? "" : captureScreen(name, AGENT_TUI_READY_LINES),
+    !o.checkInput ? () => captureScreen(name, AGENT_TUI_READY_LINES)
+      : async () => o.checkInput!(await readDarwinProcessTable()) === false ? "" : captureScreen(name, AGENT_TUI_READY_LINES),
     sleep,
     { timeoutMs, codexRateLimitRecovery: o.codexRateLimitRecovery, selectSteer: o.selectSteer,
       launchLine: agentLaunchLines.get(name), ...(o.settledTurn ? { turnSettled: () => agentTurnSettled(meta) } : {}) },
@@ -5993,7 +6006,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   // 貼付と同じ枠の中で、貼付の直前に行う控え（dispatchの送信境界の控えとClaudeの番の予約）。
   beforePaste?: () => void;
   inputMeta?: AgentMetadata;
-  checkInput?: (inputStarted: boolean) => void;
+  checkInput?: (inputStarted: boolean, table?: ProcessTable) => void;
   /** 検証済みの構造化画像添付。 */
   images?: readonly string[];
   /** 予約・記録の前に読み込み済みとした claude-machine の user.message.content。 */
@@ -6015,8 +6028,9 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       : isAcpMachineSeat(machine)
         ? o.preparedClaudeContent ?? buildAcpMachineUserContent(text, o.images)
         : o.preparedClaudeContent ?? buildClaudeMachineUserContent(text, o.images);
+    const table = o.checkInput ? await readDarwinProcessTable() : undefined;
     const end = await admit(() => {
-      o.checkInput?.(false);
+      o.checkInput?.(false, table);
       o.beforePaste?.();
       if (o.inputMeta) recordAgentInput(o.inputMeta);
       markNativeInputIssued();
@@ -6026,8 +6040,9 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
     return;
   }
+  const beforePasteTable = o.checkInput ? await readDarwinProcessTable() : undefined;
   await admit(() => {
-    o.checkInput?.(false);
+    o.checkInput?.(false, beforePasteTable);
     o.beforePaste?.();
     send(name, body, {
       enter: false,
@@ -6053,8 +6068,9 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   } else {
     await sleep(AGENT_SUBMIT_DELAY_MS);
   }
+  const beforeEnterTable = o.checkInput ? await readDarwinProcessTable() : undefined;
   await admit(() => {
-    o.checkInput?.(true);
+    o.checkInput?.(true, beforeEnterTable);
     sendKey(name, "Enter", { preserveAgentOperation: o.preserveAgentOperation });
   });
 }
@@ -6200,7 +6216,7 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     ready = await wait();
   }
   if (!ready.ready && !ready.steer) return blockedStartup(agentPaneObservation(meta.kind, ready.lastScreen).reason, ready.lastScreen);
-  const live = observeNativeSession(name, undefined, true);
+  const live = observeNativeSession(name, undefined, true, await readDarwinProcessTable());
   // The pane is alive and its screen ready; a harness process that cannot be resolved (an unreadable table) is unknown, not exited.
   const unresolved = live.state === "unknown" && live.reason === "native_pane_process_unresolved" && live.harness_alive === null;
   if (!unresolved && (live.harness_alive !== true || live.harness_process === null
@@ -6435,7 +6451,7 @@ async function recoverCodexRateLimitModelSwitch(name: string, meta: AgentMetadat
     ? codexRateLimitModelSwitchDialog(captureScreen(name, AGENT_TUI_READY_LINES))
     : null;
   if (!dialog) return false;
-  const live = observeSession(name);
+  const live = observeSession(name, undefined, await readDarwinProcessTable());
   if (live.harness_alive !== true) {
     throw new AitermError(
       `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_BLOCKED: ${live.reason}. The text was not sent this time.`, 2,
@@ -6450,9 +6466,9 @@ async function waitAgentTuiReadyAfterCodexRateLimitRecovery(
   name: string,
   meta: AgentMetadata,
   timeoutMs: number,
-  o: { settledTurn?: boolean; checkInput?: () => boolean | void; selectSteer?: (screen: string) => boolean } = {},
+  o: { settledTurn?: boolean; checkInput?: (table?: ProcessTable) => boolean | void; selectSteer?: (screen: string) => boolean } = {},
 ): Promise<{ ready: AgentTuiReadyWaitResult; codexRateLimitModelSwitch: boolean }> {
-  let codexRateLimitModelSwitch = o.checkInput?.() === false ? false : await recoverCodexRateLimitModelSwitch(name, meta);
+  let codexRateLimitModelSwitch = o.checkInput?.(await readDarwinProcessTable()) === false ? false : await recoverCodexRateLimitModelSwitch(name, meta);
   // 上限のmodalを閉じた直後は、画面が落ち着くのを11回の確かめで待つ。
   let ready = await waitAgentTuiReady(name, meta, timeoutMs, codexRateLimitModelSwitch ? { ...o, settledTurn: false, codexRateLimitRecovery: true } : o);
   if (!ready.ready && !ready.steer && !codexRateLimitModelSwitch) {
@@ -7274,7 +7290,7 @@ export async function listAgentModels(
 
 async function inspectAgentIdleSettings(name: string, meta: AgentMetadata, expected: IdleSettings): Promise<boolean> {
   if (!readAgentResumeNative(meta)) return false;
-  const live = observeNativeSession(name);
+  const live = observeNativeSession(name, undefined, false, await readDarwinProcessTable());
   if (live.state !== "idle" || live.reason !== "composer_ready" || live.harness_alive !== true) return false;
   return withAgentResumeTarget(meta, () => inspectIdleSettings(meta.kind, expected, {
     screen: () => captureScreen(name, AGENT_TUI_READY_LINES),
@@ -7451,7 +7467,7 @@ async function launchKeepingUserDefaults<T extends [string, string]>(
       // harnessのprocessがもう居ない（起動に失敗した等）なら、書かれる事は無い。
       if (performance.now() - aliveCheckedAt >= LAUNCH_ALIVE_CHECK_MS) {
         aliveCheckedAt = performance.now();
-        if (observeSession(launched[0]).harness_alive === false) break;
+        if (observeSession(launched[0], undefined, await readDarwinProcessTable()).harness_alive === false) break;
       }
     } while (performance.now() < deadline);
     await restoreUserDefaults(() => o.restore(before));
@@ -9059,8 +9075,6 @@ function verifyAgentResumeNative(meta: AgentMetadata, native: AgentResumeNative,
     || !isDeepStrictEqual(readAgentResumeNative(meta), native)) throw unavailable();
   verifyCreatedNative(native, allowExitedPane);
 }
-/** A stalled macOS /bin/ps must not hold the server for the 10 s default on every tmux effect. */
-const VERIFY_DARWIN_PS_TIMEOUT_MS = 1000;
 function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_id">, allowExitedPane = false): void {
   // native_replaced only when proven; an unreadable listing, display-message failure or identity read is identity_unknown (BugHub 7681ba25).
   const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The created native terminal has been replaced.", "native_replaced");
@@ -9085,16 +9099,33 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   if (fields.length !== 6 || fields.slice(0, 4).join("\t") !== [native.native_id, native.session_id, native.server_pid, native.pane_id].join("\t")
     || (fields[4] !== String(native.pane_pid) && !(exited && fields[4] === ""))
     || !["0", "1"].includes(fields[5])) throw unavailable();
-  const births = readProcessStarts(exited ? [native.server_pid] : [native.server_pid, native.pane_pid], process.platform,
-    process.platform === "darwin" ? VERIFY_DARWIN_PS_TIMEOUT_MS : undefined);
+  // macOS /bin/ps can stall uninterruptibly, and this runs inside synchronous tmux frames: the five ids are the check.
+  // The births are compared once per send, before the frame opens (verifyDarwinBirths).
+  if (process.platform === "darwin") return;
+  compareBirths(native, readProcessStarts(exited ? [native.server_pid] : [native.server_pid, native.pane_pid], process.platform), exited);
+}
+/** A stalled macOS /bin/ps must not delay a send for the 10 s default; no answer proves nothing. */
+const VERIFY_DARWIN_PS_TIMEOUT_MS = 1000;
+async function verifyDarwinBirths(meta: AgentMetadata): Promise<void> {
+  if (process.platform !== "darwin") return;
+  let native: AgentResumeNative | null;
+  try { native = readAgentResumeNative(meta); } catch { return; } // the frame's verify refuses an unreadable record
+  if (!native) return;
+  verifyAgentResumeNative(meta, native); // the ids first: a gone or replaced pane answers without ps
+  compareBirths(native, await readProcessStartsAsync([native.server_pid, native.pane_pid], "darwin", VERIFY_DARWIN_PS_TIMEOUT_MS));
+}
+function compareBirths(native: Pick<AgentResumeNative, "server_started_identity" | "pane_started_identity">, births: ProcessStart[], exited = false): void {
   const [serverStarted, paneStarted] = births.map(birth => birth.start);
   if ((serverStarted !== null && serverStarted !== native.server_started_identity)
-    || (!exited && paneStarted !== null && paneStarted !== native.pane_started_identity)) throw unavailable();
+    || (!exited && paneStarted !== null && paneStarted !== native.pane_started_identity))
+    throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The created native terminal has been replaced.", "native_replaced");
   // All five tmux ids matched above: a birth probe that did not answer proves nothing and does not refuse. A missing pid still does.
   const refused = births.find(birth => !birth.start && !birth.unanswered);
   if (refused)
     throw new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=process_start_unreadable(${refused.detail})`, "identity_unknown");
 }
+/** A receipt whose births are still being read (macOS creation); verifyCreatedNative checks only its five ids there. */
+const unbornNative = (receipt: NativeSessionReceipt) => ({ ...receipt, server_started_identity: "", pane_started_identity: "" });
 /** A native-identity refusal on an input path is typed: input not_sent before the first input effect of the send, unknown after it (caller must never replay). The Japanese message is kept. */
 function typedNativeIdentity(error: unknown, name: string, launchId: string, issued = nativeInputIssued()): unknown {
   if (!(error instanceof NativeIdentityError)) return error;
@@ -9178,26 +9209,28 @@ function resumeSourceRecord(meta: AgentMetadata): AgentLifecycle | AgentResumeRe
   return readAgentLifecycle(meta) ?? confirmedAgentResumeRecoveryOrigin(meta);
 }
 
-function assertFailedCodexNativeAbsent(meta: AgentMetadata): void {
+function assertFailedCodexNativeAbsent(meta: AgentMetadata, table?: ProcessTable): void {
   const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "元のnative不在を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
   const current = observeExecutionNativeSessions(), native = readAgentResumeNative(meta);
   if (!native || current.state !== "known" || current.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
-  const processes = readRuntimeProcesses();
+  const processes = tableRows(table);
   // Linux's normal resume argv retains the exact vendor UUID, including orphaned CLI processes.
   if (processes.some(row => row.command.includes(meta.vendor_session_id!))) throw unavailable();
-  if (processes.some(row => row.pid === native.pane_pid)) {
-    const identity = processStartIdentities([native.pane_pid], process.platform)[0];
+  const pane = processes.find(row => row.pid === native.pane_pid);
+  if (pane) {
+    // The table's lstart is the same text the birth reader records.
+    const identity = table ? `darwin:${pane.started_identity}` : processStartIdentities([native.pane_pid], process.platform)[0];
     if (!identity || identity === native.pane_started_identity) throw unavailable();
   }
 }
 
-function prepareColdCodexRecovery(meta: AgentMetadata): AgentResumeRecoveryOrigin {
+async function prepareColdCodexRecovery(meta: AgentMetadata): Promise<AgentResumeRecoveryOrigin> {
   const recipe = failedCodexResumeRecipe(meta), native = readAgentResumeNative(meta);
   if (!recipe || !native || !meta.resumed_from) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "復帰元を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
-  assertFailedCodexNativeAbsent(meta);
+  assertFailedCodexNativeAbsent(meta, await readDarwinProcessTable());
   const attempt = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: meta.resumed_from })!;
   const proof = captureCodexRecoveryProof(meta);
-  assertFailedCodexNativeAbsent(meta);
+  assertFailedCodexNativeAbsent(meta, await readDarwinProcessTable());
   if (!isDeepStrictEqual(loadAgentMetadata(meta.aiterm_session), meta) || !isDeepStrictEqual(failedCodexResumeRecipe(meta), recipe))
     throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const value: AgentResumeRecoveryOrigin = { schema: "aiterm.agent-resume-recovery-origin.v1", launch_id: meta.launch_id,
@@ -9242,12 +9275,12 @@ async function completeFailedCodexResume(meta: AgentMetadata, readyTimeout: numb
   };
   const ready = async () => {
     const result = await waitAgentTuiReady(name, meta, readyTimeout);
-    const live = observeNativeSession(name);
+    const live = observeNativeSession(name, undefined, false, await readDarwinProcessTable());
     return result.ready && live.state === "idle" && live.reason === "composer_ready" && live.harness_alive === true;
   };
   return withAgentResumeTarget(meta, async () => {
     verify();
-    const initial = observeNativeSession(name);
+    const initial = observeNativeSession(name, undefined, false, await readDarwinProcessTable());
     if (initial.harness_alive !== true || initial.state !== "idle" || initial.reason !== "composer_ready") throw unavailable();
     if (!await ready()) throw unavailable();
     const ui = {
@@ -9381,11 +9414,11 @@ const STOP_STALE_MS = 120_000;
  * and nothing else would ever move it. Finish that last effect, only when the record is old, the native is the recorded one and its
  * pane is the recorded root with nothing left under it. Returns whether the native is now closed.
  */
-function closeOrphanedStopPane(meta: AgentMetadata, lifecycle: AgentLifecycle, nativeId: string): boolean {
+function closeOrphanedStopPane(meta: AgentMetadata, lifecycle: AgentLifecycle, nativeId: string, table?: ProcessTable): boolean {
   if (!("pane" in lifecycle) || nativeId !== lifecycle.native_id || !(Date.now() - Date.parse(lifecycle.at) >= STOP_STALE_MS)) return false;
   const proof = readAgentResumeNative(meta);
   if (!proof) return false;
-  const rows = readRuntimeProcesses(), root = rows.find(row => row.pid === lifecycle.pane.pid && !row.zombie);
+  const rows = tableRows(table), root = rows.find(row => row.pid === lifecycle.pane.pid && !row.zombie);
   if (!root || root.started_identity !== lifecycle.pane.started_identity || processSubtree(rows, root.pid).length !== 1) return false;
   try {
     withExecutionPreparation(meta.aiterm_session, () => {
@@ -9407,14 +9440,14 @@ function closeOrphanedStopPane(meta: AgentMetadata, lifecycle: AgentLifecycle, n
  * the native is confirmed absent, the stop did take effect: record it as finish() would. A live pane is left alone (a
  * stop may still be running in another process). Returns the hibernated record when it settled one.
  */
-function settleInterruptedStop(meta: AgentMetadata): AgentLifecycle | null {
+function settleInterruptedStop(meta: AgentMetadata, table?: ProcessTable): AgentLifecycle | null {
   const lifecycle = readAgentLifecycle(meta);
   if (lifecycle?.state !== "stopping" || lifecycle.socket !== SOCK || readAgentResumeAttempt(meta)) return null;
   const native = observeExecutionNativeSessions();
   if (native.state !== "known") return null;
   const pane = lifecycle.pane, current = native.sessions.find(row => row.session_id === meta.aiterm_session);
-  if (current && !closeOrphanedStopPane(meta, lifecycle, current.native_id)) return null;
-  if (!current && readRuntimeProcesses().some(row => row.pid === pane.pid && row.started_identity === pane.started_identity)) return null;
+  if (current && !closeOrphanedStopPane(meta, lifecycle, current.native_id, table)) return null;
+  if (!current && tableRows(table).some(row => row.pid === pane.pid && row.started_identity === pane.started_identity)) return null;
   const settled: AgentLifecycle = { ...lifecycle, state: "hibernated", at: new Date().toISOString() };
   withExecutionPreparation(meta.aiterm_session, () => {
     if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw new AgentResumeUnavailableError(meta.aiterm_session);
@@ -9431,7 +9464,7 @@ const RESUME_STALE_MS = 120_000;
  * files and the process table prove nothing is resuming: hibernated old launch, next never published, attempt old enough, no native session of this name,
  * and the next launch's pinned pane not running. Anything less changes nothing. Returns whether it abandoned.
  */
-export function settleInterruptedResume(meta: AgentMetadata): boolean {
+export function settleInterruptedResume(meta: AgentMetadata, pinnedBirth?: ProcessStart): boolean {
   try {
     const attempt = readAgentResumeAttempt(meta);
     if (attempt?.state !== "resuming") return false;
@@ -9443,11 +9476,26 @@ export function settleInterruptedResume(meta: AgentMetadata): boolean {
     const native = observeExecutionNativeSessions();
     if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) return false;
     const pinned = readAgentResumeNative({ aiterm_session: meta.aiterm_session, launch_id: attempt.next_launch_id });
-    if (pinned && processStartIdentity(pinned.pane_pid, process.platform) === pinned.pane_started_identity) return false;
+    if (pinned) {
+      // Only an absent pid or a proven different birth is "gone": a read that did not answer keeps the attempt.
+      const read = pinnedBirth ?? readProcessStarts([pinned.pane_pid], process.platform)[0];
+      if (read.detail !== "missing_pid" && (read.start === null || read.start === pinned.pane_started_identity)) return false;
+    }
     withExecutionPreparation(meta.aiterm_session, () => abandonAgentResumeAttempt(meta, attempt,
       { generation: generation?.launch_id ?? null, native_sessions_known: true, next_pane: pinned ? `pid ${pinned.pane_pid} not running` : "never created" }));
     return true;
   } catch { return false; } // a record that cannot be read or proven stays as it is: the seat stays refused, never guessed
+}
+
+/** The pinned pane's birth for settleInterruptedResume, read without blocking on macOS. */
+async function readPinnedResumeBirth(meta: AgentMetadata): Promise<ProcessStart | undefined> {
+  if (process.platform !== "darwin") return undefined;
+  try {
+    const attempt = readAgentResumeAttempt(meta);
+    if (attempt?.state !== "resuming") return undefined;
+    const pinned = readAgentResumeNative({ aiterm_session: meta.aiterm_session, launch_id: attempt.next_launch_id });
+    return pinned ? (await readProcessStartsAsync([pinned.pane_pid], "darwin"))[0] : undefined;
+  } catch { return undefined; } // settleInterruptedResume fails on the same record and changes nothing
 }
 
 /** A current generation with no lifecycle/attempt state whose native is confirmed absent. */
@@ -9584,7 +9632,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
           const native = observeExecutionNativeSessions();
           if (native.state !== "known") throw uncertain();
           if (native.sessions.some(row => row.session_id === name)) return await completeFailedCodexResume(previous, readyTimeout);
-          lifecycle = prepareColdCodexRecovery(previous);
+          lifecycle = await prepareColdCodexRecovery(previous);
         } catch { throw uncertain(); }
       }
     }
@@ -9644,9 +9692,9 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   const lineage: AgentLineageContext = { agentRole: "subagent", parentSessionId: previous.parent_session_id!,
     delegationDepth: previous.delegation_depth!, lineage: previous.lineage!, delegationAllowed: true };
   let native: AgentResumeNative | null = null, published = false;
-  const resume = () => withNativeSessionCreation(name, receipt => {
-    phase = "native_identity";
-    const births = readProcessStarts([receipt.server_pid, receipt.pane_pid], process.platform);
+  // macOS: the receipt is held in the synchronous creation callback; the births are read after it, before the command is typed.
+  let held: NativeSessionReceipt | null = null;
+  const record = (receipt: NativeSessionReceipt, births: ProcessStart[]) => {
     const [server, pane] = births.map(birth => birth.start);
     if (!next) throw uncertain();
     if (!server || !pane) {
@@ -9657,17 +9705,25 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     native = { schema: "aiterm.agent-resume-native.v1", launch_id: next.launch_id, ...receipt,
       server_started_identity: server, pane_started_identity: pane };
     writeAgentResumeNative(next, native);
+  };
+  const resume = () => withNativeSessionCreation(name, receipt => {
+    phase = "native_identity";
+    if (process.platform === "darwin") { held = receipt; return; }
+    record(receipt, readProcessStarts([receipt.server_pid, receipt.pane_pid], process.platform));
   }, () => {
+    if (held && !native) return verifyCreatedNative(unbornNative(held));
     if (!next || !native) throw uncertain();
     verifyAgentResumeNative(next, native, published ? next.launch_id : previous.launch_id);
   }, async () => {
   try {
     phase = "generation_preparation";
+    const coldTable = cold ? await readDarwinProcessTable() : undefined;
+    const leftoverTable = recipe.harness === "codex-machine" ? await readDarwinProcessTable() : undefined;
     await withExecutionNativeAdmission(name, () => {
       if (!isDeepStrictEqual(loadAgentMetadata(name), previous) || sessionExists(name)) throw uncertain();
       if (!isDeepStrictEqual(resumeSourceRecord(previous), lifecycle)
         || agentResumeRecipeDigest(readAgentResumeRecipe(previous)!) !== lifecycle.recipe_digest) throw uncertain();
-      if (cold) assertFailedCodexNativeAbsent(previous);
+      if (cold) assertFailedCodexNativeAbsent(previous, coldTable);
       if (previous.kind === "codex" && codexResumeProofDigest(readCodexResumeProof(previous)) !== lifecycle.resume_proof_digest) throw uncertain();
       publishAgentGeneration(previous);
       next = previous.kind === "claude"
@@ -9720,6 +9776,24 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       const shell = isWin ? "pwsh" : "bash";
       phase = "native_create"; attemptedAt = new Date().toISOString();
       openSessionInternal(name, shell, [], true);
+      if (!held) typeLaunch(next, shell);
+    });
+    if (held) {
+      const receipt = held as NativeSessionReceipt;
+      phase = "native_identity";
+      const births = await readProcessStartsAsync([receipt.server_pid, receipt.pane_pid], process.platform);
+      await withExecutionNativeAdmission(name, () => {
+        try {
+          verifyCreatedNative(unbornNative(receipt));
+          record(receipt, births);
+        } catch (error) {
+          createdNativeRollback()?.();
+          throw error;
+        }
+        typeLaunch(next!, isWin ? "pwsh" : "bash");
+      });
+    }
+    function typeLaunch(next: AgentMetadata, shell: "pwsh" | "bash"): void {
       phase = "environment_setup";
       const environment: [string, string | null][] = [...Object.entries(recipe.environment),
         ...(next.kind === "codex" ? [["CODEX_HOME", recipe.configuration_root] as [string, string]] : []),
@@ -9733,7 +9807,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
         if (next.antigravity_caller_mcp_dir !== previous.antigravity_caller_mcp_dir) writeAgentMetadata(next);
       }
       phase = "vendor_start";
-      if (isCodexMachine(next)) endOwnLeftoverTuiCodex(next.vendor_session_id);
+      if (isCodexMachine(next)) endOwnLeftoverTuiCodex(next.vendor_session_id, leftoverTable && tableRows(leftoverTable));
       const resumeDriver = machineSeatDriver(next);
       const cliArgv = resumeDriver ? resumeDriver.resumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
         : next.kind === "claude" ? claudeResumeArgv(recipe.executable, recipe.model, recipe.reasoning_effort, next)
@@ -9751,7 +9825,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       phase = "generation_publish";
       publishAgentGeneration(previous, next);
       published = true;
-    });
+    }
     const resumed: AgentMetadata = next!;
     phase = "readiness";
     const ready = await prepareAgentInput(name, resumed, { ready_timeout: readyTimeout }, true);
@@ -9859,7 +9933,7 @@ async function dispatchAgentTurnInLock(
   const limitDialog = meta.kind === "grok"
     ? grokRateLimitDialog(captureScreen(name, 0)) : null;
   if (limitDialog) {
-    const live = observeSession(name);
+    const live = observeSession(name, undefined, await readDarwinProcessTable());
     const done = latestAgentDoneEvent(meta);
     if (live.harness_alive !== true || done?.done_status !== "turn_error") {
       const reason = live.harness_alive !== true ? live.reason : "latest_turn_not_error";
@@ -9889,7 +9963,7 @@ async function dispatchAgentTurnInLock(
     // 上限のpanelを閉じた直後（Grok）は、画面が落ち着くのを11回の確かめで待つ。
     const recovery = await waitAgentTuiReadyAfterCodexRateLimitRecovery(
       name, meta, o.ready_timeout ?? AGENT_TUI_READY_TIMEOUT_MS, { settledTurn: !limitDialog,
-        ...(pendingSend ? { checkInput: () => assertAgentSendHarness(name, meta, false, true),
+        ...(pendingSend ? { checkInput: (table?: ProcessTable) => assertAgentSendHarness(name, meta, false, true, table),
           // A Claude pane that shows its own running-turn marker is the turn, even with no operation marker yet: a resumed
           // seat continues its interrupted turn by itself (2026-12-19 refusal). A fresh seat has no marker before its composer.
           selectSteer: (screen: string) => agentPaneObservation(meta.kind, screen).state === "busy"
@@ -9948,7 +10022,7 @@ async function dispatchAgentTurnInLock(
     promptUuid: inputId ? claudeInputUuid(inputId) : undefined,
     images: o.images,
     preparedClaudeContent,
-    ...(pendingSend ? { checkInput: (started: boolean) => assertAgentSendHarness(name, meta, started) } : {}),
+    ...(pendingSend ? { checkInput: (started: boolean, table?: ProcessTable) => assertAgentSendHarness(name, meta, started, false, table) } : {}),
     beforePaste: () => {
       captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
         event_cursor: startOffset, operation_id: operationId, turn_id: null, steer_id: null } });
@@ -10044,7 +10118,7 @@ async function codexTurnRunningBehindIdleScreen(name: string, meta: AgentMetadat
     if (!isAgentTuiIdleReady("codex", screen)) return false;
     const turn = codexRunningTurn(meta);
     if (turn === null) return false;
-    if (observeSession(name).harness_alive !== true) return false;
+    if (observeSession(name, undefined, await readDarwinProcessTable()).harness_alive !== true) return false;
     await sleep(CODEX_RECORD_RUNNING_CONFIRM_MS);
     const later = captureScreen(name, AGENT_TUI_READY_LINES);
     if (codexRunningTurn(meta) !== turn) return false;
@@ -10124,7 +10198,7 @@ async function sendAgentMessageInLock(
   o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[] },
 ): Promise<AgentSendReceipt> {
   const meta = loadAgentMetadata(name);
-  assertAgentSendHarness(name, meta, false, true);
+  assertAgentSendHarness(name, meta, false, true, await readDarwinProcessTable());
   const machineImages = isMachineSeat(meta) ? o.images : undefined;
   const effectiveText = machineImages
     ? normalizeImagePrompt(text, machineImages.length > 0) ?? text
@@ -10147,10 +10221,10 @@ async function sendAgentMessageInLock(
 // The same generation and existing process must still own this pending input.
 // Unknown native process observations remain unknown; only proven exit is a
 // death refusal. This check runs before waiting and inside each input admission.
-function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted = false, waiting = false): boolean {
+function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted = false, waiting = false, table?: ProcessTable): boolean {
   let current;
   // An unreadable pane is unknown identity, never proof of absence: typed so the caller sees input not_sent/unknown instead of a plain error.
-  try { current = observeSessionNative(name, true).result; }
+  try { current = observeSessionNative(name, true, table).result; }
   catch (error) { throw error instanceof PaneReadFailure ? new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: ${error.message}`, "identity_unknown") : error; }
   if (current.exists && current.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const starting = current.reason === "harness_start_unconfirmed";
@@ -10246,7 +10320,7 @@ async function steerRunningTurn(
     images: o.images,
     preparedClaudeContent,
     promptUuid: acpPromptId,
-    checkInput: started => assertAgentSendHarness(name, meta, started),
+    checkInput: (started, table) => assertAgentSendHarness(name, meta, started, false, table),
   });
   // GrokとCursorは実行中の送信を待ち行列へ入れる。そのままだと現在turnの完了後に別turnとして動き、
   // 完了通知が差し込み前の回答で届いてしまう。待ち行列へ入ったことを確かめ、標準の「今すぐ送る」で現在turnへ移す。
@@ -10271,9 +10345,9 @@ async function steerRunningTurn(
         harness: agentHarness(meta), event_cursor: accepted.current.event_cursor, operation_id: null };
       try {
         // The native input already started a new turn; bind its delivery without submitting again.
-        assertAgentSendHarness(name, meta, true);
+        assertAgentSendHarness(name, meta, true, false, await readDarwinProcessTable());
         await o.before_send?.(boundary);
-        assertAgentSendHarness(name, meta, true);
+        assertAgentSendHarness(name, meta, true, false, await readDarwinProcessTable());
       } catch (cause) {
         const error = new AitermError(`STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\n本文は新turnで受理されましたが、完了配送の登録を確認できません。本文を再送しないでください。`, 2);
         error.cause = cause;
@@ -10292,8 +10366,9 @@ async function steerRunningTurn(
       error.sendFailure = steerUnknownFailure(meta, "STEER_NOT_QUEUED", receipt.follow);
       throw error;
     }
+    const queuedTable = await readDarwinProcessTable();
     await withExecutionNativeAdmission(name, () => {
-      assertAgentSendHarness(name, meta, true);
+      assertAgentSendHarness(name, meta, true, false, queuedTable);
       if (queued(captureScreen(name, AGENT_TUI_READY_LINES))) sendKey(name, "Enter");
     });
     if (!await waitSteerScreen(name, screen => !queued(screen), stillRunning)) {
@@ -10648,14 +10723,16 @@ export function openAgent(
   } = {},
 ): [string, string] {
   assertExecutionContext(opts.session_name);
-  return prepareAgentLaunch(kind, opts)();
+  return prepareAgentLaunch(kind, opts)() as [string, string];
 }
 
 /** Resolve and validate the CLI before taking native admission. Only the
  * returned synchronous creation/metadata/CLI segment shares the graph mutex.
  * Public synchronous openAgent retains its existing immediate refusal contract.
  */
-function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[1] = {}): () => [string, string] {
+function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[1] = {},
+  // macOS: read the births of the created native without blocking; the closure then returns a promise.
+  asyncBirths = false): () => [string, string] | Promise<[string, string]> {
   assertNoDormantSession(opts.session_name);
   const label = agentLabel(kind);
   // 前提検証は session を作る前に全部済ませる（失敗の残骸 session を作らない）。
@@ -10812,7 +10889,21 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     let initialNative: Omit<AgentResumeNative, "schema" | "launch_id"> | null = null;
     let initialLaunch: AgentMetadata | null = null, initialProof: AgentResumeNative | null = null;
     let initialAdmission: { name: string } | null = null;
-    const create = (): [string, string] => {
+    let held: NativeSessionReceipt | null = null;
+    const admitCreated = (receipt: NativeSessionReceipt) => {
+      try {
+        initialAdmission = { name: receipt.session_id };
+        agentSendHeld.add(receipt.session_id);
+        // The old launch may have entered hibernation after the public precheck.
+        assertNoDormantSession(receipt.session_id);
+      } catch (error) {
+        try { tmux("kill-session", "-t", receipt.session_id); } catch { /* Preserve old launch state and the original error. */ }
+        throw error;
+      }
+    };
+    const unreadableBirths = (births: ProcessStart[]) =>
+      `AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=creation_process_start_unreadable(${births.find(birth => !birth.start)?.detail})`;
+    const create = (): [string, string] | Promise<[string, string]> => {
       let sid: string;
       let hint: string;
       // Windows launches use native PowerShell input; never type an owned CLI
@@ -10831,7 +10922,16 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
       }
       let launchNote = "";
       let launchStage: VendorLauncherStage = "metadata_prepare";
+      // The births of a held receipt are read before anything is typed or recorded.
+      const launchCreated = (births?: ProcessStart[]): [string, string] => {
       try {
+        if (held && births) {
+          const [server, pane] = births.map(birth => birth.start);
+          if (!server || !pane) throw new NativeIdentityError(unreadableBirths(births), "identity_unknown");
+          verifyCreatedNative(unbornNative(held));
+          initialNative = { ...held, server_started_identity: server, pane_started_identity: pane };
+          held = null;
+        }
         const lineageContext = createAgentLineageContext(kind, sid, lineageSeed);
         if (hasExecutionCreationScope()) beforeExecutionEffect(sid);
         const meta = withExecutionPreparation(sid, () => {
@@ -11020,35 +11120,39 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
           driveHint +
           `Use screen:true, because an incremental pty_read right after launch can be empty or half-drawn.`,
       ];
+      };
+      if (!held) return launchCreated();
+      const receipt: NativeSessionReceipt = held;
+      return readProcessStartsAsync([receipt.server_pid, receipt.pane_pid], process.platform).then(launchCreated);
     };
     if (hasExecutionCreationScope() || !agentDone || (!["claude", "codex"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine" && opts.antigravity_harness !== "antigravity-machine")) return create();
+    const failed = (error: unknown) => freshLaunchFailure(error, opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind));
+    const release = () => { if (initialAdmission) agentSendHeld.delete(initialAdmission.name); };
     try {
-      return withNativeSessionCreation(opts.session_name ?? null, receipt => {
+      const result = withNativeSessionCreation(opts.session_name ?? null, receipt => {
+        if (asyncBirths && process.platform === "darwin") {
+          held = receipt;
+          admitCreated(receipt);
+          return;
+        }
         const births = readProcessStarts([receipt.server_pid, receipt.pane_pid], process.platform);
         const [server, pane] = births.map(birth => birth.start);
-        if (!server || !pane) throw new AitermError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=creation_process_start_unreadable(${births.find(birth => !birth.start)?.detail})`, 2);
+        if (!server || !pane) throw new AitermError(unreadableBirths(births), 2);
         initialNative = { ...receipt, server_started_identity: server, pane_started_identity: pane };
-        try {
-          initialAdmission = { name: receipt.session_id };
-          agentSendHeld.add(receipt.session_id);
-          // The old launch may have entered hibernation after the public precheck.
-          assertNoDormantSession(receipt.session_id);
-        } catch (error) {
-          try { tmux("kill-session", "-t", receipt.session_id); } catch { /* Preserve old launch state and the original error. */ }
-          throw error;
-        }
+        admitCreated(receipt);
       }, () => {
+        if (held) return verifyCreatedNative(unbornNative(held));
         if (!initialNative) throw new AitermError("AGENT_RESUME_UNCONFIRMED: Could not confirm the result of native creation.", 2);
         if (initialLaunch && initialProof) verifyAgentResumeNative(initialLaunch, initialProof);
         else verifyCreatedNative(initialNative);
       }, create);
+      // The send admission stays held until the awaited launch settles.
+      if (result instanceof Promise) return result.catch((error: unknown) => { throw failed(error); }).finally(release);
+      release();
+      return result;
     } catch (error) {
-      throw freshLaunchFailure(error, opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind));
-    } finally {
-      if (initialAdmission) {
-        const { name } = initialAdmission;
-        agentSendHeld.delete(name);
-      }
+      release();
+      throw failed(error);
     }
   };
 }
@@ -11262,7 +11366,7 @@ export async function openAgentWithInitialPrompt(
         let previous: AgentMetadata, recipe: AgentResumeRecipe, preparedLifecycle: AgentLifecycle | null = null;
         try {
           previous = loadAgentMetadata(name);
-          settleInterruptedResume(previous);
+          settleInterruptedResume(previous, await readPinnedResumeBirth(previous));
           let lifecycle = readAgentLifecycle(previous);
           if (opts.require_existing_resume && !lifecycle && kind === previous.kind && !readAgentResumeAttempt(previous)
             && !failedCodexResumeRecipe(previous)) lifecycle = preparedLifecycle = prepareWorkingAgentResume(previous);
@@ -11345,7 +11449,7 @@ export async function openAgentWithInitialPrompt(
           // worked: input stays unsent, the turn runs on, and startup says so (a469e).
           if (!prompt) return [name, hint, null, null,
             { status: "not_requested", reason: "not_requested", turn_started: false },
-            { status: "ready", reason: (resumed.kind === "claude" || resumed.kind === "codex") && observeNativeSession(name).state === "busy" ? "turn_running" : "composer_ready" }, fastState];
+            { status: "ready", reason: (resumed.kind === "claude" || resumed.kind === "codex") && observeNativeSession(name, undefined, false, await readDarwinProcessTable()).state === "busy" ? "turn_running" : "composer_ready" }, fastState];
           try {
             const initial = await sendInitialAgentPromptInLock(name, prompt, {
               ready_timeout: opts.ready_timeout ?? undefined, before_send: opts.before_send,
@@ -11400,7 +11504,7 @@ export async function openAgentWithInitialPrompt(
   // GrokとCursorは、起動の --model の値を利用者の既定へ書く（Cursorは版による）。起動の前後で、直前の値へ戻す。
   const launch = (): Promise<[string, string]> => {
     const admitted = async (): Promise<[string, string]> => {
-      const create = prepareAgentLaunch(kind, openOptions);
+      const create = prepareAgentLaunch(kind, openOptions, true);
       const created = await (opts.session_name ? withExecutionNativeAdmission(opts.session_name, create) : create());
       if (openOptions.claude_harness === "claude-machine") await assertClaudeMachineCameUp(created[0]);
       if (openOptions.codex_harness === "codex-machine") await assertCodexMachineCameUp(created[0]);

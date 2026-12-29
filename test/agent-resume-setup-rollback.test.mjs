@@ -66,6 +66,11 @@ test('a resume whose birth read fails names the cause and sends nothing',{skip,t
     if(created&&/^\/proc\/\d+\/stat$/.test(String(file)))throw Object.assign(new Error('fixture birth read failed'),{code:'EACCES'});
     return read(file,...args);
   });
+  const spawnAsync=childProcess.spawn; // macOS reads the births asynchronously
+  t.mock.method(childProcess,'spawn',function(binary,args,options){
+    if(created&&String(binary).endsWith('ps')&&args[1]?.endsWith('lstart='))return spawnAsync('/bin/sh',['-c','exit 1'],options);
+    return spawnAsync(binary,args,options);
+  });
   t.mock.method(childProcess,'spawnSync',function(binary,args,options){
     if(created&&((String(binary).endsWith('ps')&&args[1]?.endsWith('lstart='))||String(binary).endsWith('aiterm-process-start.exe')))return {status:1,stdout:'',stderr:'fixture'};
     const result=spawn(binary,args,options);

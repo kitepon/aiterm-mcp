@@ -873,8 +873,10 @@ export function resolveAcpChildSpawn(
   const shimDir = path.dirname(command);
   const expandToken = (token: string): string => {
     if (/^%_prog%$/i.test(token) || /^node(?:\.exe)?$/i.test(token)) return execPath;
-    if (/^%(?:~?dp0)%[\\/]?/i.test(token)) {
-      const rest = token.replace(/^%(?:~?dp0)%[\\/]?/i, "");
+    // %~dp0 takes no closing percent; %dp0% is the variable npm shims set from it.
+    const shimFolder = /^%(?:~dp0%?|dp0%)[\\/]?/i;
+    if (shimFolder.test(token)) {
+      const rest = token.replace(shimFolder, "");
       const parts = rest.split(/[\\/]+/).filter(Boolean);
       return path.join(shimDir, ...parts);
     }

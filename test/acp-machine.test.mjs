@@ -641,6 +641,14 @@ test("resolveAcpChildSpawn resolves Windows .cmd shims (including paths with spa
     assert.equal(res3.command, fakeExe);
     assert.deepEqual(res3.args, literalArgs);
 
+    // 3b. The batch "this file's folder" form %~dp0 has no closing percent, with or without a following separator
+    for (const folder of ["%~dp0", "%~dp0\\"]) {
+      const batchCmd = path.join(spacedDir, "batch.cmd");
+      fs.writeFileSync(batchCmd, `@echo off\r\n"${process.execPath}" "${folder}sub bin\\cli entry.mjs" %*\r\n`);
+      const res = resolveAcpChildSpawn(batchCmd, literalArgs, "win32", process.execPath);
+      assert.deepEqual(res.args, [fakeScript, ...literalArgs], folder);
+    }
+
     // 4. Unresolvable .cmd refuses explicitly instead of falling back to shell:true
     const badCmd = path.join(spacedDir, "unresolvable.cmd");
     fs.writeFileSync(badCmd, "@echo off\r\necho hello %*\r\n");

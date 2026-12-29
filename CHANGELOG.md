@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: on Windows, a machine seat host (`claude-machine`, `codex-machine`, ACP) no longer crashes when its state file is being read at the moment it is replaced, which left the seat reported as `starting` (or its last state). A `claude-machine` host also no longer crashes when it writes to a claude that has already ended. A running seat gets this after its host restarts.
+
 ## [0.70.194] - 2026-12-28
 
 - Fixed: on a `claude-machine` seat, a turn that Claude started by itself (or an earlier turn) no longer completes, fails or releases the input you are waiting for, and no longer makes the seat report `idle` while that input is queued. A send while such a turn runs is taken into it. A running seat gets this after its host restarts (close or hibernate and wake it).

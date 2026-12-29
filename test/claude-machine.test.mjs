@@ -348,6 +348,23 @@ test("host process: SIGTERM while a restart is pending ends the host and starts 
   } finally { r.host.kill("SIGKILL"); fs.rmSync(r.dir, { recursive: true, force: true }); }
 });
 
+test("host process: a line written to a claude that no longer reads does not crash the host; its exit is what is reported", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-epipe-"));
+  const bin = path.join(dir, "fake-claude.mjs"), closed = path.join(dir, "closed"), input = path.join(dir, "in.jsonl"), state = path.join(dir, "st.json");
+  fs.writeFileSync(bin, `import fs from "node:fs";
+fs.closeSync(0); fs.writeFileSync(${JSON.stringify(closed)}, "");
+setTimeout(() => process.exit(3), 1500);
+`);
+  const host = spawn(process.execPath, [fileURLToPath(new URL("../dist/claude-machine-host.js", import.meta.url)), "--stream-file", path.join(dir, "s.jsonl"), "--input-file", input, "--state-file", state, "--", process.execPath, bin], { stdio: "ignore" });
+  const exited = new Promise(res => host.on("exit", res));
+  try {
+    while (!fs.existsSync(closed)) await new Promise(res => setTimeout(res, 50));
+    fs.appendFileSync(input, "{}\n");
+    assert.equal(await exited, 3);
+    assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).state, "exited");
+  } finally { host.kill("SIGKILL"); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("host arguments split the host's own flags from the claude command", () => {
   const args = parseHostArgs(["--stream-file", "/s", "--input-file", "/i", "--state-file", "/t", "--deny-questions", "--", "claude", "--model", "m"]);
   assert.deepEqual(args.claude, ["claude", "--model", "m"]);

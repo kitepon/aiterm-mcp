@@ -63,7 +63,7 @@ psmuxは、POSIXのtmuxが送る切断の合図なしでsessionを止めるの�
 | `codex-cli` | Codex CLI | OpenAI model／effort |
 | `grok-cli` | Grok Build CLI | Grok model、live catalog照合 |
 | `cursor-cli` | Cursor Agent CLI | Cursor catalog上のGPT／Claude／Grok等 |
-| `antigravity-cli` | Google Antigravity CLI (`agy`) | `agy models`の完成ID、TUIと公式hookの完了相関 |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | `agy acp`のモデル系列とthought level、TUIと公式hookの完了相関 |
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/demo.gif" alt="aiterm-mcp デモ: pty_open → トークン削減した grep 読取 → Python REPL へネスト、すべて 1 個の永続セッションで" width="100%">
@@ -324,7 +324,7 @@ $ aiterm-wait --session codex1 --cursor <event_cursor>   # exit 0=done / 3=timeo
 
 Antigravity CLI 1.4.10は通常ユーザーの認証とproject設定を使う。公式の`agy`を導入・認証してから起動する。modelはeffortを含むcatalogの完成IDを渡す。起動中の設定変更は同じ会話を保ち、端末の既定modelは変更前へ戻す。グローバルMCP設定は`~/.gemini/config/mcp_config.json`、Aitermの完了hookは`~/.gemini/config/hooks.json`の名前付き項目へ加算する。実行中の送信には、その席だけの`queuedMessages: "send-immediately"`設定を使う。Antigravityが親の時は返りの`wait_process`と`pty_read(agent_transcript:true)`で回収する。`/boost`は多エージェント実行であり`fast`切替ではない。`agent_goal`は現在`native_goal_adapter_not_implemented`を返す（CLIの`/goal`自体が無いという意味ではない）。LinuxとmacOSでの再認証は、共有資格とキャッシュを消す公式`/logout`の実行前に個別の確認を求める。作業フォルダーの信頼確認が先に出た場合は、同じ認証セッションで対象フォルダーと公式の選択肢を表示する。フォルダーを信頼できる場合に進むと、入力欄が開いた後に個別のログアウト確認が表示される。端末が消失した`antigravity-machine`席は、有効な保存記録があれば通常の`pty_send`または`agent_launch(require_existing_resume:true)`で元の会話を開く。保存記録が秘密の環境変数を必要とする場合は、先に起動時環境から渡して厳密な再開を行う。
 
-Antigravity の `agent_models` は `agy models` で一覧を取得し、本文を送らずに開いた ACP セッションから既定モデルを確認する。
+Antigravity の `agent_models` は、本文を送らずに開いた ACP セッションからモデル系列・系列ごとの effort・既定モデルを取得する。
 
 Cursorの`model`は`gpt-5.6-luna`のようなbase model、`reasoning_effort`は`high`のように別指定する。adapterは現行`model-effort` IDを`cursor-agent models`へ照合し、起動中変更はCursor標準model pickerのparameter editorを使う。不在時は別modelへfallbackしない。
 
@@ -701,7 +701,7 @@ Claude認証は公式claude.com/cai/oauth/authorizeのPKCE要求と非秘密のc
 | `claude-code` | stream-jsonの制御要求`initialize`（Agent SDKの`supportedModels()`と同じ`models`） | hookとMCP serverを止め、sessionを保存しない。Claude Codeは`--effort ultracode`を受け付けるが一覧は返さないため、effort対応modelへ`ultracode`を足し、`adapter_efforts`で示す |
 | `grok-cli` | `grok agent stdio`の`initialize`（`_meta.modelState`） | modelごとのeffort。sessionは作らない |
 | `cursor-cli` | `cursor-agent models` | 素のmodel IDと、Aitermが`<model>-<effort>`へ連結できるeffortへ分ける。`-fast`版とeffortが途中に入るIDは候補にしない。使う時は完成形をeffortなしで`model`に渡す |
-| `antigravity-cli` | `agy models`と、本文を送らずに開いたACPセッション（既定モデル） | IDはeffortを含むので、そのまま渡す |
+| `antigravity-cli` | 本文を送らずに開いたACPセッション（`agy acp`） | IDはモデル系列。effortは別に渡す（effortを含む旧IDも受け付ける） |
 
 結果（`aiterm.agent-models.v1`）は`{ harness, source, harness_version, default_model, efforts, adapter_efforts, fast_unavailable, models: [{ id, display_name, efforts, default_effort, hidden, fast }] }`。`id`とeffortはそのまま`agent_launch`／`agent_configure`へ渡せる。上位の`efforts`は全modelの和。取得不能は`MODEL_CATALOG_UNAVAILABLE`、形式異常は`MODEL_CATALOG_INVALID`で、別の一覧へfallbackしない。`remote`を付けると、その端末のharnessの一覧を返す。
 
@@ -715,7 +715,7 @@ Claude認証は公式claude.com/cai/oauth/authorizeのPKCE要求と非秘密のc
 | `codex-cli` | Codex CLI | OpenAI model／effort |
 | `grok-cli` | Grok Build CLI | Grok model、live catalog照合 |
 | `cursor-cli` | Cursor Agent CLI | Cursor catalog上のGPT／Claude／Grok等 |
-| `antigravity-cli` | Google Antigravity CLI (`agy`) | `agy models`の完成ID（effortを含む） |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | `agy acp`のモデル系列（effortは別に指定。旧来のeffort込みIDも可） |
 
 対応するCLI（`claude`／`codex`／`grok`／`cursor-agent`／`agy`）の公式導入・認証が必要。CLI不在や不正な引数はsession作成前に明示失敗する。全harnessが通常project/user環境と同じ非ブロックdispatch契約を使う。
 

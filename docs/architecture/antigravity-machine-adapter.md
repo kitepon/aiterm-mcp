@@ -14,11 +14,22 @@
 
 ## Model catalog
 
-Function flow: public `agent_models` → `listAgentModels` → Antigravity catalog adapter → native `agy models`, plus a bounded `agy acp` metadata probe. The two Antigravity harness names expose the same existing model IDs, display names and effort values. CLI version comes from `agy --version`.
+Function flow: public `agent_models` → `listAgentModels` → Antigravity catalog adapter → bounded `agy acp` metadata probe. Both Antigravity harness names list model families (the `model` config option) with each family's `thought_level` choices. `default_model` is the family of the new session. CLI version comes from ACP `agentInfo`; `agy --version` runs only when `initialize` omits it.
 
-Data flow: `agy models` TSV → validated IDs and display names. ACP initialize → reuse the CLI’s cached authentication in an empty `session/new` in the requested directory → current model and effort → exact catalog ID → `aiterm.agent-models.v1`. Prefer the complete ID from ACP models and use the model and thinking-level config options for ACP replies without it. Close the disposable child after reading the selection. The probe submits no prompts, sign-in requests, or settings changes. An unavailable or unrecognized selection returns the existing catalog error.
+Data flow: ACP `initialize` → empty `session/new` in the requested directory, reusing the CLI's cached authentication → for every family other than the initial one, set the session back to the initial model and level (`agy` carries the previous level over), switch with `session/set_config_option`, and read its `thought_level` options and current value (`efforts: []` when the family offers none) → `aiterm.agent-models.v1`. A family whose own switch is refused is left out. A failed initialize, session or reset, a timeout, or no model option returns the existing catalog error; there is no fallback to `agy models`. Notifications are skipped. The whole probe keeps the 15 s and 1 MiB limits and submits no prompts or sign-in requests.
 
-The TUI launcher and configure path validate against `agy models`. An effort-only TUI launch reads the ACP default to identify which ID it validates. Configuration of a live TUI uses the observed composer for the selected model.
+The TUI launcher and configure path keep `agy models` rows (effort-specific IDs) as an internal table and pass only the resolved row ID to `--model` / `/model`. `resolveAntigravityModel` maps the request onto a row:
+
+| Request | Row |
+| --- | --- |
+| exact row, effort omitted or equal to its suffix | that row |
+| exact row, other effort | the suffix replaced; must exist |
+| family and effort | `<family>-<effort>` |
+| family only | configure keeps the current level if that row exists; otherwise (and on launch) the family's `default_effort` from the ACP catalog |
+| effort only | the current model (configure) or the default family (launch) with that effort |
+| no matching row | refused; nothing changes |
+
+Machine seats pass the requested ID to ACP unchanged, including older composite IDs: launch, resume and configure do no catalog lookup, and saved recipes are not migrated.
 
 ## Fail-Closed Resume (`--verify-load-list`)
 
@@ -31,10 +42,10 @@ With a confirmed missing native seat and a valid retained machine recipe, [stric
 
 - **Modes** (`session/set_mode`): `default`, `accept-edits`, `auto`, `plan`
 - **Config options** (`session/set_config_option`):
-  - `model` (10 models advertised by the logged-in account)
+  - `model` (the families advertised by the logged-in account)
   - `thought_level` (`low`, `medium`, `high`, etc. — mapped from `reasoning_effort`)
   - `mode` (`default`, `accept-edits`, `auto`, `plan`)
-- **`agent_configure` readback (composite catalog IDs)**: `agy acp` lists composite catalog IDs (`<family>-<effort>`, e.g. `gemini-4-neon-high`) in `models.availableModels`, but its `configOptions` report `model` as the family only (`gemini-4-neon`) paired with `thought_level` (`high`). Setting `model` to a composite ID is accepted and read back as family + effort, so `configureAntigravityMachineSeat` confirms the `model` step when `observedModel === value` OR (`observedEffort` is a non-empty string and `value === ${observedModel}-${observedEffort}`). That observed family is the confirmed family. A later `thought_level` step in the same call (a caller `effort` that differs from the ID's suffix) must read back `thought_level === effort` and the same `observedModel` as the confirmed family. Any other readback (different family or effort) is refused with `ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED`. The seat's `meta.model` and the receipt's `model` keep the requested ID (`model ?? observed family`); `acp_readback` reports the final `{ model: observed family, reasoning_effort: observed thought_level }`.
+- **`agent_configure` readback (composite catalog IDs)**: `agy acp` lists composite catalog IDs (`<family>-<effort>`, e.g. `gemini-4-neon-high`) in `models.availableModels`, but its `configOptions` report `model` as the family only (`gemini-4-neon`) paired with `thought_level` (`high`). Setting `model` to a composite ID is accepted and read back as family + effort, so `configureAntigravityMachineSeat` confirms the `model` step when `observedModel === value` OR (`observedEffort` is a non-empty string and `value === ${observedModel}-${observedEffort}`). That observed family is the confirmed family. A later `thought_level` step in the same call (a caller `effort` that differs from the ID's suffix) must read back `thought_level === effort` and the same `observedModel` as the confirmed family. Any other readback (different family or effort) is refused with `ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED`. The receipt's `model` keeps the requested ID; `meta.model` holds the observed family, the same value as the resume template (the resume recipe needs both to match); `acp_readback` reports the final `{ model: observed family, reasoning_effort: observed thought_level }`.
 - **Read-only (`write_scope: "read-only"`)**: passes `--sandbox` to `agy acp` and applies `--initial-mode plan` (plus host-side read-only mode/config enforcement).
 - **Turbo**: `agent_launch(harness: "antigravity-machine", auto_approve: true)` starts `agy acp --dangerously-skip-permissions` (verified CLI flag in 1.5.20). The flag auto-approves all native tool permission requests. A new seat defaults to normal ACP approval. An omitted field on resume retains the saved choice, and `false` turns it off for the new process. `write_scope: "read-only"` and Turbo cannot be combined. Project trust, ACP response handling, and shared Antigravity settings are independent. The launch receipt returns the applied Boolean. The existing Antigravity machine and Turbo remote launch preflight requires Aiterm 0.70.130 or later. Mid-turn steer: the host runs with `--concurrent-steer` ([acp-machine-host](acp-machine-host.md)).
 - **Caller system prompt / extra dirs**: passes `--add-dir <dir>` when Antigravity caller context dir is prepared.

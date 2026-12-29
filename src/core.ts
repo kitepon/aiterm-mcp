@@ -79,7 +79,7 @@ import { withExecutionInterruptEffectScope, bindExecutionNativeTarget, beforeExe
 import { ExecutionError } from "./execution-wire.js";
 import { readExecutionParentProcess } from "./execution-parent-process.js";
 import { isCursorMcpClient } from "aiterm-steer-delivery";
-import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
+import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
 import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readDarwinProcessTable, type ProcessTable, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
@@ -7284,7 +7284,7 @@ export async function listAgentModels(
     case "codex": return codexModelChoices(bin, options.include_hidden === true);
     case "grok": return grokModelChoices(bin, cwd);
     case "cursor": return cursorModelChoices(bin, cwd);
-    case "antigravity": return antigravityModelChoices(bin, cwd, true);
+    case "antigravity": return antigravityModelChoices(bin, cwd);
   }
 }
 
@@ -8446,10 +8446,10 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
   const readbackModel = typeof observedModel === "string" ? observedModel : model;
   if (model !== null && observedModel !== confirmedFamily)
     throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: The official ACP's model does not match the request.", 2);
-  const confirmedModel = model ?? readbackModel;
-  if (confirmedModel) withExecutionPreparation(name, () => {
+  // The resume recipe needs meta.model and the template to agree, so both hold the observed family, not the requested ID.
+  if (readbackModel) withExecutionPreparation(name, () => {
     if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    meta.model = confirmedModel;
+    meta.model = readbackModel;
     writeAgentMetadata(meta);
   });
   return { schema: "aiterm.agent-configure-result.v1", session_id: name, provider: "antigravity", harness: "antigravity-machine",
@@ -8674,12 +8674,12 @@ async function configureAgentInLock(
     if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no low-latency fast switch. Settings were not changed.");
     const bin = meta.agent_executable ?? resolveAgentBin(meta.kind);
     if (!bin) throw new AitermError("Antigravity CLI was not found", 2);
-    const catalog = antigravityModelChoices(bin, meta.cwd ?? process.cwd());
+    const cwd = meta.cwd ?? process.cwd();
+    const catalog = antigravityModelRows(bin, cwd);
     const current = antigravityCurrentModel(captureScreen(name, AGENT_TUI_READY_LINES), catalog);
     if (!current) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: Could not confirm the seat's current model", 2);
-    const requested = model ?? (effort ? current.replace(/-(low|medium|high|xhigh|max)$/, `-${effort}`) : current);
-    const target = catalog.models.find(item => item.id === requested);
-    if (!target || (effort && !target.efforts.includes(effort))) throw new AitermError("The combination of Antigravity model and effort is not in the catalog. Settings were not changed.", 2);
+    const requested = resolveAntigravityModel(catalog, model, effort, current, () => antigravityModelChoices(bin, cwd));
+    const target = catalog.models.find(item => item.id === requested)!;
     if (target.id !== current) {
       const config = path.join(meta.antigravity_home!, "settings.json");
       await withUserConfigLock(config, async () => {
@@ -10552,7 +10552,7 @@ function buildAgentCmd(
   if (kind === "claude") return buildClaudeAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "codex") return buildCodexAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "cursor") return buildCursorAgentCmd(bin, model, effort, prompt, meta, cursorFast);
-  if (kind === "antigravity") return antigravityAgentArgv(bin, model, effort, prompt, meta).map(shq).join(" ");
+  if (kind === "antigravity") return antigravityAgentArgv(bin, model, prompt, meta).map(shq).join(" ");
   return buildGrokAgentCmd(kind, bin, model, effort, prompt, meta);
 }
 
@@ -10846,11 +10846,9 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     const auth = antigravityAuthStatus(bin, cwd ?? process.cwd());
     if (auth.status === "unauthenticated") throw launchAuthRequired("antigravity-cli", `${auth.message}`);
     if (auth.status !== "authenticated") throw new AitermError(`ANTIGRAVITY_AUTH_REQUIRED: ${auth.message}`, 2);
-    const catalog = antigravityModelChoices(bin, cwd ?? process.cwd(), model === null && effort !== null);
-    const selected = model ?? catalog.default_model;
-    const choice = catalog.models.find(item => item.id === selected);
-    if (selected !== null && (!choice || (effort && !choice.efforts.includes(effort)))) {
-      throw new AitermError("The combination of Antigravity model and effort is not in the catalog", 2);
+    if (model !== null || effort !== null) {
+      const at = cwd ?? process.cwd();
+      model = resolveAntigravityModel(antigravityModelRows(bin, at), model, effort, null, () => antigravityModelChoices(bin, at));
     }
   }
   if (kind === "antigravity") mergeAntigravityHooks();
@@ -11034,7 +11032,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
             : kind === "claude" ? claudeAgentArgv(bin, model, effort, prompt, meta)
             : kind === "codex" ? codexAgentArgv(bin, model, effort, prompt, meta)
             : kind === "cursor" ? cursorAgentArgv(bin, model, effort, prompt, meta, cursorFast)
-            : kind === "antigravity" ? antigravityAgentArgv(bin, model, effort, prompt, meta)
+            : kind === "antigravity" ? antigravityAgentArgv(bin, model, prompt, meta)
             : grokAgentArgv(kind, bin, model, effort, prompt, meta);
           full = windowsAgentLaunchLine(cwd, [
             ...claudeRootEntries, ...(meta?.kind === "grok" ? grokEnvEntries(meta) : []), ...agentEnvEntries(meta, sid, envVars), ...seatForwardEntries(envVars),

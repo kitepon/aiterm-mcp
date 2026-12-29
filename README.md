@@ -63,7 +63,7 @@ That's it. The terminal in `t1` is real and persistent — `ssh`, `docker exec`,
 | `codex-cli` | Codex CLI | OpenAI model and effort controls; durable rollout completion |
 | `grok-cli` | Grok Build CLI | Grok model selected with `model`; live catalog check |
 | `cursor-cli` | Cursor Agent CLI | GPT, Claude, Grok, or another Cursor catalog model; normal transcript completion |
-| `antigravity-cli` | Google Antigravity CLI (`agy`) | Exact IDs from `agy models`; correlated native TUI hooks |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | Model families and thought levels from `agy acp`; correlated native TUI hooks |
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kitepon/aiterm-mcp/main/.github/demo.gif" alt="aiterm-mcp demo: pty_open, a token-reduced grep read, then a nested Python REPL — all in one persistent session" width="100%">
@@ -328,7 +328,7 @@ The canonical harness choices are listed in the [First run](#first-run-60-second
 
 Antigravity CLI 1.4.10 uses its normal user authentication and project configuration. Install and sign in with the official `agy` CLI before launching. Model IDs include their effort; pass the exact catalog ID. Configuration changes keep the same conversation and restore the user default model. Its global MCP file is `~/.gemini/config/mcp_config.json`; Aiterm adds its named completion hooks in `~/.gemini/config/hooks.json`. A session-only `queuedMessages: "send-immediately"` override gives running-turn sends the native immediate-send behavior. An Antigravity parent uses the returned `wait_process` and `pty_read(agent_transcript:true)`. Native `/boost` is a separate multi-agent workflow, not the `fast` speed switch. `agent_goal` currently returns `native_goal_adapter_not_implemented`; this does not mean the CLI lacks `/goal`. On Linux and macOS, `agent_auth(relogin:true)` offers a separate confirmation for the official `/logout`, which clears the shared credentials and cache. If agy first asks for workspace trust, the same auth session offers a bound choice for the displayed folder. Approve it only if you trust the folder. The separate sign-out confirmation appears after the CLI opens its composer. A retained `antigravity-machine` conversation can resume after native terminal loss through ordinary `pty_send` or strict `agent_launch(require_existing_resume:true)`. Use strict launch first when the recipe requires fresh secret environment values.
 
-For Antigravity, `agent_models` reads the list from `agy models` and the selected default from an ACP session opened without a prompt.
+For Antigravity, `agent_models` reads the model families, their efforts and the default from an ACP session opened without a prompt.
 
 A new terminal gets the environment of the MCP process that opened it (since 0.50.0, ADR 0081).
 Values from another caller that happened to start the tmux server first no longer appear in it.
@@ -729,7 +729,7 @@ Claude authentication URL receipts recognize the official claude.com/cai/oauth/a
 | `claude-code` | stream-json `initialize` control request (the same `models` the Agent SDK's `supportedModels()` returns) | Hooks and MCP servers are disabled and the session is not persisted. `ultracode` is added to models that support effort and reported in `adapter_efforts`, because Claude Code accepts `--effort ultracode` but the catalog does not report it. |
 | `grok-cli` | `grok agent stdio` `initialize` (`_meta.modelState`) | Per-model efforts; no session is created. |
 | `cursor-cli` | `cursor-agent models` | Split into base model IDs and the efforts Aiterm can append as `<model>-<effort>`. `-fast` variants and IDs with an embedded effort are not offered; pass such a full ID as `model` without an effort. |
-| `antigravity-cli` | `agy models`, plus an ACP session opened without a prompt for the selected default | IDs already include the effort; pass the exact ID. |
+| `antigravity-cli` | An ACP session (`agy acp`) opened without a prompt | IDs are model families; pass the effort separately. Older effort-including IDs stay accepted. |
 
 The result (`aiterm.agent-models.v1`) is `{ harness, source, harness_version, default_model, efforts, adapter_efforts, fast_unavailable, models: [{ id, display_name, efforts, default_effort, hidden, fast }] }`. Every `id` and effort can be passed to `agent_launch` and `agent_configure` as is; `efforts` at the top is the union across models. An unavailable catalog is `MODEL_CATALOG_UNAVAILABLE` and a malformed one is `MODEL_CATALOG_INVALID`; Aiterm never falls back to another list. With `remote`, the catalog comes from the harness on that host.
 
@@ -743,7 +743,7 @@ The result (`aiterm.agent-models.v1`) is `{ harness, source, harness_version, de
 | `codex-cli` | Codex CLI | OpenAI catalog model; native effort controls |
 | `grok-cli` | Grok Build CLI | Grok catalog model |
 | `cursor-cli` | Cursor Agent CLI | Cursor catalog model, including GPT/Claude/Grok; effort uses model parameter override |
-| `antigravity-cli` | Google Antigravity CLI (`agy`) | Exact ID from `agy models`, effort included |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | Model family from `agy acp`, effort passed separately; older effort-including IDs accepted |
 
 The selected harness CLI must be installed and authenticated. Use each product owner's official installer and updater; Aiterm does not distribute alternate CLI tarballs. For Antigravity CLI, install and sign in with the official `agy` CLI. For Cursor Agent CLI, use `curl https://cursor.com/install -fsS | bash` on macOS/Linux/WSL or `irm 'https://cursor.com/install?win32=true' | iex` on native Windows, authenticate once with `agent login`, and update with `agent update`; Aiterm invokes the unambiguous `cursor-agent` binary. Missing binaries, invalid model/effort values, unavailable Grok catalog models, and nonexistent `cwd` fail before a session exists.
 

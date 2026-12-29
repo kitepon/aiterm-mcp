@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { closeSession, observeAgentDone } from '../dist/core.js';
-import { antigravityCatalog, antigravityAuthPane, antigravityAuthChoiceKey, antigravityStartupAction, antigravityPaneObservation, mergeAntigravityHooks, createAntigravityAgentMetadata, antigravityTranscriptText, antigravityQuotaLimit } from '../dist/harnesses/antigravity.js';
+import { antigravityCatalog, antigravityAuthPane, antigravityAuthChoiceKey, antigravityStartupAction, antigravityPaneObservation, mergeAntigravityHooks, createAntigravityAgentMetadata, antigravityTranscriptText, antigravityQuotaLimit, resolveAntigravityModel } from '../dist/harnesses/antigravity.js';
 
 test('Antigravity trusts only the exact displayed workspace across native separators and wrapping', () => {
   const screen = 'C:\\Users\\kite\\long-\nfolder\\fixture\n\nDo you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit';
@@ -36,15 +36,33 @@ test('Antigravity distinguishes native generation, tool work, idle and blocked i
   assert.equal(antigravityPaneObservation('Do you trust the contents of this project?').state, 'blocked');
 });
 
-test('Antigravity catalog preserves real effort-specific IDs and selected model', () => {
-  const catalog = antigravityCatalog('gemini-4-argon-medium\tGemini 4 Argon (Medium)\r\ngemini-4-argon-high\tGemini 4 Argon (High)\r\n', 'gemini-4-argon-medium');
-  assert.equal(catalog.default_model, 'gemini-4-argon-medium');
-  assert.deepEqual(catalog.models.map(m => [m.id, m.efforts, m.default_effort]), [
-    ['gemini-4-argon-medium', ['medium'], 'medium'], ['gemini-4-argon-high', ['high'], 'high'],
-  ]);
-  assert.throws(() => antigravityCatalog('Please sign in', 'x'), /MODEL_CATALOG_INVALID/);
-  assert.throws(() => antigravityCatalog('x\tX\nx\tX', 'x'), /Duplicate model ID/);
-  assert.throws(() => antigravityCatalog('x\tX', 'y'), /Default model "y" is not in the list/);
+test('Antigravity catalog preserves real effort-specific IDs', () => {
+  const catalog = antigravityCatalog('gemini-4-argon-medium\tGemini 4 Argon (Medium)\r\ngemini-4-argon-high\tGemini 4 Argon (High)\r\n');
+  assert.equal(catalog.default_model, null);
+  assert.deepEqual(catalog.models.map(row => [row.id, row.efforts]), [['gemini-4-argon-medium', ['medium']], ['gemini-4-argon-high', ['high']]]);
+  assert.throws(() => antigravityCatalog('Please sign in'), /MODEL_CATALOG_INVALID/);
+  assert.throws(() => antigravityCatalog('x\tX\nx\tX'), /Duplicate model ID/);
+});
+
+test('Antigravity TUI resolves a family and effort to one agy models row', () => {
+  const rows = antigravityCatalog(['pro-low', 'pro-high', 'orchestrator'].map(id => id + '\t' + id).join('\n'));
+  let reads = 0;
+  const families = () => { reads++; return { default_model: 'pro', models: [{ id: 'pro', default_effort: 'high' }] }; };
+  const resolve = (model, effort, current = null) => resolveAntigravityModel(rows, model, effort, current, families);
+  assert.equal(resolve('pro', 'low'), 'pro-low');
+  assert.equal(resolve('pro-low', null), 'pro-low');
+  assert.equal(resolve('pro-low', 'low'), 'pro-low');
+  assert.equal(resolve('pro-low', 'high'), 'pro-high');
+  assert.equal(resolve('orchestrator', null), 'orchestrator');
+  assert.equal(resolve('pro', null, 'pro-low'), 'pro-low');
+  assert.equal(resolve(null, 'high', 'pro-low'), 'pro-high');
+  assert.equal(resolve(null, null, 'pro-low'), 'pro-low');
+  assert.equal(reads, 0);
+  assert.equal(resolve('pro', null), 'pro-high');
+  assert.equal(resolve('pro', null, 'orchestrator'), 'pro-high');
+  assert.equal(resolve(null, 'low'), 'pro-low');
+  for (const [model, effort, current] of [['pro', 'max'], ['orchestrator', 'high'], ['unknown', null], [null, 'high', 'orchestrator']])
+    assert.throws(() => resolve(model, effort, current), /not in the catalog/);
 });
 
 test('Antigravity authentication has explicit menus, wrapped OAuth URL and code input', () => {
@@ -463,12 +481,11 @@ test('Antigravity: a quota-stopped turn is rate_limited with the limit line; ano
   assert.equal(antigravityQuotaLimit(undefined), null);
 });
 
-test("public Antigravity model catalogs read the default through ACP and never run print mode", async () => {
+test("public Antigravity model catalogs list ACP families with their own thought levels and never send a prompt", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-models-"));
   const script = path.join(dir, "fake-agy.cjs");
   const bin = path.join(dir, process.platform === "win32" ? "agy.cmd" : "agy");
   const log = path.join(dir, "calls.jsonl");
-  const configOnly = path.join(dir, "config-only");
   const rejectAuth = path.join(dir, "reject-auth");
   const hashbang = process.platform === "win32" ? "" : "#!/usr/bin/env node\n";
   fs.writeFileSync(script, hashbang + `
@@ -477,24 +494,35 @@ const readline = require("node:readline");
 const record = value => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(value) + "\\n");
 const args = process.argv.slice(2);
 record(args);
-if (args.join(" ") === "models") {
-  console.log("gemini-pro-low\\tGemini Pro (Low)\\ngemini-pro-high\\tGemini Pro (High)");
-} else if (args.join(" ") === "--version") {
+if (args.join(" ") === "--version") {
   console.log("1.5.20");
 } else if (args.join(" ") === "acp") {
-  const methods = ["initialize", "session/new"];
+  // Real agy carries the previous thought_level over when the new family also offers it.
+  const families = { "gemini-pro": ["low", "high"], "gemini-lite": ["low"], "gemini-flash": ["low", "high"], orchestrator: [], refused: [] };
+  let model = "gemini-pro", level = "high";
+  const configOptions = () => [
+    { id: "model", currentValue: model, options: Object.keys(families).map(value => ({ value, name: value.toUpperCase() })) },
+    ...(families[model].length ? [{ id: "thought_level", currentValue: level, options: families[model].map(value => ({ value })) }] : []),
+  ];
   readline.createInterface({ input: process.stdin }).on("line", line => {
     const { id, method, params } = JSON.parse(line);
     record(method);
-    if (method !== methods.shift()) process.exit(2);
     const reply = { jsonrpc: "2.0", id };
     if (method === "initialize") reply.result = { protocolVersion: 1 };
-    if (method === "session/new" && Array.isArray(params.mcpServers) && params.mcpServers.length === 0) {
+    else if (method === "session/new") {
       if (fs.existsSync(${JSON.stringify(rejectAuth)})) reply.error = { code: -32000 };
-      else reply.result = { sessionId: "fixture", configOptions: [
-        { id: "model", currentValue: "gemini-pro" }, { id: "thought_level", currentValue: "high" }
-      ], ...(fs.existsSync(${JSON.stringify(configOnly)}) ? {} : { models: { currentModelId: "gemini-pro-low" } }) };
-    }
+      else reply.result = { sessionId: "fixture", configOptions: configOptions() };
+    } else if (method === "session/set_config_option") {
+      if (params.value === "refused") reply.error = { code: -32602 };
+      else {
+        if (params.configId === "model") {
+          model = params.value;
+          if (families[model].length && !families[model].includes(level)) level = families[model][0];
+        } else level = params.value;
+        reply.result = { configOptions: configOptions() };
+      }
+    } else process.exit(2);
+    console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {} }));
     console.log(JSON.stringify(reply));
   });
 } else process.exitCode = 3;
@@ -508,24 +536,27 @@ if (args.join(" ") === "models") {
       command: process.execPath, args: [path.resolve("dist/index.js")],
       env: { ...process.env, ANTIGRAVITY_BIN: bin }, stderr: "pipe",
     }));
-    for (const [harness, selected] of [["antigravity-cli", "gemini-pro-low"], ["antigravity-machine", "gemini-pro-high"]]) {
+    for (const harness of ["antigravity-cli", "antigravity-machine"]) {
       const response = await models(harness);
       assert.ok(!response.isError, JSON.stringify(response));
       const result = response.structuredContent;
       assert.equal(result.schema, "aiterm.agent-models.v1");
       assert.equal(result.harness, harness);
+      assert.equal(result.source, "agy acp");
       assert.equal(result.harness_version, "1.5.20");
-      assert.equal(result.default_model, selected);
-      assert.deepEqual(result.models.map(row => [row.id, row.efforts]), [["gemini-pro-low", ["low"]], ["gemini-pro-high", ["high"]]]);
-      fs.writeFileSync(configOnly, "");
+      assert.equal(result.default_model, "gemini-pro");
+      assert.deepEqual(result.models.map(row => [row.id, row.efforts, row.default_effort]), [
+        ["gemini-pro", ["low", "high"], "high"], ["gemini-lite", ["low"], "low"],
+        ["gemini-flash", ["low", "high"], "high"], ["orchestrator", [], null],
+      ]);
     }
+    const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+    assert.deepEqual(calls.filter(Array.isArray), [["acp"], ["--version"], ["acp"], ["--version"]]);
+    assert.ok(!calls.includes("session/prompt"));
     fs.writeFileSync(rejectAuth, "");
     const refused = await models("antigravity-cli");
     assert.ok(refused.isError);
     assert.match(refused.content[0].text, /MODEL_CATALOG_UNAVAILABLE/);
-    const query = [["models"], ["acp"], "initialize", "session/new", ["--version"]];
-    assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse),
-      [...query, ...query, ["models"], ["acp"], "initialize", "session/new"]);
   } finally {
     await client.close();
     fs.rmSync(dir, { recursive: true, force: true });

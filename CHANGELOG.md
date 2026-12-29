@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changed: `agent_models` for Antigravity lists model families with each family's own reasoning efforts, read from `agy acp` (no longer the effort-including IDs of `agy models`). `agent_launch` / `agent_configure` take a family with a separate `reasoning_effort`; older effort-including IDs stay accepted.
+- Fixed: an `antigravity-machine` seat configured with an effort-including model ID can be hibernated and resumed again (it became `resume_unavailable`). The configure receipt keeps the requested ID.
+
 ## [0.70.195] - 2026-12-29
 
 - Fixed: on macOS, a `/bin/ps` that does not finish (stuck in uninterruptible sleep) no longer blocks the MCP server. `pty_send`, `pty_read`, `pty_observe`, `pty_list`, `agent_launch` and resume run `ps` without blocking, give up at its deadline even when it cannot be killed, and treat that as "unknown", not "exited". The terminal identity check before each input compares tmux ids only; process start times are compared once per send, before input. A launch or resume whose start times cannot be read types nothing and can be tried again.

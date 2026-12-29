@@ -9,7 +9,7 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { configurationRequestDigest } from "../dist/configure-request.js";
-import { readAgentResumeTemplate } from "../dist/agent-lifecycle.js";
+import { readAgentResumeTemplate, refreshAgentResumeRecipe } from "../dist/agent-lifecycle.js";
 import { closeSession } from "../dist/core.js";
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 
@@ -84,7 +84,7 @@ readline.createInterface({ input: process.stdin }).on("line", raw => {
     assert.equal(duplicate.structuredContent.outcome, "outcome_unknown");
     assert.equal(received().length, 4);
 
-    // Composite catalog ids: family-only readback confirms; meta.model and the receipt keep the requested id.
+    // Legacy composite ids: family-only readback confirms; the receipt keeps the requested id, meta.model holds the family.
     const readbackOf = async settings => {
       const body = { id: randomUUID(), launch_id, digest: configurationRequestDigest(settings) };
       return apply(body, settings);
@@ -95,15 +95,18 @@ readline.createInterface({ input: process.stdin }).on("line", raw => {
     assert.equal(same.structuredContent.outcome, "applied", JSON.stringify(same));
     assert.deepEqual(readback(), { state: "confirmed", model: "gemini-4-neon", reasoning_effort: "high" });
     assert.equal(same.structuredContent.result.model, "gemini-4-neon-high");
-    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon-high");
+    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon");
+    assert.equal(refreshAgentResumeRecipe(loadAgentMetadata(session))?.model, "gemini-4-neon");
     const modelOnly2 = await readbackOf({ model: "gemini-4-neon-medium" });
     assert.equal(modelOnly2.structuredContent.outcome, "applied", JSON.stringify(modelOnly2));
     assert.deepEqual(readback(), { state: "confirmed", model: "gemini-4-neon", reasoning_effort: "medium" });
-    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon-medium");
+    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon");
+    assert.equal(refreshAgentResumeRecipe(loadAgentMetadata(session))?.model, "gemini-4-neon");
     const different = await readbackOf({ model: "gemini-4-neon-high", reasoning_effort: "low" });
     assert.equal(different.structuredContent.outcome, "applied", JSON.stringify(different));
     assert.deepEqual(readback(), { state: "confirmed", model: "gemini-4-neon", reasoning_effort: "low" });
-    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon-high");
+    assert.equal(loadAgentMetadata(session).model, "gemini-4-neon");
+    assert.equal(refreshAgentResumeRecipe(loadAgentMetadata(session))?.reasoning_effort, "low");
     // A readback that matches neither the id nor family-effort stays refused.
     for (const model of ["gemini-4-skew-high", "gemini-4-neon-xhigh"]) {
       const refused = await readbackOf({ model });

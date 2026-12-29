@@ -165,14 +165,14 @@ test("antigravity: mcp_config.json holds resolved values (0600) in a seat folder
     assert.equal(mode(rule), 0o600);
     assert.equal(mode(m.antigravity_caller_mcp_dir), 0o700);
   }
-  const argv = agy.antigravityAgentArgv("agy", "mdl", null, "do it", m);
+  const argv = agy.antigravityAgentArgv("agy", "mdl", "do it", m);
   const settings = JSON.parse(argv[argv.indexOf("--settings") + 1]);
   assert.deepEqual(settings, { queuedMessages: "send-immediately", trustedWorkspaces: [...new Set([tmp, fs.realpathSync(tmp), m.antigravity_caller_mcp_dir])] });
   assert.equal(argv[argv.indexOf("--add-dir") + 1], m.antigravity_caller_mcp_dir);
   assert.equal(argv.at(-1), "do it", "the prompt is sent as given");
   // without caller fields nothing changes
-  assert.deepEqual(agy.antigravityAgentArgv("agy", null, null, null), ["agy", "--dangerously-skip-permissions", "--settings", '{"queuedMessages":"send-immediately"}']);
-  assert.deepEqual(agy.antigravityAgentArgv("agy", null, null, "p", meta("antigravity")), ["agy", "--dangerously-skip-permissions", "--settings", '{"queuedMessages":"send-immediately"}', "--prompt-interactive", "p"]);
+  assert.deepEqual(agy.antigravityAgentArgv("agy", null, null), ["agy", "--dangerously-skip-permissions", "--settings", '{"queuedMessages":"send-immediately"}']);
+  assert.deepEqual(agy.antigravityAgentArgv("agy", null, "p", meta("antigravity")), ["agy", "--dangerously-skip-permissions", "--settings", '{"queuedMessages":"send-immediately"}', "--prompt-interactive", "p"]);
   assert.equal(core.firstDispatchText(m, "work"), "work", "a promptless seat's first input is sent as given: the rule is already loaded");
   // Instructions only: the folder holds the rule and no server file.
   const only = meta("antigravity", { aiterm_session: "caller_agy3" });
@@ -180,7 +180,7 @@ test("antigravity: mcp_config.json holds resolved values (0600) in a seat folder
   keep(only.antigravity_caller_mcp_dir);
   assert.ok(fs.existsSync(path.join(only.antigravity_caller_mcp_dir, ".agents", "rules", "aiterm.md")));
   assert.ok(!fs.existsSync(path.join(only.antigravity_caller_mcp_dir, ".agents", "mcp_config.json")));
-  assert.equal(agy.antigravityAgentArgv("agy", null, null, null, only).includes("--add-dir"), true);
+  assert.equal(agy.antigravityAgentArgv("agy", null, null, only).includes("--add-dir"), true);
   assert.throws(() => agy.writeAntigravityCallerFiles(meta("antigravity", { aiterm_session: "caller_agy2" }), null, mcp, name => name === "X-none" ? "" : undefined), /ANTIGRAVITY_MCP_ENV_UNAVAILABLE/);
   // >24,000-byte caller instructions split across aiterm.md, aiterm-2.md, ... (each <= 24,000 bytes with always_on frontmatter),
   // preserving tail sections (# Remote seat) without UTF-8 corruption and removing stale overflow chunks on rewrite.

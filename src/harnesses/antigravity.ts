@@ -14,8 +14,8 @@ import { agentEventPath, agentLineageFields, agentsDir, assertSessionName, creat
 import { assertCallerEnv, checkCallerInput, resolveCallerHeader, resolveStdioEnv, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 import { authUrl, type AgentAuthPane, type AgentAuthStatus } from "../agent-auth.js";
 
-// agy 1.4.10 exposes effort-specific IDs; overriding an ID's effort is rejected by the CLI.
-export function antigravityCatalog(stdout: string, selected: string | null = null): AgentModelCatalog {
+// The rows of `agy models` (effort-specific IDs). The TUI takes only these; agent_models lists ACP families instead.
+export function antigravityCatalog(stdout: string): AgentModelCatalog {
   const rows = (text: string) => text.split(/\r?\n/).filter(line => line.trim()).map(line => {
     const fields = line.split("\t");
     if (fields.length !== 2 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(fields[0]) || !fields[1].trim()) {
@@ -24,38 +24,68 @@ export function antigravityCatalog(stdout: string, selected: string | null = nul
     return { id: fields[0], display_name: fields[1] };
   });
   const models = rows(stdout).map(model => {
-    const effort = /-(low|medium|high|xhigh|max)$/.exec(model.id)?.[1] ?? null;
+    const effort = EFFORT_SUFFIX.exec(model.id)?.[1] ?? null;
     return { ...model, efforts: effort ? [effort] : [], default_effort: effort, hidden: false, fast: false };
   });
   return checkedCatalog("Antigravity", {
-    source: selected === null ? "agy models" : "agy models / agy acp", harness_version: null,
-    default_model: selected, models, adapter_efforts: {},
+    source: "agy models", harness_version: null, default_model: null, models, adapter_efforts: {},
   });
+}
+
+const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
+
+/**
+ * Turns a requested model (row ID or ACP family) and effort into the `agy models` row the TUI takes.
+ * `current` is the seat's row on configure and null on launch; `families` is read only when the rows cannot answer.
+ */
+export function resolveAntigravityModel(rows: AgentModelCatalog, model: string | null, effort: string | null, current: string | null,
+  families: () => AgentModelCatalog): string | null {
+  const row = (id: string) => rows.models.find(item => item.id === id);
+  const found = (id: string) => {
+    if (!row(id)) throw new AitermError("The combination of Antigravity model and effort is not in the catalog. Settings were not changed.", 2);
+    return id;
+  };
+  if (model !== null) {
+    const exact = row(model);
+    if (exact) return !effort || exact.efforts.includes(effort) ? model : found(`${model.replace(EFFORT_SUFFIX, "")}-${effort}`);
+    if (effort) return found(`${model}-${effort}`);
+    const level = current === null ? null : row(current)?.default_effort ?? null;
+    if (level && row(`${model}-${level}`)) return `${model}-${level}`;
+    const fallback = families().models.find(item => item.id === model)?.default_effort;
+    return found(fallback ? `${model}-${fallback}` : model);
+  }
+  if (!effort) return current;
+  const base = current !== null ? current.replace(EFFORT_SUFFIX, "") : families().default_model;
+  return found(`${base}-${effort}`);
 }
 
 export function realAntigravityHome(): string {
   return path.join(process.env.HOME ?? os.homedir(), ".gemini", "antigravity-cli");
 }
 
-export function antigravityModelChoices(bin: string, cwd: string, readDefault = false): AgentModelCatalog {
-  const options = { cwd, env: process.env, encoding: "utf8" as const, timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true };
-  const run = (args: string[]) => {
-    const r = spawnAgentControlCommand(bin, args, cwd, options);
-    if (r.error || r.status !== 0) throw catalogUnavailable("Antigravity", r.error?.message ?? r.stderr?.trim() ?? `exit=${r.status}`);
-    return r.stdout;
-  };
-  const catalog = antigravityCatalog(run(["models"]));
-  if (!readDefault) return catalog;
+const controlOptions = (cwd: string) => ({ cwd, env: process.env, encoding: "utf8" as const, timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true });
+
+function runAgy(bin: string, cwd: string, args: string[]): string {
+  const r = spawnAgentControlCommand(bin, args, cwd, controlOptions(cwd));
+  if (r.error || r.status !== 0) throw catalogUnavailable("Antigravity", r.error?.message ?? r.stderr?.trim() ?? `exit=${r.status}`);
+  return r.stdout;
+}
+
+export function antigravityModelRows(bin: string, cwd: string): AgentModelCatalog {
+  return antigravityCatalog(runAgy(bin, cwd, ["models"]));
+}
+
+/** The model families and their thought_level choices, read from the official ACP. */
+export function antigravityModelChoices(bin: string, cwd: string): AgentModelCatalog {
   // The worker completes the sequential ACP handshake within the synchronous legacy launcher boundary.
   const probe = fileURLToPath(new URL("../antigravity-catalog-probe.js", import.meta.url));
-  const result = spawnAgentControlCommand(liveNodeExecutable(), [probe, bin], cwd, { ...options, killSignal: "SIGKILL" });
-  if (result.error || result.status !== 0) throw catalogUnavailable("Antigravity", "Cannot get the default ACP model");
-  const { model, family, effort } = JSON.parse(result.stdout) as { model: string | null; family: string | null; effort: string | null };
-  const selected = model ?? (family && effort && catalog.models.some(item => item.id === `${family}-${effort}`) ? `${family}-${effort}` : family);
-  if (!selected || !catalog.models.some(item => item.id === selected))
-    throw catalogInvalid("Antigravity", "The default ACP model is not in the agy models list");
+  const result = spawnAgentControlCommand(liveNodeExecutable(), [probe, bin], cwd, { ...controlOptions(cwd), killSignal: "SIGKILL" });
+  if (result.error || result.status !== 0) throw catalogUnavailable("Antigravity", "Cannot get the model list from agy acp");
+  const { version, default_model, models } = JSON.parse(result.stdout) as
+    { version: string | null; default_model: string | null; models: Pick<AgentModelCatalog["models"][number], "id" | "display_name" | "efforts" | "default_effort">[] };
   return checkedCatalog("Antigravity", {
-    ...catalog, source: "agy models / agy acp", harness_version: run(["--version"]).trim(), default_model: selected,
+    source: "agy acp", harness_version: version ?? runAgy(bin, cwd, ["--version"]).trim(), default_model,
+    models: models.map(model => ({ ...model, hidden: false, fast: false })), adapter_efforts: {},
   });
 }
 
@@ -304,12 +334,12 @@ export function antigravityQuotaLimit(error: string | null | undefined): string 
   return m ? (m[1] ?? m[2]).trim() : null;
 }
 
-export function antigravityAgentArgv(bin: string, model: string | null, effort: string | null, prompt: string | null, meta?: AgentMetadata | null): string[] {
+export function antigravityAgentArgv(bin: string, model: string | null, prompt: string | null, meta?: AgentMetadata | null): string[] {
   // The seat folder and the cwd are trusted by --settings, or agy asks and then writes settings.json in ~/.gemini.
   const folder = meta?.antigravity_caller_mcp_dir;
   const trusted = folder ? [...new Set([meta.cwd, meta.cwd && fs.existsSync(meta.cwd) ? fs.realpathSync(meta.cwd) : null, folder].filter((item): item is string => !!item))] : [];
   const settings = JSON.stringify({ queuedMessages: "send-immediately", ...(folder ? { trustedWorkspaces: trusted } : {}) });
-  return [bin, "--dangerously-skip-permissions", "--settings", settings, ...(folder ? ["--add-dir", folder] : []), ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), ...(prompt ? ["--prompt-interactive", prompt] : [])];
+  return [bin, "--dangerously-skip-permissions", "--settings", settings, ...(folder ? ["--add-dir", folder] : []), ...(model ? ["--model", model] : []), ...(prompt ? ["--prompt-interactive", prompt] : [])];
 }
 
 export function antigravityBindingFile(meta: AgentMetadata): string {

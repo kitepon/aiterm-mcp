@@ -37,6 +37,6 @@ flowchart LR
   - Resuming opens a new Aiterm `launch_id` with `--mode load --session <vendor_session_id>`.
   - If `session/load` fails or `loadSession` is unadvertised, `acp-machine-host` emits `session_open_failed` and exits (`AGENT_RESUME_FAILED`), never falling back to `session/new`.
 - **Stream controls & unsupported operations**:
-  - `stream_read` returns unchanged stdout lines + normalized `state.pending`, `vendor: "cursor"`, `harness: "cursor-machine"`.
+  - `stream_read` returns unchanged stdout lines (over the answer limit: [Answer size](claude-machine-stream.md)) + normalized `state.pending`, `vendor: "cursor"`, `harness: "cursor-machine"`.
   - `stream_send` supports `user`, `control` (`cancel`, `set_mode`, `set_config_option`, `set_model`), and `response` (to pending server requests such as `session/request_permission`), with launch fencing via `expected_launch_id`.
   - **Unsupported on `cursor-machine`**: TUI screen approval (`agent_approval`), fork (`fork_from`), and `configuration_root`.

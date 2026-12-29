@@ -35,7 +35,7 @@
 
 ```
 { session_id, launch_id,
-  lines: string[],          // claudeのstdoutの行そのまま（JSON文字列。Aitermは解釈・再整形しない）
+  lines: string[],          // claudeのstdoutの行そのまま（JSON文字列。Aitermは解釈・再整形しない）。上限を超える行だけは下の「Answer size」
   current_launch_id: string, // 今の起動（`launch_id` はこの行の起動。前の起動のcursorなら違う）
   cursor: string,           // 次に渡す値（`<launch_id>:<byte offset>`、不透明）
   at_end: boolean,
@@ -46,17 +46,21 @@
 
 #### Answer size (0.70.198, all machine harnesses)
 
-One MCP message must stay under 10 MiB (the SDK's receiver refuses more), and a stream line is JSON inside JSON, so its size in the answer is larger than in the file. One reader (`readStreamLines` in `claude-machine-stream.ts`) serves the Claude, Codex and ACP streams:
+One MCP message must stay under 10 MiB (the SDK's receiver refuses more), and a stream line is JSON inside JSON, so its size in the answer is larger than in the file. One reader (`readStreamLines` in `claude-machine-stream.ts`) serves the Claude, Codex and ACP streams. `core.streamRead` passes it the limit, 10 MiB - 256 KiB as encoded in the answer. Readers inside the process (`claudeControlRequest`, `codexControlRequest`, `waitAcpControlReply`) pass no limit and always get the original lines.
 
 | Next whole line, size as encoded in the answer | Answer | Cursor |
 | --- | --- | --- |
-| fits with the lines already taken (sum at most 10 MiB - 256 KiB) | added unchanged | after the line |
+| fits with the lines already taken | added unchanged | after the line |
 | does not fit, other lines were taken | the answer ends before it, `at_end: false` | before the line |
-| first line and alone over the limit, valid JSON | the same JSON with every string over 64 KiB replaced by `[aiterm: <n> bytes omitted]`; type, ids and all other values stay | after the line |
-| the same, but not JSON or still over the limit | `{"aiterm":"line_omitted","bytes":<n>,"stream_offset":<offset>}` | after the line |
+| first line and alone over the limit | shortened: strings over 64 KiB are replaced by `[aiterm: <n> bytes omitted]`, longest first, only until the line fits; type, ids and all other values stay | after the line |
+| the same, but a Claude `control_request`, not JSON, still over the limit, or any exception while decoding, parsing or shortening | `{"aiterm":"line_omitted","bytes":<n>,"stream_offset":<offset>}` | after the line |
 | not whole yet (no newline) | nothing; the read waits as before | unchanged |
 
+A `control_request` is never shortened: a caller answers "allow" with the input it read (`updatedInput`), so a shortened input would be written into the user's file. The request stays in `state.pending`.
+
 This is the only case in which a returned line differs from the stdout line. The stream file keeps the original. Every whole line moves the cursor, so no line can stop a reader. Example: a Claude `Edit` puts the whole file into `tool_use_result.originalFile` (17.5 MB in one line, 2026-12-29).
+
+A seat on a terminal with an older Aiterm has no limit at the source. Its oversized answer fails with `REMOTE_ANSWER_TOO_LARGE` ([remote-terminal](remote-terminal.md)), and a caller that asks again from the same cursor gets the same failure. Exit: the terminal's Aiterm reaches 0.70.198.
 
 別の起動のcursorは `STREAM_CURSOR_STALE`（現在の `launch_id` を添える。呼び手は先頭から読み直す）。machine席でない席は `STREAM_UNSUPPORTED`。
 

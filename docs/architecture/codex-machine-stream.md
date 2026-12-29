@@ -21,7 +21,7 @@
 
 ## 公開tool（Claude machine席と同じ名前）
 
-`stream_read`: 入力と出力は [claude-machine-stream](claude-machine-stream.md) と同じ（`aiterm.stream-read.v1`）。ホストの `pending`（`{request_id, method, stream_offset, stream_end}`）は、公開境界で `subtype: method` と `tool_name: null` を補う。既存の `method` とオフセットを保ち、JSON-RPC 行は変更しない。リモートの Codex 保留要求を読むには受信側 Aiterm 0.70.127 以上が必要。`stream_send`: 1〜20行。許す形は次の3つだけで、中身は書き換えない（無い `uuid` / `request_id` だけ補う）。
+`stream_read`: 入力と出力は [claude-machine-stream](claude-machine-stream.md) と同じ（`aiterm.stream-read.v1`）。1回の返事の上限と、上限を超える行の扱いも同じ（同文書「Answer size」）。ホストの `pending`（`{request_id, method, stream_offset, stream_end}`）は、公開境界で `subtype: method` と `tool_name: null` を補う。既存の `method` とオフセットを保ち、JSON-RPC 行は変更しない。リモートの Codex 保留要求を読むには受信側 Aiterm 0.70.127 以上が必要。`stream_send`: 1〜20行。許す形は次の3つだけで、中身は書き換えない（無い `uuid` / `request_id` だけ補う）。
 
 | `type` | 許す中身 | hostがすること |
 | --- | --- | --- |

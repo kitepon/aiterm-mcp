@@ -202,7 +202,7 @@ Any other exit, or a data dir that cannot be read, is unknown for every name. A 
 | `nativeSessionRows(name)` | `tmux-runtime` | the same for creation and rollback: `null` when that name is unread |
 | `listNativeSessionRows` | `core` | five checked columns, plus the unread names |
 | `nativeSessionExists(name)` | `core` | uses `observeExecutionNativeSessions(name)`: true, false, or throws `PaneReadFailure` on unknown |
-| `sessionExists(name)` | `core` | tmux: `has-session`, unchanged. Windows: false only when absent is proven, else true. A stuck seat can still be closed, its name is not reused, and a wait does not end as `dead` |
+| `sessionExists(name)` | `core` | tmux: `has-session`, unchanged. Windows: false only when absent is proven, else true. A stuck plain seat can still be closed, its name is not reused, and a wait does not end as `dead`. An agent seat with a native identity record is refused (`identity_unknown`) until its server is read or its entries go: its close target cannot be verified |
 | `observeSessionNative` | `core` | skips `nativeSessionExists` inside a verified `withNativeSessionTarget` frame; its next targeted `display-message` verifies again |
 
 Re-read (at most 4 tries, 50 ms apart) only while the name asked for is unread; a read without a name is not repeated for unread names. One stuck server therefore costs the other seats one listing. tmux is one server that prints all rows, so there a blank row stays unknown for every name, re-read as before, and `listNativeSessionRows` throws `PaneReadFailure`.
@@ -217,10 +217,11 @@ Aiterm no longer runs `has-session` on Windows: `sessionExists` as above; the de
 | `readSeatTurns` | `turn: null`, not idle |
 | `observeSession`, `authSessionExists`, `observeSessionGeneration` | throws `PaneReadFailure`; never `exists: false` |
 | `pty_list` | the name goes to `unreadable_sessions` and gets no `vanished` row; the other rows are returned |
-| `maintainSavedAgentSessions` | uses the new read; unread names are in the live set given to `savedSessionRetirees` and its recheck |
+| `maintainSavedAgentSessions` | uses the new read; unread names are in the live set given to `savedSessionRetirees` and its recheck. A proven empty server (POSIX too) sweeps like any other known listing; the grace periods are unchanged |
 | `retireStaleHere` (`runtime-retire`) | with any unread seat, skips the `ended_servers` sweep: the seat's processes cannot be told from leftovers |
 | `legacyRootBusy` (`state-migration`) | busy, no migration |
 | `killAll` | unread names are in the target set, so the wait-lock check sees them |
+| `agentSessionChildren` (`agent_stop`) | an unread child stays a child of its recorded parent: the stop tries it and reports `failed` when it still cannot be read, never a parent-only `sent` |
 
 Unchanged on purpose, no effect follows from a missing name: `autoName` (`sessionExists` checks the result), `maintainAgentIdleClocks` (skips one sweep), `authTerminal`, the diagnostic session count, `witnessReceipt`.
 

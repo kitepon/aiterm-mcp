@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: on macOS, a `/bin/ps` that does not finish (stuck in uninterruptible sleep) no longer blocks the MCP server. `pty_send`, `pty_read`, `pty_observe`, `pty_list`, `agent_launch` and resume run `ps` without blocking, give up at its deadline even when it cannot be killed, and treat that as "unknown", not "exited". The terminal identity check before each input compares tmux ids only; process start times are compared once per send, before input. A launch or resume whose start times cannot be read types nothing and can be tried again.
 - Fixed: on Windows, a machine seat host (`claude-machine`, `codex-machine`, ACP) no longer crashes when its state file is being read at the moment it is replaced, which left the seat reported as `starting` (or its last state). A `claude-machine` host also no longer crashes when it writes to a claude that has already ended. A running seat gets this after its host restarts.
 
 ## [0.70.194] - 2026-12-28

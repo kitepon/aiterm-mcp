@@ -7,7 +7,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import { deliveryChildGone, type readAgentTranscriptResult } from "./core.js";
 import { ensureStateRoot, writeJson0600, type AgentTurnBoundary, type AgentWaitObservation } from "./agent-shared.js";
-import { readProcessIdentities } from "./process-runtime.js";
+import { readProcessIdentities, readProcessIdentitiesAsync } from "./process-runtime.js";
 import { defaultStateRoots, migratedFromMarker, pinStateBase, runtimeStateBase, stateBasePinned } from "./state-root.js";
 import { acquireMigrationLock, migrateOrStampLocked, waitForMigrationCommit } from "./state-migration.js";
 import { deliveryOwnerPrefix } from "./parent-delivery-owners.js";
@@ -70,6 +70,8 @@ export interface ParentDeliveryDependencies {
   verify: typeof verifyParent;
   // 指定したpidのうち、今あるprocessの開始時刻を返す。全processの一覧は取らない。開始時刻を読めないprocessはnull。
   processes: (pids: number[]) => { pid: number; started_identity: string | null }[];
+  /** The periodic owner check; asynchronous by default so that a stalled macOS ps does not block the server. */
+  sweepProcesses: (pids: number[]) => { pid: number; started_identity: string | null }[] | Promise<{ pid: number; started_identity: string | null }[]>;
   // そのpidのprocessが今あるか。OSへ直接聞き、processを起動しない。
   exists: (pid: number) => boolean;
   now: () => number;
@@ -163,15 +165,18 @@ export class ParentDeliveryManager {
   private lastHeartbeat = Number.NEGATIVE_INFINITY;
 
   constructor(options: { root?: string; state_root?: string; parent_kind?: "claude" | "cursor"; remote?: boolean; execution?: ParentManagerExecution;
+    /** This process's identity, read ahead by an async caller on macOS. */
+    own_process?: { pid: number; started_identity: string | null };
     dependencies?: Partial<ParentDeliveryDependencies> } = {}) {
     this.execution = options.execution;
     this.deps = { observe: observeAnywhere, answer: answerAnywhere, submit: submitParentAnswer,
-      verify: verifyParent, processes: readProcessIdentities, exists: processExists, childGone: deliveryChildGone, childCheckMs: 30_000,
+      verify: verifyParent, processes: readProcessIdentities,
+      sweepProcesses: options.dependencies?.processes ?? readProcessIdentitiesAsync, exists: processExists, childGone: deliveryChildGone, childCheckMs: 30_000,
       now: () => performance.now(), wall: () => Date.now(), ...options.dependencies,
       ...(options.execution ? { submit: options.execution.submit } : {}) };
     if (options.state_root !== undefined && !path.isAbsolute(options.state_root))
       throw new AitermError("PARENT_DELIVERY_STATE_INVALID: Cannot confirm the delivery storage location", 2);
-    const ownProcess = this.deps.processes([process.pid]).find((entry) => entry.pid === process.pid);
+    const ownProcess = options.own_process ?? this.deps.processes([process.pid]).find((entry) => entry.pid === process.pid);
     if (!ownProcess || ownProcess.started_identity === null) throw new AitermError("PARENT_DELIVERY_OWNER_UNKNOWN: Cannot identify the delivery process", 2);
     this.owner = { pid: process.pid, started_identity: ownProcess.started_identity, closed: false, removal_safe: true };
     // Choosing the default root and announcing the owner on it are one step under the migration lock: a sibling that
@@ -753,7 +758,9 @@ export class ParentDeliveryManager {
     if (unverified.length > 0) {
       // 覚えた時刻が持ち主ごとにずれると、1分の間に何度もprocessを起こす。照合する回は、全員を1回で照合し直して時刻を揃える。
       unverified.push(...remembered);
-      const processes = this.deps.processes([...new Set(unverified.map((entry) => entry.pid))]);
+      const read = this.deps.sweepProcesses([...new Set(unverified.map((entry) => entry.pid))]);
+      const processes = Array.isArray(read) ? read : await read;
+      if (this.closing) return;
       for (const entry of unverified) {
         const row = processes.find((candidate) => candidate.pid === entry.pid);
         // pidは居ると出たのにprocess表に無いのは、照会の直前に終了したか、終了したprocessの名残

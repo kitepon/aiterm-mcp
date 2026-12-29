@@ -1,8 +1,10 @@
 import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 // The fake harness stays alive while its child shell renders controlled panels.
 // Match that shell to the renderer below, including native Windows PowerShell 7.
+// SaveNothing: PSReadLine neither reads nor writes the account-wide ConsoleHost_history.txt, whose "used by another process"
+// error lands below the prompt and breaks readiness (run 52477812220). Its path comes from the Known Folder, so it is not moved per test.
 export const agentFixtureShellCommand = process.platform === 'win32'
-  ? 'pwsh -NoLogo -NoProfile'
+  ? "pwsh -NoLogo -NoProfile -NoExit -Command 'Set-PSReadLineOption -HistorySaveStyle SaveNothing'"
   : '/bin/sh -i';
 
 export function agentFixturePrint(text) {

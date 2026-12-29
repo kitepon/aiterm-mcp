@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
 import { parseNativeSessionReceipt, nativeSessionCondition } from "./native-session.js";
+import { psmuxDataDir } from "./psmux-data-dir.js";
 
 // 公開本文64KiBのBase64に加え、UTF-8初期化文・scriptblock構文・paste markerを含む。
 // 最大本文の変換増分は336byte以内。本文の公開上限は変えず、内部の包みを512byte確保する。
@@ -22,15 +22,6 @@ async function readPayload(): Promise<Buffer> {
     chunks.push(bytes);
   }
   return Buffer.concat(chunks);
-}
-
-function psmuxDataDir(): string {
-  const override = process.env.PSMUX_DATA_DIR;
-  if (override) {
-    if (!path.isAbsolute(override)) throw new Error("PSMUX_DATA_DIR must be absolute");
-    return override;
-  }
-  return path.join(process.env.USERPROFILE || os.homedir(), ".psmux");
 }
 
 async function sendCommand(port: number, key: string, command: string, expectedResponse?: string): Promise<void> {

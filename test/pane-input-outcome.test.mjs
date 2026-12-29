@@ -13,7 +13,7 @@ import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
 import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
 import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
 import {requireExecutionEffectScope,withExecutionEffectScope} from '../dist/execution-effect.js';
-import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
+import {readDarwinProcessTable,readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
 import {readAgentActivity} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
 import {SOCK,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
@@ -71,13 +71,13 @@ setInterval(()=>{if(delayed&&fs.existsSync(${JSON.stringify(keys+'-allow-ready')
  process.env.CODEX_BIN=bin;core.__testSetAgentTuiReadyStableSamples(1);
  t.after(()=>{core.__testSetAgentTuiReadyStableSamples(null);core.killAll();});
  if(resumeEnv){process.env.PEERTABLE_ROOM="saved room ' $() ; #{pane_id} \\ literal";process.env.PEERTABLE_MEMBER=';';delete process.env.AITERM_TEST_UNSET;}
- const [name]=core.openAgent('codex',{session_name:seatName??tag,agent_done:true,cwd:process.env.HOME,
+ const [name]=await core.openAgentWithInitialPrompt('codex',{session_name:seatName??tag,cwd:process.env.HOME,
   ...(resumeEnv?{env_vars:['PEERTABLE_ROOM','PEERTABLE_MEMBER','AITERM_TEST_UNSET']} : {}),...(recipe?{model:'fixture-model',reasoning_effort:'high'}:{})});
  // Exercise service accounts with a noninteractive login shell, independently of the test runner's account.
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'set-option','-g','default-shell','/usr/bin/false'],{encoding:'utf8'}).status,0);
  let live;
  for(const until=Date.now()+5000;Date.now()<until;await sleep(40)){
-  live=core.observeSession(name);if(live.state==='idle'&&live.harness_alive===true)break;
+  live=core.observeSession(name,undefined,await readDarwinProcessTable());if(live.state==='idle'&&live.harness_alive===true)break;
  }
  assert.equal(live.state,'idle',JSON.stringify(live));assert.equal(live.harness_alive,true);
  const meta=JSON.parse(fs.readFileSync(agentMetadataPath(name,live.launch_id),'utf8'));
@@ -222,16 +222,18 @@ test('pinned: a refusal after a standalone key or a frames own send is unknown o
  const {withNativeSessionTarget,tmuxCommand}=await import('../dist/tmux-runtime.js');
  const {NativeIdentityError}=await import('../dist/errors.js');
  for(let failOn=2;failOn<=7;failOn++){
-  fs.rmSync(f.keys+'-draft',{force:true});
-  let calls=0,typedA=false,error=null;
+  // One marker per round: text left in the composer, or a late write of an earlier round, never counts for this one.
+  const marker='k'+failOn+'k';
+  let calls=0,error=null;
   try{withNativeSessionTarget(receipt,()=>{if(++calls>=failOn)throw new NativeIdentityError('AGENT_RESUME_UNCONFIRMED: fixture','identity_unknown');},()=>{
-   tmuxCommand(false,'send-keys','-t',f.name,'-l','a');typedA=true;core.sendKeyResult(f.name,'Enter');
+   tmuxCommand(false,'send-keys','-t',f.name,'-l',marker);core.sendKeyResult(f.name,'Enter');
   });}catch(e){error=e;}
-  const reached=fs.existsSync(f.keys+'-draft')&&fs.readFileSync(f.keys+'-draft','utf8').includes('a');
-  const row={failOn,verifyCalls:calls,cls:error?.constructor.name??null,input:error?.resumeFailure?.input??(error?.inputIssued===undefined?null:(error.inputIssued?'unknown':'not_sent')),text_reached_pane:reached};
-  if(failOn===7)assert.equal(error,null,'verify is not reached again');
-  else{assert.ok(error,'the refusal is raised');
-   const input=error.resumeFailure?error.resumeFailure.input:(error.inputIssued?'unknown':'not_sent');
-   assert.equal(input,reached?'unknown':'not_sent','failOn '+failOn+': input follows the effect');}
+  if(failOn===7){assert.equal(error,null,'verify is not reached again');continue;}
+  assert.ok(error,'the refusal is raised');
+  const input=error.resumeFailure?error.resumeFailure.input:(error.inputIssued?'unknown':'not_sent');
+  // The fixture writes after it reads the key, later than send-keys returns. Enter moves the draft into the submitted lines.
+  const reached=()=>[f.keys+'-draft',f.keys].some(path=>fs.existsSync(path)&&fs.readFileSync(path,'utf8').includes(marker));
+  for(const until=Date.now()+(input==='unknown'?5000:500);!reached()&&Date.now()<until;)await sleep(20);
+  assert.equal(input,reached()?'unknown':'not_sent','failOn '+failOn+': input follows the effect');
  }
 });

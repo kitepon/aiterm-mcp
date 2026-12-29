@@ -162,7 +162,7 @@ Function/data flow: `runTmux` conditional command → marker → `has-session` o
 | creation marker `0` | `native_creation_marker_changed` | throw |
 | all match, or the read itself blank/partial | unevaluated | re-issue the same conditional command, at most 4 tries 50 ms apart; then `native_condition_unevaluated` (not an identity refusal) |
 
-The refusal branch ran, so the effect did not: re-issuing is not a second effect. `allowRefusal` callers (setup rollback close) keep their result after the same bounded re-issue. Blank or partial rows in `list-sessions` reads (`nativeSessionRows`, `parseExecutionNativeSessions`) are an unavailable listing, never absence; `verifyCreatedNative` reads a blank pane row as "identity unreadable", not "replaced". The Mac GUI LaunchAgent sets `ProcessType=Interactive` so a newly started server and its seats run at normal priority; a server already running keeps its priority until it restarts.
+The refusal branch ran, so the effect did not: re-issuing is not a second effect. `allowRefusal` callers (setup rollback close) keep their result after the same bounded re-issue. Blank or partial rows in `list-sessions` reads (`nativeSessionRows`, `parseExecutionNativeSessions`, `listNativeSessionRows`) are an unavailable listing, never absence; `verifyCreatedNative` reads a blank pane row as "identity unreadable", not "replaced". The Mac GUI LaunchAgent sets `ProcessType=Interactive` so a newly started server and its seats run at normal priority; a server already running keeps its priority until it restarts.
 
 ### Session creation on a stalled server (POSIX)
 
@@ -179,3 +179,54 @@ tmux 3.7+ expands option names and `new-session -s` as formats too, so the same 
 | reading | `list-sessions` non-zero | no re-read |
 
 `@aiterm_env_keys` is written after the chain; if it still fails, an unpinned creation closes its session. A guarded (execution contract) creation has one issue slot: its creation chain is never re-issued.
+
+### Windows `psmux` listings: unread is never absent (0.70.197)
+
+Cause (CI job 162657362732): `psmux` `list-sessions` does not report a live server it could not read (marlocarlo/psmux#809). A 500 ms read timeout prints a blank row; a 200 ms connect timeout prints no row. 3.3.8 always exits 0. 3.4.0 exits 1 with `psmux: no server running on ...` when no server answered, live ones included. `listNativeSessionRows` dropped blank rows, so a live seat read as `session_missing`. It also asked for `#{pane_current_command}`, a system-wide process scan on the server's one main loop, only to learn whether a name exists.
+
+`psmux` runs one server per session and registers it as `<data dir>/<WIN_NS>__<name>.port` and `.key` (`.key` is written first). The listing deletes the entries of a server whose recorded process is gone or whose port refuses; a closing server deletes both itself. The standby server `<WIN_NS>____warm__` is hidden. On 3.3.8 `has-session` deletes only the `.port` of a live server after a connect timeout; the server writes it back on its 5 s tick, later when stalled. So after a listing, a `.port` or `.key` that is still there without a row is a server that was not read. No PID or birth check is needed.
+
+| Listing: exit 0, or exit 1 with `no server running` | `.port` or `.key` after it | Name is |
+| --- | --- | --- |
+| row for the name | any | present |
+| no row, or only blank rows | neither | absent |
+| no row, or only blank rows | either | unread |
+
+Any other exit, or a data dir that cannot be read, is unknown for every name. A missing data dir has no servers. Blank rows need no handling of their own: their names are the unread ones.
+
+| Port | Owner | In / out |
+| --- | --- | --- |
+| `psmuxDataDir()` | one exported function, used by `psmux-send-worker` and `tmux-runtime` (no import of `tmux-runtime` state into the worker) | `PSMUX_DATA_DIR` (absolute), else `%USERPROFILE%\.psmux` |
+| `unreadPsmuxSessions(listed)` | `tmux-runtime` | names listed -> registered names of `WIN_NS` without a row, `__warm__` left out; `[]` off Windows |
+| `observeExecutionNativeSessions(name?)` | `core` | `{state:"known", sessions, unread}` or `{state:"unknown"}`. With `name`: `unknown` when that name is unread, so a caller that asks for one seat keeps its existing unknown branch. Every caller that looks for one seat passes the name, `resume-state-cli` included. Without it: the caller must handle `unread` |
+| `nativeSessionRows(name)` | `tmux-runtime` | the same for creation and rollback: `null` when that name is unread |
+| `listNativeSessionRows` | `core` | five checked columns, plus the unread names |
+| `nativeSessionExists(name)` | `core` | uses `observeExecutionNativeSessions(name)`: true, false, or throws `PaneReadFailure` on unknown |
+| `sessionExists(name)` | `core` | tmux: `has-session`, unchanged. Windows: false only when absent is proven, else true. A stuck plain seat can still be closed, its name is not reused, and a wait does not end as `dead`. An agent seat with a native identity record is refused (`identity_unknown`) until its server is read or its entries go: its close target cannot be verified |
+| `observeSessionNative` | `core` | skips `nativeSessionExists` inside a verified `withNativeSessionTarget` frame; its next targeted `display-message` verifies again |
+
+Re-read (at most 4 tries, 50 ms apart) only while the name asked for is unread; a read without a name is not repeated for unread names. One stuck server therefore costs the other seats one listing. tmux is one server that prints all rows, so there a blank row stays unknown for every name, re-read as before, and `listNativeSessionRows` throws `PaneReadFailure`.
+
+Aiterm no longer runs `has-session` on Windows: `sessionExists` as above; the desktop-access wait in `tmux-runtime` waits for the row; the refusal read before `classifyNativeRefusal` takes unread as unevaluated; `aiterm-session-alive` answers 2 (cannot tell) for unread.
+
+| Caller | Unread seat |
+| --- | --- |
+| `assertAgentSendHarness` | `AgentResumeError` `identity_unknown`, not `session_missing`; input to the other seats goes through |
+| `vanishedAgentNative` | not vanished, so no second resume |
+| `deliveryChildGone` | `null` |
+| `readSeatTurns` | `turn: null`, not idle |
+| `observeSession`, `authSessionExists`, `observeSessionGeneration` | throws `PaneReadFailure`; never `exists: false` |
+| `pty_list` | the name goes to `unreadable_sessions` and gets no `vanished` row; the other rows are returned |
+| `maintainSavedAgentSessions` | uses the new read; unread names are in the live set given to `savedSessionRetirees` and its recheck. A proven empty server (POSIX too) sweeps like any other known listing; the grace periods are unchanged |
+| `retireStaleHere` (`runtime-retire`) | with any unread seat, skips the `ended_servers` sweep: the seat's processes cannot be told from leftovers |
+| `legacyRootBusy` (`state-migration`) | busy, no migration |
+| `killAll` | unread names are in the target set, so the wait-lock check sees them |
+| `agentSessionChildren` (`agent_stop`) | an unread child stays a child of its recorded parent: the stop tries it and reports `failed` when it still cannot be read, never a parent-only `sent` |
+
+Unchanged on purpose, no effect follows from a missing name: `autoName` (`sessionExists` checks the result), `maintainAgentIdleClocks` (skips one sweep), `authTerminal`, the diagnostic session count, `witnessReceipt`.
+
+Protects: overwriting existing state (a second resume of a conversation whose server is alive) and data loss (retention, retirement, migration or process cleanup under a live seat; a dropped parent delivery). Self-exit: nothing is stored. The unknown ends when a listing reads the server or its entries go: a closing server deletes them, a dead one's `.port` is deleted by the next listing, a lone `.key` by `psmux`'s orphan sweep (60 s grace, one sweep per 300 s). A server that is alive but stuck stays unknown for its own seat only.
+
+Limit: from a desktop session, 3.3.8 deletes the whole entry of a live server it may not open (ADR 0109); that server reads as absent until it writes the entry back. The access grant of ADR 0109 covers it.
+
+Tests: 3.3.8 exit 0 and 3.4.0 exit 1, each with `.port` left and with nothing left; `.key` without `.port`; `__warm__` ignored; a blank row; one unread seat while another takes input; closing an unread seat; `pty_list`, retention, `retireStaleHere` and migration with an unread seat; a tmux blank row still unknown. `test/seat-env.mjs` gives each Windows test process its own `PSMUX_DATA_DIR` when none is set, so parallel files stop scanning each other's servers; one test keeps the default path covered.

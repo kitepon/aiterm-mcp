@@ -250,10 +250,10 @@ test("立てた直後に控えを消されていても、本体が書き戻す�
   const run = accessRun({
     pid: n => n < 3 ? { code: 1, stdout: "" } : { code: 0, stdout: "4321\r\n" },
     grant: "ok",
-    has: n => ({ code: n < 2 ? 1 : 0, stdout: "" }),
+    has: n => ({ code: n < 2 ? 1 : 0, stdout: "seat\n" }),
   });
   assert.equal(run.result, "granted");
-  assert.deepEqual(run.calls, ["display-message", "display-message", "display-message", "grant:4321", "has-session", "has-session"]);
+  assert.deepEqual(run.calls, ["display-message", "display-message", "display-message", "grant:4321", "list-sessions", "list-sessions"]);
   assert.equal(run.paused, 750);
 });
 

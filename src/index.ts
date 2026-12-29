@@ -1065,15 +1065,17 @@ registerRemoteAwareTool(
     description: "List of held sessions (name / current foreground command / attach state / size / agent info).",
     inputSchema: {
       env_keys: z.array(z.string()).optional().describe("Non-secret environment variable names for ownership checks. Returns only the specified keys"),
-      include: z.array(z.enum(["turn", "own_work"])).max(2).optional().describe(
-        "Facts to add to agent seat rows. turn: the seat's current turn (running / idle / null when unreadable). own_work: work the seat started itself that has not finished (processes, child_results, tasks). Calls that omit this behave as before and do not compute it (so calls such as version checks do not get heavy)"),
+      include: z.array(z.enum(["turn", "own_work", "vanished"])).max(3).optional().describe(
+        "Facts to add to agent seat rows. turn: the seat's current turn (running / idle / null when unreadable). own_work: work the seat started itself that has not finished (processes, child_results, tasks). vanished: also list the seats of every harness whose terminal is gone, with each conversation ID checked against Aiterm's own binding (without it only Claude seats are listed as vanished). Calls that omit this behave as before and do not compute it (so calls such as version checks do not get heavy)"),
     },
     outputSchema: {
       schema: z.literal("aiterm.pty-list-result.v1"),
       observed_at: z.string(),
+      unreadable_sessions: z.array(z.string()).optional().describe(
+        "Agent seats whose records cannot be read or contradict each other; with include:[\"vanished\"] also when the binding disagrees. What conversation they hold is unknown. Absent (older remote version) means unknown, not empty"),
       sessions: z.array(z.object({
         session_id: z.string(), current_command: z.string().describe(
-          "Foreground command. Seats in states such as hibernation show the state name (hibernated etc.); a Claude seat whose terminal is gone (container restart etc.) shows \"vanished\". Resumed by the next send"),
+          "Foreground command. Seats in states such as hibernation show the state name (hibernated etc.); a Claude seat (with include:[\"vanished\"], any agent seat) whose terminal is gone (container restart etc.) shows \"vanished\". Resumed by the next send"),
         attached: z.boolean(),
         width: z.number(), height: z.number(),
         harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).nullable(),
@@ -1111,7 +1113,7 @@ registerRemoteAwareTool(
     try {
       await core.maintainAgentIdleClocks();
       await core.maintainSavedAgentSessions();
-      const result = core.listSessionsResult(env_keys, undefined, { vanished: true });
+      const result = core.listSessionsResult(env_keys, undefined, { vanished: true, all: include?.includes("vanished") });
       // One read of each seat per call, shared by `include` and the caller-marked seat_turns meta (two readers of one seat leave one without the span lock).
       const agents = result.sessions.filter(session => session.harness !== null).map(session => session.session_id);
       const exclusions = extra._meta && typeof extra._meta === "object" ? (extra._meta as Record<string, unknown>)["aiterm/own_work_exclusions"] : undefined;
@@ -1131,7 +1133,7 @@ registerRemoteAwareTool(
 type SharedSeatReads = { turns: () => Promise<core.SeatTurnsResult>; ownWork: () => Promise<Map<string, core.OwnWork>> };
 
 /** pty_list include (0.70.108): the seat's turn and own work as plain fields of its row, the same reads seat_turns uses. */
-async function withSeatFacts<T extends { session_id: string; harness: string | null }>(sessions: T[], include: Array<"turn" | "own_work">, shared: SharedSeatReads): Promise<T[]> {
+async function withSeatFacts<T extends { session_id: string; harness: string | null }>(sessions: T[], include: Array<"turn" | "own_work" | "vanished">, shared: SharedSeatReads): Promise<T[]> {
   const turns = include.includes("turn") ? await shared.turns() : null;
   const work = include.includes("own_work") ? await shared.ownWork().catch(() => new Map<string, core.OwnWork>()) : null;
   const byName = new Map((turns?.seats ?? []).map(seat => [seat.session_id, seat]));

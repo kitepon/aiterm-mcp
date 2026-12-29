@@ -54,6 +54,13 @@ test("retireStale: idle old seat hibernated; busy, unavailable and fresh seats k
   assert.equal(result.ended_servers, 1);
 });
 
+test("retireStale: an unread seat keeps every server outside the read seats from being ended", async () => {
+  const rows = [row(60, 1, mcp, OLD)];
+  const { deps: d, ended } = deps(rows, [{ session_id: "stuck", pane: null, agent: false, unread: true }], async () => {});
+  assert.equal((await retireStale(since, false, d)).ended_servers, 0);
+  assert.deepEqual(ended, []);
+});
+
 test("retireStale --force ends the stale processes of a seat that could not be hibernated", async () => {
   const rows = [row(30, 1, "bash", OLD), row(31, 30, host, OLD)];
   const { deps: d, ended } = deps(rows, [{ session_id: "s30", pane: { pid: 30 }, agent: true }], async () => { throw new Error("AGENT_BUSY: turn_running: x"); });

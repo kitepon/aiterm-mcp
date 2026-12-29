@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
+import { readDarwinProcessTable, readProcessIdentitiesAsync } from "./process-runtime.js";
 import { loadAgentMetadata } from "./agent-metadata-reader.js";
 import { FORWARD_ID, forwardRemoteSchema, parseCompactArgument, remoteInputDescription, remoteInputSchema, terminalArgumentDescription, terminalArgumentSchema, type RemoteTarget, type TerminalArgument } from "./remote-contract.js";
 import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, storedIngress, ensureSeatForward, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION, ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
@@ -146,13 +147,21 @@ function deliveryParentKind(clientName: string | undefined): "claude" | "cursor"
   return undefined;
 }
 
+/** macOS: this process's identity, read without blocking before the first delivery manager is built. Elsewhere the manager reads it. */
+let ownProcessRead: { pid: number; started_identity: string | null } | undefined;
+async function ownDeliveryProcess(): Promise<typeof ownProcessRead> {
+  if (process.platform !== "darwin") return undefined;
+  return ownProcessRead ??= (await readProcessIdentitiesAsync([process.pid])).find(row => row.pid === process.pid);
+}
+
 async function deliveryForRequest(extra: { _meta?: unknown }, remote = false): Promise<DeliveryRequest | null> {
   const clientName = server.server.getClientVersion()?.name;
   const parent: CodexParent | ClaudeParent | CursorParent | null = codexParentFromRequest(clientName, extra._meta) ?? claudeParentFromRequest(clientName, extra._meta) ?? cursorParentFromRequest(clientName);
   if (!parent) return null;
+  const own_process = await ownDeliveryProcess();
   const manager = remote
-    ? (remoteParentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(clientName), remote: true }))
-    : (parentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(clientName) }));
+    ? (remoteParentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(clientName), remote: true, own_process }))
+    : (parentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(clientName), own_process }));
   await manager.prepare(parent);
   return manager.request(parent);
 }
@@ -1172,7 +1181,7 @@ registerRemoteAwareTool(
   },
   async ({ session_id, cursor }, extra) => {
     try {
-      const observation = core.observeSession(session_id, cursor);
+      const observation = core.observeSession(session_id, cursor, await readDarwinProcessTable());
       const result = { ...observation, ...(parentDelivery ? { parent_deliveries: parentDelivery.status(session_id) } : {}) };
       return { ...ok(JSON.stringify(result)), structuredContent: { ...result }, ...interimWordsMeta(session_id, extra._meta) };
     } catch (e) { return fail(e); }
@@ -2285,16 +2294,18 @@ registerAgentTool(
   // 親ホストを initialize の clientInfo.name から確定させ、receipt の完了待ちコマンドを
   // そのホストの実際の起動形で名指しする（実測: claude-code は initialize → notifications/initialized
   // → tools/list の順で送るため、どの tool 呼び出しより先に確定する）。取れない時は汎用文へ落ちるだけ。
-  const startParentManagers = () => {
+  const startParentManagers = async () => {
     const name = server.server.getClientVersion()?.name;
     if (name === "codex-mcp-client" || name === "claude-code" || isCursorMcpClient(name)) {
-      parentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(name) });
-      remoteParentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(name), remote: true });
+      const own_process = await ownDeliveryProcess();
+      if (closing) return;
+      parentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(name), own_process });
+      remoteParentDelivery ??= new ParentDeliveryManager({ parent_kind: deliveryParentKind(name), remote: true, own_process });
     }
   };
   // Once per server: migrate the state root without blocking the event loop, then start the delivery owners and the forward upkeep.
   let removeResidency: () => void = () => {};
-  const startUp = () => startupReady ??= resolveStateRootAtStartup(defaultStateRoots(), () => { if (!closing) startParentManagers(); }, { aborted: () => closing })
+  const startUp = () => startupReady ??= resolveStateRootAtStartup(defaultStateRoots(), () => { if (!closing) void startParentManagers().catch(error => { process.stderr.write(`aiterm: parent delivery start failed: ${error instanceof Error ? error.message : String(error)}\n`); }); }, { aborted: () => closing })
     .then(detach => { removeResidency = detach; if (!closing) maintainSeatForwards(); })
     .catch(error => { process.stderr.write(`aiterm: startup failed: ${error instanceof Error ? error.message : String(error)}\n`); });
   ensureStartup = () => (!adoption || adoption.state === "active") && server.server.getClientVersion() ? startUp() : null;

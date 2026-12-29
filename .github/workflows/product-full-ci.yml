@@ -26,6 +26,11 @@ on:
         required: false
         default: ""
         type: string
+      macos-full:
+        description: Run every test file on macos-native instead of the macOS-specific list
+        required: false
+        default: false
+        type: boolean
       comparison_base:
         description: workflow_dispatchで使う明示的な比較元commit/ref
         required: false
@@ -87,6 +92,8 @@ jobs:
     env:
       PRODUCT_CI_TEST_SCOPE: ${{ needs.classify.outputs.test_scope }}
       PRODUCT_CI_TEST_FILES: ${{ needs.classify.outputs.test_files }}
+      # macos-native runs only the macOS-specific files (scripts/macos-ci-tests.mjs) unless this is 1.
+      PRODUCT_CI_MACOS_FULL: ${{ (github.event_name == 'schedule' || inputs.macos-full) && '1' || '' }}
       # Set on pull_request only: the full scope then goes through `testgate run --base`. push/dispatch/schedule stay a plain full run.
       PRODUCT_CI_TESTGATE_BASE: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
     strategy:

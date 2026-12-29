@@ -9,6 +9,8 @@
 | 共通 ACP 基盤 | `acp-machine.ts`・`acp-machine-host.ts`・`acp-machine-stream.ts` | 1 席 1 常駐 ACP 子プロセス、stdio JSON-RPC、リクエスト相関、能力ネゴシエーション（未所有の fs/terminal 能力は宣言しない）、stream/input/state file、`session/prompt` 順序制御、`session/cancel`、`pending` 先行公開（N102） | ベンダー固有の起動 argv・認証方式選定・MCP/env 配線・完了証拠・resume proof・公開 tool 露出 |
 | ベンダーアダプタ（後続 PR） | `harnesses/cursor-machine.ts`・`grok-machine.ts`・`antigravity-machine.ts` | argv 構築、サブスク認証メソッド指定（`cursor_login` 等）、caller MCP/env 配線、完了・結果抽出・resume proof 検証、`MachineSeatDriver` 登録 | TUI ハーネスの既存経路やレシート形式の変更 |
 
+state fileの置き換えは `machine-state-file.ts`（[claude-machine-host](claude-machine-host.md)）。
+
 ## データの流れ
 
 ```

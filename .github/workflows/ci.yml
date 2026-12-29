@@ -24,6 +24,10 @@ on:
         description: JSON array of selected test files; empty runs all tests
         type: string
         default: ""
+      macos_full:
+        description: macos-nativeでも全テストを流す（既定はmacOS固有の試験だけ）
+        type: boolean
+        default: false
       comparison_base:
         description: 手動実行で比較する元commit/ref
         type: string
@@ -55,6 +59,11 @@ jobs:
             echo '外部actionは40桁のcommit SHAへ固定してください。' >&2
             exit 1
           fi
+      - name: macos-native jobs stay behind the CI intake gate
+        shell: bash
+        run: |
+          rm -rf "${{ runner.temp }}/testgate" && git init -q "${{ runner.temp }}/testgate" && git -C "${{ runner.temp }}/testgate" fetch -q --depth 1 https://github.com/kitepon/testgate.git 112c18568e6e62f8d1cdf4405dbaadb6d2b1d93e && git -C "${{ runner.temp }}/testgate" checkout -q FETCH_HEAD
+          node "${{ runner.temp }}/testgate/bin/testgate.mjs" check-mac-scope --workflows-only --gha-annotations
       # ADR 0140: the committed write-ban binaries are the build of the committed source (SEC-309c).
       - name: write-ban binaries match their source
         shell: bash
@@ -71,6 +80,7 @@ jobs:
       environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'all' }}
       comparison_base: ${{ github.event_name == 'workflow_dispatch' && inputs.comparison_base || '' }}
       test-files: ${{ github.event_name == 'workflow_dispatch' && inputs.test_files || '' }}
+      macos_full: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_full || false }}
       dependency-command: npm run ci:dependencies
       documentation-command: npm run test:docs
       full-command: >-

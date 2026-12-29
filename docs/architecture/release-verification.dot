@@ -9,7 +9,10 @@ CI planner: paths → OS set / reverse-import test set
 Selected success is not full success"];
  isolation [label="Runner placement + isolated repository tests
 CI tests: factory runners (macOS: macos-native, 2 workers)
+macos-native all = macOS-specific list (full: weekly / macos_full)
 Temporary HOME/state; deny real harness; no wake"];
+ intake [label="CI intake (classify + ownership)\ntestgate check-mac-scope\n.testgate-mac.json: macOS test list"];
+ cimac [label="macos job: only after linux passes\n(or dispatch macos-native / prior full)"];
  results [label="Read exact job and case evidence
 Windows baseline: 846 pass / 73 fail / 569 skip
 Cause unknown; no repair mixed into refactor",fillcolor="#fff0dd"];
@@ -29,5 +32,5 @@ Only specific duplicate is idempotent success"];
  smoke [label="Public package smoke + consumer readback
 Scope follows changed boundary; supply ≠ consumer acceptance
 NOT executed or authorized by this survey"];
- source -> scope;scope -> isolation;isolation -> results;source -> build;results -> candidate;build -> candidate;candidate -> tag [label="after approval"];tag -> npm;tag -> registry;npm -> registry [label="availability"];npm -> smoke;registry -> smoke;
+ source -> scope;scope -> isolation;isolation -> results;scope -> intake;intake -> isolation [label="pass → linux + windows"];isolation -> cimac [label="linux success"];cimac -> results;source -> build;results -> candidate;build -> candidate;candidate -> tag [label="after approval"];tag -> npm;tag -> registry;npm -> registry [label="availability"];npm -> smoke;registry -> smoke;
 }

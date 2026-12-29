@@ -9,7 +9,7 @@
 | 実装 | 所有するもの | callerへ返すもの / 副作用 |
 | --- | --- | --- |
 | [tmux-runtime](../../src/tmux-runtime.ts) | POSIX socket、Windows namespace、binary/locale、native ID/pane routing、環境継承、shell方言 | command code/stdout/stderr、native作成receipt。process作成、buffer入力、設定・一時file・Mac GUI job等の作用 |
-| [process-runtime](../../src/process-runtime.ts) | process一覧・PID出生・CPU・親系統・probe識別・signalのOS差 | 内部のcommandと公開用digestを分離。欠測/拒否/存在と開始時刻nullを分ける。POSIXのprocess表（`ps`、`readRuntimeProcesses`・`readRuntimeProcessesShared`）の読取に時間の上限は無い: 重い機（CPU枯渇のMac）で`ps`が遅くなっても、呼び手が遅くなるだけで断らない（`ps`は読むだけで、待っても失うものも取り違えるものも無い）。出力の上限（maxBuffer）と、`ps`自身の失敗（起動不能・非0・読めない出力）の拒否は残す。Windowsのpwsh読取（15秒）は変えない |
+| [process-runtime](../../src/process-runtime.ts) | process一覧・PID出生・CPU・親系統・probe識別・signalのOS差 | 内部のcommandと公開用digestを分離。欠測/拒否/存在と開始時刻nullを分ける。POSIXのprocess表のうち同期読み（`readRuntimeProcesses`）に時間の上限は無い。非同期の共有読み（`readRuntimeProcessesShared`）は60秒で打ち切る: 答えない`ps`が後の読みを全部止めないためで、打ち切りは「読めない」（`ProcessProbeError` ETIMEDOUT）であり「終了した」ではない。macOSの`pty_send`・`pty_read`・`pty_observe`・`pty_list`・`agent_launch`・復帰の経路は、入力の枠を開く前に`readDarwinProcessTable`／`readProcessIdentitiesAsync`で読み、event loopを止める`ps`を起こさない。出力の上限（maxBuffer）と、`ps`自身の失敗（起動不能・非0・読めない出力）の拒否は残す。Windowsのpwsh読取（15秒）は変えない |
 | [psmux worker](../../src/psmux-send-worker.ts) | loopback認証peerへpayloadを分割送信する一回処理 | 認証応答とcommand応答を別に確認。途中失敗を再送へ変えない |
 | [PowerShell解決](../../src/windows-powershell.ts) | 候補探し（PATH上のpwsh.exe→`%ProgramFiles%\PowerShell\7\pwsh.exe`をstat、無ければwhere.exe）、実pwshのCore/major>=7照合、`runtimeStateBase()`下のper-user検証済みcache（`aiterm-pwsh7.json`: executable・size・mtimeMs・edition・major） | 検証した実体を返す（[ADR 0043](../adr/0043-windows-powershell7-contract.md)のままCore/major>=7を実体で確認し、PowerShell5.1/PS6/cmd fallbackなし）。cacheはexecutable・size・mtimeMsが全て一致した時だけ子processを起こさず返す。不一致・欠落・破損は実体probe（15秒）で再検証してから書き直す（書込失敗は解決を失敗させない）。probeのETIMEDOUT/EAGAIN/ENOMEM/EMFILE/ENFILE/signal終了は一時失敗として、原因コードを含む別のAitermErrorで返し、「PowerShell 7が必要です」へ分類せずcacheへ書かない。「必要です」はENOENT・非Core・major<7・OSエラー無しの非0終了だけ。注入probeの時はcacheを使わない。別の旧psmux access workaroundは専用5.1呼出を持つため、この方針を全runtimeに広げない |
 | [Windows補助program解決](../../src/windows-exec.ts) | Windowsで`ssh`・`where.exe`・`taskkill`・`cmd`・`psmux`・`rtk`などを、system folderと絶対のPATH項目だけから探す。作業folder・空・`.`・相対・drive相対は見ない。`where.exe`はSystem32を作業folderにして呼ぶ | 絶対path。無い時は存在しない絶対pathを返し、呼び手の通常の「使えない」失敗になる。裸の名前では起動しない |
@@ -42,7 +42,18 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 | `creation_process_start_unreadable(<detail>)` | 新規起動の作成callback | `AGENT_LAUNCH_NOT_STARTED`／`UNCONFIRMED`の文言の中（`resume_error`は無い） |
 | `resume_process_start_unreadable(<detail>)` | 復帰の作成callback | `AGENT_RESUME_FAILED`、`input: not_sent`（`reason`は無い） |
 
-`verifyCreatedNative`で、tmuxの5つのidが全部一致した後の出生の読みが**答えなかった**時（時間切れ・signal・起動失敗。`ProcessStart.unanswered`）は断らない。起動時刻が違えば `native_replaced`、idの不一致・消えたpane・一覧や`display-message`の不読は上のとおり。macOSの`/bin/ps`はここだけ1000msで切る（tmuxの作用ごとに走るので、止まった`ps`がserverを10秒塞がない）。作成・復帰の出生の読みは起動時刻を控えるので、答えが無ければ今までどおり断る。
+`verifyCreatedNative`で、tmuxの5つのidが全部一致した後の出生の読みが**答えなかった**時（時間切れ・signal・起動失敗。`ProcessStart.unanswered`）は断らない。起動時刻が違えば `native_replaced`、idの不一致・消えたpane・一覧や`display-message`の不読は上のとおり。作成・復帰の出生の読みは起動時刻を控えるので、答えが無ければ断る。
+
+macOSでは`verifyCreatedNative`（tmuxの作用ごとに走る同期の枠）はtmuxの5つのidだけを比べ、`ps`を起こさない。出生の比較は`withAgentSendLock`が送信ごとに1回、枠を開く前に非同期で行う（`verifyDarwinBirths`、上限1000ms）: 違いを証明できれば`native_replaced`（`input: not_sent`）、答えが無ければ進む。同期の単独key送信（`sendKeyResult`）はidの比較だけになる。LinuxとWindowsは枠の中で出生も比べる（変更なし）。
+
+macOSの作成・復帰は、同期の作成callbackでは受領（receipt）だけを持ち、tmux呼び出しを出てから出生を非同期で読み、そのあとで起動の命令を打つ:
+
+```
+new-session（callback: receiptを保持、送信の受付は持ったまま）
+  → 出生2件を非同期で読む
+    ├ 読めた   → 5つのidを再確認 → resume-nativeを記録 → 起動の命令を打つ
+    └ 答え無し → 型付きの拒否（input: not_sent）。何も打たず、記録せず、tokenを条件にした巻き戻し（psを使わない）。次の起動は新しく読む
+```
 
 `<detail>`は `code=<OS code>`・`signal=<名前>`・`status=<終了値>`・`stdout_bytes=<数>`・`parse_failed`・`missing_pid` だけで、argv・stderr・env・command行は載せない。pidが無いだけでは `native_replaced` にしない。
 
@@ -82,7 +93,20 @@ POSIXはLC_ALL=Cのpsで出生/CPU/commandを解釈し、Macのsession IDはkern
 
 空identity結果だけで不在を証明せず、private actor回復はnative kill(0)のESRCHも必要とする。親が子より新しいPID再利用は親系統から除く。background集計の既定60秒、probe/console/caffeinate等の分類条件は維持する。POSIX signalは既存group/PID、Windowsはprocess handleと出生を確認したCloseMainWindow/Killを使う。担当外ホストへのsignalを今回実行したわけではない。
 
-The shared `process-start.ts` birth reader gives the bundled Windows helper (`native/process-start`, no PowerShell) a default 10000 ms per read, retaining explicit caller deadlines; the batched macOS/BSD `/bin/ps` read has the same 10000 ms default, and Linux reads `/proc` without a deadline; the verification read of an already created native bounds the macOS/BSD `ps` to 1000 ms. It still returns null for unreadable identities. Managed creation and verification follow the [launch identity contract](launch-identity-input.md): a missing identity is distinct from a known replacement, and neither authorizes an operation on an unproven target.
+### A macOS `ps` that does not answer
+
+A macOS `/bin/ps` can sit in uninterruptible sleep, where `SIGKILL` does not end it and no `close` arrives. `spawnCollect` therefore settles on its own deadline:
+
+| state | event | next | result |
+|---|---|---|---|
+| running | child closes | answered | its stdout and status |
+| running | child error | answered | `error` |
+| running | deadline or output cap | deadline | on deadline: `ETIMEDOUT` once, `SIGKILL`, our stream ends destroyed, `unref`, `error` listener kept |
+| deadline | late data, `close`, `error` | late exit | ignored |
+
+A missed deadline means unknown, never exited: a resume attempt is abandoned only on `missing_pid` or a proven different birth (`settleInterruptedResume`). No cap on leftover `ps` processes blocks a creation or resume probe.
+
+The shared `process-start.ts` birth reader gives the bundled Windows helper (`native/process-start`, no PowerShell) a default 10000 ms per read, retaining explicit caller deadlines; the batched macOS/BSD `/bin/ps` read has the same 10000 ms default, and Linux reads `/proc` without a deadline; the once-per-send birth comparison on macOS bounds its `ps` to 1000 ms (`readProcessStartsAsync`); the synchronous reader remains for paths outside send, read, observe, list, launch and resume. It still returns null for unreadable identities. Managed creation and verification follow the [launch identity contract](launch-identity-input.md): a missing identity is distinct from a known replacement, and neither authorizes an operation on an unproven target.
 
 ## 表示縮約
 

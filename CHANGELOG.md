@@ -9,7 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Changed: `agent_models` for Antigravity lists model families with each family's own reasoning efforts, read from `agy acp` (no longer the effort-including IDs of `agy models`). `agent_launch` / `agent_configure` take a family with a separate `reasoning_effort`; older effort-including IDs stay accepted.
 - Fixed: an `antigravity-machine` seat configured with an effort-including model ID can be hibernated and resumed again (it became `resume_unavailable`). The configure receipt keeps the requested ID.
+
+## [0.70.195] - 2026-12-29
+
+- Fixed: on macOS, a `/bin/ps` that does not finish (stuck in uninterruptible sleep) no longer blocks the MCP server. `pty_send`, `pty_read`, `pty_observe`, `pty_list`, `agent_launch` and resume run `ps` without blocking, give up at its deadline even when it cannot be killed, and treat that as "unknown", not "exited". The terminal identity check before each input compares tmux ids only; process start times are compared once per send, before input. A launch or resume whose start times cannot be read types nothing and can be tried again.
 - Fixed: on Windows, a machine seat host (`claude-machine`, `codex-machine`, ACP) no longer crashes when its state file is being read at the moment it is replaced, which left the seat reported as `starting` (or its last state). A `claude-machine` host also no longer crashes when it writes to a claude that has already ended. A running seat gets this after its host restarts.
+- Fixed: calls to a `remote` with `ssh` reuse one warm SSH/MCP session instead of opening a new channel each time, so parallel calls no longer exhaust the shared ControlMaster. A connect failure on such a target is reported with the same codes as a terminal binding.
+- Fixed: cancelling a relayed tool call now cancels it on the other machine instead of leaving its SSH channel open for up to 600 s.
+- Fixed: the shell and OS probe gives up after 30 s and drops a wedged ControlMaster, and a relay ssh that ignores SIGTERM is killed after 2 s.
 
 ## [0.70.194] - 2026-12-28
 
@@ -4104,7 +4111,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.194...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.195...HEAD
+[0.70.195]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.194...v0.70.195
 [0.70.194]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.193...v0.70.194
 [0.70.193]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.192...v0.70.193
 [0.70.192]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.191...v0.70.192

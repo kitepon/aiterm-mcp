@@ -1,4 +1,6 @@
 import './seat-env.mjs';
+import {EventEmitter} from 'node:events';
+import {PassThrough} from 'node:stream';
 import {NATIVE_PANE_FORMAT} from '../dist/tmux-runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +23,7 @@ import {SOCK,SOCKDIR,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js'
 
 const skip=process.platform==='win32'?'POSIX tmux fixture':false;
 // core.failedCodexResumeRecipe recovers failed Codex resumes on Linux only (lifecycle-state-ownership.md); elsewhere the call stays unconfirmed.
+const skipFrameBirths=skip||(process.platform==='darwin'&&'macOS compares births once per send, not in the sync frame (pane-input-outcome.test.mjs)');
 const linuxOnlyFailedRecovery=process.platform==='linux'?false:'failed Codex recovery is Linux-only';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let serial=0;
@@ -171,14 +174,15 @@ test('native-identity refusals on an input path are typed AgentResumeError: iden
   assert.match(error.message,/^AGENT_RESUME_UNCONFIRMED: /,'the Japanese message stays for old callers');return true;
  };
  listing=true;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown',/ native_reason=sessions_list_unreadable$/));listing=false;
- unreadable=native.server_pid;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown',/ native_reason=process_start_unreadable\((code=EACCES|status=1 stdout_bytes=0)\)$/));unreadable=null;
+ const framesBirths=process.platform!=='darwin'; // macOS compares births once per send, not in the sync frame
+ if(framesBirths){unreadable=native.server_pid;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown',/ native_reason=process_start_unreadable\((code=EACCES|status=1 stdout_bytes=0)\)$/));unreadable=null;}
  for(const [reply,token] of [[{status:0,stdout:'\t\n',stderr:''},/ native_reason=display_message_incomplete$/],
   [{status:1,stdout:'',stderr:'fixture: secret'},/ native_reason=display_message_failed\(status=1\)$/]]){
   // Only the verification read (the plain pane format), not the send's conditional commands.
   pane=reply;assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('identity_unknown',token));pane=null;
  }
- fs.writeFileSync(file,JSON.stringify({...native,server_started_identity:'known-other-birth'}));
- assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('native_replaced'));
+ if(framesBirths){fs.writeFileSync(file,JSON.stringify({...native,server_started_identity:'known-other-birth'}));
+ assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('native_replaced'));}
  fs.writeFileSync(file,JSON.stringify({...native,native_id:'$99999'}));
  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),typed('native_replaced'));
  fs.writeFileSync(file,saved);
@@ -206,7 +210,7 @@ test('a native-identity refusal after the first input effect of the same send is
  assert.equal(second.inputIssued,true,'refused at the second input effect: the first was sent '+second.constructor.name+' '+second.message);
 });
 
-test('created-native read failures are distinct from known replacements and clear on the next readable operation',{skip,timeout:15000},async t=>{
+test('created-native read failures are distinct from known replacements and clear on the next readable operation',{skip:skipFrameBirths,timeout:15000},async t=>{
  const f=await fixture(t),file=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json');
  const saved=fs.readFileSync(file,'utf8'),native=JSON.parse(saved);
  const read=fs.readFileSync,spawn=childProcess.spawnSync;let unreadable=null;
@@ -1168,7 +1172,14 @@ for(const via of ['hibernate','close','send'])test(`an old stopping record whose
 });
 // b740c850 (macbook 2026-12-04, load in the hundreds): `ps -axww` ran past its bound and pty_send failed with the raw probe error.
 function slowProcessTable(t){
- const original=childProcess.spawnSync,state={reads:0};
+ const original=childProcess.spawnSync,originalSpawn=childProcess.spawn,state={reads:0};
+ // macOS reads the table asynchronously before the send.
+ t.mock.method(childProcess,'spawn',function(binary,args,options){
+  if(binary==='/bin/ps'&&args[0]==='-axww'){state.reads++;
+   const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.unref=()=>{};
+   setImmediate(()=>child.emit('error',Object.assign(new Error('spawn /bin/ps ETIMEDOUT'),{code:'ETIMEDOUT'})));return child;}
+  return originalSpawn(binary,args,options);
+ });
  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
   if(binary==='/bin/ps'&&args[0]==='-axww'){state.reads++;
    return {pid:0,output:[null,'',''],stdout:'',stderr:'',status:null,signal:'SIGTERM',error:Object.assign(new Error('spawnSync /bin/ps ETIMEDOUT'),{code:'ETIMEDOUT'})};}

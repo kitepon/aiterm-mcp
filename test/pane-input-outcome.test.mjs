@@ -106,21 +106,38 @@ setInterval(()=>{if(delayed&&fs.existsSync(${JSON.stringify(keys+'-allow-ready')
 
 // Native identity when the macOS birth probe stalls: only an answer can refuse (native-runtime.md). /bin/ps is the darwin reader alone.
 for(const [name,reply,reason] of [
- ['timeout',()=>({error:Object.assign(new Error('timeout'),{code:'ETIMEDOUT'}),status:null,signal:'SIGTERM',stdout:'',stderr:''}),null],
- ['different birth',args=>({status:0,signal:null,stderr:'',stdout:args.at(-1).split(',').map(pid=>pid+' Thu Jan  1 00:00:00 1970').join('\n')}),'native_replaced'],
- ['missing pid',()=>({status:0,signal:null,stderr:'',stdout:''}),'identity_unknown'],
+ // A ps that never answers: the send goes through on the five tmux ids.
+ ['timeout',()=>'exec sleep 30',null],
+ ['different birth',args=>args.at(-1).split(',').map(pid=>`echo "${pid} Thu Jan  1 00:00:00 1970"`).join(';'),'native_replaced'],
+ ['missing pid',()=>':','identity_unknown'],
+ // Different tmux ids refuse without any ps answer.
+ ['different ids',()=>'exec sleep 30','native_replaced'],
 ]){
- test('darwin birth probe: '+name,{skip:process.platform==='darwin'?false:'/bin/ps identity is macOS',timeout:90000},async t=>{
-  const f=await fixture(t);const spawn=childProcess.spawnSync;const budgets=new Set();
-  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+ // Linux runs the macOS path too by naming itself darwin (the ps options are the same).
+ test('darwin birth probe: '+name,{skip,timeout:90000},async t=>{
+  const platform=Object.getOwnPropertyDescriptor(process,'platform');
+  Object.defineProperty(process,'platform',{...platform,value:'darwin'});
+  t.after(()=>Object.defineProperty(process,'platform',platform));
+  const f=await fixture(t);
+  if(name==='different ids'){
+   const file=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json');
+   const record=JSON.parse(fs.readFileSync(file,'utf8'));
+   fs.writeFileSync(file,JSON.stringify({...record,pane_pid:record.pane_pid+1}));
+  }
+  const spawn=childProcess.spawn,spawnSync=childProcess.spawnSync;let probes=0;
+  t.mock.method(childProcess,'spawn',function(binary,args,options){
    if(binary!=='/bin/ps'||args[1]!=='pid=,lstart=')return spawn(binary,args,options);
-   budgets.add(options.timeout);return reply(args);
+   probes++;return spawn('/bin/sh',['-c',reply(args)],options);
+  });
+  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+   assert.notEqual(binary,'/bin/ps','no synchronous ps on the macOS send path');
+   return spawnSync(binary,args,options);
   });
   syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
   const sent=core.sendAgentMessage(f.name,'PROBE-BODY',{raw:true});
-  if(reason)await assert.rejects(sent,error=>error.resumeFailure?.reason===reason);
+  if(reason)await assert.rejects(sent,error=>error.resumeFailure?.reason===reason&&error.resumeFailure.input==='not_sent');
   else await sent;
-  assert.ok(budgets.has(1000),'the verification probe is bounded to 1 s');
+  if(name!=='different ids')assert.equal(probes,1,'the births are read once per send');
  });
 }
 

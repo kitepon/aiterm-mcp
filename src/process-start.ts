@@ -2,6 +2,7 @@
 import * as fs from "node:fs";
 import {spawnSync, type SpawnSyncReturns} from "node:child_process";
 import {fileURLToPath} from "node:url";
+import {spawnCollect} from "./spawn-collect.js";
 
 /** OS error code of a failed spawn or read, from a fixed list: native messages can contain argv and credentials. */
 export function safeErrorCode(error: unknown): string {
@@ -20,6 +21,35 @@ const spawnDetail = (result: SpawnSyncReturns<string>): string => [
   result.status ? `status=${result.status}` : null, `stdout_bytes=${Buffer.byteLength(result.stdout ?? "")}`,
 ].filter(Boolean).join(" ");
 
+// One ps for all pids. Absent pids are dropped first: macOS ps fails the whole list on an out-of-range pid.
+const presentPids = (wanted: number[]) => wanted.filter(pid => {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+});
+const psStartArgs = (present: number[]) => ["-o", "pid=,lstart=", "-p", present.join(",")];
+const psStartOptions = (timeoutMs: number) => ({ encoding: "utf8" as const, timeout: timeoutMs, maxBuffer: 64 * 1024, env: { ...process.env, LC_ALL: "C" } });
+function posixStarts(pids: number[], platform: NodeJS.Platform, present: number[], listed: SpawnSyncReturns<string> | null): ProcessStart[] {
+  const lines = (listed?.status === 0 ? listed.stdout ?? "" : "").split("\n").filter(line => line.trim());
+  const births = new Map(lines.flatMap(line => {
+    const match = /^\s*(\d+)\s+(.*\S)/.exec(line);
+    return match ? [[Number(match[1]), `${platform}:${match[2]}`] as const] : [];
+  }));
+  return pids.map(pid => {
+    const start = births.get(pid);
+    if (start) return found(start);
+    if (!listed || !present.includes(pid)) return lost("missing_pid");
+    if (listed.status !== 0) return failed(listed);
+    return lost(births.size < lines.length ? `parse_failed stdout_bytes=${Buffer.byteLength(listed.stdout)}` : "missing_pid");
+  });
+}
+
+/** readProcessStarts without blocking the event loop on macOS; the other OSes read as before. */
+export async function readProcessStartsAsync(pids: number[], platform: NodeJS.Platform, timeoutMs = 10000): Promise<ProcessStart[]> {
+  if (platform !== "darwin") return readProcessStarts(pids, platform, timeoutMs);
+  const present = presentPids([...new Set(pids.filter(pid => Number.isSafeInteger(pid) && pid > 0))]);
+  const listed = present.length ? await spawnCollect("/bin/ps", psStartArgs(present), psStartOptions(timeoutMs)) : null;
+  return posixStarts(pids, platform, present, listed);
+}
+
 export function readProcessStarts(pids: number[], platform: NodeJS.Platform, timeoutMs = 10000): ProcessStart[] {
   if (platform === "linux") return pids.map(pid => {
     if (!Number.isInteger(pid) || pid < 1) return lost("missing_pid");
@@ -35,25 +65,9 @@ export function readProcessStarts(pids: number[], platform: NodeJS.Platform, tim
   const wanted = [...new Set(pids.filter(pid => Number.isSafeInteger(pid) && pid > 0))];
   if (!wanted.length) return pids.map(() => lost("missing_pid"));
   if (platform !== "win32") {
-    // One ps for all pids. Absent pids are dropped first: macOS ps fails the whole list on an out-of-range pid.
-    const present = wanted.filter(pid => {
-      try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
-    });
-    const listed = present.length ? spawnSync("/bin/ps", ["-o", "pid=,lstart=", "-p", present.join(",")], {
-      encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024, env: { ...process.env, LC_ALL: "C" },
-    }) : null;
-    const lines = (listed?.status === 0 ? listed.stdout ?? "" : "").split("\n").filter(line => line.trim());
-    const births = new Map(lines.flatMap(line => {
-      const match = /^\s*(\d+)\s+(.*\S)/.exec(line);
-      return match ? [[Number(match[1]), `${platform}:${match[2]}`] as const] : [];
-    }));
-    return pids.map(pid => {
-      const start = births.get(pid);
-      if (start) return found(start);
-      if (!listed || !present.includes(pid)) return lost("missing_pid");
-      if (listed.status !== 0) return failed(listed);
-      return lost(births.size < lines.length ? `parse_failed stdout_bytes=${Buffer.byteLength(listed.stdout)}` : "missing_pid");
-    });
+    const present = presentPids(wanted);
+    const listed = present.length ? spawnSync("/bin/ps", psStartArgs(present), psStartOptions(timeoutMs)) : null;
+    return posixStarts(pids, platform, present, listed);
   }
   // Native helper instead of PowerShell: a cold pwsh start per read cost several seconds on every launch.
   const helper = fileURLToPath(new URL(`../native/process-start/win32-${process.arch === "arm64" ? "arm64" : "x64"}/aiterm-process-start.exe`, import.meta.url));

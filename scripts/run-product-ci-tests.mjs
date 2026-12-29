@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { narrowedTestFiles } from './macos-ci-tests.mjs';
 
 function run(command, args) {
   const result = spawnSync(command, args, { stdio: 'inherit', windowsHide: true });
@@ -60,6 +61,12 @@ requireKnownSystemGitHooks();
 if (scope === 'all') {
   requireTerminalBackend();
   build();
+  const narrowed = narrowedTestFiles(process.platform, process.env);
+  if (narrowed) {
+    // Without testgate on purpose: it would fall back to every file when a shared source such as src/core.ts changes.
+    run(process.execPath, ['scripts/run-seat-tests.mjs', '--test', ...narrowed]);
+    process.exit(0);
+  }
   // Pull requests only: testgate runs the affected tests (or all when it cannot narrow). Push/dispatch/schedule run everything; TESTGATE_FULL is never forced.
   const gateBase = process.env.PRODUCT_CI_TESTGATE_BASE;
   if (gateBase) {

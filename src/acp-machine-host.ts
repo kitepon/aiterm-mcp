@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { writeMachineStateFile } from "./machine-state-file.js";
 import type {
   AcpMachinePending,
   AcpMachineReason,
@@ -970,10 +971,7 @@ function main(): void {
   }
   const streamFd = fs.openSync(streamFile, "a", 0o600);
   fs.closeSync(fs.openSync(inputFile, "a", 0o600));
-  const writeState = (state: AcpMachineStateFile) => {
-    fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state), { mode: 0o600 });
-    fs.renameSync(`${stateFile}.tmp`, stateFile);
-  };
+  const writeState = (state: AcpMachineStateFile) => writeMachineStateFile(stateFile, state);
   let mcpServers: Json[] = [];
   const mcpFile = args.flag("--mcp-servers-file");
   if (mcpFile) {

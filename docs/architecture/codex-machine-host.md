@@ -19,6 +19,8 @@
 | 内側の観測 | `core.ts` `captureScreen` / `observeNativeSession`（machine席だけ） | state fileの状態を1行（`[aiterm-machine] state=…`）で渡す。どこにも描かれず、paneは読まない。`agent-screen-observation.ts` が `codex` でも先にmachineの読み手へ渡す | 観測・休止判定の分岐 |
 | 既存toolの内側 | `submitAgentComposerText`、interrupt、`agent_configure`、`agent_goal`、`pty_close`、親配送 | user messageをinput fileへ（receiptは `agent_dispatch` / `agent_steer`）、interruptをcontrol行へ、model/effort/fastを**次のturnから効く**overridesへ（receiptの `applies_from: "next_turn"`）、goalのget/set/clearをhost経由の `thread/goal/*`、Codex親への配送はthread idで席を探してuser行へ（socketは無い） | pty_send・steer・wait・親配送の契約 |
 
+state fileの置き換えは `machine-state-file.ts`（[claude-machine-host](claude-machine-host.md)）。
+
 ## データの流れ
 
 ```

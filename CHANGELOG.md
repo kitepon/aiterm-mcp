@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: on Windows, a machine seat host (`claude-machine`, `codex-machine`, ACP) no longer crashes when its state file is being read at the moment it is replaced, which left the seat reported as `starting` (or its last state). A `claude-machine` host also no longer crashes when it writes to a claude that has already ended. A running seat gets this after its host restarts.
 - Fixed: calls to a `remote` with `ssh` reuse one warm SSH/MCP session instead of opening a new channel each time, so parallel calls no longer exhaust the shared ControlMaster. A connect failure on such a target is reported with the same codes as a terminal binding.
 - Fixed: cancelling a relayed tool call now cancels it on the other machine instead of leaving its SSH channel open for up to 600 s.
 - Fixed: the shell and OS probe gives up after 30 s and drops a wedged ControlMaster, and a relay ssh that ignores SIGTERM is killed after 2 s.

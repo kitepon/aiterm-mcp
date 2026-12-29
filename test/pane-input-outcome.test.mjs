@@ -222,16 +222,18 @@ test('pinned: a refusal after a standalone key or a frames own send is unknown o
  const {withNativeSessionTarget,tmuxCommand}=await import('../dist/tmux-runtime.js');
  const {NativeIdentityError}=await import('../dist/errors.js');
  for(let failOn=2;failOn<=7;failOn++){
-  fs.rmSync(f.keys+'-draft',{force:true});
-  let calls=0,typedA=false,error=null;
+  // One marker per round: text left in the composer, or a late write of an earlier round, never counts for this one.
+  const marker='k'+failOn+'k';
+  let calls=0,error=null;
   try{withNativeSessionTarget(receipt,()=>{if(++calls>=failOn)throw new NativeIdentityError('AGENT_RESUME_UNCONFIRMED: fixture','identity_unknown');},()=>{
-   tmuxCommand(false,'send-keys','-t',f.name,'-l','a');typedA=true;core.sendKeyResult(f.name,'Enter');
+   tmuxCommand(false,'send-keys','-t',f.name,'-l',marker);core.sendKeyResult(f.name,'Enter');
   });}catch(e){error=e;}
-  const reached=fs.existsSync(f.keys+'-draft')&&fs.readFileSync(f.keys+'-draft','utf8').includes('a');
-  const row={failOn,verifyCalls:calls,cls:error?.constructor.name??null,input:error?.resumeFailure?.input??(error?.inputIssued===undefined?null:(error.inputIssued?'unknown':'not_sent')),text_reached_pane:reached};
-  if(failOn===7)assert.equal(error,null,'verify is not reached again');
-  else{assert.ok(error,'the refusal is raised');
-   const input=error.resumeFailure?error.resumeFailure.input:(error.inputIssued?'unknown':'not_sent');
-   assert.equal(input,reached?'unknown':'not_sent','failOn '+failOn+': input follows the effect');}
+  if(failOn===7){assert.equal(error,null,'verify is not reached again');continue;}
+  assert.ok(error,'the refusal is raised');
+  const input=error.resumeFailure?error.resumeFailure.input:(error.inputIssued?'unknown':'not_sent');
+  // The fixture writes after it reads the key, later than send-keys returns. Enter moves the draft into the submitted lines.
+  const reached=()=>[f.keys+'-draft',f.keys].some(path=>fs.existsSync(path)&&fs.readFileSync(path,'utf8').includes(marker));
+  for(const until=Date.now()+(input==='unknown'?5000:500);!reached()&&Date.now()<until;)await sleep(20);
+  assert.equal(input,reached()?'unknown':'not_sent','failOn '+failOn+': input follows the effect');
  }
 });

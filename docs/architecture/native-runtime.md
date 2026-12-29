@@ -163,3 +163,19 @@ Function/data flow: `runTmux` conditional command → marker → `has-session` o
 | all match, or the read itself blank/partial | unevaluated | re-issue the same conditional command, at most 4 tries 50 ms apart; then `native_condition_unevaluated` (not an identity refusal) |
 
 The refusal branch ran, so the effect did not: re-issuing is not a second effect. `allowRefusal` callers (setup rollback close) keep their result after the same bounded re-issue. Blank or partial rows in `list-sessions` reads (`nativeSessionRows`, `parseExecutionNativeSessions`) are an unavailable listing, never absence; `verifyCreatedNative` reads a blank pane row as "identity unreadable", not "replaced". The Mac GUI LaunchAgent sets `ProcessType=Interactive` so a newly started server and its seats run at normal priority; a server already running keeps its priority until it restarts.
+
+### Session creation on a stalled server (POSIX)
+
+tmux 3.7+ expands option names and `new-session -s` as formats too, so the same budget can lose them. Every warm POSIX creation prints a `-P` receipt. All re-issues and re-reads are at most 4 tries 50 ms apart.
+
+| State | Event | Next |
+| --- | --- | --- |
+| creating | `ambiguous option:`, no output, name proven absent | restore `update-environment`, issue the chain again; spent: fail |
+| creating | `ambiguous option:` with output (the session exists) | issue only `set-option -gu update-environment` again, continue with the receipt |
+| created, pinned | blank receipt | bind the one listed session holding this call's witness window; none readable: `receipt_unparsed` |
+| created | receipt proves an empty name (id, `""`, a later non-empty field) | server-conditioned `kill-session` by id, create again; spent: fail |
+| any | `ambiguous option:` from a single non-append `set-option`/`set-window-option` | issue it again |
+| reading | `list-sessions` rc=0 with a blank or partial row | read again; still blank: unknown, never absent |
+| reading | `list-sessions` non-zero | no re-read |
+
+`@aiterm_env_keys` is written after the chain; if it still fails, an unpinned creation closes its session. A guarded (execution contract) creation has one issue slot: its creation chain is never re-issued.

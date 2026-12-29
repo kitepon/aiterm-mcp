@@ -2771,7 +2771,8 @@ function listNativeSessionRows(runTmux: typeof tmux = tmux): string[][] {
   if (r.code !== 0 && !/no server running|No such file or directory/i.test(r.stderr))
     throw new AitermError("Cannot get the session list: " + r.stderr.trim(), 2);
   if (r.code !== 0) return [];
-  const rows = r.stdout.trim().split("\n").filter(Boolean).map(line => line.split("\t"));
+  // Not trim(): a blank first name must stay a blank column, not shift the next one into its place.
+  const rows = r.stdout.split(/\r?\n/).filter(Boolean).map(line => line.split("\t"));
   for (const [name] of rows) assertSessionName(name);
   return rows;
 }
@@ -3331,8 +3332,14 @@ function readExecutionNativeSessionList(format: string): ReturnType<typeof tmux>
  * their existing admission and generation checks across re-observation.
  */
 export function observeExecutionNativeSessions(): ExecutionNativeSessions {
-  const result = readExecutionNativeSessionList("#{session_id}\t#{session_name}");
-  if (result.code === 0) return parseExecutionNativeSessions(result.stdout);
+  const read = () => readExecutionNativeSessionList("#{session_id}\t#{session_name}");
+  let result = read();
+  // A row tmux 3.7+ cut at its time budget is unread: read again, and keep unknown if it stays so.
+  for (let attempt = 1; result.code === 0; attempt++, result = read()) {
+    const observed = parseExecutionNativeSessions(result.stdout);
+    if (observed.state === "known" || attempt >= 4) return observed;
+    pauseSync(50);
+  }
   if (absentExecutionServer(result)) return { state: "known", sessions: [] };
   return { state: "unknown" };
 }

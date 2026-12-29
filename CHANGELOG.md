@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a tmux 3.7+ server stalled past its 100 ms format budget no longer fails session creation. A lost option name, a blank creation receipt and a blank session list row are retried or read again, and a session created without its name is closed and created again.
+
 ## [0.70.196] - 2026-12-29
 
 - Changed: `agent_models` for Antigravity lists model families with each family's own reasoning efforts, read from `agy acp` (no longer the effort-including IDs of `agy models`). `agent_launch` / `agent_configure` take a family with a separate `reasoning_effort`; older effort-including IDs stay accepted.

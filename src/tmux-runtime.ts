@@ -154,14 +154,47 @@ function nativeSessionRows(): string[][] | null {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     listed = list();
   }
-  if (listed.code === 0) {
+  for (let attempt = 1; listed.code === 0; attempt++, listed = list()) {
     const rows = listed.stdout.split(/\r?\n/);
     if (rows.at(-1) === "") rows.pop();
     const split = rows.map(row => row.split(/[\t ]/));
     // tmux 3.7+ blanks the rest of a format that ran past its 100 ms budget: a blank row is unread, never absent.
-    return split.some(row => row.length < 2 || !/^\$\d+$/.test(row[0]) || !row[1]) ? null : split;
+    if (!split.some(row => row.length < 2 || !/^\$\d+$/.test(row[0]) || !row[1])) return split;
+    if (attempt >= NATIVE_UNEVALUATED_TRIES) return null;
+    pauseForStall();
   }
   return /no server running|No such file or directory/i.test(listed.stderr) ? [] : null;
+}
+
+/** The blank -P receipt of a pinned creation, read back from the one session holding this call's witness window.
+ * Unrelated blank rows do not matter: only the matched row binds. Null when it cannot be read. */
+function witnessReceipt(window: string): string | null {
+  for (let attempt = 1; attempt <= NATIVE_UNEVALUATED_TRIES; attempt++) {
+    const listed = nativeTargets.exit(() => runTmux(false, undefined, ["list-sessions", "-F",
+      "#{session_id}\t#{session_name}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{window_name}"]));
+    const matched = listed.code === 0 ? listed.stdout.split(/\r?\n/).map(row => row.split("\t")).filter(row => row[5] === window) : [];
+    if (matched.length === 1 && matched[0][0] && matched[0].slice(2, 5).every(Boolean)) return matched[0].slice(0, 5).join("\t") + "\n";
+    pauseForStall();
+  }
+  return null;
+}
+
+// Fields expand left to right: an id, an empty name and a later value prove the name is literally empty, not unread.
+const NAMELESS_RECEIPT = /^\$\d+\t\t[^\r\n]*[^\t\r\n]/;
+
+/** Closes the nameless session this creation just printed. The receiving server re-checks it, so nothing else can match. */
+function closeNameless(receipt: string, window?: string): boolean {
+  const id = receipt.split("\t", 1)[0];
+  const nameless = `#{&&:#{==:#{session_id},${id}},#{==:#{session_name},}}`;
+  const condition = window ? `#{&&:${nameless},#{==:#{window_name},${window}}}` : nameless;
+  return nativeTargets.exit(() => {
+    for (let attempt = 1; attempt <= NATIVE_UNEVALUATED_TRIES; attempt++) {
+      runTmux(false, undefined, ["if-shell", "-F", "-t", id, condition, `kill-session -t '${id}'`]);
+      if (runTmux(false, undefined, ["has-session", "-t", id]).code !== 0) return true;
+      pauseForStall();
+    }
+    return false;
+  });
 }
 
 /** True only when a complete listing has no session of this name; an unavailable listing proves nothing. */
@@ -241,6 +274,9 @@ function nativeSessionArgs(input: string[]): string[] {
 const NATIVE_REFUSED = "__AITERM_NATIVE_GENERATION_REFUSED__";
 export const NATIVE_PANE_FORMAT = "#{session_id}\t#{session_name}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}";
 const NATIVE_UNEVALUATED_TRIES = 4, NATIVE_UNEVALUATED_PAUSE_MS = 50;
+const pauseForStall = () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, NATIVE_UNEVALUATED_PAUSE_MS); };
+// tmux 3.7+ also expands option names and `new-session -s` as formats, so a stalled server loses either one.
+const lostOptionName = (stderr: string) => stderr.trim() === "ambiguous option:";
 /**
  * Why the receiving server took the refusal branch, read back from the pane. if-shell -t accepts a missing pane and
  * expands the condition empty; tmux 3.7+ also blanks a format that runs past 100 ms (a stalled server). null: every field
@@ -581,6 +617,8 @@ function runTmux(
   // Authorize the logical/native session before routing it to its pinned pane.
   args = nativeSessionArgs(guardTmuxExecution(args));
   if (!isWin) args = exactTmuxTargets(args);
+  // Setting (not appending) one option is idempotent, so a lost option name can be issued again.
+  const optionSet = (args[0] === "set-option" || args[0] === "set-window-option") && !args.includes(";") && !args.includes("-a");
   args = nativeConditionalArgs(args);
   // maxBuffer は既定 1MiB。capture-pane（大きなスクロールバック）や多セッションの list-sessions で
   // 頭打ちになり stdout が切れる/空になる。Python の subprocess.run は無制限だったので 64MiB へ広げる。
@@ -608,8 +646,13 @@ function runTmux(
   // A frame-less send (no receipt) still records that an input command is about to run.
   if (!frame?.target && hasInputCommand(args)) markNativeInputIssued();
   else if (hasInputCommand(args)) noteWatchedInput();
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1, lost = 1; ; attempt++) {
     const r = spawnOnce();
+    if (optionSet && r.status !== 0 && lostOptionName(String(r.stderr ?? "")) && lost < NATIVE_UNEVALUATED_TRIES) {
+      lost++;
+      pauseForStall();
+      continue;
+    }
     const refused = !!frame?.target && args[0] === "if-shell" && (r.stdout ?? "").trim() === NATIVE_REFUSED;
     if (frame?.inputPending) { frame.inputPending = false; if (!refused && !unsubmittedInput) frame.issuance.issued = true; }
     if (!refused) return finishTmux(r, args, observe);
@@ -622,7 +665,7 @@ function runTmux(
       nativePaneTarget(target), NATIVE_PANE_FORMAT + (frame.creationCondition ? `\t${frame.creationCondition}` : "")]));
     const reason = classifyNativeRefusal(target, read, frame.allowExitedPane, frame.creationCondition);
     if (reason === null && attempt < NATIVE_UNEVALUATED_TRIES) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, NATIVE_UNEVALUATED_PAUSE_MS);
+      pauseForStall();
       continue;
     }
     if (frame.allowRefusal) return finishTmux(r, args, observe);
@@ -1000,7 +1043,7 @@ export function tmuxNewSession(
   let cold = false;
   if (guarded) { if (isWin) throw new ExecutionError("EXECUTION_UNSUPPORTED"); cold = prepareExecutionCreation(); }
   const printNative = pinned ? ["-P", "-F", "#{session_id}\t#{session_name}\t#{pid}\t#{pane_id}\t#{pane_pid}"]
-    : guarded ? ["-P", "-F", "#{session_id}\t#{session_name}\t#{pid}"] : [];
+    : guarded || !isWin ? ["-P", "-F", "#{session_id}\t#{session_name}\t#{pid}"] : [];
   const witness = nativeTargets.getStore()?.setup;
   if (witness) printNative.push("-n", witness.window);
   if (isWin) {
@@ -1032,14 +1075,39 @@ export function tmuxNewSession(
   const wildcard = tmuxHasSessionEnvironmentFlags();
   // tmux は起動時に PWD を共通環境へ足す。
   const others = new Set(["PWD"]);
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0, stalls = 1; ; attempt++) {
     for (const key of tmuxEnvironmentNames("-g") ?? []) others.add(key);
-    const r = runTmux(observe, undefined, [
+    let r = runTmux(observe, undefined, [
       "set-option", "-g", "update-environment", updateEnvironmentPatterns(Object.keys(env), [...others], wildcard).join(" "), ";",
       "new-session", "-d", "-s", name, ...printNative, ...launch.args, ...command, ";",
-      ...(guarded || pinned ? [] : ["set-option", "-t", `=${name}:`, REGISTERED_ENV_OPTION, registered.join(" "), ";"]),
       "set-option", "-gu", "update-environment",
     ], env);
+    // A guarded creation has one issue slot, so it is never re-issued.
+    if (!guarded) {
+      const lost = r.code !== 0 && lostOptionName(r.stderr);
+      // -P prints at least a newline: no output and a proven absent name mean the first command failed.
+      if (lost && !r.stdout && stalls < NATIVE_UNEVALUATED_TRIES && nativeSessionProvenAbsent(name)) {
+        stalls++; attempt--;
+        pauseForStall();
+        continue;
+      }
+      // With output the session exists and only the closing restore was lost.
+      if (lost && r.stdout && runTmux(false, undefined, ["set-option", "-gu", "update-environment"]).code === 0)
+        r = { code: 0, stdout: r.stdout, stderr: "" };
+      if (r.code === 0) {
+        if (witness && !NAMELESS_RECEIPT.test(r.stdout)) {
+          try { parseNativeSessionReceipt(r.stdout); } catch { r = { ...r, stdout: witnessReceipt(witness.window) ?? r.stdout }; }
+        }
+        if (NAMELESS_RECEIPT.test(r.stdout)) {
+          if (stalls < NATIVE_UNEVALUATED_TRIES && closeNameless(r.stdout, witness?.window)) {
+            stalls++; attempt--;
+            pauseForStall();
+            continue;
+          }
+          return { code: 1, stdout: "", stderr: "tmux created the session without its name" };
+        }
+      }
+    }
     // Bind only the ID printed by this exact create command. Target-specific
     // setup runs later through that native ID, never a fresh same-name lookup.
     if (guarded && (r.code === 0 || r.stdout)) captureExecutionCreatedNative(r.stdout);
@@ -1049,9 +1117,11 @@ export function tmuxNewSession(
       runTmux(false, undefined, ["set-option", "-gu", "update-environment"]);
       return r;
     }
-    if (guarded || pinned) {
-      const registeredResult = registerSessionEnvironment(observe, name, registered);
-      if (registeredResult.code !== 0) return registeredResult;
+    const registeredResult = registerSessionEnvironment(observe, name, registered);
+    if (registeredResult.code !== 0) {
+      // A pinned or guarded creation is rolled back by its own owner.
+      if (!guarded && !pinned) runTmux(false, undefined, ["kill-session", "-t", `=${name}`]);
+      return registeredResult;
     }
     // 共通環境の名前が、どれも session 側で上書きか消去になっていることを確かめる。別の呼び出し元が同時に
     // server を起こした時は、消す対象を取り違えている。

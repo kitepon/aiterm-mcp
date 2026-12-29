@@ -294,7 +294,10 @@ test('failure to save an initial receipt refuses CLI input and cleans only its a
 test('a missing actual create receipt never adopts the current same-name native terminal',{skip,timeout:15000},async t=>{
  const f=await fixture(t);core.openSession('initial-receipt-guard');core.closeSession(f.name);const original=childProcess.spawnSync,bin=resolveTmux();
  t.mock.method(childProcess,'spawnSync',function(binary,args,options){const result=original(binary,args,options);
-  return binary===bin&&args.includes('new-session')&&args.includes(f.name)&&result.status===0?{...result,stdout:''}:result;
+  if(!(binary===bin&&args.includes('new-session')&&args.includes(f.name)&&result.status===0))return result;
+  // This call's terminal is gone and a foreign one holds its name: nothing carries this call's creation witness.
+  original(bin,['-S',SOCK,'new-session','-d','-s','keeper','sleep','60']); // the server must outlive the replaced terminal
+  original(bin,['-S',SOCK,'kill-session','-t',f.name]);original(bin,['-S',SOCK,'new-session','-d','-s',f.name,'sleep','60']);return{...result,stdout:''};
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
  assert.throws(()=>core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/AGENT_LAUNCH_UNCONFIRMED: /);
  assert.equal(original(bin,['-S',SOCK,'has-session','-t',f.name]).status,0);

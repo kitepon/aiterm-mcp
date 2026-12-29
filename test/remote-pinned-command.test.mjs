@@ -24,14 +24,14 @@ const bin = path.join(tmp, "bin");
 fs.mkdirSync(bin);
 // The remote command decides the answer: the platform probe, the Aiterm server (the line ending in `exec "$p"`), or the CLI version script.
 fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh
-case "$*" in *'exec "$p"'*) FAKE_VERSION=\${FAKE_REMOTE_VERSION:-0.70.111} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverFile)};; esac
+case "$*" in *'exec "$p"'*) FAKE_VERSION=$(cat ${JSON.stringify(path.join(tmp, "version"))} 2>/dev/null || echo 0.70.111) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverFile)};; esac
 case "$*" in *uname*) printf 'aiterm-probe %%OS%%\\nLinux\\n'; exit 0;; *aiterm-probe*) echo posix; exit 0;; esac
 case "$*" in *--version*) echo "grok 2.3.4"; exit 0;; esac
 exit 1
 `, { mode: 0o755 });
-const run = (args, env = {}) => spawnSync(process.execPath, [new URL("../dist/remote-terminal-cli.js", import.meta.url).pathname, ...args,
+const run = (args) => spawnSync(process.execPath, [new URL("../dist/remote-terminal-cli.js", import.meta.url).pathname, ...args,
   "--host", "10.7.0.1", "--user", "kite", "--known-hosts", "/k/known_hosts", "--identity-agent", "/run/agent.sock"],
-  { encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, ...env } });
+  { encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
 const last = r => JSON.parse(r.stdout.trim().split("\n").pop());
 
 test("probe: the Aiterm version and platform of a machine reached by a pinned ssh", { skip }, () => {
@@ -44,7 +44,10 @@ test("command: cli_version over the pinned ssh returns the binding path's result
   const ok = run(["command", "--op", "cli_version", "--harness", "grok-cli"]);
   assert.equal(ok.status, 0, ok.stderr + ok.stdout);
   assert.deepEqual(last(ok), { op: "cli_version", harness: "grok-cli", exit_code: 0, version: "2.3.4", output_tail: "grok 2.3.4\n" });
-  const old = run(["command", "--op", "cli_version", "--harness", "grok-cli"], { FAKE_REMOTE_VERSION: "0.70.8" });
+  // The pinned session's ssh gets only the ssh environment, so the fake takes its version from a file.
+  fs.writeFileSync(path.join(tmp, "version"), "0.70.8");
+  const old = run(["command", "--op", "cli_version", "--harness", "grok-cli"]);
+  fs.rmSync(path.join(tmp, "version"));
   assert.equal(old.status, 2); assert.equal(last(old).code, "REMOTE_AITERM_TOO_OLD");
   const bad = run(["command", "--op", "nope"]);
   assert.equal(bad.status, 2); assert.equal(last(bad).code, "COMMAND_UNSUPPORTED");

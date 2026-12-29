@@ -261,7 +261,15 @@ export class SshStdioTransport implements Transport {
     if (!this.child?.stdin) throw new RemoteTerminalError("CONNECTION_LOST", "the terminal connection is closed");
     this.child.stdin.write(serializeMessage(message));
   }
-  async close(): Promise<void> { try { this.child?.stdin?.end(); } catch { /* already closed */ } this.child?.kill(); }
+  async close(): Promise<void> {
+    const child = this.child;
+    try { child?.stdin?.end(); } catch { /* already closed */ }
+    if (!child) return;
+    child.kill();
+    // An ssh stuck on a wedged mux may not die on SIGTERM and would keep its channel.
+    const force = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }, 2000).unref();
+    child.once("close", () => clearTimeout(force));
+  }
 }
 
 export const REMOTE_SEAT_TOOLS = new Set(["agent_launch", "pty_send", "pty_observe", "pty_read", "pty_key", "claude_turn", "agent_stop", "pty_close"]);

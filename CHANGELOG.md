@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: calls to a `remote` with `ssh` reuse one warm SSH/MCP session instead of opening a new channel each time, so parallel calls no longer exhaust the shared ControlMaster. A connect failure on such a target is reported with the same codes as a terminal binding.
+- Fixed: cancelling a relayed tool call now cancels it on the other machine instead of leaving its SSH channel open for up to 600 s.
+- Fixed: the shell and OS probe gives up after 30 s and drops a wedged ControlMaster, and a relay ssh that ignores SIGTERM is killed after 2 s.
+
 ## [0.70.194] - 2026-12-28
 
 - Fixed: on a `claude-machine` seat, a turn that Claude started by itself (or an earlier turn) no longer completes, fails or releases the input you are waiting for, and no longer makes the seat report `idle` while that input is queued. A send while such a turn runs is taken into it. A running seat gets this after its host restarts (close or hibernate and wake it).

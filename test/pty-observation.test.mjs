@@ -72,7 +72,7 @@ test("通常PTYの自己識別と明示キーだけの環境照会", async () =>
   });
   assert.equal(list.sessions[0].harness, null);
   assert.equal(list.sessions[0].vendor_session_id, null, "通常PTYには会話IDが無い");
-  const before = core.observeSession(name);
+  const before = core.observeSession(name, undefined, await runtime.readDarwinProcessTable());
   assert.equal(before.exists, true);
   assert.equal(before.pane_alive, true);
   assert.ok(before.process_identity.pid > 0);
@@ -81,7 +81,7 @@ test("通常PTYの自己識別と明示キーだけの環境照会", async () =>
   core.send(name, command, { mark: true });
   const output = await core.readOutput(name, { wait: true, timeout: 5 });
   assert.ok(output.includes("自己識別=ordinary"), output);
-  const observed = core.observeSession(name, before.activity.cursor);
+  const observed = core.observeSession(name, before.activity.cursor, await runtime.readDarwinProcessTable());
   assert.equal(observed.activity.output_changed, true);
   assert.ok(observed.activity.cpu_delta_seconds >= 0);
   assert.equal("command" in observed.process_identity, false);

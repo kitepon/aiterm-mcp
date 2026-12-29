@@ -13,7 +13,7 @@ import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
 import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
 import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
 import {requireExecutionEffectScope,withExecutionEffectScope} from '../dist/execution-effect.js';
-import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
+import {readDarwinProcessTable,readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
 import {readAgentActivity} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
 import {SOCK,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
@@ -71,13 +71,13 @@ setInterval(()=>{if(delayed&&fs.existsSync(${JSON.stringify(keys+'-allow-ready')
  process.env.CODEX_BIN=bin;core.__testSetAgentTuiReadyStableSamples(1);
  t.after(()=>{core.__testSetAgentTuiReadyStableSamples(null);core.killAll();});
  if(resumeEnv){process.env.PEERTABLE_ROOM="saved room ' $() ; #{pane_id} \\ literal";process.env.PEERTABLE_MEMBER=';';delete process.env.AITERM_TEST_UNSET;}
- const [name]=core.openAgent('codex',{session_name:seatName??tag,agent_done:true,cwd:process.env.HOME,
+ const [name]=await core.openAgentWithInitialPrompt('codex',{session_name:seatName??tag,cwd:process.env.HOME,
   ...(resumeEnv?{env_vars:['PEERTABLE_ROOM','PEERTABLE_MEMBER','AITERM_TEST_UNSET']} : {}),...(recipe?{model:'fixture-model',reasoning_effort:'high'}:{})});
  // Exercise service accounts with a noninteractive login shell, independently of the test runner's account.
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'set-option','-g','default-shell','/usr/bin/false'],{encoding:'utf8'}).status,0);
  let live;
  for(const until=Date.now()+5000;Date.now()<until;await sleep(40)){
-  live=core.observeSession(name);if(live.state==='idle'&&live.harness_alive===true)break;
+  live=core.observeSession(name,undefined,await readDarwinProcessTable());if(live.state==='idle'&&live.harness_alive===true)break;
  }
  assert.equal(live.state,'idle',JSON.stringify(live));assert.equal(live.harness_alive,true);
  const meta=JSON.parse(fs.readFileSync(agentMetadataPath(name,live.launch_id),'utf8'));

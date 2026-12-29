@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "mode": "narrowed",
+  "tests": [
+    "test/smoke.test.mjs",
+    "test/process-start.test.mjs",
+    "test/process-runtime.test.mjs",
+    "test/process-probe-error.test.mjs",
+    "test/process-tree-stop.test.mjs",
+    "test/own-exec-processes.test.mjs",
+    "test/agent-fork.test.mjs",
+    "test/darwin-async-ps.test.mjs",
+    "test/darwin-creation-births.test.mjs",
+    "test/tmux-runtime.test.mjs",
+    "test/tmux-utf8-flag.test.mjs",
+    "test/core-tmux.test.mjs",
+    "test/pty-observation.test.mjs",
+    "test/pane-input-outcome.test.mjs",
+    "test/core-pure.test.mjs",
+    "test/failed-resume-settings-core.test.mjs",
+    "test/resume-checkpoint.test.mjs",
+    "test/sock-dir.test.mjs",
+    "test/sockdir-fresh.test.mjs",
+    "test/state-root-durable.test.mjs",
+    "test/setup-platform.test.mjs",
+    "test/setup-codex-relay.test.mjs",
+    "test/codex-relay-login.test.mjs",
+    "test/runtime-error-store.test.mjs",
+    "test/runtime-error-store-lifecycle.test.mjs"
+  ],
+  "allowedWorkflows": [
+    {
+      "file": ".github/workflows/runtime.yml",
+      "reason": "macos-build",
+      "maxTimeoutMinutes": 60
+    }
+  ]
+}

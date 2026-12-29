@@ -85,6 +85,26 @@ export function verifyResults({ classifyResult, fullResult, productChange, envir
   );
 }
 
+const JOB_RESULT_ENV = Object.freeze({
+  'linux-workstation': 'LINUX_RESULT',
+  'windows-native': 'WINDOWS_RESULT',
+  'macos-native': 'MACOS_RESULT',
+});
+
+/** OSごとのjobの結果を1つにまとめる。選んだ環境が全部成功ならsuccess、どのjobも起きていなければskipped。 */
+export function fullResultOf({ productChange, environments, results }) {
+  if (Object.values(JOB_RESULT_ENV).every((key) => results[key] === 'skipped')
+    && (productChange === 'false' || environments === '[]')) return 'skipped';
+  let planned;
+  try {
+    planned = JSON.parse(environments ?? '');
+  } catch {
+    return 'failure';
+  }
+  return productChange === 'true' && Array.isArray(planned) && planned.length > 0
+    && planned.every((name) => results[JOB_RESULT_ENV[name]] === 'success') ? 'success' : 'failure';
+}
+
 function everyEnvironmentVerified(environments, priorFull) {
   let remaining;
   let verified;
@@ -113,7 +133,7 @@ export function priorFullEnvironments({ runs, jobsByRun, headSha, workflowId, cu
     if (run.id === currentRunId || run.head_sha !== headSha || run.workflow_id !== workflowId) continue;
     if (!FULL_TEST_EVENTS.includes(run.event)) continue;
     for (const job of jobsByRun.get(run.id) ?? []) {
-      // 呼ばれる側のworkflow（product-full-ci.yml）のjob `full` の、環境ごとの名前。「full / full (windows-native)」。
+      // 呼ばれる側のworkflow（product-full-ci.yml）のOSごとのjobが持つ名前。「full / full (windows-native)」。
       const environment = /(?:^|\/ )full \(([^()]+)\)$/u.exec(job.name ?? '')?.[1];
       if (!ALL_ENVIRONMENTS.includes(environment)) continue;
       if (job.status !== 'completed' || job.conclusion !== 'success') continue;
@@ -422,7 +442,11 @@ async function main() {
   if (mode === 'verify') {
     verifyResults({
       classifyResult: process.env.CLASSIFY_RESULT,
-      fullResult: process.env.FULL_RESULT,
+      fullResult: fullResultOf({
+        productChange: process.env.PRODUCT_CHANGE,
+        environments: process.env.ENVIRONMENTS,
+        results: process.env,
+      }),
       productChange: process.env.PRODUCT_CHANGE,
       environments: process.env.ENVIRONMENTS,
       priorFull: process.env.PRIOR_FULL,

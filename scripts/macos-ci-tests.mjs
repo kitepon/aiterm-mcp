@@ -3,6 +3,7 @@
 export const MACOS_TEST_FILES = Object.freeze([
   'smoke',
   'process-start', 'process-runtime', 'process-probe-error', 'process-tree-stop', 'own-exec-processes', 'agent-fork',
+  'darwin-async-ps', 'darwin-creation-births',
   'tmux-runtime', 'tmux-utf8-flag', 'core-tmux', 'pty-observation', 'pane-input-outcome', 'core-pure',
   'failed-resume-settings-core', 'resume-checkpoint',
   'sock-dir', 'sockdir-fresh', 'state-root-durable',

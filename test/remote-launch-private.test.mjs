@@ -45,8 +45,9 @@ if (env) process.stdin.resume();
 `);
 const fakeBin = path.join(tmp, "bin");
 fs.mkdirSync(fakeBin);
-const fakeSsh = version => fs.writeFileSync(path.join(fakeBin, "ssh"), `#!/bin/sh
-case "$*" in *uname*) printf 'aiterm-probe %%OS%%\\nDarwin\\n'; exit 0;; *aiterm-probe*) echo posix; exit 0;; esac
+// The ssh child gets only the ssh environment, so what the fake remote should do is written into the script.
+const fakeSsh = (version, env = {}) => fs.writeFileSync(path.join(fakeBin, "ssh"), `#!/bin/sh
+${Object.entries(env).map(([key, value]) => `export ${key}='${value}'\n`).join("")}case "$*" in *uname*) printf 'aiterm-probe %%OS%%\\nDarwin\\n'; exit 0;; *aiterm-probe*) echo posix; exit 0;; esac
 case "$*" in *--private-env-stdin*) export FAKE_PRIVATE=1;; esac
 FAKE_VERSION=${version} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverFile)}
 `, { mode: 0o755 });
@@ -108,11 +109,10 @@ test("a stdio server needs a 0.70.193 remote, refused before any private value i
 });
 
 test("a remote launch refusal keeps the terminal's aiterm/launch_error and adds aiterm/error_code", { skip }, async () => {
-  fakeSsh("0.70.130"); reset();
+  reset();
   const refusal = { schema: "aiterm.agent-launch-error.v1", harness: "antigravity-machine", code: "AGENT_AUTH_REQUIRED", phase: "input", effect: "not_started", session_created: false, action: "ログインしてください。" };
-  process.env.FAKE_REFUSE = JSON.stringify(refusal);
-  try {
-    await withClient(async client => {
+  fakeSsh("0.70.130", { FAKE_REFUSE: JSON.stringify(refusal) });
+  await withClient(async client => {
       for (const remote of [{ host: host(), user: "kite" }, { host: host(), user: "kite", ssh: pin }]) {
         const result = await client.callTool({ name: "agent_launch", arguments: { harness: "antigravity-machine", cwd: "/x", remote } });
         assert.equal(result.isError, true);
@@ -120,26 +120,24 @@ test("a remote launch refusal keeps the terminal's aiterm/launch_error and adds 
         assert.equal(result._meta["aiterm/error_code"].code, "AGENT_LAUNCH_NOT_STARTED");
       }
     });
-  } finally { delete process.env.FAKE_REFUSE; }
 });
 
 test("SEC-303: a remote launch never hands over a remote command or an invalid session_id", { skip }, async () => {
-  fakeSsh("0.70.110"); reset();
-  try {
-    await withClient(async client => {
-      const launch = () => client.callTool({ name: "agent_launch", arguments: { harness: "codex-cli", cwd: "/x", remote: { host: host(), ssh: pin } } });
-      process.env.FAKE_SESSION = "ok_seat";
-      const result = await launch();
+  reset();
+  await withClient(async client => {
+      const launch = (FAKE_SESSION) => {
+        fakeSsh("0.70.110", { FAKE_SESSION });
+        return client.callTool({ name: "agent_launch", arguments: { harness: "codex-cli", cwd: "/x", remote: { host: host(), ssh: pin } } });
+      };
+      const result = await launch("ok_seat");
       assert.ok(!result.isError, JSON.stringify(result.content));
       assert.equal(result.structuredContent.wait_process, null);
       for (const bad of ["a b", "x;touch /tmp/p", "../x", "a".repeat(65)]) {
-        process.env.FAKE_SESSION = bad;
-        const refused = await launch();
+        const refused = await launch(bad);
         assert.equal(refused.isError, true);
         assert.match(refused.content[0].text, /REMOTE_SESSION_INVALID/);
       }
     });
-  } finally { delete process.env.FAKE_SESSION; }
 });
 
 test("SEC-303: a local seat holds its name against another machine's answer", { skip }, async () => {

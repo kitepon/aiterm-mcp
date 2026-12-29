@@ -360,7 +360,7 @@ function inRemoteSeatOrder<T>(target: RemoteTarget, session: unknown, run: () =>
 }
 
 async function forwardRemote(target: RemoteTarget, name: string, args: Record<string, unknown>, extra?: any): Promise<any> {
-  return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta));
+  return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal));
 }
 
 type RemoteToolHandler = (target: RemoteTarget, args: any, extra: any) => Promise<any>;
@@ -400,11 +400,11 @@ function remoteToolHandler(name: string): RemoteToolHandler {
       // Check the server that will receive the write. The pty_list probe uses a different SSH lane.
       const minimumVersion = name === "stream_send" && args.expected_launch_id !== undefined
         ? MACHINE_STREAM_LAUNCH_MINIMUM_VERSION : MACHINE_INTERFACE_MINIMUM_VERSION;
-      return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion));
+      return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion, undefined, extra?.signal));
     };
     case "agent_wait": return async (target, args, extra) => {
       const waitTimeout = Math.max(60_000, (typeof args.wait_ms === "number" ? args.wait_ms : 30_000) + 60_000);
-      return remoteResult(target, await callRemoteTool(target, name, args, waitTimeout, undefined, extra?._meta, AGENT_WAIT_MINIMUM_VERSION));
+      return remoteResult(target, await callRemoteTool(target, name, args, waitTimeout, undefined, extra?._meta, AGENT_WAIT_MINIMUM_VERSION, undefined, extra?.signal));
     };
     case "agent_auth": return async (target, args, extra) => {
       const minimumVersion = args.action === "input"
@@ -414,7 +414,7 @@ function remoteToolHandler(name: string): RemoteToolHandler {
         : (args.action === "respond" || (args.action === "start" && args.relogin === true && String(args.harness ?? "").startsWith("antigravity")))
           ? AGENT_AUTH_WIN_RESPOND_MINIMUM_VERSION
           : undefined;
-      return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion));
+      return remoteResult(target, await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, minimumVersion, undefined, extra?.signal));
     };
     case "pty_read": return async (target, args, extra) => remoteResult(target,
       await callRemoteTool(target, name, args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal));
@@ -438,11 +438,11 @@ function remoteToolHandler(name: string): RemoteToolHandler {
 }
 
 /** The terminal's `image_put` for each image (in pieces over 5 MiB); the paths there replace the caller's (remote-terminal.md R23). */
-async function uploadRemoteImages(target: RemoteTarget, images: string[]): Promise<string[]> {
+async function uploadRemoteImages(target: RemoteTarget, images: string[], signal?: AbortSignal): Promise<string[]> {
   const unsupported = () => new AitermError("REMOTE_IMAGE_UNSUPPORTED: the terminal's Aiterm has no image_put (needs 0.70.96 or later). Nothing was typed.", 2);
   return uploadImages(images, async (args): Promise<PutResult> => {
     let result: RemoteCallResult;
-    try { result = await callRemoteTool(target, "image_put", args, 600_000); }
+    try { result = await callRemoteTool(target, "image_put", args, 600_000, undefined, undefined, undefined, undefined, signal); }
     catch (error) {
       // A terminal older than 0.70.96 has no such tool.
       const message = String(error instanceof Error ? error.message : error);
@@ -461,7 +461,7 @@ async function uploadRemoteImages(target: RemoteTarget, images: string[]): Promi
 /** `image_read` on a terminal seat: the image comes in pieces under the message cap and is handed on as one MCP image (remote-terminal.md R24). */
 async function readRemoteImage(target: RemoteTarget, args: any, extra: any): Promise<any> {
   if (args.length !== undefined) return forwardRemote(target, "image_read", args, extra); // the caller asked for a piece itself
-  const first = await callRemoteTool(target, "image_read", { session_id: args.session_id, path: args.path, offset: 0, length: IMAGE_CHUNK_BYTES }, 600_000, undefined, extra?._meta);
+  const first = await callRemoteTool(target, "image_read", { session_id: args.session_id, path: args.path, offset: 0, length: IMAGE_CHUNK_BYTES }, 600_000, undefined, extra?._meta, undefined, undefined, extra?.signal);
   const head = first.structuredContent as { chunk_base64?: unknown; total_bytes?: number; mime_type?: string; path?: string; sha256?: string } | undefined;
   // An error, or a terminal on 0.70.96 that answered the whole image in one message: unchanged.
   if (first.isError || typeof head?.chunk_base64 !== "string") return remoteResult(target, first);
@@ -470,7 +470,7 @@ async function readRemoteImage(target: RemoteTarget, args: any, extra: any): Pro
   const pieces = [Buffer.from(head.chunk_base64, "base64")];
   let have = pieces[0]!.length;
   while (have < head.total_bytes!) {
-    const next = await callRemoteTool(target, "image_read", { session_id: args.session_id, path: args.path, offset: have, length: IMAGE_CHUNK_BYTES }, 600_000, undefined, extra?._meta);
+    const next = await callRemoteTool(target, "image_read", { session_id: args.session_id, path: args.path, offset: have, length: IMAGE_CHUNK_BYTES }, 600_000, undefined, extra?._meta, undefined, undefined, extra?.signal);
     const piece = (next.structuredContent as { chunk_base64?: unknown } | undefined)?.chunk_base64;
     if (next.isError || typeof piece !== "string") return remoteResult(target, next);
     const bytes = Buffer.from(piece, "base64");
@@ -486,7 +486,7 @@ async function readRemoteImage(target: RemoteTarget, args: any, extra: any): Pro
 }
 
 async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<any> {
-  if (args.image && args.image.length > 0) args = { ...args, image: await uploadRemoteImages(target, args.image) };
+  if (args.image && args.image.length > 0) args = { ...args, image: await uploadRemoteImages(target, args.image, extra?.signal) };
   // 現地が古い版だと、知らない引数として前置きだけが黙って落ちる。届く形を確かめられるまで通さない。
   if (args.preface !== undefined) throw new core.AitermError("REMOTE_PREFACE_UNSUPPORTED: preface to another machine is not supported. No text was sent.", 2);
   const key = deliveryKey(args.session_id, target);
@@ -494,8 +494,10 @@ async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<
   // 終わった依頼の回答は送る前に保存する。実行中の依頼は残る。現地が差し込みを選べばその依頼が回答を受け取る。
   if (delivery) await remoteParentDelivery!.beforeChange(key);
   const result = await inRemoteSeatOrder(target, args.session_id, () => {
+    // A request cancelled while it waited its turn has sent nothing.
+    extra?.signal?.throwIfAborted();
     markNativeInputIssued();
-    return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta);
+    return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal);
   });
   const structured = result.structuredContent as any;
   if (structured?.wait_process && (structured.mode === "agent_steer" || result.isError)) return relaySteerWait(target, args.session_id, result);
@@ -1581,7 +1583,7 @@ server.registerTool("agent_goal", {
     if (terminal) {
       try {
         const call = () => callRemoteTool(terminal, "agent_goal", args, undefined,
-          origin === "user" ? { [GOAL_ORIGIN_PRIVATE_ENV]: "user" } : undefined, extra?._meta as Record<string, unknown> | undefined);
+          origin === "user" ? { [GOAL_ORIGIN_PRIVATE_ENV]: "user" } : undefined, extra?._meta as Record<string, unknown> | undefined, undefined, undefined, extra?.signal);
         // A read writes nothing and is not queued behind writes.
         const remote = await (args.action === "inspect" ? call() : inRemoteSeatOrder(terminal, args.session_id, call));
         return withErrorCode(remoteResult(terminal, remote));
@@ -1748,7 +1750,7 @@ const initialPromptDeliverySchema = z.object({
 });
 const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "blocked", "pending"]), reason: z.string() });
 
-async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown }, privateEnv?: Record<string, string>): Promise<any> {
+async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown; signal?: AbortSignal }, privateEnv?: Record<string, string>): Promise<any> {
   if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: attaching images to another machine is not supported", 2);
   const acpAutoApprove = harness === "cursor-machine" || harness === "grok-machine";
   if (args.auto_approve !== undefined && harness !== "antigravity-machine" && !acpAutoApprove)
@@ -1786,7 +1788,7 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   const needs = requirements.reduce<{ minimum: string; what: string } | null>(
     (highest, entry) => highest === null || !versionAtLeast(highest.minimum, entry.minimum) ? entry : highest, null);
   if (needs) {
-    const version = (await callRemoteTool(target, "pty_list", {}, 60_000)).remote_version ?? "0.0.0";
+    const version = (await callRemoteTool(target, "pty_list", {}, 60_000, undefined, undefined, undefined, undefined, extra?.signal)).remote_version ?? "0.0.0";
     if (!versionAtLeast(version, needs.minimum))
       throw new AitermError(`REMOTE_AITERM_TOO_OLD: the remote runs Aiterm ${version}; ${needs.what} needs ${needs.minimum} or later`, 2);
   }
@@ -1794,14 +1796,14 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   // precedence, where every caller server replaces a same-name one, so the key carries nothing there.
   if (args.mcp_config && JSON.stringify(withoutReplaceKeys(args.mcp_config)) !== JSON.stringify(args.mcp_config)
     && !versionAtLeast((target.trusted_ref ? terminalVersions.get(target.trusted_ref) : undefined)
-      ?? (await callRemoteTool(target, "pty_list", {}, 60_000)).remote_version ?? "0.0.0", CALLER_REPLACE_MINIMUM_VERSION))
+      ?? (await callRemoteTool(target, "pty_list", {}, 60_000, undefined, undefined, undefined, undefined, extra?.signal)).remote_version ?? "0.0.0", CALLER_REPLACE_MINIMUM_VERSION))
     args = { ...args, mcp_config: withoutReplaceKeys(args.mcp_config) };
   const delivery = args.prompt || args.throughline_source_session ? await deliveryForRequest(extra, true) : null;
   // A terminal's claude_agent takes append_system_prompt / mcp_config since 0.65.0; its agent_launch drops them until this release.
   // claude_agent has no fork_from, so a fork always goes through agent_launch.
   const result = (target.trusted_ref || target.ssh) && harness === "claude-code" && !args.fork_from && args.post_launch === undefined && args.seat_role === undefined
-    ? await callRemoteTool(target, "claude_agent", args, 600_000, privateEnv)
-    : await callRemoteTool(target, "agent_launch", { harness, ...args }, 600_000, privateEnv);
+    ? await callRemoteTool(target, "claude_agent", args, 600_000, privateEnv, undefined, undefined, undefined, extra.signal)
+    : await callRemoteTool(target, "agent_launch", { harness, ...args }, 600_000, privateEnv, undefined, undefined, undefined, extra.signal);
   const structured = result.structuredContent ? withoutRemoteCommands(result.structuredContent) : undefined;
   const meta = remoteMeta(result);
   // The terminal's own launch refusal (e.g. Claude authentication preflight) keeps its structure and stays an error.
@@ -1908,7 +1910,7 @@ async function terminalForwardPort(ref: string): Promise<number | undefined> {
 }
 
 /** A seat on a BellTeam terminal (remote-terminal.md "One launch path"). Same launch arguments plus terminal + cwd. */
-async function launchTerminalAgent(harness: core.AgentHarness, terminal: TerminalArgument, args: any, extra: { _meta?: unknown }): Promise<any> {
+async function launchTerminalAgent(harness: core.AgentHarness, terminal: TerminalArgument, args: any, extra: { _meta?: unknown; signal?: AbortSignal }): Promise<any> {
   try {
     if (args.remote) throw new AitermError("TERMINAL_INVALID: use terminal or remote, not both; for a registered terminal pass only terminal", 2);
     const minimum = TERMINAL_MINIMUM_VERSION[harness];
@@ -1923,7 +1925,7 @@ async function launchTerminalAgent(harness: core.AgentHarness, terminal: Termina
     // The private line is sent before the server answers; check its version first so an old one never sees it.
     let version = terminalVersions.get(target.trusted_ref);
     if (!version) {
-      version = (await callRemoteTool(target, "pty_list", {}, 60_000)).remote_version ?? "0.0.0";
+      version = (await callRemoteTool(target, "pty_list", {}, 60_000, undefined, undefined, undefined, undefined, extra?.signal)).remote_version ?? "0.0.0";
       terminalVersions.set(target.trusted_ref, version);
     }
     if (!versionAtLeast(version, minimum))
@@ -2243,7 +2245,7 @@ server.registerTool(
       // R30: a pinned ssh (verified host key) carries private values like a terminal does; the mcp_config is passed as the caller wrote it.
       if (!target.ssh || (!args.env_vars?.length && !args.mcp_config)) return withErrorCode(await launchRemoteAgent(target, harness, args, extra));
       const minimum = TERMINAL_MINIMUM_VERSION[harness];
-      const version = (await callRemoteTool(target, "pty_list", {}, 60_000)).remote_version ?? "0.0.0";
+      const version = (await callRemoteTool(target, "pty_list", {}, 60_000, undefined, undefined, undefined, undefined, extra?.signal)).remote_version ?? "0.0.0";
       if (minimum && !versionAtLeast(version, minimum))
         throw new AitermError(`REMOTE_AITERM_TOO_OLD: the remote runs Aiterm ${version}; ${minimum} or later is required (update Aiterm there)`, 2);
       const { privateEnv, mcpConfig } = remotePrivateInputs(harness, args);

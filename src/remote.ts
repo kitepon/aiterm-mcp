@@ -141,6 +141,19 @@ export function evictControlMaster(args: string[], env: NodeJS.ProcessEnv): void
   try { spawn(helperExecutable("ssh"), [...args.slice(0, dash), "-O", "exit", "--", args[dash + 1]], { env, stdio: "ignore", timeout: 3000, windowsHide: true }).on("error", () => {}).unref(); } catch { /* the master expires by itself */ }
 }
 
+/** Settles as `promise` does, or rejects with the caller's abort reason; the shared work itself goes on for other callers. */
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+// A probe only echoes; with no answer by then the ControlMaster it rode on is wedged.
+const PROBE_TIMEOUT_MS = 30_000;
+
 /** 接続先でsshdが起動するshellの系統。コマンドの書式だけがここで分かれる。 */
 export type RemoteShell = "posix" | "powershell" | "cmd";
 
@@ -162,7 +175,7 @@ export function remoteShell(target: RemoteTarget, options: { controlMaster?: boo
   const key = remoteKey(target);
   let shell = shells.get(key);
   if (!shell) {
-    shell = runSsh(target, REMOTE_SHELL_PROBE, undefined, options.controlMaster).then(({ code, stdout, stderr }) => {
+    shell = runSsh(target, REMOTE_SHELL_PROBE, undefined, options.controlMaster, PROBE_TIMEOUT_MS).then(({ code, stdout, stderr }) => {
       if (code === 255) {
         if (target.trusted_ref || target.ssh) { const failure = classifySshFailure(stderr); throw new RemoteTerminalError(failure.code, failure.message, failure.action); }
         const detail = stderr.trim().split("\n").slice(-3).join(" / ") || "exit 255";
@@ -200,7 +213,7 @@ export function remotePlatform(target: RemoteTarget, options: { controlMaster?: 
   const key = remoteKey(target);
   let platform = platforms.get(key);
   if (!platform) {
-    platform = runSsh(target, REMOTE_PLATFORM_PROBE, undefined, options.controlMaster).then(({ code, stdout, stderr }) => {
+    platform = runSsh(target, REMOTE_PLATFORM_PROBE, undefined, options.controlMaster, PROBE_TIMEOUT_MS).then(({ code, stdout, stderr }) => {
       if (code === 255) {
         if (target.trusted_ref || target.ssh) { const failure = classifySshFailure(stderr); throw new RemoteTerminalError(failure.code, failure.message, failure.action); }
         const detail = stderr.trim().split("\n").slice(-3).join(" / ") || "exit 255";
@@ -286,35 +299,34 @@ export interface RemoteCallResult {
 
 export const REMOTE_CLIENT_NAME = "aiterm-remote";
 /** 現地のaiterm-mcpへ1回だけMCP接続し、指定toolを呼んで閉じる。privateEnvは暗号化されたstdinの先頭行だけで渡す（remote-terminal.md R5）。 */
-// a37: a trusted terminal keeps one warm MCP session (ssh + its aiterm-mcp, initialized) for calls without private values,
+// a37: a trusted terminal or pinned ssh keeps one warm MCP session (ssh + its aiterm-mcp, initialized) for calls without private values,
 // so a call costs one round trip instead of a shell start, a node start and initialize. A sent request is never replayed.
 const WARM_IDLE_MS = 2 * 60_000, WARM_MAX_AGE_MS = 10 * 60_000;
 interface WarmSession { ready: Promise<void>; client: Client; transport: SshStdioTransport; born: number; inflight: number; idle: NodeJS.Timeout | null; dead: boolean }
 const warmSessions = new Map<string, WarmSession>();
-function retireWarm(ref: string, session: WarmSession): void {
-  if (warmSessions.get(ref) === session) warmSessions.delete(ref);
+function retireWarm(key: string, session: WarmSession): void {
+  if (warmSessions.get(key) === session) warmSessions.delete(key);
   if (session.idle) clearTimeout(session.idle);
   if (!session.inflight) void session.client.close().catch(() => {});
 }
-// One warm session per terminal and lane. pty_list (seat-turns reads) and agent_wait (long turn waits) each have their own
+// One warm session per connection and lane. pty_list (seat-turns reads) and agent_wait (long turn waits) each have their own
 // lane: the terminal answers each warm session in one process, so a long wait or a slow close never freezes pty_send or pty_list.
 type WarmLane = "list" | "wait" | "main";
 function warmLane(name: string): WarmLane { return name === "pty_list" ? "list" : name === "agent_wait" ? "wait" : "main"; }
-function warmSession(target: RemoteTarget, sshArgs: string[], env: NodeJS.ProcessEnv, lane: WarmLane): WarmSession {
-  const ref = `${target.trusted_ref!}\0${lane}`;
-  const kept = warmSessions.get(ref);
+function warmSession(key: string, sshArgs: string[], env: NodeJS.ProcessEnv): WarmSession {
+  const kept = warmSessions.get(key);
   if (kept && !kept.dead && Date.now() - kept.born < WARM_MAX_AGE_MS) return kept;
-  if (kept) retireWarm(ref, kept);
+  if (kept) retireWarm(key, kept);
   const transport = new SshStdioTransport(sshArgs, ""), client = new Client({ name: REMOTE_CLIENT_NAME, version: pkg.version });
   const session: WarmSession = { client, transport, born: Date.now(), inflight: 0, idle: null, dead: false,
     ready: client.connect(transport, { timeout: 60_000 }).catch((error: unknown) => {
-      retireWarm(ref, session);
+      retireWarm(key, session);
       if ((error as { code?: number })?.code === ErrorCode.RequestTimeout) evictControlMaster(sshArgs, env);
       const failure = classifySshFailure(transport.stderr);
       throw new AitermError(`${failure.code}: ${failure.message}${failure.action ? ` (${failure.action})` : ""}`, 2);
     }) };
-  client.onclose = () => { session.dead = true; if (warmSessions.get(ref) === session) warmSessions.delete(ref); };
-  warmSessions.set(ref, session);
+  client.onclose = () => { session.dead = true; if (warmSessions.get(key) === session) warmSessions.delete(key); };
+  warmSessions.set(key, session);
   return session;
 }
 function requireRemoteVersion(client: Client, minimumVersion: string | undefined): void {
@@ -336,13 +348,14 @@ function sentCallFailure(error: unknown, target: RemoteTarget, signal?: AbortSig
 }
 
 async function callWarm(target: RemoteTarget, sshArgs: string[], env: NodeJS.ProcessEnv, request: Parameters<Client["callTool"]>[0], timeoutMs: number, minimumVersion?: string, signal?: AbortSignal) {
-  const lane = warmLane(request.name), key = `${target.trusted_ref!}\0${lane}`;
-  const session = warmSession(target, sshArgs, env, lane);
+  // The whole ssh argv (address, identity, host-key policy, command), never a truncated hash of the target.
+  const key = JSON.stringify([target.trusted_ref ?? null, sshArgs, warmLane(request.name)]);
+  const session = warmSession(key, sshArgs, env);
   session.inflight++;
   if (session.idle) { clearTimeout(session.idle); session.idle = null; }
   session.transport.hold(true);
   try {
-    await session.ready;
+    await abortable(session.ready, signal);
     requireRemoteVersion(session.client, minimumVersion);
     const result = await session.client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
       .catch((error: unknown) => {
@@ -367,7 +380,8 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
   privateEnv?: Record<string, string>, meta?: Record<string, unknown>, minimumVersion?: string, controlMaster?: boolean, signal?: AbortSignal): Promise<RemoteCallResult> {
   // Private values go only where the host key is verified: a terminal binding or a pinned ssh (R30).
   if (privateEnv && !target.trusted_ref && !target.ssh) throw new AitermError("REMOTE_PRIVATE_ENV_UNSUPPORTED: private values travel only to a terminal binding or a remote with ssh (a pinned host key)", 2);
-  const shell = await remoteShell(target, { controlMaster });
+  signal?.throwIfAborted();
+  const shell = await abortable(remoteShell(target, { controlMaster }), signal);
   // 信頼済み端末と固定sshはshellごとの正規のコマンド（runtimeの優先と終了codeを含む）。個別指定のremoteは従来のまま。
   const command = runtimeFirst(target) ? terminalCommand(shell, terminalProgram(privateEnv ? ["aiterm-mcp", "--private-env-stdin"] : ["aiterm-mcp"]))
     : remoteServerCommand(shell);
@@ -382,7 +396,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
     ...(result._meta ? { _meta: result._meta as Record<string, unknown> } : {}),
     remote_version: version,
   });
-  if (target.trusted_ref && !privateEnv) {
+  if (runtimeFirst(target) && !privateEnv && controlMaster !== false) {
     const { result, version } = await callWarm(target, sshArgs, env, request, timeoutMs, minimumVersion, signal);
     return shape(result, version);
   }
@@ -393,11 +407,13 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
   if (transport instanceof StdioClientTransport) transport.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2000); });
   const client = new Client({ name: REMOTE_CLIENT_NAME, version: pkg.version });
   try {
-    try { await client.connect(transport, { timeout: 60_000 }); }
+    try { await client.connect(transport, { timeout: 60_000, signal }); }
     catch (error) {
+      // The SDK reports the caller's abort as RequestTimeout: it says nothing about the ControlMaster.
+      if (signal?.aborted) throw error;
       if ((error as { code?: number })?.code === ErrorCode.RequestTimeout) evictControlMaster(sshArgs, env);
       if (transport instanceof SshStdioTransport) stderr = transport.stderr;
-      if (target.trusted_ref) {
+      if (runtimeFirst(target)) {
         const failure = classifySshFailure(stderr);
         throw new AitermError(`${failure.code}: ${failure.message}${failure.action ? ` (${failure.action})` : ""}`, 2);
       }
@@ -444,7 +460,7 @@ export async function remoteWaitProcess(target: RemoteTarget, session: string, c
 
 type ObserveOptions = Parameters<typeof observeAgentDone>[1] & { remote?: RemoteTarget };
 
-function runSsh(target: RemoteTarget, command: string, signal?: AbortSignal, controlMaster?: boolean): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runSsh(target: RemoteTarget, command: string, signal?: AbortSignal, controlMaster?: boolean, timeoutMs?: number): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const { args, env } = sshInvocation(target, command, { controlMaster });
   return new Promise((resolve, reject) => {
     const child = spawn(helperExecutable("ssh"), args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -454,8 +470,16 @@ function runSsh(target: RemoteTarget, command: string, signal?: AbortSignal, con
     child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2000); });
     const abort = () => child.kill();
     signal?.addEventListener("abort", abort, { once: true });
-    child.on("error", reject);
-    child.on("close", (code) => { signal?.removeEventListener("abort", abort); resolve({ code, stdout, stderr }); });
+    // Reported as ssh's own failure (255), so the callers' classification applies.
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+      evictControlMaster(args, env);
+      resolve({ code: 255, stdout: "", stderr: `ssh probe timed out after ${timeoutMs / 1000} s` });
+    }, timeoutMs);
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    child.on("close", (code) => { clearTimeout(timer); signal?.removeEventListener("abort", abort); resolve({ code, stdout, stderr }); });
   });
 }
 

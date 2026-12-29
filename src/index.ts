@@ -1439,6 +1439,7 @@ registerRemoteAwareTool(
       "(assistant, user, system, result, rate_limit_event, control_request (including can_use_tool and AskUserQuestion), etc.). " +
       "cursor is the cursor from the previous response (omit for the start of this launch's stream). With wait_ms, waits until a new line or a state change. " +
       "state.pending holds requests waiting for an answer; stream_offset/stream_end are the positions of that line in the stream (the cursor is `<launch_id>:<stream_end>`). " +
+      "One answer stays under 10 MiB: it ends early (at_end: false) before a line that does not fit, and a single line too large by itself has its strings over 64 KiB replaced by `[aiterm: <n> bytes omitted]`, or becomes {aiterm:\"line_omitted\",bytes,stream_offset} (always so for a Claude control_request); the cursor moves past it either way. " +
       "resume and wake are new launches (launch_id); the cursor of the immediately preceding launch can also be read. Files of older launches are removed once a newer launch is ready, and all are removed when the seat is closed. Otherwise STREAM_CURSOR_STALE. vendor and harness are the values of the returned launch.",
     inputSchema: {
       session_id: z.string(),
@@ -1453,7 +1454,7 @@ registerRemoteAwareTool(
       current_launch_id: z.string(),
       vendor: z.enum(["claude", "codex", "cursor", "grok", "antigravity"]).optional().describe("Vendor of the returned launch; absent on old remotes"),
       harness: z.string().optional().describe("Harness of the returned launch; absent on old remotes"),
-      lines: z.array(z.string()).describe("The claude stdout line as is (JSON string)"),
+      lines: z.array(z.string()).describe("The claude stdout line as is (JSON string); only a line too large for one answer is shortened or replaced by line_omitted"),
       cursor: z.string(),
       at_end: z.boolean(),
       state: streamStateSchema,

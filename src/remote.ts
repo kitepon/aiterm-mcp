@@ -12,7 +12,7 @@ import { AitermError, observeAgentDone, readAgentTranscriptResult, windowsStartP
 import { ensureStateRoot, stateRoot } from "./agent-shared.js";
 import { currentUid } from "./state-root.js";
 import { PRIVATE_ENV_SCHEMA } from "./private-env.js";
-import { RemoteTerminalError, SshStdioTransport, classifySshFailure, pinnedSshArguments, trustedSshArguments, versionAtLeast } from "./remote-terminal.js";
+import { RemoteTerminalError, SshStdioTransport, answerTooLarge, classifySshFailure, pinnedSshArguments, trustedSshArguments, versionAtLeast } from "./remote-terminal.js";
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string; bin: Record<string, string> };
 
@@ -341,6 +341,7 @@ function requireRemoteVersion(client: Client, minimumVersion: string | undefined
  *  null = not such a failure; the caller's own abort also arrives as RequestTimeout, so it is checked first. */
 function sentCallFailure(error: unknown, target: RemoteTarget, signal?: AbortSignal): AitermError | null {
   if (signal?.aborted || !(error instanceof McpError)) return null;
+  if (answerTooLarge(error)) return new AitermError(`REMOTE_ANSWER_TOO_LARGE: Aiterm on ${remoteLabel(target)} answered with more than 10 MiB. The request was sent, its outcome is unknown and nothing was replayed`, 2);
   const code = error.code === ErrorCode.RequestTimeout ? "REMOTE_CALL_TIMEOUT" : error.code === ErrorCode.ConnectionClosed ? "CONNECTION_LOST" : null;
   if (!code) return null;
   const what = code === "REMOTE_CALL_TIMEOUT" ? "did not answer in time" : "closed the connection";
@@ -360,7 +361,8 @@ async function callWarm(target: RemoteTarget, sshArgs: string[], env: NodeJS.Pro
     const result = await session.client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
       .catch((error: unknown) => {
         const failure = sentCallFailure(error, target, signal);
-        if (failure) retireWarm(key, session);
+        // An oversized answer fails only its own call; the session is healthy.
+        if (failure && !answerTooLarge(error)) retireWarm(key, session);
         throw failure ?? error;
       });
     return { result, version: session.client.getServerVersion()?.version ?? null };

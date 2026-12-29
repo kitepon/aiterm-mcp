@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a machine seat line larger than one MCP message (10 MiB) no longer breaks `stream_read`. One answer stays under the limit; a single oversized line has its long strings replaced by `[aiterm: <n> bytes omitted]`, or is returned as `line_omitted` (always for a Claude `control_request`). The stream file keeps the original.
+- Fixed: on a `codex-machine` seat, a line over 8 MiB no longer stops the cursor from moving.
+- Fixed: an answer over 10 MiB from a remote terminal no longer ends the calling Aiterm process. Only that call fails, with `REMOTE_ANSWER_TOO_LARGE`, and it is not replayed.
+
 ## [0.70.197] - 2026-12-29
 
 - Fixed: a tmux 3.7+ server stalled past its 100 ms format budget no longer fails session creation. A lost option name, a blank creation receipt and a blank session list row are retried or read again, and a session created without its name is closed and created again.

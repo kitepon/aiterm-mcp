@@ -35,7 +35,7 @@ import {
 } from "./harnesses/acp-seat.js";
 import { agentAcpMachineFilePath, appendAcpInput, readAcpMachineState, waitAcpControlReply } from "./acp-machine-stream.js";
 import { withCodexMachineGoal, codexControlRequest } from "./codex-machine-stream.js";
-import { appendClaudeInput, claudeControlRequest, claudeMachineView, readClaudeStreamLine, waitClaudeInputConsumed } from "./claude-machine-stream.js";
+import { appendClaudeInput, claudeControlRequest, claudeMachineView, readClaudeStreamLine, STREAM_ANSWER_LIMIT, waitClaudeInputConsumed } from "./claude-machine-stream.js";
 import { isAcpMachineSeat, isMachineSeat, isMachineSeatArtifact, machineSeatDriver, type MachineSeatDriver } from "./machine-seat.js";
 import { harnessBackgroundTasks, type BackgroundTask } from "./background-tasks.js";
 import { withManagedSpan, observeManagedSpan, closeManagedSpan, managedSpanSettling, MANAGED_SPAN_SETTLE_MS, SPAN_HELD, type ManagedSeatTurn } from "./managed-seat-turn.js";
@@ -8064,7 +8064,7 @@ export async function streamRead(name: string, o: { cursor?: string; max_lines?:
     target = { seat: meta, driver };
   }
   const { seat, driver } = target;
-  const read = await driver.readStream(seat, o);
+  const read = await driver.readStream(seat, { ...o, limit_bytes: STREAM_ANSWER_LIMIT });
   return { schema: "aiterm.stream-read.v1" as const, session_id: name, launch_id: seat.launch_id,
     current_launch_id: current.launch_id, vendor: driver.vendor, harness: driver.harness, ...read };
 }

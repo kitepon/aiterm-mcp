@@ -94,8 +94,83 @@ export function readStreamWindow(fd: number, start: number, size: number): { buf
   }
 }
 
-/** Whole lines of the launch's stream from the cursor, exactly as claude wrote them. */
-export async function readClaudeStream(seat: Seat, o: { cursor?: string; max_lines?: number; wait_ms?: number } = {}): Promise<ClaudeStreamRead> {
+/** One `stream_read` answer stays under the MCP receiver's 10 MiB (claude-machine-stream.md "Answer size"). */
+export const STREAM_ANSWER_LIMIT = 10 * 1024 * 1024 - 256 * 1024;
+const STREAM_SHORTEN_STRING_BYTES = 64 * 1024;
+
+/** A line's size inside the answer: a JSON string in the `lines` array, plus its comma. */
+const answerBytes = (line: string): number => Buffer.byteLength(JSON.stringify(line)) + 1;
+
+/** The line with its longest strings over 64 KiB replaced until it fits; null = it cannot be shortened to fit. Throws on a line that is not JSON. */
+function shortenStreamLine(line: string, limit: number): string | null {
+  const holder: Record<string, unknown> = { root: JSON.parse(line) };
+  // A caller answers "allow" with the input it read (updatedInput), so a shortened request would be written into the user's file.
+  if ((holder.root as { type?: unknown } | null)?.type === "control_request") return null;
+  const strings: { in: Record<string, unknown>; key: string; bytes: number }[] = [];
+  const todo = [holder];
+  for (let node = todo.pop(); node; node = todo.pop()) {
+    for (const [key, value] of Object.entries(node)) {
+      if (value && typeof value === "object") todo.push(value as Record<string, unknown>);
+      else if (typeof value === "string") {
+        const bytes = Buffer.byteLength(value);
+        if (bytes > STREAM_SHORTEN_STRING_BYTES) strings.push({ in: node, key, bytes });
+      }
+    }
+  }
+  // What one string adds to the answer: escaped once in the line, and again inside `lines`.
+  const cost = (value: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
+  let size = answerBytes(JSON.stringify(holder.root));
+  for (const found of strings.sort((a, b) => b.bytes - a.bytes)) {
+    if (size <= limit) break;
+    const marker = `[aiterm: ${found.bytes} bytes omitted]`;
+    size += cost(marker) - cost(found.in[found.key]);
+    found.in[found.key] = marker;
+  }
+  return size <= limit ? JSON.stringify(holder.root) : null;
+}
+
+/** A first line that alone may pass the limit: kept, shortened, or named as omitted. Never throws, so the cursor always moves past it. */
+function boundStreamLine(raw: Buffer, offset: number, limit: number): string {
+  try {
+    const line = raw.toString("utf8");
+    if (answerBytes(line) <= limit) return line;
+    const short = shortenStreamLine(line, limit);
+    if (short !== null) return short;
+  } catch { /* not decodable or not JSON */ }
+  return JSON.stringify({ aiterm: "line_omitted", bytes: raw.length, stream_offset: offset });
+}
+
+/** Whole lines of a machine stream file from byte `start` (Claude, Codex and ACP). `limit` bounds the answer; readers inside the process pass none and get the original lines. */
+export function readStreamLines(file: string, start: number, size: number, maxLines: number, limit?: number): { lines: string[]; offset: number; more: boolean } {
+  if (size <= start) return { lines: [], offset: start, more: false };
+  const fd = fs.openSync(file, "r");
+  try {
+    const { buffer, n } = readStreamWindow(fd, start, size);
+    const lines: string[] = [];
+    let at = 0, next: number, total = 0, full = false;
+    while (lines.length < maxLines && (next = buffer.indexOf(10, at)) >= 0 && next < n) {
+      const raw = buffer.subarray(at, next);
+      let line: string;
+      if (limit === undefined) line = raw.toString("utf8");
+      else {
+        // The encoded line is never smaller than its bytes, so a line that cannot follow is not decoded.
+        if (lines.length && total + raw.length > limit) { full = true; break; }
+        line = lines.length ? raw.toString("utf8") : boundStreamLine(raw, start + at, limit);
+        const bytes = answerBytes(line);
+        if (lines.length && total + bytes > limit) { full = true; break; }
+        total += bytes;
+      }
+      lines.push(line);
+      at = next + 1;
+    }
+    // Another whole line is waiting beyond what this read returned.
+    const more = full || size - start > buffer.length || (lines.length >= maxLines && buffer.subarray(at, n).includes(10));
+    return { lines, offset: start + at, more };
+  } finally { fs.closeSync(fd); }
+}
+
+/** Whole lines of the launch's stream from the cursor, as claude wrote them; only a line over `limit_bytes` differs. */
+export async function readClaudeStream(seat: Seat, o: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number } = {}): Promise<ClaudeStreamRead> {
   const start = parseStreamCursor(seat, o.cursor);
   const maxLines = Math.min(Math.max(1, o.max_lines ?? 200), STREAM_READ_MAX_LINES);
   const deadline = performance.now() + Math.min(Math.max(0, o.wait_ms ?? 0), STREAM_READ_MAX_WAIT_MS);
@@ -105,22 +180,7 @@ export async function readClaudeStream(seat: Seat, o: { cursor?: string; max_lin
     let size = 0;
     try { size = fs.statSync(file).size; } catch { /* not created yet */ }
     if (start > size) throw new AitermError("STREAM_CURSOR_INVALID: the cursor is beyond the end of the stream", 2);
-    const lines: string[] = [];
-    let offset = start;
-    let more = false; // another whole line is waiting beyond what this read returned
-    if (size > start) {
-      const fd = fs.openSync(file, "r");
-      try {
-        const { buffer, n } = readStreamWindow(fd, start, size);
-        let at = 0, next: number;
-        while (lines.length < maxLines && (next = buffer.indexOf(10, at)) >= 0 && next < n) {
-          lines.push(buffer.subarray(at, next).toString("utf8"));
-          at = next + 1;
-        }
-        offset = start + at;
-        more = size - start > buffer.length || (lines.length >= maxLines && buffer.subarray(at, n).includes(10));
-      } finally { fs.closeSync(fd); }
-    }
+    const { lines, offset, more } = readStreamLines(file, start, size, maxLines, o.limit_bytes);
     const current = readClaudeMachineState(seat);
     const effective = current ? claudeEffective(current) : undefined;
     const state = current ? { state: current.state, reason: current.reason, pending: current.pending, ...(effective ? { effective } : {}) } : claudeMachineView(seat);

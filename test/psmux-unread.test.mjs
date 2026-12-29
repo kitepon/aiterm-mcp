@@ -6,6 +6,9 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as core from '../dist/core.js';
+import { writeAgentMetadata } from '../dist/agent-shared.js';
+import { createCodexAgentMetadata } from '../dist/harnesses/codex.js';
+import { interruptKnownSessions } from '../dist/execution-immediate-stop.js';
 import { PaneReadFailure } from '../dist/errors.js';
 import { psmuxDataDir } from '../dist/psmux-data-dir.js';
 import { legacyRootBusy } from '../dist/state-migration.js';
@@ -73,6 +76,18 @@ test('one unread seat: the others take input, and the unread one can be closed',
   core.send('live', 'echo ok-$((1+1))', { mark: true });
   assert.match(await core.readOutput('live', { wait: true, timeout: 5 }), /ok-2/);
   assert.equal(core.closeSessionResult('ghost').outcome, 'closed', 'not already_closed: it was not proven absent');
+});
+
+test('agent_stop keeps an unread child of its parent and reports it failed, not a parent-only sent', { skip }, t => {
+  registry(t);
+  writeAgentMetadata(createCodexAgentMetadata('child', process.cwd(), 'none', {}, undefined,
+    { agentRole: 'subagent', parentSessionId: 'parent', delegationDepth: 1, lineage: 'parent>x', delegationAllowed: true }));
+  register('child', 'port');
+  assert.deepEqual(core.agentSessionChildren(), [{ parent: 'parent', child: 'child' }]);
+  const result = interruptKnownSessions({ session_id: 'parent' }, { children: core.agentSessionChildren,
+    currentLaunchId: () => null, sendKey: (name, launch) => name === 'child' ? core.interruptSessionNow(name, launch) : { session_id: name, outcome: 'accepted' } });
+  assert.deepEqual(result.targets.map(target => [target.session_id, target.status]), [['child', 'failed'], ['parent', 'sent']]);
+  assert.equal(result.status, 'partial');
 });
 
 test('a blank row: Windows reads it from the registry, tmux stays unknown', { skip }, t => {

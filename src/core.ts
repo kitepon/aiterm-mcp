@@ -3106,7 +3106,9 @@ function listSessionsIn(result: ReturnType<typeof listSessionsResult>): string {
 /** Existing agent lineage is enough to forward a stop from leaves to parent.
  * This reads ordinary session metadata and never opens the execution graph. */
 export function agentSessionChildren(): { parent: string; child: string }[] {
-  return listSessionsResult().sessions.flatMap(({ session_id }) => {
+  const listed = listSessionsResult();
+  // An unread seat is not absent: the stop tries it and reports failed if it still cannot be read.
+  return [...listed.sessions.map(row => row.session_id), ...listed.unreadable_sessions].flatMap(session_id => {
     const parent = tryLoadAgentMetadata(session_id)?.parent_session_id;
     return parent ? [{ parent, child: session_id }] : [];
   });

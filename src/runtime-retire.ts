@@ -4,7 +4,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { processIdentity, processSubtree, readRuntimeProcesses, signalRuntimeProcess, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
-import { isWin } from "./tmux-runtime.js";
+import { isWin, unreadPsmuxSessions } from "./tmux-runtime.js";
+import { PaneReadFailure } from "./errors.js";
 
 export type SeatRetireOutcome = "hibernated" | "busy" | "unavailable" | "ended" | "caller_in_seat";
 export interface RetireResult {
@@ -15,8 +16,8 @@ export interface RetireResult {
 }
 export interface RetireDeps {
   rows(): RuntimeProcess[];
-  /** Live native sessions with their pane process (null when unresolved). */
-  seats(): { session_id: string; pane: NativeProcessIdentity | null; agent: boolean }[];
+  /** Live native sessions with their pane process (null when unresolved). `unread`: the seat's server did not answer. */
+  seats(): { session_id: string; pane: NativeProcessIdentity | null; agent: boolean; unread?: boolean }[];
   hibernate(session: string): Promise<void>;
   signal(target: NativeProcessIdentity): void;
   now(): number;
@@ -40,7 +41,9 @@ export async function retireStale(sinceMs: number, force: boolean, deps: RetireD
   for (let row = byPid.get(deps.selfPid); row && !self.has(row.pid); row = byPid.get(row.parent_pid)) self.add(row.pid);
   const stale = (row: RuntimeProcess) => isAitermEntry(row.command) && Date.parse(row.started_identity) < sinceMs;
   const owned = new Set<number>();
+  let unread = false;
   for (const seat of deps.seats()) {
+    if (seat.unread) unread = true;
     if (!seat.pane) continue;
     const subtree = processSubtree(rows, seat.pane.pid);
     for (const row of subtree) owned.add(row.pid);
@@ -58,7 +61,8 @@ export async function retireStale(sinceMs: number, force: boolean, deps: RetireD
     for (const row of old) deps.signal(processIdentity(row));
     result.seats.push({ session_id: seat.session_id, outcome: "ended" });
   }
-  for (const row of rows) {
+  // An unread seat's processes cannot be told from leftovers, so no server is ended this time.
+  for (const row of unread ? [] : rows) {
     if (owned.has(row.pid) || self.has(row.pid) || !stale(row) || deps.now() - Date.parse(row.started_identity) < WARM_MAX_AGE_MS) continue;
     deps.signal(processIdentity(row));
     result.ended_servers++;
@@ -80,11 +84,14 @@ export async function retireStaleHere(sinceMs: number, force: boolean): Promise<
   const core = await import("./core.js");
   return retireStale(sinceMs, force, {
     rows: () => readRuntimeProcesses(false),
-    seats: () => core.listSessionsResult().sessions.map(row => {
-      // One seat that cannot be observed leaves only itself out; it is not a reason to skip the others.
-      try { return { session_id: row.session_id, pane: core.observeSession(row.session_id).pane_process, agent: core.isAgentSession(row.session_id) }; }
-      catch { return { session_id: row.session_id, pane: null, agent: false }; }
-    }),
+    seats: () => {
+      const listed = core.listSessionsResult().sessions.map(row => row.session_id);
+      return [...listed.map(session_id => {
+        // One seat that cannot be observed leaves only itself out; it is not a reason to skip the others.
+        try { return { session_id, pane: core.observeSession(session_id).pane_process, agent: core.isAgentSession(session_id) }; }
+        catch (error) { return { session_id, pane: null, agent: false, unread: isWin && error instanceof PaneReadFailure }; }
+      }), ...unreadPsmuxSessions(listed).map(session_id => ({ session_id, pane: null, agent: false, unread: true }))];
+    },
     hibernate: async session => { await core.hibernateAgentSession(session); },
     signal: target => signalRuntimeProcess(target, isWin ? "SIGKILL" : "SIGTERM", false),
     now: Date.now, selfPid: process.pid,

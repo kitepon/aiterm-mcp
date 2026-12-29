@@ -56,6 +56,12 @@ const root = mkdtempSync(join(inheritedRunRoot ?? (process.platform === 'win32' 
 // MSYS shares /tmp mounts across same-user processes; keep child roots until the preloaded test runner exits.
 if (process.platform === 'win32') process.env.AITERM_TEST_RUN_ROOT = inheritedRunRoot ?? root;
 for (const key of ['TEMP', 'TMP', 'XDG_RUNTIME_DIR']) process.env[key] = root;
+// Windows: 一覧はpsmuxの控えの置き場を読む。試験fileを並べて流すと互いのserverが「読めなかった席」に見えるので、processごとに置き場を分ける。
+// 利用者が名指しした置き場はそのまま使う。親の走者がここで立てた値（子へ引き継がれる）は、子ごとに立て直す。
+if (process.platform === 'win32' && (!process.env.PSMUX_DATA_DIR || process.env.PSMUX_DATA_DIR === process.env.AITERM_TEST_PSMUX_DATA_DIR)) {
+  process.env.PSMUX_DATA_DIR = process.env.AITERM_TEST_PSMUX_DATA_DIR = join(root, 'psmux');
+  mkdirSync(process.env.PSMUX_DATA_DIR);
+}
 // Windowsのstate選択はTMPDIRをXDGより先に見る。個別試験がXDGだけを切り替えられるよう、
 // 既定socketはTEMPで隔離し、TMPDIRは個別試験が指定する時だけ使う。
 if (process.platform !== 'win32') process.env.TMPDIR = root;

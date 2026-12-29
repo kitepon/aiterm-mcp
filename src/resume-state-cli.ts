@@ -33,7 +33,7 @@ export async function main(args=process.argv.slice(2)):Promise<number>{
     const p=parseResumeStateArgs(args);let bytes:Buffer,outcome:'saved'|'restored'|'already_restored';
     if(p.operation==='checkpoint'){bytes=createOfflineResumeCheckpoint(p.session_id,p.launch_id);outcome='saved';}
     else{bytes=await input();const {observeExecutionNativeSessions}=await import('./core.js');
-      outcome=restoreOfflineResumeCheckpoint(bytes,{session_id:p.session_id,launch_id:p.launch_id,sha256:p.sha256!},observeExecutionNativeSessions);}
+      outcome=restoreOfflineResumeCheckpoint(bytes,{session_id:p.session_id,launch_id:p.launch_id,sha256:p.sha256!},()=>observeExecutionNativeSessions(p.session_id));}
     const receipt=JSON.stringify({schema:'aiterm.resume-state-result.v1',operation:p.operation,session_id:p.session_id,
       launch_id:p.launch_id,checkpoint_sha256:resumeCheckpointDigest(bytes),outcome})+'\n';
     if(Buffer.byteLength(receipt)>512)throw Error();

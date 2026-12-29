@@ -8,7 +8,8 @@ import { z } from "zod";
 export type ExecutionNativeSession = { session_id: string; native_id: string };
 export type ExecutionNativeServer = { pid: number; started_identity: string };
 export type ExecutionNativeBinding = z.infer<typeof executionNativeBindingSchema>;
-export type ExecutionNativeSessions = { state: "known"; sessions: ExecutionNativeSession[]; server?: ExecutionNativeServer | null } | { state: "unknown" };
+/** `unread`: names psmux registers but did not print (Windows only). */
+export type ExecutionNativeSessions = { state: "known"; sessions: ExecutionNativeSession[]; server?: ExecutionNativeServer | null; unread?: string[] } | { state: "unknown" };
 export interface ExecutionCloseBindings {
   sessions(): ExecutionNativeSessions;
   launch(session: string): ExecutionLaunch | null;

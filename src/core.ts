@@ -124,6 +124,9 @@ import {
   rememberPaneShell,
   sessionPaneAsync,
   NATIVE_PANE_FORMAT,
+  hasPsmuxRegistry,
+  nativeSessionPresence,
+  unreadPsmuxSessions,
 } from "./tmux-runtime.js";
 import {
   AGENT_DEFAULT_PREFACE,
@@ -381,7 +384,13 @@ const WAIT_SCAN_CHUNK_BYTES = 1024 * 1024;
 const WAIT_SCAN_KEEP_BYTES = 64 * 1024;
 // shortcut: a regular expression match longer than this is missed; widen it if a real wait needs more.
 const WAIT_SCAN_REGEX_KEEP_BYTES = 1024 * 1024;
-setMigrationProbes({ listSessions: () => tmuxCommand(false, "list-sessions", "-F", "#{session_name}"), identities: readProcessIdentities });
+setMigrationProbes({ listSessions: () => {
+  const listed = tmuxCommand(false, "list-sessions", "-F", "#{session_name}");
+  if (listed.code !== 0 && !/no server running|No such file or directory/i.test(listed.stderr)) return listed;
+  // An unread server still uses the old root.
+  const unread = unreadPsmuxSessions(listed.code === 0 ? listed.stdout.split(/\r?\n/).filter(Boolean) : []);
+  return unread.length ? { code: 0, stdout: unread.join("\n"), stderr: "" } : listed;
+}, identities: readProcessIdentities });
 const MAX_SEND_BYTES = 64 * 1024;
 // PTY入力queueはOSを問わず、tmuxが長文を1回で流すと後半を落とすことがある。
 // UTF-8境界を守って小さいtmux client roundtripに分け、各回にserver event loopがPTYへdrainできる境界を作る。
@@ -421,6 +430,8 @@ function tmuxCleanup(...args: string[]): { code: number; stdout: string; stderr:
 }
 
 function sessionExists(name: string): boolean {
+  // psmux: false only when absence is proven, so an unread seat can still be closed and its name is not reused.
+  if (hasPsmuxRegistry()) return nativeSessionPresence(name) !== false;
   return tmux("has-session", "-t", name).code === 0;
 }
 
@@ -717,7 +728,7 @@ function isTornHibernatedRecord(name: string): boolean {
 }
 /** The native listing is known and has no session of this name (an unknown listing is never absence). */
 function nativeKnownAbsent(name: string): boolean {
-  const native = observeExecutionNativeSessions();
+  const native = observeExecutionNativeSessions(name);
   return native.state === "known" && !native.sessions.some(row => row.session_id === name);
 }
 
@@ -1553,7 +1564,7 @@ export function interruptSessionNow(name: string, expectedLaunchId?: string): Pt
 }
 function interruptSessionNowInNative(name: string, expectedLaunchId?: string): PtyKeyResult | { session_id: string; outcome: "idle" } {
   assertSessionName(name);
-  const listing = observeExecutionNativeSessions();
+  const listing = observeExecutionNativeSessions(name);
   if (listing.state !== "known") throw new ExecutionError("EXECUTION_UNCONFIRMED");
   const native = listing.sessions.find(session => session.session_id === name);
   if (!native) return { session_id: name, outcome: "idle" };
@@ -2318,7 +2329,8 @@ function tableRows(table?: ProcessTable): RuntimeProcess[] {
 /** `table` is the macOS table read ahead by an async caller (readDarwinProcessTable); without it the table is read in place. */
 function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable) {
   assertSessionName(name);
-  const listed = nativeSessionExists(name);
+  // A verified frame already proved this session, and the targeted read below verifies it again.
+  const listed = hasVerifiedNativeSessionTarget(name) || nativeSessionExists(name);
   const result: SessionObservation = {
     schema: "aiterm.pty-observe-result.v1", session_id: name, observed_at: new Date().toISOString(),
     exists: listed, harness: null, launch_id: null, state: "missing", reason: "session_missing",
@@ -2427,6 +2439,7 @@ function observeNativeSession(name: string, cursor?: string, tableUnknown = fals
 export function observeSessionGeneration(name: string): Pick<SessionObservation, "schema" | "session_id" | "exists" | "launch_id"> {
   assertSessionName(name);
   const exists = listSessionsResult().sessions.some(session => session.session_id === name);
+  if (!exists && unreadPsmuxSessions([]).includes(name)) throw new PaneReadFailure("Cannot get the session list: a session was not read", 2);
   return { schema: "aiterm.pty-observe-result.v1", session_id: name, exists,
     launch_id: exists ? tryLoadAgentMetadata(name)?.launch_id ?? null : null };
 }
@@ -2457,7 +2470,7 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
     return meta;
   };
   const native = () => {
-    const sessions = observeExecutionNativeSessions();
+    const sessions = observeExecutionNativeSessions(name);
     if (sessions.state !== "known") throw new Error("native_session_unconfirmed");
     const current = sessions.sessions.find(item => item.session_id === name);
     if (!current) return null;
@@ -2760,22 +2773,33 @@ const SESSION_LIST_EXITING_RETRY_MS = 500;
 const SESSION_LIST_EXITING_POLL_MS = 20;
 const SESSION_LIST_SERVER_EXITING_RE = /server exited unexpectedly/i;
 
-/** The native session rows, unenriched. Each row is [name, command, attached, width, height]. */
-function listNativeSessionRows(runTmux: typeof tmux = tmux): string[][] {
+/** The native session rows, unenriched (each is [name, command, attached, width, height]), and on Windows the names whose
+ * server was not read. */
+function listNativeSessionRows(runTmux: typeof tmux = tmux): { rows: string[][]; unread: string[] } {
   const list = () => runTmux("list-sessions", "-F", "#{session_name}\t#{pane_current_command}\t#{session_attached}\t#{window_width}\t#{window_height}");
-  let r = list();
-  for (const deadline = performance.now() + SESSION_LIST_EXITING_RETRY_MS;
-    r.code !== 0 && SESSION_LIST_SERVER_EXITING_RE.test(r.stderr) && performance.now() < deadline;) {
-    pauseSync(SESSION_LIST_EXITING_POLL_MS);
-    r = list();
+  for (let attempt = 1; ; attempt++) {
+    let r = list();
+    for (const deadline = performance.now() + SESSION_LIST_EXITING_RETRY_MS;
+      r.code !== 0 && SESSION_LIST_SERVER_EXITING_RE.test(r.stderr) && performance.now() < deadline;) {
+      pauseSync(SESSION_LIST_EXITING_POLL_MS);
+      r = list();
+    }
+    if (r.code !== 0 && !/no server running|No such file or directory/i.test(r.stderr))
+      throw new AitermError("Cannot get the session list: " + r.stderr.trim(), 2);
+    // Not trim(): a blank first name must stay a blank column, not shift the next one into its place.
+    let lines = r.code === 0 ? r.stdout.split(/\r?\n/) : [];
+    if (lines.at(-1) === "") lines.pop();
+    // psmux prints a blank row for a server it could not read; that name is found in its registry instead.
+    if (hasPsmuxRegistry()) lines = lines.filter(Boolean);
+    const rows = lines.map(line => line.split("\t"));
+    // tmux 3.7+ blanks the rest of a format that ran past its 100 ms budget: a blank or cut row is unread, never absent.
+    if (rows.every(row => row.length === 5 && row[0] && row.slice(2).every(value => /^\d+$/.test(value)))) {
+      for (const [name] of rows) assertSessionName(name);
+      return { rows, unread: unreadPsmuxSessions(rows.map(row => row[0])) };
+    }
+    if (attempt >= 4) throw new PaneReadFailure("Cannot get the session list: a row was not read", 2);
+    pauseSync(50);
   }
-  if (r.code !== 0 && !/no server running|No such file or directory/i.test(r.stderr))
-    throw new AitermError("Cannot get the session list: " + r.stderr.trim(), 2);
-  if (r.code !== 0) return [];
-  // Not trim(): a blank first name must stay a blank column, not shift the next one into its place.
-  const rows = r.stdout.split(/\r?\n/).filter(Boolean).map(line => line.split("\t"));
-  for (const [name] of rows) assertSessionName(name);
-  return rows;
 }
 
 /** Same listing and failure as pty_list, without loading every seat's metadata: one seat's existence check stays one
@@ -2931,14 +2955,17 @@ export async function maintainSavedAgentSessions(): Promise<void> {
   lastSavedSessionSweepAt = Date.now();
   await pruneSavedMachineGenerations();
   try {
-    const listed = tmux("list-sessions", "-F", "#{session_name}");
-    if (listed.code !== 0) return;
-    await retireSavedAgentSessions(new Set(listed.stdout.split(/\r?\n/).filter(Boolean)));
+    const native = observeExecutionNativeSessions();
+    if (native.state !== "known") return;
+    await retireSavedAgentSessions(new Set([...native.sessions.map(row => row.session_id), ...native.unread ?? []]));
   } catch { process.stderr.write("aiterm: saved_session_retention_unconfirmed\n"); }
 }
 
+/** Throws when the session could not be read: unread is never absent. */
 function nativeSessionExists(name: string): boolean {
-  return listNativeSessionRows().some(([listed]) => listed === name);
+  const native = observeExecutionNativeSessions(name);
+  if (native.state !== "known") throw new PaneReadFailure("Cannot get the session list: a session was not read", 2);
+  return native.sessions.some(row => row.session_id === name);
 }
 
 function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux): {
@@ -2948,7 +2975,8 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AitermError("Invalid environment variable name in env_keys", 2);
   }
   const sessions: ListedSession[] = [];
-  for (const [name, command, attached, width, height] of listNativeSessionRows(runTmux)) {
+  const { rows, unread } = listNativeSessionRows(runTmux);
+  for (const [name, command, attached, width, height] of rows) {
     const environment: Record<string, string | null> = {};
     const meta = tryLoadAgentMetadata(name);
     const registered = envKeys.length ? registeredSessionEnvironment(name) : null;
@@ -2977,7 +3005,7 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
       vendor_session_id: meta?.vendor_session_id ?? null, environment, ...claudeListedFields(meta) });
     listedMeta.set(sessions[sessions.length - 1], meta);
   }
-  return { schema: "aiterm.pty-list-result.v1", observed_at: new Date().toISOString(), sessions, unreadable_sessions: [] };
+  return { schema: "aiterm.pty-list-result.v1", observed_at: new Date().toISOString(), sessions, unreadable_sessions: unread };
 }
 
 /** The conversation a seat holds: its record, completed by Aiterm's own binding or host state. Throws when they disagree or cannot be read. */
@@ -3005,7 +3033,9 @@ export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux 
 function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vanished?: boolean; all?: boolean }): ReturnType<typeof listNativeSessionsResult> {
   const result = listNativeSessionsResult(envKeys, runTmux);
   const present = new Map(result.sessions.map(row => [row.session_id, row]));
+  const unread = new Set(result.unreadable_sessions);
   for (const name of savedAgentSessionNames()) {
+    if (unread.has(name)) continue; // its server is alive or unknown: no "vanished" row
     // An unreadable record, or one a close removed after the readdir, drops only that seat; the list still answers (BugHub d90f8b67).
     const meta = tryLoadAgentMetadata(name);
     if (!meta) {
@@ -3265,7 +3295,7 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
     throw refused(fs.existsSync(guard) && agentSendReapMarkStuck(guard) ? "send_lock_stuck" : "send_lock_busy");
   };
   const assertNativeAbsent = (): void => {
-    const current = observeExecutionNativeSessions();
+    const current = observeExecutionNativeSessions(name);
     if (current.state !== "known") throw refused("native_list_unknown");
     if (current.sessions.some(row => row.session_id === name)) throw refused("native_session_present");
   };
@@ -3280,7 +3310,7 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
   }
   if (meta) settleInterruptedResume(meta);
   const lifecycle = meta && (settleInterruptedStop(meta) ?? readAgentLifecycle(meta));
-  const native = meta && !lifecycle && readAgentResumeNative(meta) ? observeExecutionNativeSessions() : null;
+  const native = meta && !lifecycle && readAgentResumeNative(meta) ? observeExecutionNativeSessions(meta.aiterm_session) : null;
   const absent = native?.state === "known" && !native.sessions.some(row => row.session_id === name);
   if (meta && (lifecycle || absent)) {
     if (lifecycle) assertExecutionResumeSupported();
@@ -3359,18 +3389,30 @@ function readExecutionNativeSessionList(format: string): ReturnType<typeof tmux>
 
 /** Native listing only; does not grant mutation authority. Callers retain
  * their existing admission and generation checks across re-observation.
+ * A caller looking for one seat passes `name`: unknown when that seat was not read. Without it, handle `unread`.
  */
-export function observeExecutionNativeSessions(): ExecutionNativeSessions {
+export function observeExecutionNativeSessions(name?: string): ExecutionNativeSessions {
+  const registry = hasPsmuxRegistry();
   const read = () => readExecutionNativeSessionList("#{session_id}\t#{session_name}");
   let result = read();
-  // A row tmux 3.7+ cut at its time budget is unread: read again, and keep unknown if it stays so.
-  for (let attempt = 1; result.code === 0; attempt++, result = read()) {
-    const observed = parseExecutionNativeSessions(result.stdout);
-    if (observed.state === "known" || attempt >= 4) return observed;
+  for (let attempt = 1; ; attempt++, result = read()) {
+    // psmux 3.4.0 exits 1 when no server answered, live ones included.
+    const none = result.code !== 0 && (absentExecutionServer(result) || (registry && result.code === 1 && /no server running/i.test(result.stderr)));
+    if (result.code !== 0 && !none) return { state: "unknown" };
+    // psmux prints a blank row for a server it could not read; that name is found in its registry instead.
+    const text = none ? "" : registry ? result.stdout.split(/\r?\n/).filter(Boolean).join("\n") : result.stdout;
+    const observed = parseExecutionNativeSessions(text);
+    // A row tmux 3.7+ cut at its time budget is unread: read again, and keep unknown if it stays so.
+    if (observed.state === "known") {
+      if (!registry) return observed;
+      let unread: string[];
+      try { unread = unreadPsmuxSessions(observed.sessions.map(row => row.session_id)); }
+      catch { return { state: "unknown" }; }
+      if (name === undefined || !unread.includes(name)) return { ...observed, unread };
+    }
+    if (attempt >= 4) return { state: "unknown" };
     pauseSync(50);
   }
-  if (absentExecutionServer(result)) return { state: "known", sessions: [] };
-  return { state: "unknown" };
 }
 
 /** Existing POSIX server owner plus complete session listing. No screen,
@@ -3432,6 +3474,7 @@ export function killAll(): string {
     assertSessionName(name);
     sessions.add(name);
   }
+  for (const name of unreadPsmuxSessions([...sessions])) sessions.add(name);
   // serverが外から終了した時の控えも、このsocketの中に残る名前だけ片付ける。
   let socketFiles: string[] = [];
   try {
@@ -4518,7 +4561,7 @@ async function withAgentSendLock<T>(name: string, run: () => Promise<T>, untouch
             if (old?.state === "failed" && old.next_launch_id === meta.launch_id && !hasCompletedResumeRecovery(meta) && !failed) throw uncertain();
           } catch { throw uncertain(); }
           if (failed) {
-            const native = observeExecutionNativeSessions();
+            const native = observeExecutionNativeSessions(name);
             if (native.state !== "known") throw uncertain();
             if (!native.sessions.some(row => row.session_id === name)) return await run();
             try { await verifyDarwinBirths(meta); } catch { throw uncertain(); }
@@ -4997,9 +5040,13 @@ export interface SeatTurnsResult {
 export function readSeatTurns(sessionIds: string[]): SeatTurnsResult {
   const seats: SeatTurnsResult["seats"] = [], unread: string[] = [];
   const observedAt = new Map<string, number>();
-  let native: Set<string> | null = null;
+  let native: ReturnType<typeof listNativeSessionRows> | null = null;
   // One listing for the call: a Claude seat with no native session and no lifecycle vanished (pty_list "vanished") and runs no turn.
-  const vanished = (name: string) => !(native ??= new Set(listNativeSessionRows().map(([listed]) => listed))).has(name);
+  const vanished = (name: string) => {
+    native ??= listNativeSessionRows();
+    if (native.unread.includes(name)) throw new PaneReadFailure("Cannot get the session list: a session was not read", 2);
+    return !native.rows.some(([listed]) => listed === name);
+  };
   for (const name of sessionIds) {
     const meta = tryLoadAgentMetadata(name);
     if (!meta) continue;
@@ -9115,7 +9162,7 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   // native_replaced only when proven; an unreadable listing, display-message failure or identity read is identity_unknown (BugHub 7681ba25).
   const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The created native terminal has been replaced.", "native_replaced");
   const unreadable = (nativeReason: string) => new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native terminal. native_reason=${nativeReason}`, "identity_unknown");
-  const sessions = observeExecutionNativeSessions();
+  const sessions = observeExecutionNativeSessions(native.session_id);
   if (sessions.state !== "known") throw unreadable("sessions_list_unreadable");
   if (!sessions.sessions.some(row => row.session_id === native.session_id && row.native_id === native.native_id)) throw unavailable();
   const read = () => tmux("display-message", "-p", "-t", nativePaneTarget(native), NATIVE_PANE_FORMAT);
@@ -9247,7 +9294,7 @@ function resumeSourceRecord(meta: AgentMetadata): AgentLifecycle | AgentResumeRe
 
 function assertFailedCodexNativeAbsent(meta: AgentMetadata, table?: ProcessTable): void {
   const unavailable = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "元のnative不在を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
-  const current = observeExecutionNativeSessions(), native = readAgentResumeNative(meta);
+  const current = observeExecutionNativeSessions(meta.aiterm_session), native = readAgentResumeNative(meta);
   if (!native || current.state !== "known" || current.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   const processes = tableRows(table);
   // Linux's normal resume argv retains the exact vendor UUID, including orphaned CLI processes.
@@ -9396,7 +9443,7 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
   assertExecutionResumeSupported();
   const unavailable = () => new AgentResumeUnavailableError(meta.aiterm_session);
   const absent = () => {
-    const native = observeExecutionNativeSessions();
+    const native = observeExecutionNativeSessions(meta.aiterm_session);
     if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   };
   const machineAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
@@ -9434,7 +9481,7 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
 
 /** Write a prepared restart lifecycle after rechecking native absence and unchanged metadata under the caller's lock. */
 function commitWorkingAgentResume(previous: AgentMetadata, lifecycle: AgentLifecycle): void {
-  const name = previous.aiterm_session, native = observeExecutionNativeSessions();
+  const name = previous.aiterm_session, native = observeExecutionNativeSessions(name);
   if (native.state !== "known" || native.sessions.some(row => row.session_id === name)
     || !isDeepStrictEqual(loadAgentMetadata(name), previous) || readAgentLifecycle(previous))
     throw new AgentResumeUnavailableError(name);
@@ -9466,7 +9513,7 @@ function closeOrphanedStopPane(meta: AgentMetadata, lifecycle: AgentLifecycle, n
       }, true);
     });
   } catch { return false; } // not proven: the seat stays refused, never guessed
-  const after = observeExecutionNativeSessions();
+  const after = observeExecutionNativeSessions(meta.aiterm_session);
   return after.state === "known" && !after.sessions.some(row => row.session_id === meta.aiterm_session);
 }
 
@@ -9479,7 +9526,7 @@ function closeOrphanedStopPane(meta: AgentMetadata, lifecycle: AgentLifecycle, n
 function settleInterruptedStop(meta: AgentMetadata, table?: ProcessTable): AgentLifecycle | null {
   const lifecycle = readAgentLifecycle(meta);
   if (lifecycle?.state !== "stopping" || lifecycle.socket !== SOCK || readAgentResumeAttempt(meta)) return null;
-  const native = observeExecutionNativeSessions();
+  const native = observeExecutionNativeSessions(meta.aiterm_session);
   if (native.state !== "known") return null;
   const pane = lifecycle.pane, current = native.sessions.find(row => row.session_id === meta.aiterm_session);
   if (current && !closeOrphanedStopPane(meta, lifecycle, current.native_id, table)) return null;
@@ -9509,7 +9556,7 @@ export function settleInterruptedResume(meta: AgentMetadata, pinnedBirth?: Proce
     const generation = readAgentGeneration(meta.aiterm_session);
     if (generation && generation.launch_id !== meta.launch_id) return false;
     if (Date.now() - Date.parse(attempt.at) < RESUME_STALE_MS) return false;
-    const native = observeExecutionNativeSessions();
+    const native = observeExecutionNativeSessions(meta.aiterm_session);
     if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) return false;
     const pinned = readAgentResumeNative({ aiterm_session: meta.aiterm_session, launch_id: attempt.next_launch_id });
     if (pinned) {
@@ -9537,7 +9584,7 @@ async function readPinnedResumeBirth(meta: AgentMetadata): Promise<ProcessStart 
 /** A current generation with no lifecycle/attempt state whose native is confirmed absent. */
 function vanishedAgentNative(meta: AgentMetadata): boolean {
   if (agentDormantState(meta) !== null) return false;
-  const native = observeExecutionNativeSessions();
+  const native = observeExecutionNativeSessions(meta.aiterm_session);
   return native.state === "known" && !native.sessions.some(row => row.session_id === meta.aiterm_session);
 }
 
@@ -9665,7 +9712,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       if (attempt.state !== "ready" && !hasCompletedResumeRecovery(previous)) {
         if (ownAttempt || attempt.state !== "failed") throw uncertain();
         try {
-          const native = observeExecutionNativeSessions();
+          const native = observeExecutionNativeSessions(name);
           if (native.state !== "known") throw uncertain();
           if (native.sessions.some(row => row.session_id === name)) return await completeFailedCodexResume(previous, readyTimeout);
           lifecycle = await prepareColdCodexRecovery(previous);

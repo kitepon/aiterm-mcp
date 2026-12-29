@@ -11,7 +11,7 @@ fs.writeFileSync(fake,`#!${process.execPath}
 const fs=require('node:fs');const file=${JSON.stringify(state)},s=JSON.parse(fs.readFileSync(file,'utf8')),args=process.argv.slice(2);
 s.calls.push(args);fs.writeFileSync(file,JSON.stringify(s));
 if(args.includes('-V')){console.log('tmux 3.6');process.exit(0);}
-if(args.includes('list-sessions')){if(s.absentAfter===undefined||s.observations<s.absentAfter)console.log(s.session+'\\tbash\\t0\\t80\\t24');process.exit(0);}
+if(args.includes('list-sessions')){if(s.absentAfter===undefined||s.observations<s.absentAfter)console.log(args.at(-1).includes('#{session_id}')?'$0\\t'+s.session:s.session+'\\tbash\\t0\\t80\\t24');process.exit(0);}
 if(args.includes('capture-pane')){process.stdout.write(s.screen??'');process.exit(0);}
 if(args.includes('display-message')){
  if(args.at(-1).startsWith('#{pane_dead}')){

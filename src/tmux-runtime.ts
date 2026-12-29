@@ -9,13 +9,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AsyncLocalStorage } from "node:async_hooks";
 import stringWidth from 'string-width';
-import { AitermError, NativeIdentityError, ptyDependencyError, setNativeIssuanceProbe } from "./errors.js";
+import { AitermError, NativeIdentityError, PaneReadFailure, ptyDependencyError, setNativeIssuanceProbe } from "./errors.js";
 import { freshShared, spawnCollect } from "./spawn-collect.js";
 import { guardTmuxExecution, beforeExecutionEffect, hasExecutionCreationScope, prepareExecutionCreation, captureExecutionCreatedNative } from "./execution-effect.js";
 import { ExecutionError } from "./execution-wire.js";
 
 import { parseNativeSessionReceipt, nativePaneTarget, nativeSessionTarget, nativeSessionCondition, type NativeSessionReceipt } from "./native-session.js";
 import { helperExecutable } from "./windows-exec.js";
+import { psmuxDataDir } from "./psmux-data-dir.js";
 import { ensureOwnerSockDir, selectSockDir } from "./sock-dir.js";
 export type { NativeSessionReceipt } from "./native-session.js";
 type NativeTarget = { session: string | null; target: NativeSessionReceipt | null; verify: () => void;
@@ -121,7 +122,7 @@ function killCreatedNative(setup: NativeSetup, name: string | null): string[][] 
   let rows: string[][] | null = null;
   try {
     if (created) creationCommand(setup, ["kill-session", "-t", created.session_id], true);
-    rows = nativeSessionRows();
+    rows = nativeSessionRows(name);
   } catch { /* an unavailable listing proves nothing */ }
   // psmux 3.3.8 delists a killed session at once, but its server holds the session name until it exits: a same-name
   // create in between fails with "failed to create session" (psmux 3b48a75). Wait for that exit, bounded.
@@ -144,8 +145,9 @@ function waitForProcessExit(pid: number, timeoutMs: number): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 }
 
-/** [native id, name] of every session, or null when the listing is unavailable. Reads absence as core.listNativeSessionsResult does. */
-function nativeSessionRows(): string[][] | null {
+/** [native id, name] of every session, or null when the listing is unavailable or `name` was not read. Reads absence as
+ * core.listNativeSessionsResult does. */
+function nativeSessionRows(name: string | null): string[][] | null {
   // Outside the creation frame: its verify would throw on the non-zero exit that proves the server is gone.
   const list = () => nativeTargets.exit(() => runTmux(false, undefined, ["list-sessions", "-F", "#{session_id}\t#{session_name}"]));
   let listed = list();
@@ -154,16 +156,51 @@ function nativeSessionRows(): string[][] | null {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     listed = list();
   }
-  for (let attempt = 1; listed.code === 0; attempt++, listed = list()) {
-    const rows = listed.stdout.split(/\r?\n/);
+  for (let attempt = 1; ; attempt++, listed = list()) {
+    if (listed.code !== 0 && !/no server running|No such file or directory/i.test(listed.stderr)) return null;
+    let rows = listed.code === 0 ? listed.stdout.split(/\r?\n/) : [];
     if (rows.at(-1) === "") rows.pop();
+    // psmux prints a blank row for a server it could not read; that name is found in its registry instead.
+    if (hasPsmuxRegistry()) rows = rows.filter(Boolean);
     const split = rows.map(row => row.split(/[\t ]/));
     // tmux 3.7+ blanks the rest of a format that ran past its 100 ms budget: a blank row is unread, never absent.
-    if (!split.some(row => row.length < 2 || !/^\$\d+$/.test(row[0]) || !row[1])) return split;
+    if (!split.some(row => row.length < 2 || !/^\$\d+$/.test(row[0]) || !row[1])) {
+      try {
+        if (name === null || !unreadPsmuxSessions(split.map(row => row[1])).includes(name)) return split;
+      } catch { return null; }
+    }
     if (attempt >= NATIVE_UNEVALUATED_TRIES) return null;
     pauseForStall();
   }
-  return /no server running|No such file or directory/i.test(listed.stderr) ? [] : null;
+}
+
+/** Is this session there: true, false, or null when it could not be read. */
+export function nativeSessionPresence(name: string): boolean | null {
+  const rows = nativeSessionRows(name);
+  return rows === null ? null : rows.some(row => row[1] === name);
+}
+
+let psmuxRegistryOverride: boolean | null = null;
+export function __testSetPsmuxRegistry(on: boolean | null): void { psmuxRegistryOverride = on; }
+/** psmux runs one server per session and registers it as files; tmux is one server that prints every row. */
+export function hasPsmuxRegistry(): boolean { return psmuxRegistryOverride ?? isWin; }
+
+/** Sessions of this namespace that are registered (.port or .key) but have no row in `listed`: servers psmux did not read
+ * (native-runtime.md "Windows psmux listings"). Throws PaneReadFailure when the registry cannot be read. */
+export function unreadPsmuxSessions(listed: readonly string[]): string[] {
+  if (!hasPsmuxRegistry()) return [];
+  let files: string[];
+  try { files = fs.readdirSync(psmuxDataDir()); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new PaneReadFailure(`Cannot get the session list: the psmux registry cannot be read (${error instanceof Error ? error.message : String(error)})`, 2);
+  }
+  const prefix = `${WIN_NS}__`, seen = new Set(listed), unread = new Set<string>();
+  for (const file of files) {
+    const name = file.startsWith(prefix) ? /^([A-Za-z0-9_-]{1,64})\.(?:port|key)$/.exec(file.slice(prefix.length))?.[1] : undefined;
+    if (name && name !== "__warm__" && !seen.has(name)) unread.add(name);
+  }
+  return [...unread];
 }
 
 /** The blank -P receipt of a pinned creation, read back from the one session holding this call's witness window.
@@ -199,8 +236,7 @@ function closeNameless(receipt: string, window?: string): boolean {
 
 /** True only when a complete listing has no session of this name; an unavailable listing proves nothing. */
 export function nativeSessionProvenAbsent(name: string): boolean {
-  const rows = nativeSessionRows();
-  return rows !== null && !rows.some(row => row[1] === name);
+  return nativeSessionPresence(name) === false;
 }
 
 // This scope is private to marker transfer and rollback; ordinary effects still require OS birth identity.
@@ -514,7 +550,8 @@ export function openPsmuxServerToDesktop(
   }
   // 足す前に消された控えが戻るのを待ってから、端末を使い始める。
   for (let waited = 0; waited < PSMUX_REGISTRY_SETTLE_MS; waited += PSMUX_DESKTOP_ACCESS_POLL_MS) {
-    if (tmux("has-session", "-t", session).code === 0) break;
+    const listed = tmux("list-sessions", "-F", "#{session_name}");
+    if (listed.code === 0 && listed.stdout.split(/\r?\n/).includes(session)) break;
     pause(PSMUX_DESKTOP_ACCESS_POLL_MS);
   }
   return "granted";
@@ -660,8 +697,11 @@ function runTmux(
     // The refusal branch ran, so the effect did not: issuing the same conditional command again is not a second effect.
     const target = frame.target;
     // display-message -t, like if-shell -t, answers a missing pane with blank fields and rc=0; has-session fails instead.
-    const present = nativeTargets.exit(() => runTmux(false, undefined, ["has-session", "-t", nativeSessionTarget(target)]));
-    const read = present.code !== 0 ? present : nativeTargets.exit(() => runTmux(false, undefined, ["display-message", "-p", "-t",
+    // Never has-session on psmux: 3.3.8 deletes a live server's .port after a connect timeout. Unread is unevaluated.
+    const presence = hasPsmuxRegistry() ? nativeSessionPresence(target.session_id) : undefined;
+    const present = presence === undefined ? nativeTargets.exit(() => runTmux(false, undefined, ["has-session", "-t", nativeSessionTarget(target)]))
+      : { code: presence === false ? 1 : 0, stdout: "", stderr: presence === false ? "can't find session" : "" };
+    const read = present.code !== 0 || presence === null ? present : nativeTargets.exit(() => runTmux(false, undefined, ["display-message", "-p", "-t",
       nativePaneTarget(target), NATIVE_PANE_FORMAT + (frame.creationCondition ? `\t${frame.creationCondition}` : "")]));
     const reason = classifyNativeRefusal(target, read, frame.allowExitedPane, frame.creationCondition);
     if (reason === null && attempt < NATIVE_UNEVALUATED_TRIES) {

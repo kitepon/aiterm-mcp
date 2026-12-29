@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added: `pty_list` `include: ["vanished"]` lists the agent seats of every harness whose terminal is gone (without it only Claude seats), with each conversation ID checked against Aiterm's own binding. `unreadable_sessions` names the seats whose records cannot be read; one damaged seat no longer fails the whole list.
 - Fixed: reading the Antigravity model list (`agent_models`, and a launch or configure that needs it) no longer leaves an empty conversation behind in `~/.gemini/antigravity-cli` (agy 1.5.19 or later). Conversations left by earlier versions stay.
 - Fixed: on Windows, a `.cmd` wrapper that names its script with `%~dp0` now starts it for ACP seats and the Antigravity model list; the text was passed to Node unexpanded.
+- Fixed: on Windows, a seat whose `psmux` server did not answer the session listing in time is reported as unknown (`unreadable_sessions`, "identity unknown" on input), no longer as missing. It gets no `vanished` row, and it is not retired, resumed a second time or cleaned up. Aiterm also stops running `has-session` there, which in `psmux` 3.3.8 could delete a live server's registration.
 
 ## [0.70.196] - 2026-12-29
 

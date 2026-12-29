@@ -24,6 +24,10 @@ on:
         description: JSON array of selected test files; empty runs all tests
         type: string
         default: ""
+      macos_full:
+        description: macos-nativeでも全テストを流す（既定はmacOS固有の試験だけ）
+        type: boolean
+        default: false
       comparison_base:
         description: 手動実行で比較する元commit/ref
         type: string
@@ -71,6 +75,7 @@ jobs:
       environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'all' }}
       comparison_base: ${{ github.event_name == 'workflow_dispatch' && inputs.comparison_base || '' }}
       test-files: ${{ github.event_name == 'workflow_dispatch' && inputs.test_files || '' }}
+      macos-full: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_full || false }}
       dependency-command: npm run ci:dependencies
       documentation-command: npm run test:docs
       full-command: >-

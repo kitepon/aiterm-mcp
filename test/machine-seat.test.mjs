@@ -205,6 +205,11 @@ test("public streams bind answers and replay identity to the launch that owns th
       { ...pendingAt(codexLine), method: codexMethod, subtype: codexMethod, tool_name: null },
     ]);
     assert.deepEqual([live.launch_id, live.vendor, live.harness], [current, "codex", "codex-machine"]);
+    // The public tool bounds its answer: a line over 10 MiB arrives shortened.
+    fs.appendFileSync(agentCodexMachineFilePath(session_id, current, "stream"), JSON.stringify({ id: 9, big: "x".repeat(11 * 1024 * 1024) }) + "\n");
+    const big = await call("stream_read", { cursor: live.cursor });
+    assert.equal(big.isError, undefined, JSON.stringify(big.content));
+    assert.deepEqual(big.structuredContent.lines, [JSON.stringify({ id: 9, big: `[aiterm: ${11 * 1024 * 1024} bytes omitted]` })]);
     const response = { type: "response", request_id, result: { decision: "decline" } };
     const stale = await call("stream_send", { expected_launch_id: old, lines: [response] });
     assert.equal(stale.isError, true);

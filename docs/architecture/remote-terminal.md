@@ -174,6 +174,23 @@ Each code is returned to terminals, which owns the retry. Every guard has an aut
 | `IMAGE_PATH_INVALID` / `IMAGE_NOT_FOUND` / `IMAGE_PATH_NOT_ALLOWED` / `IMAGE_NOT_AN_IMAGE` / `IMAGE_TOO_LARGE` / `IMAGE_TOO_MANY` / `IMAGE_UPLOAD_OFFSET` / `IMAGE_UPLOAD_INVALID` / `IMAGE_UPLOAD_FAILED` / `REMOTE_IMAGE_UNSUPPORTED` (R23/R24: `image_read`, `image_put`, `pty_send image` to a terminal; a leading code in the error text, `_meta["aiterm/error_code"]` on a relayed result) | none on the caller; an uploaded file stays in the terminal's `aiterm-images` folder until the 24 h sweep | the caller sends a corrected call: a readable image path on its own machine for `pty_send`, a path inside the seat's working or temp folder for `image_read`; REMOTE_IMAGE_UNSUPPORTED: update the terminal's Aiterm to 0.70.96 or later | file bytes in an error text |
 | `CONNECTION_LOST` (event `lost`, in-flight calls reject; also a `callRemoteTool` whose SSH connection closed after `tools/call` was sent) | none | terminals reopens; the remote seat survives, the same `session_name` is observed again. Accepted `pty_send` is never replayed by the adapter. The sent request's outcome is unknown: it is not projected as not-started, and a warm session is retired (a terminal binding or a pinned ssh) |
 | `REMOTE_CALL_TIMEOUT` (`callRemoteTool`: no answer to a sent `tools/call` within its timeout; the caller's own abort passes through unchanged, sends `notifications/cancelled` to the terminal and keeps the warm session) | none | the request may have run: the caller observes the seat before doing anything again. Never replayed, not projected as not-started; a warm session is retired, the ControlMaster is kept (other calls to the host share it) |
+| `REMOTE_ANSWER_TOO_LARGE` (`SshStdioTransport`: one line from the terminal passes 10 MiB before its newline; state table below) | none | only the call with that JSON-RPC id fails; the warm session and the other calls on it go on. The request was sent, its outcome is unknown: never replayed, not projected as not-started. `sentCallFailure` and `RemoteTerminalConnection.call` both turn it into an error whose text starts with the code. The injected error does not use -32000, which the SDK gives to a closed connection. For `stream_read` from a terminal older than 0.70.198 it repeats until that terminal is updated |
+
+### Receiver states (`SshStdioTransport`, 0.70.198)
+
+No exception leaves the stdout data handler, so no line from a terminal can end the caller's process through this transport. While dropping, it keeps only the line's first and last 256 bytes. Bytes after the newline belong to the next line.
+
+| State | Event | Next |
+| --- | --- | --- |
+| reading | a line passes 10 MiB without a newline | dropping |
+| reading | a whole line that is not JSON-RPC, or `onmessage` throws | reading; `onerror`, go on with the next line |
+| dropping | newline; head `{"result":` and an id at the tail | reading; that call fails with `REMOTE_ANSWER_TOO_LARGE` |
+| dropping | newline; head `{"jsonrpc":"2.0","id":N,"error":` | reading; call N fails the same way |
+| dropping | newline; head `{"method":` | reading; `onerror` (no call of ours waits on it, and its id is the terminal's own) |
+| dropping | newline; anything else | close; the calls end as `CONNECTION_LOST` |
+| dropping | ssh closes, or a call times out | `CONNECTION_LOST` / `REMOTE_CALL_TIMEOUT` as before |
+
+An ad-hoc `remote` uses the SDK's `StdioClientTransport`, which closes on an oversized line: its call ends as `CONNECTION_LOST`.
 
 ### Vendor launcher failure (R18, `phase: "vendor_launcher"`)
 

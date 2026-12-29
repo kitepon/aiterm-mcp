@@ -13,7 +13,7 @@ import {
   type AcpMachineState,
   type AcpMachineStateFile,
 } from "./acp-machine.js";
-import { parseStreamCursor, readStreamWindow, STREAM_READ_MAX_LINES, STREAM_READ_MAX_WAIT_MS } from "./claude-machine-stream.js";
+import { parseStreamCursor, readStreamLines, STREAM_READ_MAX_LINES, STREAM_READ_MAX_WAIT_MS } from "./claude-machine-stream.js";
 
 type Seat = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
@@ -78,7 +78,7 @@ export function acpMachineObserverScreen(seat: Seat): string {
 export interface AcpStreamRead { lines: string[]; cursor: string; at_end: boolean; state: AcpMachineView }
 
 /** Whole lines of the launch's ACP stream from the cursor, unchanged. */
-export async function readAcpStream(seat: Seat, o: { cursor?: string; max_lines?: number; wait_ms?: number } = {}): Promise<AcpStreamRead> {
+export async function readAcpStream(seat: Seat, o: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number } = {}): Promise<AcpStreamRead> {
   const start = parseStreamCursor(seat, o.cursor);
   const maxLines = Math.min(Math.max(1, o.max_lines ?? 200), STREAM_READ_MAX_LINES);
   const deadline = performance.now() + Math.min(Math.max(0, o.wait_ms ?? 0), STREAM_READ_MAX_WAIT_MS);
@@ -88,22 +88,7 @@ export async function readAcpStream(seat: Seat, o: { cursor?: string; max_lines?
     let size = 0;
     try { size = fs.statSync(file).size; } catch { /* not created yet */ }
     if (start > size) throw new AitermError("STREAM_CURSOR_INVALID: the cursor is beyond the end of the stream", 2);
-    const lines: string[] = [];
-    let offset = start;
-    let more = false;
-    if (size > start) {
-      const fd = fs.openSync(file, "r");
-      try {
-        const { buffer, n } = readStreamWindow(fd, start, size);
-        let at = 0, next: number;
-        while (lines.length < maxLines && (next = buffer.indexOf(10, at)) >= 0 && next < n) {
-          lines.push(buffer.subarray(at, next).toString("utf8"));
-          at = next + 1;
-        }
-        offset = start + at;
-        more = size - start > buffer.length || (lines.length >= maxLines && buffer.subarray(at, n).includes(10));
-      } finally { fs.closeSync(fd); }
-    }
+    const { lines, offset, more } = readStreamLines(file, start, size, maxLines, o.limit_bytes);
     const current = readAcpMachineState(seat);
     const effective = current ? acpEffective(current) : undefined;
     const state = current ? { state: current.state, reason: current.reason, pending: current.pending, ...(effective ? { effective } : {}) } : acpMachineView(seat);

@@ -74,7 +74,7 @@ export interface MachineSeatDriver {
   matches(meta: MachineSeatMetaPick | null | undefined): boolean;
   filePath(name: string, launchId: string, kind: MachineSeatFileKind): string;
   observerScreen(seat: MachineSeatRef): string;
-  readStream(seat: MachineSeatRef, opts: { cursor?: string; max_lines?: number; wait_ms?: number }): Promise<MachineStreamRead>;
+  readStream(seat: MachineSeatRef, opts: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number }): Promise<MachineStreamRead>;
   appendInput(seat: MachineSeatRef, lines: unknown[]): MachineStreamSendItem[];
   waitInputConsumed(seat: MachineSeatRef, bytes: number, timeoutMs?: number): Promise<boolean>;
   interrupt(seat: MachineSeatRef): void;
@@ -93,7 +93,7 @@ const ACP_ARTIFACT_SUFFIXES: readonly string[] = [
 
 async function readAcpMachineStream(
   seat: MachineSeatRef,
-  opts: { cursor?: string; max_lines?: number; wait_ms?: number },
+  opts: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number },
 ): Promise<MachineStreamRead> {
   const res = await readAcpStream(seat, opts);
   return {

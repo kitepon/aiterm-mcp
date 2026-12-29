@@ -10,7 +10,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
+import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+import { deserializeMessage, serializeMessage, STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { ensureStateRoot, writeJson0600 } from "./agent-shared.js";
 import { callRemoteTool, evictControlMaster, powershellForShell, remotePlatform, remoteShell, sshInvocation, terminalCommand, terminalProgram, type RemotePlatform, type RemoteShell, type TerminalScript } from "./remote.js";
@@ -230,13 +231,23 @@ export function sshEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** The data marker of the error injected for a call whose answer was too large (remote-terminal.md, REMOTE_ANSWER_TOO_LARGE). */
+export const answerTooLarge = (error: unknown): boolean =>
+  (error as { data?: { aiterm_code?: unknown } } | null)?.data?.aiterm_code === "REMOTE_ANSWER_TOO_LARGE";
+/** How much of an oversized line is kept to find whose it is. */
+const DROPPED_LINE_KEEP = 256;
+
 /** MCP over an ssh child whose stdin first carries the private env line (remote-terminal.md R5). */
 export class SshStdioTransport implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
   stderr = "";
-  private readonly buffer = new ReadBuffer();
+  // Receiver states (remote-terminal.md): reading collects `parts`; dropping keeps only the oversized line's two ends.
+  private parts: Buffer[] = [];
+  private size = 0;
+  private dropping: { head: string; tail: Buffer } | null = null;
+  private broken = false;
   private child: ChildProcess | null = null;
   constructor(private readonly args: string[], private readonly privateLine: string) {}
   async start(): Promise<void> {
@@ -244,13 +255,58 @@ export class SshStdioTransport implements Transport {
     this.child = child;
     child.stderr!.on("data", (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString("utf8")).slice(-4000); });
     child.stdout!.on("data", (chunk: Buffer) => {
-      this.buffer.append(chunk);
-      for (let message = this.buffer.readMessage(); message; message = this.buffer.readMessage()) this.onmessage?.(message);
+      for (let at = 0; at < chunk.length && !this.broken;) {
+        const newline = chunk.indexOf(10, at);
+        this.take(chunk.subarray(at, newline < 0 ? chunk.length : newline));
+        if (newline < 0) break;
+        this.endLine();
+        at = newline + 1;
+      }
     });
     child.on("error", error => this.onerror?.(error));
     child.on("close", () => { this.child = null; this.onclose?.(); });
     child.stdin!.on("error", error => this.onerror?.(error));
     if (this.privateLine) child.stdin!.write(this.privateLine);
+  }
+  private take(piece: Buffer): void {
+    if (this.dropping) {
+      this.dropping.tail = Buffer.from(Buffer.concat([this.dropping.tail, piece.subarray(-DROPPED_LINE_KEEP)]).subarray(-DROPPED_LINE_KEEP));
+      return;
+    }
+    this.parts.push(piece);
+    this.size += piece.length;
+    if (this.size <= STDIO_DEFAULT_MAX_BUFFER_SIZE) return;
+    const line = Buffer.concat(this.parts);
+    this.dropping = { head: line.toString("utf8", 0, DROPPED_LINE_KEEP), tail: Buffer.from(line.subarray(-DROPPED_LINE_KEEP)) };
+    this.parts = [];
+    this.size = 0;
+  }
+  /** No exception leaves this: a line from a terminal must not end the caller's process. */
+  private endLine(): void {
+    const dropped = this.dropping, parts = this.parts;
+    this.dropping = null;
+    this.parts = [];
+    this.size = 0;
+    try {
+      if (dropped) this.oversized(dropped.head, dropped.tail.toString("utf8"));
+      else this.onmessage?.(deserializeMessage(Buffer.concat(parts).toString("utf8").replace(/\r$/, "")));
+    } catch (error) { this.report(error as Error); }
+  }
+  private oversized(head: string, tail: string): void {
+    const id = (head.startsWith('{"result":') ? /,"jsonrpc":"2\.0","id":(\d+)\}\r?$/.exec(tail) : /^\{"jsonrpc":"2\.0","id":(\d+),"error":/.exec(head))?.[1];
+    if (id !== undefined) {
+      // Not -32000: the SDK gives that to a closed connection.
+      this.onmessage?.({ jsonrpc: "2.0", id: Number(id), error: { code: ErrorCode.InternalError,
+        message: "REMOTE_ANSWER_TOO_LARGE: the terminal's answer passes 10 MiB", data: { aiterm_code: "REMOTE_ANSWER_TOO_LARGE" } } });
+      return;
+    }
+    this.report(new Error("REMOTE_ANSWER_TOO_LARGE: a line from the terminal passes 10 MiB and belongs to no call of ours"));
+    if (head.startsWith('{"method":')) return;
+    this.broken = true;
+    void this.close();
+  }
+  private report(error: Error): void {
+    try { this.onerror?.(error); } catch { /* the listener's own failure must not leave the data handler */ }
   }
   /** A kept session must not keep an idle process alive; it holds the loop only while a request waits on it. */
   hold(on: boolean): void {
@@ -478,6 +534,7 @@ export class RemoteTerminalConnection extends EventEmitter {
     try {
       return await this.client.callTool({ name, arguments: full }, undefined, { timeout: options.timeoutMs ?? 600_000, resetTimeoutOnProgress: true });
     } catch (error) {
+      if (answerTooLarge(error)) throw new RemoteTerminalError("REMOTE_ANSWER_TOO_LARGE", "the terminal's answer passes 10 MiB. The request was sent, its outcome is unknown and nothing was replayed");
       if (this.client.transport === undefined) throw new RemoteTerminalError("CONNECTION_LOST", "the terminal connection was lost");
       throw error;
     }

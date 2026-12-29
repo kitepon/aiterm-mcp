@@ -14,7 +14,7 @@ import {
   classifyPaths,
   priorFullEnvironments,
   selectTestFiles,
-  verifyResults,
+  verifyResults, fullResultOf,
 } from '../scripts/product-ci-plan.mjs';
 
 const SCRIPT = resolve(import.meta.dirname, '..', 'scripts', 'product-ci-plan.mjs');
@@ -489,11 +489,29 @@ test('結果判定は、全部の環境が成功済みと分かっている時�
   );
 });
 
-test('workflowは、環境が空の時にfullを起こさず、関門へ環境と成功済みの実行を渡す', async () => {
+test('関門は、選んだ環境のjobが全部成功した時だけsuccessにする', () => {
+  const results = (LINUX_RESULT, WINDOWS_RESULT, MACOS_RESULT) => ({ LINUX_RESULT, WINDOWS_RESULT, MACOS_RESULT });
+  const all = JSON.stringify(ALL_ENVIRONMENTS);
+  const of = (environments, ...jobs) => fullResultOf({ productChange: 'true', environments, results: results(...jobs) });
+  assert.equal(of(all, 'success', 'success', 'success'), 'success');
+  // Linuxが落ちてmacosがskipした実行と、受付で落ちて全部skipした実行は、成功にしない。
+  assert.equal(of(all, 'failure', 'success', 'skipped'), 'failure');
+  assert.equal(of(all, 'skipped', 'skipped', 'skipped'), 'failure');
+  assert.equal(of('["macos-native"]', 'skipped', 'skipped', 'success'), 'success');
+  assert.equal(of('[]', 'skipped', 'skipped', 'skipped'), 'skipped');
+  assert.equal(of('', 'skipped', 'skipped', 'skipped'), 'failure');
+  assert.equal(fullResultOf({ productChange: 'false', environments: '["linux-workstation"]', results: results('skipped', 'skipped', 'skipped') }), 'skipped');
+});
+
+test('workflowは、選んだ環境のjobだけを起こし、関門へ環境と成功済みの実行を渡す', async () => {
   const workflow = await readFile(resolve(import.meta.dirname, '..', '.github', 'workflows', 'product-full-ci.yml'), 'utf8');
-  // 数える時のjobの名前（「full (<環境>)」）は、このjobのidとmatrixから出来る。
-  assert.match(workflow, /\n  full:\n    needs: classify\n(?:    #[^\n]*\n)*    if: needs\.classify\.outputs\.product_change == 'true' && needs\.classify\.outputs\.environments != '\[\]'\n/u);
-  assert.match(workflow, /environment: \$\{\{ fromJSON\(needs\.classify\.outputs\.environments\) \}\}/u);
+  // 数える時のjobの名前（「full (<環境>)」）は、各OSのjobのnameから出来る。環境が空なら、どのjobも起きない。
+  for (const [job, environment] of [['linux', 'linux-workstation'], ['windows', 'windows-native'], ['macos', 'macos-native']]) {
+    const body = workflow.split(`\n  ${job}:\n`)[1].split(/\n  [\w-]+:\n/u)[0];
+    assert.ok(body.includes(`contains(fromJSON(needs.classify.outputs.environments), '${environment}')`), job);
+    assert.ok(body.includes(`|| 'selected' }} (${environment})\n`), job);
+    assert.ok(body.includes(`runs-on: [self-hosted, factory, ${environment}]\n`), job);
+  }
   assert.match(workflow, /prior_full: \$\{\{ steps\.changes\.outputs\.prior_full \}\}/u);
   assert.match(workflow, /ENVIRONMENTS: \$\{\{ needs\.classify\.outputs\.environments \}\}\n\s+PRIOR_FULL: \$\{\{ needs\.classify\.outputs\.prior_full \}\}/u);
   assert.match(workflow, /GITHUB_TOKEN: \$\{\{ github\.token \}\}/u);

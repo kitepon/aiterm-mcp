@@ -509,6 +509,7 @@ test('CIの入口は、端末全体のgitの設定を確かめられない時、
     ['scripts/run-product-ci-tests.mjs', readFileSync(join(tree, 'scripts', 'run-product-ci-tests.mjs'), 'utf8')],
     ['scripts/run-seat-tests.mjs', readFileSync(join(tree, 'scripts', 'run-seat-tests.mjs'), 'utf8')],
     ['scripts/macos-ci-tests.mjs', readFileSync(join(tree, 'scripts', 'macos-ci-tests.mjs'), 'utf8')],
+    ['.testgate-mac.json', readFileSync(join(tree, '.testgate-mac.json'), 'utf8')],
     ['scripts/clean-build.mjs', module('clean-build')],
     // 拡張子の無いfileは、CommonJSとして読まれる。
     ['node_modules/typescript/bin/tsc', `require('node:fs').appendFileSync(${JSON.stringify(launched)}, 'tsc\\n');\n`],

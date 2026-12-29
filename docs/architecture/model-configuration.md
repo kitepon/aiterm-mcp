@@ -54,7 +54,7 @@ flowchart LR
   Vendor -->|missing or inconsistent reply| Unknown["outcome_unknown / possible"]
 ```
 
-The machine adapter uses the same launch's `model` and `thought_level` options. It waits for each correlated ACP reply and current value before proceeding to the next option. After an uncertain append or reply, the tracked request is reconciled by its original ID. The Antigravity CLI seat still uses the TUI adapter. [ACP session config options](https://agentclientprotocol.com/protocol/v1/session-config-options).
+The machine adapter uses the same launch's `model` and `thought_level` options, and records the observed family as the seat's model. It waits for each correlated ACP reply and current value before proceeding to the next option. After an uncertain append or reply, the tracked request is reconciled by its original ID. The Antigravity CLI seat still uses the TUI adapter. [ACP session config options](https://agentclientprotocol.com/protocol/v1/session-config-options).
 
 ## failed復帰用の現在会話・設定プレビュー（R1準備部品）
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changed: `agent_models` for Antigravity lists model families with each family's own reasoning efforts, read from `agy acp` (no longer the effort-including IDs of `agy models`). `agent_launch` / `agent_configure` take a family with a separate `reasoning_effort`; older effort-including IDs stay accepted.
+- Fixed: an `antigravity-machine` seat configured with an effort-including model ID can be hibernated and resumed again (it became `resume_unavailable`). The configure receipt keeps the requested ID.
 - Fixed: on Windows, a machine seat host (`claude-machine`, `codex-machine`, ACP) no longer crashes when its state file is being read at the moment it is replaced, which left the seat reported as `starting` (or its last state). A `claude-machine` host also no longer crashes when it writes to a claude that has already ended. A running seat gets this after its host restarts.
 
 ## [0.70.194] - 2026-12-28

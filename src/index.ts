@@ -1655,7 +1655,7 @@ registerRemoteAwareTool(
     description:
       "Gets the model and reasoning effort candidates the harness currently returns, from that harness's official list. Sends no prompt or turn and consumes no inference. " +
       "Codex uses app-server model/list, Claude Code uses the models of stream-json initialize, Grok uses the modelState of agent stdio initialize, " +
-      "Cursor is cursor-agent models split into bare model ID and effort. Antigravity returns the effort-including IDs of agy models as is. The returned id and efforts can be passed as is to agent_launch / agent_configure. " +
+      "Cursor is cursor-agent models split into bare model ID and effort. Antigravity returns the model families and thought levels of agy acp (id is a family; older effort-including IDs stay accepted). The returned id and efforts can be passed as is to agent_launch / agent_configure. " +
       "Per-model fast is whether that model can switch to fast (the value the harness returns). fast_unavailable is the reason when no model can use it due to the account. " +
       "Failure to retrieve returns a MODEL_CATALOG_UNAVAILABLE error and a malformed format returns MODEL_CATALOG_INVALID; there is no fallback to another list. " +
       "With remote, returns the candidates of the harness on another machine.",

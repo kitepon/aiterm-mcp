@@ -31,7 +31,7 @@ test("Grok, Cursor and Antigravity carry the unattended flags without trust_proj
   assert.match(grok, /--trust/);
   const cursor = cursorAgentArgv("cursor-agent", null, null, null, null);
   for (const flag of ["--force", "--approve-mcps", "--trust"]) assert.ok(cursor.includes(flag), flag);
-  const agy = antigravityAgentArgv("agy", null, null, null, null);
+  const agy = antigravityAgentArgv("agy", null, null, null);
   assert.ok(agy.includes("--dangerously-skip-permissions"));
   assert.ok(!agy.join(" ").includes("trustedWorkspaces"));
   const dialog = "/w/p\n\nDo you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit";

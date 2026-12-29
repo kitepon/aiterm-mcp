@@ -4,18 +4,30 @@ import { z } from "zod";
 import { resolveWinPaneShell } from "./agent-resolver.js";
 import { resolveAcpChildSpawn } from "./acp-machine-host.js";
 
+const optionSchema = z.object({
+  id: z.string(), currentValue: z.unknown(),
+  options: z.array(z.object({ value: z.string(), name: z.string().optional() })).optional(),
+});
 const replySchema = z.object({
   jsonrpc: z.literal("2.0"),
   id: z.number(),
   error: z.unknown().optional(),
   result: z.object({
     protocolVersion: z.number().optional(),
+    agentInfo: z.object({ version: z.string().optional() }).nullable().optional(),
     sessionId: z.string().optional(),
-    models: z.object({ currentModelId: z.string().optional() }).nullable().optional(),
-    configOptions: z.array(z.object({ id: z.string(), currentValue: z.unknown() })).nullable().optional(),
+    configOptions: z.array(optionSchema).nullable().optional(),
   }).optional(),
 });
+type Result = NonNullable<z.infer<typeof replySchema>["result"]>;
 
+const find = (result: Result, id: string) => result.configOptions?.find(item => item.id === id);
+const currentValue = (result: Result, id: string) => {
+  const value = find(result, id)?.currentValue;
+  return typeof value === "string" ? value : null;
+};
+
+// Reads the model families and each family's thought_level from a disposable ACP session. No prompt is ever sent.
 async function probe(bin: string): Promise<void> {
   const cwd = process.cwd();
   const target = process.platform === "win32" && !/\.(?:exe|com|cmd|bat)$/i.test(bin)
@@ -32,36 +44,46 @@ async function probe(bin: string): Promise<void> {
   child.on("error", () => lines.close());
   child.stdin.on("error", () => lines.close());
   const timer = setTimeout(stop, 15_000);
-  let complete = false;
-  const call = (id: number, method: string, params: object) => {
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-  };
-  try {
-    let expected = 1;
-    call(expected, "initialize", { protocolVersion: 1, clientCapabilities: {} });
-    for await (const line of lines) {
-      if (received > 1024 * 1024) break;
-      const reply = replySchema.safeParse(JSON.parse(line));
-      if (!reply.success || reply.data.id !== expected) continue;
-      const { error, result } = reply.data;
-      if (error || !result) break;
-      if (expected === 1 && result.protocolVersion === 1) {
-        call(++expected, "session/new", { cwd, mcpServers: [] });
-      } else if (expected === 2 && result.sessionId) {
-        const option = (id: string) => {
-          const value = result.configOptions?.find(item => item.id === id)?.currentValue;
-          return typeof value === "string" ? value : null;
-        };
-        process.stdout.write(JSON.stringify({
-          model: result.models?.currentModelId ?? null,
-          family: option("model"),
-          effort: option("thought_level"),
-        }));
-        complete = true;
-        return;
-      } else break;
+  const replies = lines[Symbol.asyncIterator]();
+  let id = 0;
+  // Returns null when the agent refuses the request; throws when it stops answering.
+  const call = async (method: string, params: object): Promise<Result | null> => {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
+    for (;;) {
+      const line = await replies.next();
+      if (line.done || received > 1024 * 1024) throw new Error("no reply");
+      const reply = replySchema.safeParse(JSON.parse(line.value));
+      if (!reply.success || reply.data.id !== id) continue;
+      return reply.data.error ? null : reply.data.result ?? null;
     }
-    process.exitCode = 1;
+  };
+  let complete = false;
+  try {
+    const initialized = await call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    if (initialized?.protocolVersion !== 1) throw new Error("initialize refused");
+    const session = await call("session/new", { cwd, mcpServers: [] });
+    if (!session?.sessionId) throw new Error("session/new refused");
+    const set = (configId: string, value: string) => call("session/set_config_option", { sessionId: session.sessionId, configId, value });
+    const initialModel = currentValue(session, "model");
+    const initialEffort = currentValue(session, "thought_level");
+    const models = [];
+    for (const family of initialModel === null ? [] : find(session, "model")?.options ?? []) {
+      let state: Result | null = session;
+      if (family.value !== initialModel) {
+        // agy carries the previous thought_level over, so every family is read from the initial model and level.
+        if (!await set("model", initialModel!) || (initialEffort !== null && !await set("thought_level", initialEffort)))
+          throw new Error("reset refused");
+        state = await set("model", family.value);
+        if (!state) continue;
+        if (currentValue(state, "model") !== family.value) throw new Error("model switch unconfirmed");
+      }
+      const efforts = find(state, "thought_level")?.options?.map(option => option.value) ?? [];
+      const level = currentValue(state, "thought_level");
+      models.push({ id: family.value, display_name: family.name ?? null, efforts,
+        default_effort: level !== null && efforts.includes(level) ? level : null });
+    }
+    process.stdout.write(JSON.stringify({ version: initialized.agentInfo?.version ?? null, default_model: initialModel, models }));
+    complete = true;
   } finally {
     clearTimeout(timer);
     lines.close();

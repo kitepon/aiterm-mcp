@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.197] - 2026-12-29
+
 - Fixed: a tmux 3.7+ server stalled past its 100 ms format budget no longer fails session creation. A lost option name, a blank creation receipt and a blank session list row are retried or read again, and a session created without its name is closed and created again.
 - Added: `pty_list` `include: ["vanished"]` lists the agent seats of every harness whose terminal is gone (without it only Claude seats), with each conversation ID checked against Aiterm's own binding. `unreadable_sessions` names the seats whose records cannot be read; one damaged seat no longer fails the whole list.
 - Fixed: reading the Antigravity model list (`agent_models`, and a launch or configure that needs it) no longer leaves an empty conversation behind in `~/.gemini/antigravity-cli` (agy 1.5.19 or later). Conversations left by earlier versions stay.
@@ -4117,7 +4119,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.196...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.197...HEAD
+[0.70.197]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.196...v0.70.197
 [0.70.196]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.195...v0.70.196
 [0.70.195]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.194...v0.70.195
 [0.70.194]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.193...v0.70.194

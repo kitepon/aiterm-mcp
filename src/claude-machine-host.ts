@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { CLAUDE_MACHINE_FLAGS, type ClaudeMachineState, type ClaudeMachineReason, type ClaudeMachineStateFile, type ClaudeMachinePending } from "./claude-machine.js";
+import { writeMachineStateFile } from "./machine-state-file.js";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -415,11 +416,13 @@ async function main(): Promise<void> {
     toClaude: line => { child.stdin!.write(`${line}\n`); },
     appendStream: line => { fs.writeSync(streamFd, `${line}\n`); },
     openTranscript: (sessionId, cwd) => new ReminderTail(claudeTranscriptFile(sessionId, cwd)),
-    writeState: state => { fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state), { mode: 0o600 }); fs.renameSync(`${stateFile}.tmp`, stateFile); },
+    writeState: state => writeMachineStateFile(stateFile, state),
   }, { denyQuestions: args.has("--deny-questions") });
   const firstPrompt = args.flag("--first-prompt-file");
   if (firstPrompt) { host.firstPrompt = fs.readFileSync(firstPrompt, "utf8"); try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ } }
   const attach = (c: ChildProcess): void => {
+    // A write to a claude that already ended is EPIPE; its "exit" below is what reports and handles the end.
+    c.stdin!.on("error", () => {});
     createInterface({ input: c.stdout! }).on("line", line => host.onChildLine(line));
     c.on("exit", code => {
       if (isResume && !stopping && host.onChildExit(true)) {

@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { createInterface } from "node:readline";
 import { CODEX_MACHINE_ORIGINATOR, type CodexMachineStateFile, type CodexMachineState, type CodexMachineReason, type CodexMachinePending, type CodexMachineUntrustedHook } from "./codex-machine.js";
+import { writeMachineStateFile } from "./machine-state-file.js";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -402,7 +403,7 @@ async function main(): Promise<void> {
   const host = new CodexMachineHost({
     toCodex: line => { child.stdin!.write(`${line}\n`); },
     appendStream: line => { fs.writeSync(streamFd, `${line}\n`); },
-    writeState: state => { fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state), { mode: 0o600 }); fs.renameSync(`${stateFile}.tmp`, stateFile!); },
+    writeState: state => writeMachineStateFile(stateFile, state),
   }, { mode, thread: args.flag("--thread"), model: args.flag("--model"), cwd: args.flag("--cwd") ?? process.cwd(), sandbox: args.flag("--sandbox"), developerInstructions });
   const firstPrompt = args.flag("--first-prompt-file");
   if (firstPrompt) { host.firstPrompt = fs.readFileSync(firstPrompt, "utf8"); try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ } }

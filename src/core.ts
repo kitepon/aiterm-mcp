@@ -677,8 +677,9 @@ function existingAgentsDir(): string | null {
   const dir = path.join(runtimeStateBase(), `aiterm-mcp-${currentUid()}`, "agents");
   try {
     return fs.statSync(dir).isDirectory() ? dir : null;
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error; // a directory that cannot be checked is not an empty one
   }
 }
 
@@ -2941,7 +2942,7 @@ function nativeSessionExists(name: string): boolean {
 }
 
 function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux): {
-  schema: "aiterm.pty-list-result.v1"; observed_at: string; sessions: ListedSession[];
+  schema: "aiterm.pty-list-result.v1"; observed_at: string; sessions: ListedSession[]; unreadable_sessions: string[];
 } {
   for (const key of envKeys) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AitermError("Invalid environment variable name in env_keys", 2);
@@ -2976,43 +2977,71 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
       vendor_session_id: meta?.vendor_session_id ?? null, environment, ...claudeListedFields(meta) });
     listedMeta.set(sessions[sessions.length - 1], meta);
   }
-  return { schema: "aiterm.pty-list-result.v1", observed_at: new Date().toISOString(), sessions };
+  return { schema: "aiterm.pty-list-result.v1", observed_at: new Date().toISOString(), sessions, unreadable_sessions: [] };
+}
+
+/** The conversation a seat holds: its record, completed by Aiterm's own binding or host state. Throws when they disagree or cannot be read. */
+function heldConversation(meta: AgentMetadata): string | null {
+  const known = <T>(file: string, state: T | null): T | null => {
+    if (state === null && fs.existsSync(file)) throw new AitermError("The seat's host state cannot be read", 2);
+    return state;
+  };
+  const { aiterm_session: name, launch_id } = meta;
+  const own = (isAcpMachineSeat(meta) ? known(agentAcpMachineFilePath(name, launch_id, "state"), readAcpMachineState(meta))?.session_id
+    : isCodexMachine(meta) ? known(agentCodexMachineFilePath(name, launch_id, "state"), readCodexMachineState(meta))?.thread_id
+    : meta.kind === "antigravity" ? antigravityBinding(meta)?.conversation_id : null) || null;
+  if (own && meta.vendor_session_id && own !== meta.vendor_session_id) throw new AitermError("The seat's record and binding name different conversations", 2);
+  return meta.vendor_session_id ?? own;
 }
 
 // The record each listed row was built from, so that the listing text does not read it again.
 const listedMeta = new WeakMap<ListedSession, AgentMetadata | null>();
 
-/** `vanished` is the public pty_list's view only: generation existence (observeSessionGeneration) and lineage keep native + dormant. */
-export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux, o: { vanished?: boolean } = {}): ReturnType<typeof listNativeSessionsResult> {
+/** `vanished` is the public pty_list's view only: generation existence (observeSessionGeneration) and lineage keep native + dormant.
+ * `all` (include:["vanished"]) is the complete list of held conversations: vanished seats of every harness, IDs checked against the bindings. */
+export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux, o: { vanished?: boolean; all?: boolean } = {}): ReturnType<typeof listNativeSessionsResult> {
   return withEnsuredStateRoot(() => listSessionsResultIn(envKeys, runTmux, o));
 }
-function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vanished?: boolean }): ReturnType<typeof listNativeSessionsResult> {
+function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vanished?: boolean; all?: boolean }): ReturnType<typeof listNativeSessionsResult> {
   const result = listNativeSessionsResult(envKeys, runTmux);
-  const present = new Set(result.sessions.map(row => row.session_id));
+  const present = new Map(result.sessions.map(row => [row.session_id, row]));
   for (const name of savedAgentSessionNames()) {
     // An unreadable record, or one a close removed after the readdir, drops only that seat; the list still answers (BugHub d90f8b67).
     const meta = tryLoadAgentMetadata(name);
-    if (!meta) continue;
-    const state = agentDormantState(meta);
-    // A Claude seat whose native session is gone with no lifecycle (e.g. it vanished with the container) stays listed as
-    // "vanished": its last_input_at/limit_end survive, and the next dispatch adopts and resumes it (adoptVanishedAgentNative).
-    if (!state && (!o.vanished || present.has(name) || meta.kind !== "claude")) continue;
-    const environment: Record<string, string | null> = Object.fromEntries(envKeys.map(key => [key, null]));
-    let command: string = state ?? "vanished";
-    const recipe = readAgentResumeRecipe(meta);
-    if (recipe?.kind === meta.kind && recipe.vendor_session_id === meta.vendor_session_id)
-      for (const key of envKeys) environment[key] = isSecretEnvName(key) ? null : recipe.environment[key] ?? null;
-    if (state === "hibernated") {
-      try { confirmedAgentResumeRecipe(meta, readAgentLifecycle(meta)!); }
-      catch { command = "unknown"; }
-    }
-    if (present.has(name)) {
-      result.sessions.find(row => row.session_id === name)!.environment = environment;
+    if (!meta) {
+      if (savedAgentSessionNames().includes(name)) result.unreadable_sessions.push(name);
       continue;
     }
-    result.sessions.push({ session_id: name, launch_id: meta.launch_id, current_command: command, attached: false, width: 0, height: 0,
-      harness: agentHarness(meta), vendor_session_id: meta.vendor_session_id ?? null, environment, ...claudeListedFields(meta) });
-    listedMeta.set(result.sessions[result.sessions.length - 1], meta);
+    try {
+      const row = present.get(name);
+      const vendor_session_id = o.all ? heldConversation(meta) : meta.vendor_session_id ?? null;
+      if (row && o.all) row.vendor_session_id = vendor_session_id;
+      const state = agentDormantState(meta);
+      // A Claude seat whose native session is gone with no lifecycle (e.g. it vanished with the container) stays listed as
+      // "vanished": its last_input_at/limit_end survive, and the next dispatch adopts and resumes it (adoptVanishedAgentNative).
+      if (!state && (!(o.vanished || o.all) || row || (meta.kind !== "claude" && !o.all))) continue;
+      const environment: Record<string, string | null> = Object.fromEntries(envKeys.map(key => [key, null]));
+      let command: string = state ?? "vanished";
+      const recipe = readAgentResumeRecipe(meta);
+      if (recipe?.kind === meta.kind && recipe.vendor_session_id === meta.vendor_session_id)
+        for (const key of envKeys) environment[key] = isSecretEnvName(key) ? null : recipe.environment[key] ?? null;
+      if (state === "hibernated") {
+        try { confirmedAgentResumeRecipe(meta, readAgentLifecycle(meta)!); }
+        catch { command = "unknown"; }
+      }
+      if (row) {
+        row.environment = environment;
+        continue;
+      }
+      const saved: ListedSession = { session_id: name, launch_id: meta.launch_id, current_command: command, attached: false, width: 0, height: 0,
+        harness: agentHarness(meta), vendor_session_id, environment, ...claudeListedFields(meta) };
+      result.sessions.push(saved);
+      listedMeta.set(saved, meta);
+    } catch (error) {
+      // Only the public view names a seat with damaged records and goes on; admission reads must not take it for an absent one.
+      if (!o.vanished && !o.all) throw error;
+      result.unreadable_sessions.push(name);
+    }
   }
   return result;
 }

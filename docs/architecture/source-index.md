@@ -14,7 +14,7 @@
 | [src/powershell-quote.ts](../../src/powershell-quote.ts) | PowerShellの単引用符literalを作る唯一の関数（SEC-302） | [native-runtime.md](native-runtime.md) |
 | [src/send-effect.ts](../../src/send-effect.ts) | `pty_send`の全失敗へ`aiterm/error_code`と`aiterm/send_effect`を付ける仕上げ | [external-contracts.md](external-contracts.md) |
 | [src/agent-stop.ts](../../src/agent-stop.ts) | 公開tool `agent_stop`（sessionと呼び先へ末端から停止キー） | [lifecycle-state-ownership.md](lifecycle-state-ownership.md) |
-| [src/antigravity-catalog-probe.ts](../../src/antigravity-catalog-probe.ts) | `agy acp`からAntigravityのmodel一覧を読む | [model-configuration.md](model-configuration.md) |
+| [src/antigravity-catalog-probe.ts](../../src/antigravity-catalog-probe.ts) | `agy acp`からAntigravityのmodel一覧を読み、そのために作った空の会話を消す | [model-configuration.md](model-configuration.md) |
 | [src/background-tasks.ts](../../src/background-tasks.ts) | harnessごとの未完了background taskを会話記録から読む | [observation-results.md](observation-results.md) |
 | [src/claude-machine-settle.ts](../../src/claude-machine-settle.ts) | Stop hookが失敗したclaude-machineのturnを同じhookで確定する | [claude-machine-stream.md](claude-machine-stream.md) |
 | [src/harnesses/antigravity-machine.ts](../../src/harnesses/antigravity-machine.ts) | `agy acp`常駐席の起動・再開argv | [antigravity-machine-adapter.md](antigravity-machine-adapter.md) |

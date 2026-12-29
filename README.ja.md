@@ -567,7 +567,7 @@ Claudeの相関済み承認は既存の`claude_approval`を使う。
 | `pty_read` | 出力を削減して読む（既定は増分） | `session_id`, `wait`, `until`, `until_regex`, `timeout`, `screen`, `full`, `lines`, `line_range`, `raw`, `rtk`, `agent_transcript`, `operation_id`, `input_id`, `input_ref` | 読取り。`raw`でなければ制御文字を無害化 |
 | `pty_key` | 制御キーを送る | `session_id`, `key`（`C-c`/`Enter`/`Up`…） | 端末に作用する（`C-c`は中断）。固定中の席のAlt+Pは拒否 |
 | `pty_close` | 冪等に閉じ、`closed` / `already_closed`を返す。`hibernate:true`はClaude・Codexのagent席を閉じずに休止し、会話を残して`hibernated`を返す | `session_id`, `hibernate?` | **破壊的**。sessionを終了しログを破棄。`hibernate`は既定OFF |
-| `pty_list` | textと構造化したsession一覧。管理対象の起動ID `launch_id` は一覧取得時の値で、通常PTYやmetadata不明時はnull、旧remote版は省略。操作前の最新の紐付け確認は引き続き必要。明示した非秘密環境変数も照会できる。`include`で、agent席の今の番（`turn`）と終わっていない自分の仕事（`own_work`）を足せる | `env_keys?`, `include?` | 読取り。環境値は登録分だけを返す |
+| `pty_list` | textと構造化したsession一覧。管理対象の起動ID `launch_id` は一覧取得時の値で、通常PTYやmetadata不明時はnull、旧remote版は省略。操作前の最新の紐付け確認は引き続き必要。明示した非秘密環境変数も照会できる。`include`で、agent席の今の番（`turn`）と終わっていない自分の仕事（`own_work`）を足せる。`vanished`を付けると、端末が無くなった席を全harness分載せる。`unreadable_sessions`は、記録を読めないagent席の名前 | `env_keys?`, `include?` | 読取り。環境値は登録分だけを返す |
 | `pty_observe` | pane／harnessの生存、native process identity、状態と活動 | `session_id`, `cursor?` | 読取り |
 | `agent_launch` | harnessとmodelを別軸で選ぶ正規agent起動入口 | `harness`, `prompt?`, `model?`, `reasoning_effort?`, `fast?`, `cwd?`, `write_scope?`, `trust_project?`, `env_vars?`, `throughline_source_session?`, `throughline_supplement_file?` | 通常のharness権限でプロセスを起動。`fast`は既定OFF。`write_scope`は指定時だけ制限 |
 | `agent_wait` | 既存のMCP接続上で1席のターン終了を待つ（返りは`aiterm-wait`と同じ）。`wait_ms:0`は一度だけ観測する | `session_id`, `cursor?`, `operation_id?`, `input_ref?`, `input_id?`, `expected_launch_id?`, `wait_ms?`, `include_answer?` | 読取り |

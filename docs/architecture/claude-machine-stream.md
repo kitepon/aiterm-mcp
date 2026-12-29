@@ -44,6 +44,20 @@
            effective?: { model: string|null, effort: string|null, mode: string|null, auto_approve: boolean, available_modes: string[] } } }
 ```
 
+#### Answer size (0.70.198, all machine harnesses)
+
+One MCP message must stay under 10 MiB (the SDK's receiver refuses more), and a stream line is JSON inside JSON, so its size in the answer is larger than in the file. One reader (`readStreamLines` in `claude-machine-stream.ts`) serves the Claude, Codex and ACP streams:
+
+| Next whole line, size as encoded in the answer | Answer | Cursor |
+| --- | --- | --- |
+| fits with the lines already taken (sum at most 10 MiB - 256 KiB) | added unchanged | after the line |
+| does not fit, other lines were taken | the answer ends before it, `at_end: false` | before the line |
+| first line and alone over the limit, valid JSON | the same JSON with every string over 64 KiB replaced by `[aiterm: <n> bytes omitted]`; type, ids and all other values stay | after the line |
+| the same, but not JSON or still over the limit | `{"aiterm":"line_omitted","bytes":<n>,"stream_offset":<offset>}` | after the line |
+| not whole yet (no newline) | nothing; the read waits as before | unchanged |
+
+This is the only case in which a returned line differs from the stdout line. The stream file keeps the original. Every whole line moves the cursor, so no line can stop a reader. Example: a Claude `Edit` puts the whole file into `tool_use_result.originalFile` (17.5 MB in one line, 2026-12-29).
+
 別の起動のcursorは `STREAM_CURSOR_STALE`（現在の `launch_id` を添える。呼び手は先頭から読み直す）。machine席でない席は `STREAM_UNSUPPORTED`。
 
 `launch_id` identifies the returned lines and pending requests. `vendor` and `harness` are resolved from that launch's metadata, including when a retained cursor reads an older launch. `current_launch_id` identifies the current seat generation separately. An old remote runtime can omit the two new identity fields.

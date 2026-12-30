@@ -82,7 +82,7 @@ import { isCursorMcpClient } from "aiterm-steer-delivery";
 import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
-import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readDarwinProcessTable, type ProcessTable, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readRuntimeProcessesWithin, readDarwinProcessTable, type ProcessTable, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 import { recordRuntimeError, type RuntimeErrorCode } from "./runtime-error-store.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
@@ -2204,7 +2204,7 @@ export async function seatOwnWork(names: string[], requested: unknown): Promise<
   const list = parsed.success ? parsed.data : null;
   const result = new Map<string, OwnWork>();
   let rows: RuntimeProcess[] | null = null;
-  try { rows = await readRuntimeProcessesShared(); } catch { /* table unreadable: processes null */ }
+  try { rows = await readRuntimeProcessesWithin(OBSERVE_TABLE_WAIT_MS); } catch { /* table unreadable: processes null */ }
   for (const name of names) {
     const meta = tryLoadAgentMetadata(name);
     if (!meta) continue;
@@ -4473,6 +4473,98 @@ function reapDeadAgentSendLock(name: string, replacedToken: string | null = null
   return "done";
 }
 
+// ---- One time limit for a whole send (native-runtime.md, BugHub 8c23f7cd) ----
+/** The whole send, from its arrival to the first write of its text. */
+export const SEND_LIMIT_MS = 120_000;
+/** Waiting for the process table without an answer: inside one send, and for a read outside a send that accepts unknown. */
+export const SEND_TABLE_WAIT_MS = 10_000;
+/** The table wait of pty_observe and of own_work. */
+export const OBSERVE_TABLE_WAIT_MS = 30_000;
+
+/** `aiterm/send_limit_ms` of a relaying Aiterm only shortens the limit; missing or invalid means our own. */
+export function sendLimitMs(requested: unknown): number {
+  return Number.isSafeInteger(requested) && (requested as number) > 0 ? Math.min(requested as number, SEND_LIMIT_MS) : SEND_LIMIT_MS;
+}
+
+/** State of one send call, in memory only: open -> written, or open -> expired. */
+export class SendGate {
+  private state: "open" | "written" | "expired" = "open";
+  private readonly deadline: number;
+  private tableWaitMs = SEND_TABLE_WAIT_MS;
+  private tableUnknown: { error: unknown } | null = null;
+
+  constructor(private readonly session: string, limitMs: number, private readonly signal?: AbortSignal) {
+    this.deadline = performance.now() + limitMs;
+  }
+
+  get written(): boolean { return this.state === "written"; }
+
+  private refusal(): AitermError {
+    return Object.assign(new AitermError(
+      `AGENT_SEND_BUSY: agent session '${this.session}' は送信の制限時間内に本文を書けなかったため、この送信を打ち切りました。` +
+        AGENT_SEND_UNSENT, 2), { sendEffect: "not_started" as const });
+  }
+
+  /** A gate reads the clock itself: after a slow synchronous call it is reached before the overdue timer runs. */
+  check(): void {
+    if (this.state === "open" && (this.signal?.aborted || performance.now() >= this.deadline)) this.state = "expired";
+    if (this.state === "expired") throw this.refusal();
+  }
+
+  /** The last gate, in the same synchronous step as the first write. Returns the milliseconds left. */
+  write(): number {
+    if (this.state === "written") return 0;
+    const left = Math.floor(this.deadline - performance.now());
+    if (left < 1) this.state = "expired";
+    this.check();
+    this.state = "written";
+    return left;
+  }
+
+  /** Answers the caller as soon as the limit ends or the caller cancels; `work` goes on until its next gate. */
+  answer<T>(work: Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const giveUp = () => {
+        if (this.state === "written") return;
+        this.state = "expired";
+        reject(this.refusal());
+      };
+      const timer = setTimeout(giveUp, Math.max(0, this.deadline - performance.now()));
+      this.signal?.addEventListener("abort", giveUp, { once: true });
+      void work.then(resolve, reject).finally(() => {
+        clearTimeout(timer);
+        this.signal?.removeEventListener("abort", giveUp);
+      });
+    });
+  }
+
+  /** The macOS table for a check inside this send. Only waiting without an answer counts toward SEND_TABLE_WAIT_MS. */
+  async table(): Promise<ProcessTable | undefined> {
+    if (this.tableUnknown) return this.tableUnknown;
+    const started = performance.now();
+    const table = await readDarwinProcessTable(this.tableWaitMs);
+    if (!table) return table;
+    if ("rows" in table) this.tableWaitMs = SEND_TABLE_WAIT_MS;
+    else {
+      this.tableWaitMs -= performance.now() - started;
+      if (this.tableWaitMs <= 0 || (table.error as ProcessProbeError).processFailure?.code === "ETIMEDOUT") this.tableUnknown = table;
+    }
+    return table;
+  }
+}
+
+const sendGate = new AsyncLocalStorage<SendGate>();
+const sendProcessTable = (): Promise<ProcessTable | undefined> => sendGate.getStore()?.table() ?? readDarwinProcessTable();
+
+/** A limit dialog is closed with a key that must not reach another program, so an unknown table refuses the send. */
+async function assertDialogTableKnown(name: string): Promise<ProcessTable | undefined> {
+  const table = await sendProcessTable();
+  if (table && "error" in table) throw Object.assign(new AitermError(
+    `AGENT_SEND_BUSY: agent session '${name}' は利用上限の画面を閉じる前の確認（process表の読み取り）ができません。${AGENT_SEND_UNSENT}`, 2),
+  { sendEffect: "not_started" as const });
+  return table;
+}
+
 // 順番が来なかった時の断りの末尾。同じ行列に並ぶ設定替え（ADR 0120）は、何も変えていない事を書く。
 const AGENT_SEND_UNSENT = "文字列は送信していません。少し後で再度 pty_send してください。";
 const AGENT_CONFIGURE_UNCHANGED = "設定は変えていません。少し後で再度 agent_configure してください。";
@@ -5793,8 +5885,13 @@ async function waitAgentTuiReady(
 ): Promise<AgentTuiReadyWaitResult> {
   const result = await waitAgentTuiReadyImpl(
     meta.kind,
-    !o.checkInput ? () => captureScreen(name, AGENT_TUI_READY_LINES)
-      : async () => o.checkInput!(await readDarwinProcessTable()) === false ? "" : captureScreen(name, AGENT_TUI_READY_LINES),
+    !o.checkInput ? () => { sendGate.getStore()?.check(); return captureScreen(name, AGENT_TUI_READY_LINES); }
+      : async () => {
+        sendGate.getStore()?.check(); // an expired send must not hold the seat lock for another table wait
+        const table = await sendProcessTable();
+        sendGate.getStore()?.check();
+        return o.checkInput!(table) === false ? "" : captureScreen(name, AGENT_TUI_READY_LINES);
+      },
     sleep,
     { timeoutMs, codexRateLimitRecovery: o.codexRateLimitRecovery, selectSteer: o.selectSteer,
       launchLine: agentLaunchLines.get(name), ...(o.settledTurn ? { turnSettled: () => agentTurnSettled(meta) } : {}) },
@@ -6113,9 +6210,10 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       : isAcpMachineSeat(machine)
         ? o.preparedClaudeContent ?? buildAcpMachineUserContent(text, o.images)
         : o.preparedClaudeContent ?? buildClaudeMachineUserContent(text, o.images);
-    const table = o.checkInput ? await readDarwinProcessTable() : undefined;
+    const table = o.checkInput ? await sendProcessTable() : undefined;
     const end = await admit(() => {
       o.checkInput?.(false, table);
+      sendGate.getStore()?.write();
       o.beforePaste?.();
       if (o.inputMeta) recordAgentInput(o.inputMeta);
       markNativeInputIssued();
@@ -6125,9 +6223,10 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
     return;
   }
-  const beforePasteTable = o.checkInput ? await readDarwinProcessTable() : undefined;
+  const beforePasteTable = o.checkInput ? await sendProcessTable() : undefined;
   await admit(() => {
     o.checkInput?.(false, beforePasteTable);
+    sendGate.getStore()?.write();
     o.beforePaste?.();
     send(name, body, {
       enter: false,
@@ -6153,7 +6252,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   } else {
     await sleep(AGENT_SUBMIT_DELAY_MS);
   }
-  const beforeEnterTable = o.checkInput ? await readDarwinProcessTable() : undefined;
+  const beforeEnterTable = o.checkInput ? await sendProcessTable() : undefined;
   await admit(() => {
     o.checkInput?.(true, beforeEnterTable);
     sendKey(name, "Enter", { preserveAgentOperation: o.preserveAgentOperation });
@@ -6301,7 +6400,7 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     ready = await wait();
   }
   if (!ready.ready && !ready.steer) return blockedStartup(agentPaneObservation(meta.kind, ready.lastScreen).reason, ready.lastScreen);
-  const live = observeNativeSession(name, undefined, true, await readDarwinProcessTable());
+  const live = observeNativeSession(name, undefined, true, await readDarwinProcessTable(SEND_TABLE_WAIT_MS));
   // The pane is alive and its screen ready; a harness process that cannot be resolved (an unreadable table) is unknown, not exited.
   const unresolved = live.state === "unknown" && live.reason === "native_pane_process_unresolved" && live.harness_alive === null;
   if (!unresolved && (live.harness_alive !== true || live.harness_process === null
@@ -6536,7 +6635,7 @@ async function recoverCodexRateLimitModelSwitch(name: string, meta: AgentMetadat
     ? codexRateLimitModelSwitchDialog(captureScreen(name, AGENT_TUI_READY_LINES))
     : null;
   if (!dialog) return false;
-  const live = observeSession(name, undefined, await readDarwinProcessTable());
+  const live = observeSession(name, undefined, await assertDialogTableKnown(name));
   if (live.harness_alive !== true) {
     throw new AitermError(
       `CODEX_RATE_LIMIT_MODEL_SWITCH_RECOVERY_BLOCKED: ${live.reason}. The text was not sent this time.`, 2,
@@ -6553,7 +6652,7 @@ async function waitAgentTuiReadyAfterCodexRateLimitRecovery(
   timeoutMs: number,
   o: { settledTurn?: boolean; checkInput?: (table?: ProcessTable) => boolean | void; selectSteer?: (screen: string) => boolean } = {},
 ): Promise<{ ready: AgentTuiReadyWaitResult; codexRateLimitModelSwitch: boolean }> {
-  let codexRateLimitModelSwitch = o.checkInput?.(await readDarwinProcessTable()) === false ? false : await recoverCodexRateLimitModelSwitch(name, meta);
+  let codexRateLimitModelSwitch = o.checkInput?.(await sendProcessTable()) === false ? false : await recoverCodexRateLimitModelSwitch(name, meta);
   // 上限のmodalを閉じた直後は、画面が落ち着くのを11回の確かめで待つ。
   let ready = await waitAgentTuiReady(name, meta, timeoutMs, codexRateLimitModelSwitch ? { ...o, settledTurn: false, codexRateLimitRecovery: true } : o);
   if (!ready.ready && !ready.steer && !codexRateLimitModelSwitch) {
@@ -10018,7 +10117,7 @@ async function dispatchAgentTurnInLock(
   const limitDialog = meta.kind === "grok"
     ? grokRateLimitDialog(captureScreen(name, 0)) : null;
   if (limitDialog) {
-    const live = observeSession(name, undefined, await readDarwinProcessTable());
+    const live = observeSession(name, undefined, await assertDialogTableKnown(name));
     const done = latestAgentDoneEvent(meta);
     if (live.harness_alive !== true || done?.done_status !== "turn_error") {
       const reason = live.harness_alive !== true ? live.reason : "latest_turn_not_error";
@@ -10203,7 +10302,7 @@ async function codexTurnRunningBehindIdleScreen(name: string, meta: AgentMetadat
     if (!isAgentTuiIdleReady("codex", screen)) return false;
     const turn = codexRunningTurn(meta);
     if (turn === null) return false;
-    if (observeSession(name, undefined, await readDarwinProcessTable()).harness_alive !== true) return false;
+    if (observeSession(name, undefined, await sendProcessTable()).harness_alive !== true) return false;
     await sleep(CODEX_RECORD_RUNNING_CONFIRM_MS);
     const later = captureScreen(name, AGENT_TUI_READY_LINES);
     if (codexRunningTurn(meta) !== turn) return false;
@@ -10263,7 +10362,12 @@ async function clearClaudeSelectMenuBeforeInput(name: string): Promise<string[]>
 export async function sendAgentMessage(
   name: string,
   text: string,
-  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[] } = {},
+  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[];
+    limit_ms?: number; signal?: AbortSignal;
+    /** A send that stops with no text written after before_send ran: called while the seat lock is still held. */
+    unsent?: (error: unknown) => void;
+    /** The work itself, which outlives an early answer: shutdown waits for it, not for this call's result. */
+    behind?: (work: Promise<unknown>) => void } = {},
 ): Promise<AgentSendReceipt> {
   assertExecutionContext(name);
   assertSessionName(name);
@@ -10271,10 +10375,27 @@ export async function sendAgentMessage(
   const images = validateAttachedImages(o.images);
   // 前置きは、順番待ちにも入力受付の待ちにも入る前に確かめる（外れた時に待たせない）。
   if (o.preface != null) assertAgentPreface(o.preface);
-  return withAgentSendLock(name, async () => {
-    const meta = await resumeAgentInLock(name);
-    return withAgentResumeTarget(meta, () => sendAgentMessageInLock(name, text, { ...o, images }));
+  const gate = new SendGate(name, o.limit_ms ?? SEND_LIMIT_MS, o.signal);
+  let registered = false;
+  const before_send = o.before_send && (async (boundary: Parameters<import("./agent-shared.js").BeforeAgentSend>[0]) => {
+    gate.check();
+    registered = true;
+    await sendGate.exit(() => o.before_send!(boundary));
   });
+  const work = withAgentSendLock(name, () => sendGate.run(gate, async () => {
+    try {
+      gate.check();
+      // A resume is finished, never abandoned half way: it runs outside the gate, and the gate after it stops the send.
+      const meta = await sendGate.exit(() => resumeAgentInLock(name));
+      gate.check();
+      return await withAgentResumeTarget(meta, () => sendAgentMessageInLock(name, text, { ...o, before_send, images }));
+    } catch (error) {
+      if (registered && !gate.written) o.unsent?.(error);
+      throw error;
+    }
+  }));
+  o.behind?.(work);
+  return gate.answer(work);
 }
 
 async function sendAgentMessageInLock(
@@ -10283,7 +10404,7 @@ async function sendAgentMessageInLock(
   o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[] },
 ): Promise<AgentSendReceipt> {
   const meta = loadAgentMetadata(name);
-  assertAgentSendHarness(name, meta, false, true, await readDarwinProcessTable());
+  assertAgentSendHarness(name, meta, false, true, await sendProcessTable());
   const machineImages = isMachineSeat(meta) ? o.images : undefined;
   const effectiveText = machineImages
     ? normalizeImagePrompt(text, machineImages.length > 0) ?? text
@@ -10388,6 +10509,7 @@ async function steerRunningTurn(
       : buildClaudeMachineUserContent(`${prefaced.typedPreface ?? ""}${text}`, o.images))
     : undefined;
   const acpPromptId = isAcpMachineSeat(meta) && (o.follow || meta.kind === "grok") ? randomUUID() : undefined;
+  sendGate.getStore()?.check();
   const receipt: AgentSteerReceipt = {
     schema: "aiterm.agent-steer.v1" as const,
     session_id: meta.aiterm_session,
@@ -10430,9 +10552,9 @@ async function steerRunningTurn(
         harness: agentHarness(meta), event_cursor: accepted.current.event_cursor, operation_id: null };
       try {
         // The native input already started a new turn; bind its delivery without submitting again.
-        assertAgentSendHarness(name, meta, true, false, await readDarwinProcessTable());
+        assertAgentSendHarness(name, meta, true, false, await sendProcessTable());
         await o.before_send?.(boundary);
-        assertAgentSendHarness(name, meta, true, false, await readDarwinProcessTable());
+        assertAgentSendHarness(name, meta, true, false, await sendProcessTable());
       } catch (cause) {
         const error = new AitermError(`STEER_NOT_QUEUED vendor=${meta.kind} session=${name}\n本文は新turnで受理されましたが、完了配送の登録を確認できません。本文を再送しないでください。`, 2);
         error.cause = cause;
@@ -10451,7 +10573,7 @@ async function steerRunningTurn(
       error.sendFailure = steerUnknownFailure(meta, "STEER_NOT_QUEUED", receipt.follow);
       throw error;
     }
-    const queuedTable = await readDarwinProcessTable();
+    const queuedTable = await sendProcessTable();
     await withExecutionNativeAdmission(name, () => {
       assertAgentSendHarness(name, meta, true, false, queuedTable);
       if (queued(captureScreen(name, AGENT_TUI_READY_LINES))) sendKey(name, "Enter");

@@ -20,6 +20,11 @@ import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtim
 import {readAgentActivity} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
 import {SOCK,SOCKDIR,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {createAitermServer} from '../dist/index.js';
 
 const skip=process.platform==='win32'?'POSIX tmux fixture':false;
 // core.failedCodexResumeRecipe recovers failed Codex resumes on Linux only (lifecycle-state-ownership.md); elsewhere the call stays unconfirmed.
@@ -1245,4 +1250,63 @@ test('pty_close names why a dormant seat cannot be closed',{skip,timeout:30000},
  assert.throws(()=>core.closeSessionResult(f.name),closeRefused('native_session_present'));
  assert.equal(native('has-session','-t','='+f.name).status,0,'the same-name terminal is not killed');
  assert.equal(native('kill-session','-t','='+f.name).status,0);
+});
+
+for(const how of ['limit','cancel'])test(how+' during a resume: the resume finishes, the text is not written, the next send delivers once',{skip,timeout:90000},async t=>{
+ const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ const stop=new AbortController(),options=how==='limit'?{limit_ms:50}:{signal:stop.signal};
+ const sent=assert.rejects(core.sendAgentMessage(f.name,'expired-body',{raw:true,...options}),error=>/^AGENT_SEND_BUSY:/.test(error.message)&&error.sendEffect==='not_started');
+ if(how==='cancel')setTimeout(()=>stop.abort(),50);
+ await sent;
+ await core.sendAgentMessage(f.name,'next-body',{raw:true});
+ for(let i=0;i<100&&!(fs.existsSync(f.keys)&&fs.readFileSync(f.keys,'utf8').includes('next-body'));i++)await sleep(40);
+ assert.equal(fs.readFileSync(f.keys,'utf8'),'next-body\n');
+ assert.equal(readAgentLifecycle(loadAgentMetadata(f.name)),null,'the seat is not left resuming');
+});
+
+// An expired or cancelled send is answered while its resume still runs: retire and stdin end must wait for the work itself.
+const resumeReason=name=>core.observeSession(name).reason;
+async function hibernatedSlowResume(t){
+ const f=await fixture(t,{resumeLater:true});assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ return {...f,finishResume:()=>fs.writeFileSync(f.keys+'-allow-ready','1')};
+}
+for(const how of ['expired','cancelled'])test('retire waits for the resume behind a send that was '+how,{skip,timeout:90000},async t=>{
+ const f=await hibernatedSlowResume(t);
+ const server=createAitermServer({runtimeAdoption:{mode:'active',generation:'g1',scope:'retire-'+how,stateRoot:join(process.env.HOME,'adopt-'+how)}});
+ const client=new Client({name:'retire-test',version:'1'}),[a,b]=InMemoryTransport.createLinkedPair();
+ await server.connect(b);await client.connect(a);t.after(()=>client.close());
+ const stop=new AbortController();
+ const sent=client.callTool({name:'pty_send',arguments:{session_id:f.name,text:'late-body'},...(how==='expired'?{_meta:{'aiterm/send_limit_ms':2000}}:{})},undefined,{signal:stop.signal});
+ if(how==='cancelled'){const cancelled=assert.rejects(sent);await sleep(2000);stop.abort();await cancelled;}
+ else assert.equal((await sent)._meta['aiterm/send_effect'].effect,'not_started');
+ assert.equal(resumeReason(f.name),'agent_resuming');
+ let acked=false;
+ const retired=client.callTool({name:'runtime_adoption',arguments:{action:'retire'}}).then(result=>{acked=true;return result;});
+ await sleep(1000);assert.equal(acked,false,'the ACK waits for the resume');
+ f.finishResume();
+ assert.equal((await retired).structuredContent.owner_closed,true);
+ assert.notEqual(resumeReason(f.name),'agent_resuming','the seat is not left resuming');
+ assert.equal(fs.existsSync(f.keys),false);
+});
+
+test('stdin end after an early answer waits for the resume behind it',{skip,timeout:90000},async t=>{
+ const f=await hibernatedSlowResume(t);
+ const child=spawn(process.execPath,[fileURLToPath(new URL('../dist/index.js',import.meta.url))],{stdio:['pipe','pipe','inherit']});
+ t.after(()=>child.kill('SIGKILL'));
+ let exited=false;const exit=new Promise(resolve=>child.once('exit',()=>{exited=true;resolve();}));
+ const answers=new Map();let buffer='';
+ child.stdout.on('data',data=>{buffer+=data;for(let at;(at=buffer.indexOf('\n'))>=0;buffer=buffer.slice(at+1)){const message=JSON.parse(buffer.slice(0,at));answers.get(message.id)?.(message);}});
+ const write=message=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',...message})+'\n');
+ const call=(id,method,params)=>new Promise(resolve=>{answers.set(id,resolve);write({id,method,params});});
+ await call(1,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'stdin-test',version:'1'}});
+ write({method:'notifications/initialized'});
+ const sent=await call(2,'tools/call',{name:'pty_send',arguments:{session_id:f.name,text:'late-body'},_meta:{'aiterm/send_limit_ms':2000}});
+ assert.equal(sent.result._meta['aiterm/send_effect'].effect,'not_started',JSON.stringify(sent));
+ assert.equal(resumeReason(f.name),'agent_resuming');
+ child.stdin.end();
+ await sleep(3000);assert.equal(exited,false,'the process waits for the resume');
+ f.finishResume();
+ await exit;
+ assert.notEqual(resumeReason(f.name),'agent_resuming','the seat is not left resuming');
+ assert.equal(fs.existsSync(f.keys),false);
 });

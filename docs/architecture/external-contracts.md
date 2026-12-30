@@ -42,6 +42,8 @@ isErrorの結果は、そのtoolが宣言したoutputSchemaに合わないstruct
 | `aiterm/error_code` | `{schema:"aiterm.error-code.v1", code}` | codeを持つ失敗は全toolのisError結果。`pty_send`のisError結果は必ず持ち、`code`はnullにしない（特定できない時は`PTY_SEND_FAILED`） |
 | `aiterm/send_effect` | `{schema:"aiterm.send-effect.v1", effect:"not_started"\|"possible", session_id}` | `pty_send`の全isError結果 |
 
+`pty_send`は、本文の最初の書込みまでの120秒を過ぎると`AGENT_SEND_BUSY`（`not_started`）を返し、その後に本文を書かない。中継するAitermは残り時間を要求の`_meta["aiterm/send_limit_ms"]`（正の整数、ミリ秒）で端末へ渡す。正本は[送信全体の期限](native-runtime.md)。
+
 `effect`の既定は`possible`（fail-closed）。未送信を確かめられた失敗だけが`not_started`になる。
 
 | effect | code |

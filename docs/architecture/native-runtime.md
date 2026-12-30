@@ -106,6 +106,75 @@ A macOS `/bin/ps` can sit in uninterruptible sleep, where `SIGKILL` does not end
 
 A missed deadline means unknown, never exited: a resume attempt is abandoned only on `missing_pid` or a proven different birth (`settleInterruptedResume`). No cap on leftover `ps` processes blocks a creation or resume probe.
 
+### One time limit for a whole send (BugHub 8c23f7cd)
+
+Cause (macOS, 2026-12-30): a send read the full process table twice. One `/bin/ps` may take its 60 s deadline, and `freshShared` makes a caller that arrives during a run wait for the next one, so one read can take 120 s and one send 240 s. BellTeam stops waiting for `pty_send` at 180 s, and the text was written 31-34 s after that. A table that misses its deadline is "unknown" and the send goes on anyway, so the long wait protected nothing.
+
+Decision: a limit over the whole send, plus a short wait for the table inside it. Dropping the table for machine seats was rejected: it is what proves "the harness has exited" before the text is written, and the resume, the queue and the ready wait would still have no common limit.
+
+| Limit | Value | Starts | When it ends |
+|---|---|---|---|
+| one `ps` run (unchanged) | 60 s | the run | the table is unknown; the shared slot is free |
+| waiting for the table without an answer, inside one send | 10 s | the send, and again after every read that returned rows | the first read that misses it makes the table unknown for the rest of this send, without further waiting. The shared run is not killed |
+| a table read outside a send whose caller accepts unknown (`prepareAgentInput`) | 10 s | that read | unknown |
+| `pty_observe`, and `own_work` in `pty_list` | 30 s | that read | the results they already have for an unreadable table: `pty_observe` fails with the process-list error (`ETIMEDOUT`), `own_work.processes` is null |
+| `SEND_LIMIT_MS`, the whole send up to its first text | 120 s | `pty_send` arrives at the Aiterm the caller talks to | the send is refused, see below |
+| the caller's own limit | BellTeam: 180 s for `pty_send`, 60 s for `pty_observe` | the caller's request | the caller cancels the request |
+
+Reads that succeed do not use up the 10 s: the ready wait reads the table once per sample, and a healthy Mac must keep the dead-harness check before the paste.
+
+Table reads inside a send. A read that needs a real table keeps the 60 s run deadline (up to 120 s behind another run), outside the 10 s; the caller is still answered at `SEND_LIMIT_MS`.
+
+| Read | Wait | Unknown table |
+|---|---|---|
+| harness check: start of the send, each ready sample, before the first text, before Enter, Grok/Cursor queue steps | 10 s rule | goes on; only a proven exit refuses |
+| Codex turn behind an idle screen (`codexTurnRunningBehindIdleScreen`) | 10 s rule | "not running", so the text is dispatched as a new turn. Existing fallback, now reached sooner |
+| Grok and Codex limit dialogs (`dispatchAgentTurnInLock`, `recoverCodexRateLimitModelSwitch`) | 10 s rule | refused with `AGENT_SEND_BUSY` / `not_started`, no longer a plain process-list error. Protects: a menu key typed into another program |
+| settling a stop left in `stopping` (`withAgentSendLock`) | 60 s run deadline | `AGENT_SEND_BUSY` / `not_started`, unchanged |
+| resume: cold and leftover reads, proof that a failed Codex native is absent | 60 s run deadline | the resume refuses, unchanged |
+
+On macOS an unknown table is always passed as `{error}`, never as `undefined`: `undefined` makes `tableRows` run a synchronous `ps` with no deadline.
+
+"First text" is the first write of the message: the machine append, the paste into the composer, or, in an Aiterm that relays to another machine, issuing the terminal's `tools/call`. Keys that prepare the seat (closing a dialog, `fg`) and a resume are not text.
+
+A gate is one synchronous check: monotonic now >= deadline, or `signal.aborted`. It never relies on a flag set by a timer, because after a slow synchronous tmux call the code reaches the gate before the overdue timer runs. The timer only answers the caller early.
+
+| state | event | next | effect |
+|---|---|---|---|
+| open | first text is about to be written, inside the native admission, after the last seat check, and the gate passes | written | gate and write are one synchronous step, so no timer or cancel can come between |
+| open (relay) | the seat order and the connection are done, and the gate passes | written | gate, remaining time and `callTool` are one synchronous step |
+| open | `SEND_LIMIT_MS` ends | expired | the caller is answered at once: `AGENT_SEND_BUSY`, `aiterm/send_effect` = `not_started`, with the fixed words of [external-contracts.md](external-contracts.md) |
+| open | the caller cancels or its connection closes (`extra.signal`) | expired | nothing to answer |
+| open | any existing refusal | closed | unchanged |
+| written | `SEND_LIMIT_MS` ends, or the caller cancels | written | ignored: the submit is finished, never cut in half. The result or `possible` is returned as today |
+| written (relay) | `SEND_LIMIT_MS` ends | written | ignored: only the terminal's answer counts, and no answer is `possible`, never `not_started` |
+| written (relay) | the caller cancels | written | forwarded to the terminal, whose own gate decides |
+| written | the send returns or fails | closed | unchanged |
+| expired | the work reaches a gate | closed | it stops there. Gates: its turn in the seat queue, after the resume, each ready sample, before `before_send`, before the steer record, and the last check before the first text |
+| expired | a resume is running | expired | the resume is finished, not abandoned (an abandoned one would leave the seat in `resuming`); the next gate then stops the send |
+| expired | the caller was answered and the work goes on | expired | the work, not the answered request, is what shutdown counts: retire waits until it has ended, and stdin end waits for it inside the existing 15 s grace ([runtime-adoption.md](runtime-adoption.md)) |
+| expired | the process ends | closed | nothing is stored, so nothing is replayed after a restart |
+
+The state belongs to one call and lives in memory only. The seat lock is held until the work has stopped at its gate, so a retry waits its turn and cannot overtake it. A send that stops at a gate after `before_send` ran ends in this order: the work stops, `core` calls the `unsent(error)` hook, `index` marks the registration failed there (`delivery.failed`, synchronous, releases the claim), then `core` releases the seat lock. Otherwise the resend would meet the claim and be refused with `PARENT_RESULT_PENDING`. `before_send` gets no deadline of its own: for a local seat it reads and writes local files only (`beforeChange` observes with timeout 0). The optional `execution.bind` port, which the shipped server does not wire, must bring its own deadline.
+
+The refusal does not block a slow Mac: with the table bounded at 10 s, a send reaches the limit only when the queue, a resume or the connection used the time. `AGENT_SEND_BUSY` / `not_started` is a refusal BellTeam already reads as "not sent, may be sent again". The message keeps the two fixed parts of the contract and says that the time limit ended; it does not claim that another send is being processed.
+
+Relay to another machine: the first Aiterm starts the clock. When it issues the terminal's `tools/call` (`remote.ts`: `callWarm` after `session.ready`, and the one-call path after `client.connect`; not `sendRemote`, which runs before the connection), it adds the remaining milliseconds as `_meta["aiterm/send_limit_ms"]`. With nothing left it refuses as above and issues nothing. The terminal uses the smaller of that value and its own `SEND_LIMIT_MS`; a missing or invalid value means its own limit. A duration is sent, not a time of day, so clock differences do not matter. A terminal on an older version ignores the key and keeps its old behaviour until it is updated. The relay already forwards the caller's cancel; the terminal's `pty_send` now acts on it.
+
+| Port | Owner | In / out |
+|---|---|---|
+| `readDarwinProcessTable(waitMs?)` | `process-runtime` | rows, or `{error: ProcessProbeError ETIMEDOUT}` after `waitMs`; the shared run goes on for its other callers |
+| `sendAgentMessage(name, text, {limit_ms, signal, unsent, behind, ...})` | `core` | owns the state above; `pty_send` in `index` passes all four |
+| `behind(work)` | `core` and the relay in `index` -> `index` | the send's own promise, given before the early answer can happen; `index` hands it to the retire drain and, through `createAitermServer({behind})`, to the stdin-end wait |
+| `callRemoteTool(..., beforeIssue)` | `remote` | called synchronously right before `callTool`; returns the `_meta` to add, or throws the refusal and nothing is issued |
+| `_meta["aiterm/send_limit_ms"]` | `index` (relay writes, terminal reads) | positive integer |
+
+Protects: a second delivery (the caller resends a text that is written later). Self-exit: every state ends in `closed`, by the write, a refusal or a gate; the queue, table, resume and ready waits before a gate have their own deadlines, and `before_send` is described above.
+
+Limits: after the first text, a Cursor or Grok seat can still wait for its screen past the caller's 180 s; the caller then has an unknown result for a text that was written in time. A cancel that is still on its way when the text is written changes nothing, as before. BellTeam sends once more after `AGENT_SEND_BUSY`; if that is refused too and the seat is idle, it closes the seat and wakes it again (`aiterm-transport.mjs`), as it does today for every such refusal.
+
+Tests: a `ps` that never answers: the send succeeds with one 10 s wait in total; the limit during the queue, the resume, the ready wait and `before_send`: `not_started` and an unchanged input file; a cancel in each of them; the limit after the first text: ignored; the next send after an expired one is delivered once; the relay passes the remaining time, refuses at zero, and never answers `not_started` once the terminal has the call, even past its own limit; the event loop blocked past the limit right before the last gate: nothing is written; many fast table reads, then a harness that exits before the paste: refused; a send that expires during `before_send`: the resend is not refused with `PARENT_RESULT_PENDING`; an unknown table at a limit dialog: `AGENT_SEND_BUSY`; `pty_observe` answers within 30 s.
+
 The shared `process-start.ts` birth reader gives the bundled Windows helper (`native/process-start`, no PowerShell) a default 10000 ms per read, retaining explicit caller deadlines; the batched macOS/BSD `/bin/ps` read has the same 10000 ms default, and Linux reads `/proc` without a deadline; the once-per-send birth comparison on macOS bounds its `ps` to 1000 ms (`readProcessStartsAsync`); the synchronous reader remains for paths outside send, read, observe, list, launch and resume. It still returns null for unreadable identities. Managed creation and verification follow the [launch identity contract](launch-identity-input.md): a missing identity is distinct from a known replacement, and neither authorizes an operation on an unproven target.
 
 ## 表示縮約

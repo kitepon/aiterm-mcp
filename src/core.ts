@@ -65,7 +65,7 @@ import { observeClaudeGoalRows, clearClaudeGoal, setClaudeGoalObjective, claudeC
 import { AgentGoalNotIssuedError, manageAgentGoal, type AgentGoalInput, type AgentGoalResult, type GoalTarget } from "./agent-goal.js";
 import { withCodexGoal } from "./harnesses/codex-goal.js";
 import { configureWithPausedGoal } from "./configure-goal.js";
-import { initializeAgentActivity, recordAgentInput, recordAgentTurnEnd, readAgentActivity } from "./agent-activity.js";
+import { initializeAgentActivity, recordAgentInput, recordAgentTurnEnd, readAgentActivity, type AgentActivity } from "./agent-activity.js";
 import { checkIdleSeat, decideIdleSeat, idleMinutes, type IdleSeatSnapshot, type IdleCheckResult } from "./agent-idle.js";
 import { AGENT_IDLE_ENABLED, armAgentIdleClock, endAgentIdleClock, idleClockDeadline, isAgentIdleClockOwner, requestAgentIdleClock, requestAgentIdleClocks } from "./agent-idle-clock.js";
 import { stopProcessTree } from "./process-tree-stop.js";
@@ -232,7 +232,7 @@ import {
   latestCodexCompletion,
   codexTurnSettled,
   codexCompletedTurnId,
-  codexWorkingResumeConfiguration, captureCodexRecoveryProof, captureCodexResumeProof, readCodexResumeProof, codexResumeProofDigest, codexRootTranscript, codexRolloutSessionId,
+  codexWorkingResumeConfiguration, captureCodexRecoveryProof, codexUntouchedSinceResume, captureCodexResumeProof, readCodexResumeProof, codexResumeProofDigest, codexRootTranscript, codexRolloutSessionId,
   codexCursorAt,
   codexRunningTurn,
   codexInterruptionRecord,
@@ -2537,13 +2537,15 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
       && recipe.executable === meta.agent_executable && recipe.cwd === (meta.cwd ?? recipe.cwd)
       && recipe.model === meta.model && recipe.fast === meta.fast;
     if (resumeReady) recipeDigest ??= digest;
+    const activity = readAgentActivity(meta);
     const settled = meta.kind === "claude" ? done !== null && readClaudeOperationMarker(meta) === null
       : meta.kind === "codex" ? done?.turn_id != null && done.turn_id === codexCompletedTurnId(meta) : agentTurnSettled(meta);
     return { launch_id: meta.launch_id, created_at: meta.created_at, vendor_session_id: meta.vendor_session_id,
       resume_ready: resumeReady, resume_needs_launch_values: !!recipe && recipeSecretNames(recipe).length > 0, native_configuration_confirmed: configurationScreen !== null
         && (effectIssued || (slot?.last_attached_at != null && slot.last_attached_at < configurationStartedAt
-          && configurationScreen === captureScreen(name, AGENT_TUI_READY_LINES))), activity: readAgentActivity(meta), state: live.state, reason: live.reason,
+          && configurationScreen === captureScreen(name, AGENT_TUI_READY_LINES))), activity, state: live.state, reason: live.reason,
       attached: slot?.attached ?? (effectIssued ? false : null), turn_settled: settled,
+      untouched_resume: done === null && resumedUntouched(meta, activity),
       pending_child_deliveries: live.pending_child_deliveries,
       post_startup_process_count: live.activity.post_startup_process_count,
       background_tasks: live.activity.background_tasks,
@@ -5901,6 +5903,34 @@ const agentLaunchLines = new Map<string, string>();
  * Cursorは最初の文に入れたmarker）。起動直後の席は記録が無いのでfalse。読めない時もfalse。
  * Claudeはturnの印で差し込みか新しいturnかを決めていて、この確かめを通らない。
  */
+/**
+ * A resumed launch that provably got no input and ran no turn (docs/architecture/lifecycle-state-ownership.md). The harness's
+ * own record for this launch must have been read; anything unreadable is not "no input".
+ */
+function resumedUntouched(meta: AgentMetadata, activity: AgentActivity): boolean {
+  if (!meta.resumed_from || !activity.tracked || activity.last_input_at !== null || activity.last_turn_end_at !== null) return false;
+  try {
+    const machine = isAcpMachineSeat(meta) ? { kind: "acp" as const, state: readAcpMachineState(meta) }
+      : isClaudeMachine(meta) ? { kind: "claude" as const, state: readClaudeMachineState(meta) }
+      : isCodexMachine(meta) ? { kind: "codex" as const, state: readCodexMachineState(meta) } : null;
+    if (machine) {
+      const state = machine.state;
+      if (!state || state.state !== "idle" || state.pending.length > 0 || state.last_result !== null) return false;
+      // Resume and settings changes write control lines into the same input file, so only a user line is an input.
+      const path = machine.kind === "acp" ? agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "input")
+        : machine.kind === "claude" ? agentClaudeMachineFilePath(meta.aiterm_session, meta.launch_id, "input")
+        : agentCodexMachineFilePath(meta.aiterm_session, meta.launch_id, "input");
+      if (safeStatSize(path) > state.input_bytes_consumed) return false;
+      if (fs.existsSync(path) && fs.readFileSync(path, "utf8").split("\n").some(line => line !== "" && JSON.parse(line).type === "user")) return false;
+    }
+    if (meta.kind === "codex") return codexUntouchedSinceResume(meta);
+    if (machine) return true;
+    // These two read completions from the inherited transcript, so a resumed seat already has its last turn end there.
+    if (meta.completion_route === "grok_transcript" || meta.completion_route === "cursor_transcript") return false;
+    return fs.existsSync(meta.event_file!) && (meta.kind !== "claude" || readClaudeOperationMarker(meta) === null);
+  } catch { return false; }
+}
+
 function agentTurnSettled(meta: AgentMetadata): boolean {
   try {
     if (isAcpMachineSeat(meta)) return acpTurnSettled(meta);

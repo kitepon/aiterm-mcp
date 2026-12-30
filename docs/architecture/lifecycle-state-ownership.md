@@ -54,6 +54,20 @@ State/data flow: `allocation + witness → captured receipt → marker transfer 
 6a. claude-machineの復帰がreadiness待ちの終わりでhostの「組織設定を読めない」拒否の再起動中なら失敗にせずpending（0.70.168）: attemptは`resuming`のまま、席は開き、入力は`AGENT_RESUME_PENDING`で断る。Aitermが`settlePendingResume`でsend lockの下に確かめ、ready→ready_save・attempt=ready、拒否以外の終了→failed。固定の待ち時間は無い。
 6. attempt作成後の失敗はfailed保存を試み、失敗してもresumingが再送を止める。`AgentResumeError`は今回の本文をnot_sentと返す。nativeが作成・起動されたか、保留通知をvendorが別に処理したかまで取り消す意味ではない。 持ち主のprocessが再開の途中で死んだresumingは、再送を止め続けず下の条件で放棄する。
 
+### Resumed seats without input
+
+A resumed launch has no turn end of its own until it gets an input, so the settled-turn and idle-clock conditions of step 1 cannot be met from completions. `core.checkAgentIdle` therefore computes one fact, `untouched_resume`; when it is true the turn counts as settled and the idle clock starts at the launch's `created_at`. All other conditions of step 1 stay.
+
+| Condition (all must hold; unreadable = false) |
+| --- |
+| `resumed_from` is set, activity is tracked, no input and no turn end are recorded, no completion event exists |
+| Claude terminal seat: the event file exists and there is no operation marker |
+| Codex (terminal and machine): the root record is readable and has no turn boundary since the resume |
+| Machine seat: state is `idle` with nothing pending and no `last_result`; every byte of the input file is consumed and it holds no `user` line (control lines written by resume and settings changes do not count) |
+| Other hook-route terminal seats: the event file exists. `grok_transcript` / `cursor_transcript` routes never use this fact (their inherited transcript already gives a turn end) |
+
+Text typed by hand or sent with `pty_key` is not recorded as an input (the same as after any finished turn); the screen state protects the running turn. A new launch that was never resumed is not covered. Stopping a Codex seat without a turn pins the inherited last turn in the resume proof; an unfinished turn is still refused.
+
 ## dispatch・差し込み・取消・close
 
 [入力受付SVG](send-admission.svg) / [PNG](send-admission.png)、[取消/closeSVG](close-interrupt.svg) / [PNG](close-interrupt.png)。

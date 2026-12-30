@@ -11,6 +11,8 @@ export interface IdleSeatSnapshot {
   reason: string;
   attached: boolean | null;
   turn_settled: boolean | null;
+  /** A resumed launch that provably received no input and ran no turn: its idle clock starts at created_at. */
+  untouched_resume?: boolean;
   pending_child_deliveries: number | null;
   post_startup_process_count: number | null;
   /** a68: the harness's own unfinished background tasks (null = no statement; only > 0 holds the seat). */
@@ -55,8 +57,8 @@ export function decideIdleSeat(seat: IdleSeatSnapshot, now: number, minutes = 30
   if (!seat.vendor_session_id) return { ...result, reason: "conversation_id_unavailable" };
   if (!seat.resume_ready) return { ...result, reason: "resume_unavailable" };
   if (!immediate && seat.resume_needs_launch_values) return { ...result, reason: "resume_needs_launch_values" };
-  if (!limited && seat.turn_settled !== true) return { ...result, reason: "turn_end_unconfirmed" };
-  const anchor = limited ?? seat.activity.last_turn_end_at ?? (!seat.activity.tracked ? seat.created_at : null);
+  if (!limited && seat.turn_settled !== true && !seat.untouched_resume) return { ...result, reason: "turn_end_unconfirmed" };
+  const anchor = limited ?? seat.activity.last_turn_end_at ?? (!seat.activity.tracked || seat.untouched_resume ? seat.created_at : null);
   if (anchor === null || !Number.isFinite(Date.parse(anchor))) return { ...result, reason: "turn_end_time_unavailable" };
   const input = seat.activity.last_input_at;
   if (input !== null && (!Number.isFinite(Date.parse(input)) || Date.parse(input) > Date.parse(anchor)))

@@ -1310,3 +1310,28 @@ test('stdin end after an early answer waits for the resume behind it',{skip,time
  assert.notEqual(resumeReason(f.name),'agent_resuming','the seat is not left resuming');
  assert.equal(fs.existsSync(f.keys),false);
 });
+
+test('one seat-turns read takes every hibernated seat from a single session listing',{skip,timeout:90000},async t=>{
+ const seats=[];
+ for(let i=0;i<3;i++){const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');seats.push(f);}
+ const names=seats.map(f=>f.name),original=childProcess.spawnSync;
+ let listings=0,fail=false,during=null;
+ t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+  if(!args?.includes('list-sessions'))return original(binary,args,options);
+  listings++;
+  if(fail)return {pid:0,status:1,signal:null,stdout:'',stderr:'lost server',output:[null,'','lost server']};
+  const result=original(binary,args,options);during?.();during=null;return result;
+ });
+ syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+ const turns=()=>{listings=0;return core.readSeatTurns(names).seats.map(seat=>seat.turn?.state??null);};
+ assert.deepEqual(turns(),['idle','idle','idle']);assert.equal(listings,1);
+ fail=true;assert.deepEqual(turns(),[null,null,null]);assert.equal(listings,1);fail=false;
+ assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'new-session','-d','-s',names[0],...paneCommandArgs('bash')]).status,0);
+ assert.deepEqual(turns(),[null,'idle','idle']);assert.equal(listings,1);
+ // The state changes after the listing was taken: the recheck sees it.
+ const lifecycle=readAgentLifecycle(seats[1].meta);
+ during=()=>writeAgentLifecycle(seats[1].meta,{...lifecycle,state:'stopping'});
+ assert.deepEqual(turns(),[null,null,'idle']);assert.equal(listings,1);
+ fs.rmSync(agentMetadataPath(names[2],seats[2].meta.launch_id).replace(/\.agent\.json$/,'.resume.json'),{force:true});
+ assert.deepEqual(turns(),[null,null,null]);
+});

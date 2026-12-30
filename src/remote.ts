@@ -337,6 +337,11 @@ function requireRemoteVersion(client: Client, minimumVersion: string | undefined
   throw error;
 }
 
+/** Called synchronously right before `tools/call`: returns the `_meta` to add, or throws and nothing is issued. */
+export type BeforeIssue = () => Record<string, unknown>;
+const issued = (request: Parameters<Client["callTool"]>[0], beforeIssue?: BeforeIssue): Parameters<Client["callTool"]>[0] =>
+  beforeIssue ? { ...request, _meta: { ...request._meta, ...beforeIssue() } } : request;
+
 /** A failure after tools/call was sent (remote-terminal.md, failure table): never a connect-phase code, never replayed.
  *  null = not such a failure; the caller's own abort also arrives as RequestTimeout, so it is checked first. */
 function sentCallFailure(error: unknown, target: RemoteTarget, signal?: AbortSignal): AitermError | null {
@@ -348,7 +353,7 @@ function sentCallFailure(error: unknown, target: RemoteTarget, signal?: AbortSig
   return new AitermError(`${code}: Aiterm on ${remoteLabel(target)} ${what}. The request was sent, its outcome is unknown and nothing was replayed`, 2);
 }
 
-async function callWarm(target: RemoteTarget, sshArgs: string[], env: NodeJS.ProcessEnv, request: Parameters<Client["callTool"]>[0], timeoutMs: number, minimumVersion?: string, signal?: AbortSignal) {
+async function callWarm(target: RemoteTarget, sshArgs: string[], env: NodeJS.ProcessEnv, request: Parameters<Client["callTool"]>[0], timeoutMs: number, minimumVersion?: string, signal?: AbortSignal, beforeIssue?: BeforeIssue) {
   // The whole ssh argv (address, identity, host-key policy, command), never a truncated hash of the target.
   const key = JSON.stringify([target.trusted_ref ?? null, sshArgs, warmLane(request.name)]);
   const session = warmSession(key, sshArgs, env);
@@ -358,7 +363,7 @@ async function callWarm(target: RemoteTarget, sshArgs: string[], env: NodeJS.Pro
   try {
     await abortable(session.ready, signal);
     requireRemoteVersion(session.client, minimumVersion);
-    const result = await session.client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
+    const result = await session.client.callTool(issued(request, beforeIssue), undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
       .catch((error: unknown) => {
         const failure = sentCallFailure(error, target, signal);
         // An oversized answer fails only its own call; the session is healthy.
@@ -379,7 +384,8 @@ async function callWarm(target: RemoteTarget, sshArgs: string[], env: NodeJS.Pro
 export const runtimeFirst = (target: RemoteTarget): boolean => !!target.trusted_ref || !!target.ssh;
 
 export async function callRemoteTool(target: RemoteTarget, name: string, args: Record<string, unknown>, timeoutMs = 600_000,
-  privateEnv?: Record<string, string>, meta?: Record<string, unknown>, minimumVersion?: string, controlMaster?: boolean, signal?: AbortSignal): Promise<RemoteCallResult> {
+  privateEnv?: Record<string, string>, meta?: Record<string, unknown>, minimumVersion?: string, controlMaster?: boolean, signal?: AbortSignal,
+  beforeIssue?: BeforeIssue): Promise<RemoteCallResult> {
   // Private values go only where the host key is verified: a terminal binding or a pinned ssh (R30).
   if (privateEnv && !target.trusted_ref && !target.ssh) throw new AitermError("REMOTE_PRIVATE_ENV_UNSUPPORTED: private values travel only to a terminal binding or a remote with ssh (a pinned host key)", 2);
   signal?.throwIfAborted();
@@ -399,7 +405,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
     remote_version: version,
   });
   if (runtimeFirst(target) && !privateEnv && controlMaster !== false) {
-    const { result, version } = await callWarm(target, sshArgs, env, request, timeoutMs, minimumVersion, signal);
+    const { result, version } = await callWarm(target, sshArgs, env, request, timeoutMs, minimumVersion, signal, beforeIssue);
     return shape(result, version);
   }
   const transport = privateEnv
@@ -423,7 +429,7 @@ export async function callRemoteTool(target: RemoteTarget, name: string, args: R
       throw new AitermError(`REMOTE_CONNECT_FAILED: Cannot connect to Aiterm on ${remoteLabel(target)} (${detail})`, 2);
     }
     requireRemoteVersion(client, minimumVersion);
-    const result = await client.callTool(request, undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
+    const result = await client.callTool(issued(request, beforeIssue), undefined, { timeout: timeoutMs, resetTimeoutOnProgress: true, signal })
       .catch((error: unknown) => { throw sentCallFailure(error, target, signal) ?? error; });
     return shape(result, client.getServerVersion()?.version ?? null);
   } finally {

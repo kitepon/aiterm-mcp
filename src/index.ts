@@ -486,6 +486,11 @@ async function readRemoteImage(target: RemoteTarget, args: any, extra: any): Pro
 }
 
 async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<any> {
+  const gate = new core.SendGate(String(args.session_id), core.sendLimitMs(extra?._meta?.["aiterm/send_limit_ms"]), extra?.signal);
+  return gate.answer(relaySend(target, args, extra, gate));
+}
+
+async function relaySend(target: RemoteTarget, args: any, extra: any, gate: core.SendGate): Promise<any> {
   if (args.image && args.image.length > 0) args = { ...args, image: await uploadRemoteImages(target, args.image, extra?.signal) };
   // 現地が古い版だと、知らない引数として前置きだけが黙って落ちる。届く形を確かめられるまで通さない。
   if (args.preface !== undefined) throw new core.AitermError("REMOTE_PREFACE_UNSUPPORTED: preface to another machine is not supported. No text was sent.", 2);
@@ -494,10 +499,11 @@ async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<
   // 終わった依頼の回答は送る前に保存する。実行中の依頼は残る。現地が差し込みを選べばその依頼が回答を受け取る。
   if (delivery) await remoteParentDelivery!.beforeChange(key);
   const result = await inRemoteSeatOrder(target, args.session_id, () => {
-    // A request cancelled while it waited its turn has sent nothing.
-    extra?.signal?.throwIfAborted();
+    // A send that expired or was cancelled while it waited its turn has sent nothing.
+    gate.check();
     markNativeInputIssued();
-    return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal);
+    return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal,
+      () => ({ "aiterm/send_limit_ms": gate.write() }));
   });
   const structured = result.structuredContent as any;
   if (structured?.wait_process && (structured.mode === "agent_steer" || result.isError)) return relaySteerWait(target, args.session_id, result);
@@ -748,6 +754,7 @@ registerRemoteAwareTool(
     },
   },
   async ({ session_id, text, enter, mark, force, require_agent, rtk, raw, image, preface }, extra) => {
+    const arrived = performance.now();
     let delivery: DeliveryRequest | null = null;
     try {
       if (require_agent && force) {
@@ -771,7 +778,9 @@ registerRemoteAwareTool(
         delivery = await deliveryForRequest(extra);
         // 差し込みになった時、その文を取った番の終わりを待つ手がかりを返す（ADR 0122）。どの呼び手にも返す（0.70.105: 呼び手の印による出し分けは外した）。
         const receipt = await core.sendAgentMessage(session_id, text, { raw, before_send: delivery?.before_send, preface,
-          follow: true, images: image });
+          follow: true, images: image,
+          limit_ms: core.sendLimitMs(extra?._meta?.["aiterm/send_limit_ms"]) - (performance.now() - arrived), signal: extra?.signal,
+          unsent: e => delivery?.failed(e) });
         if (receipt.schema === "aiterm.agent-steer.v1") {
           const follow = receipt.follow ?? null;
           return {
@@ -1183,7 +1192,7 @@ registerRemoteAwareTool(
   },
   async ({ session_id, cursor }, extra) => {
     try {
-      const observation = core.observeSession(session_id, cursor, await readDarwinProcessTable());
+      const observation = core.observeSession(session_id, cursor, await readDarwinProcessTable(core.OBSERVE_TABLE_WAIT_MS));
       const result = { ...observation, ...(parentDelivery ? { parent_deliveries: parentDelivery.status(session_id) } : {}) };
       return { ...ok(JSON.stringify(result)), structuredContent: { ...result }, ...interimWordsMeta(session_id, extra._meta) };
     } catch (e) { return fail(e); }

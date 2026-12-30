@@ -172,11 +172,22 @@ export const readRuntimeProcessesShared = freshShared(() => {
   return spawnCollect(bin, args, { timeout: 60_000, ...options }).then(result => parseRuntimeTable(result, false));
 });
 
+/** The shared read, given up on after waitMs (ETIMEDOUT = unknown). The run goes on for its other callers. */
+export function readRuntimeProcessesWithin(waitMs?: number): Promise<RuntimeProcess[]> {
+  const read = readRuntimeProcessesShared();
+  if (waitMs === undefined) return read;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ProcessProbeError(`Cannot get the OS process list {"probe":"table","code":"ETIMEDOUT"}`,
+      Object.freeze({ code: "ETIMEDOUT", status: null, signal: null, probe: "table" }))), waitMs);
+    void read.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 /** One table read for synchronous checks on macOS, where a stalled ps must not block the server. Undefined elsewhere: those read in place. */
 export type ProcessTable = { rows: RuntimeProcess[] } | { error: unknown };
-export async function readDarwinProcessTable(): Promise<ProcessTable | undefined> {
+export async function readDarwinProcessTable(waitMs?: number): Promise<ProcessTable | undefined> {
   if (process.platform !== "darwin") return undefined;
-  return readRuntimeProcessesShared().then(rows => ({ rows }), error => ({ error }));
+  return readRuntimeProcessesWithin(waitMs).then(rows => ({ rows }), error => ({ error }));
 }
 
 /** A held Process handle on Windows prevents a PID replacement from becoming the target. */

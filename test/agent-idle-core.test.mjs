@@ -1246,3 +1246,15 @@ test('pty_close names why a dormant seat cannot be closed',{skip,timeout:30000},
  assert.equal(native('has-session','-t','='+f.name).status,0,'the same-name terminal is not killed');
  assert.equal(native('kill-session','-t','='+f.name).status,0);
 });
+
+for(const how of ['limit','cancel'])test(how+' during a resume: the resume finishes, the text is not written, the next send delivers once',{skip,timeout:90000},async t=>{
+ const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ const stop=new AbortController(),options=how==='limit'?{limit_ms:50}:{signal:stop.signal};
+ const sent=assert.rejects(core.sendAgentMessage(f.name,'expired-body',{raw:true,...options}),error=>/^AGENT_SEND_BUSY:/.test(error.message)&&error.sendEffect==='not_started');
+ if(how==='cancel')setTimeout(()=>stop.abort(),50);
+ await sent;
+ await core.sendAgentMessage(f.name,'next-body',{raw:true});
+ for(let i=0;i<100&&!(fs.existsSync(f.keys)&&fs.readFileSync(f.keys,'utf8').includes('next-body'));i++)await sleep(40);
+ assert.equal(fs.readFileSync(f.keys,'utf8'),'next-body\n');
+ assert.equal(readAgentLifecycle(loadAgentMetadata(f.name)),null,'the seat is not left resuming');
+});

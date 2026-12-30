@@ -772,13 +772,14 @@ function writeClaudeDone(meta, text, overrides = {}) {
   }
 }
 
-function invokeClaudeStopHook(meta, text, vendorSessionId = meta.vendor_session_id ?? "claude-stop-fixture-session") {
+function invokeClaudeStopHook(meta, text, vendorSessionId = meta.vendor_session_id ?? "claude-stop-fixture-session", payload = {}) {
   return spawnSync(process.execPath, [path.join(process.cwd(), "dist", "claude-stop-hook.js")], {
     input: JSON.stringify({
       session_id: vendorSessionId,
       hook_event_name: "Stop",
       stop_hook_active: false,
       last_assistant_message: text,
+      ...payload,
     }),
     encoding: "utf8",
     env: {

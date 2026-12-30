@@ -99,8 +99,17 @@ function appendEvent(file: string, event: unknown): void {
 interface OperationMarker {
   operationId: string | null;
   inputId?: string;
+  transcript?: { device: string | null; inode: string | null; cursor: number };
   dev: number;
   ino: number;
+}
+
+function unchangedSince(file: unknown, reserved: OperationMarker["transcript"]): boolean {
+  if (typeof file !== "string" || !reserved?.cursor) return false;
+  try {
+    const st = fs.statSync(file, { bigint: true });
+    return st.dev.toString() === reserved.device && st.ino.toString() === reserved.inode && Number(st.size) <= reserved.cursor;
+  } catch { return false; }
 }
 
 function readOperationMarker(file: string): OperationMarker | null {
@@ -122,7 +131,8 @@ function readOperationMarker(file: string): OperationMarker | null {
     // v1/v2 remain readable. The v3 input ID correlates this reservation;
     // none of these markers proves native interruption or a producer fence.
     const marker = parseClaudeOperationMarker(value);
-    return { operationId: marker.operationId, ...(marker.inputId ? { inputId: marker.inputId } : {}), dev: st.dev, ino: st.ino };
+    return { operationId: marker.operationId, ...(marker.inputId ? { inputId: marker.inputId } : {}),
+      ...(marker.transcript ? { transcript: marker.transcript } : {}), dev: st.dev, ino: st.ino };
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   } finally {
@@ -202,8 +212,11 @@ async function main(): Promise<void> {
   const operationFile = path.join(agents, `${session}.${launchId}.claude-operation.json`);
   const heldMarker = readOperationMarker(operationFile);
   // A machine turn that did not take the marker's input (claude started it by itself, or it is an earlier one) leaves the marker alone.
-  const operationMarker = heldMarker && !claudeMachineForeignTurn(readMachineState(path.join(agents, `${session}.${launchId}.claude-machine-state.json`)), heldMarker.inputId)
-    ? heldMarker : null;
+  const machine = readMachineState(path.join(agents, `${session}.${launchId}.claude-machine-state.json`));
+  // A terminal seat has no host to say which input a Stop belongs to. When nothing was written to the transcript since
+  // the marker's input was reserved, this is an earlier input's late Stop.
+  const operationMarker = heldMarker && !claudeMachineForeignTurn(machine, heldMarker.inputId)
+    && !(!machine && unchangedSince(payload.transcript_path, heldMarker.transcript)) ? heldMarker : null;
   const operationId = operationMarker?.operationId ?? null;
 
   writeResult(resultFile, {

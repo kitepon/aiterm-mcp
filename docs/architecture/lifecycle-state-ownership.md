@@ -79,6 +79,28 @@ The clock hibernates a Claude or Codex seat only when the settings it runs now m
 
 Text typed by hand or sent with `pty_key` is not recorded as an input (the same as after any finished turn); the screen state protects the running turn. A new launch that was never resumed is not covered. Stopping a Codex seat without a turn pins the inherited last turn in the resume proof; an unfinished turn is still refused.
 
+## The boundary of a Claude input
+
+| Record | Writer | Owns | Removed |
+| --- | --- | --- | --- |
+| `<launch>.claude-operation.json` (marker) | send; consumed by the Stop hook, cleared or released by the next send | only the input that is open now | when that input ends or is replaced |
+| `input_reserved` line in `<launch>.events.jsonl` | send, under the send lock, **before** the marker: `{input_id, operation_id, event_cursor, transcript:{session_id,cursor,device,inode}\|null, at}` | where each input begins | with the seat |
+| `input_released` line | `releaseStaleMachineMarker`: `{input_id, transcript_cursor?, at}` | an input that will never complete | with the seat |
+
+A wait bound to input A (`input_id`, or a machine seat's dispatch cursor) reads A's own reservation line. A's part of the transcript runs from its cursor to the earlier of the release and the next reservation on the same file (open-ended while neither exists; a later reservation on a replaced file leaves nothing to read).
+
+| A's facts | later input reserved | answer |
+| --- | --- | --- |
+| `agent_done` with A's `input_id` | any | `done`, or `error` / `rate_limited` from the API error that ended the turn |
+| no `agent_done`, API error in A's part | any | `error` / `rate_limited` |
+| no `agent_done`, no error, A's part read to its end | yes | `input_changed` |
+| released, claude-machine, no row carrying A's uuid in A's part | any | `input_changed` (the error there is a self-started turn's) |
+| no `agent_done`, no error, marker is A's | no | `running` / `timeout` |
+| no `input_reserved` line for A, or for the input that replaced it (sent by an older Aiterm) | any | the marker rule: replaced or released = `input_changed` |
+| transcript replaced or shorter than A's cursor | yes | `input_changed`, never another turn's error |
+
+A terminal seat has no uuid per input, so attribution inside A's part is by byte range. Its Stop hook ignores the marker when the transcript has not grown since that input was reserved (an earlier input's late Stop). Everything is read from disk, so a restarted waiter answers the same.
+
 ## dispatch・差し込み・取消・close
 
 [入力受付SVG](send-admission.svg) / [PNG](send-admission.png)、[取消/closeSVG](close-interrupt.svg) / [PNG](close-interrupt.png)。

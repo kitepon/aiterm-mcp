@@ -66,7 +66,7 @@ for (const dropFirstDown of [false, true]) test(`openAgentWithInitialPrompt: Cla
     assert.equal(result[0], sid);
     const meta = readAgentMeta(sid);
     assert.equal(meta.initial_prompt, "pending");
-    assert.equal(fs.statSync(meta.event_file).size, 0, "completion eventを偽造しない");
+    assert.doesNotMatch(fs.readFileSync(meta.event_file, "utf8"), /agent_done/, "completion eventを偽造しない");
     assert.equal(fs.statSync(meta.result_file).size, 0, "Claude resultを偽造しない");
     // 偽Claudeは確認画面を描き直すので、画面ではなく全出力で確かめる。
     const screen = await core.readOutput(sid, { full: true, raw: true });

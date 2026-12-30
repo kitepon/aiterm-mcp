@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { activationMs, isAitermEntry, retireStale } from "../dist/runtime-retire.js";
 import { parseRetireOutput } from "../dist/remote-provision.js";
+import { windowsCommandLineArgv } from "../dist/core.js";
 
 const since = Date.parse("2026-11-21T10:00:00Z");
 const row = (pid, parent_pid, command, started) => ({ pid, parent_pid, command, process_group_id: pid, started_identity: started, argv_digest: String(pid) });
@@ -17,6 +18,28 @@ test("isAitermEntry: aiterm-mcp and the machine host, not a command that only na
   assert.equal(isAitermEntry("node /x/aiterm-mcp/dist/claude-machine-host.js --stream-file f -- claude"), true);
   assert.equal(isAitermEntry("ls /home/u/repos/aiterm-mcp"), false);
   assert.equal(isAitermEntry("node /x/aiterm-mcp/dist/aiterm-wait-cli.js"), false);
+});
+
+test("isAitermEntry: quoted Windows command lines, judged by the Windows argv", () => {
+  const is = command => isAitermEntry(command, windowsCommandLineArgv);
+  assert.equal(is('"C:\\Users\\u\\.aiterm\\runtime\\current\\node\\node.exe" "C:\\Users\\u\\.aiterm\\runtime\\current\\node_modules\\aiterm-mcp\\dist\\claude-machine-host.js" --stream-file f -- claude'), true);
+  assert.equal(is('"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\AppData\\Roaming\\npm\\\\node_modules\\aiterm-mcp\\dist\\index.js"'), true);
+  assert.equal(is('"C:\\Program Files\\nodejs\\node.EXE" C:\\x\\aiterm-mcp\\dist\\index.js'), true);
+  assert.equal(is('notepad.exe "C:\\Users\\u\\repos\\aiterm-mcp"'), false);
+  assert.equal(is('"C:\\Program Files\\nodejs\\node.exe" "C:\\x\\aiterm-mcp\\dist\\aiterm-wait-cli.js"'), false);
+});
+
+test("retireStale on Windows rows: the server under a cmd.exe shim belongs to its seat and is not swept; an orphan is", async () => {
+  const node = '"C:\\Program Files\\nodejs\\node.exe" "C:\\npm\\node_modules\\aiterm-mcp\\dist\\index.js"';
+  const rows = [
+    row(10, 1, '"C:\\Program Files\\PowerShell\\7\\pwsh.exe"', OLD), row(11, 10, "claude.exe", OLD),
+    row(12, 11, 'C:\\WINDOWS\\system32\\cmd.exe /d /s /c ""C:\\npm\\aiterm-mcp.cmd" "', OLD), row(13, 12, node, OLD),
+    row(60, 1, node, OLD),
+  ];
+  const { deps: d, ended } = deps(rows, [{ session_id: "s10", pane: { pid: 10 }, agent: true }], async () => {});
+  const result = await retireStale(since, false, { ...d, argv: windowsCommandLineArgv });
+  assert.deepEqual(result.seats, [{ session_id: "s10", outcome: "hibernated" }]);
+  assert.deepEqual(ended, [60]);
 });
 
 function deps(rows, seats, hibernate, now = Date.parse(NEW) + 3_600_000) {

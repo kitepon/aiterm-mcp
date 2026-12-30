@@ -11,6 +11,8 @@ import { claudeInputUuid } from "../dist/claude-machine.js";
 import { agentClaudeMachineFilePath } from "../dist/harnesses/claude-machine.js";
 import { agentClaudeOperationPath, claudeSessionTranscriptPath } from "../dist/harnesses/claude.js";
 import { waitFailure } from "../dist/aiterm-wait-cli.js";
+import { fileLines, LINE_CHUNK_BYTES } from "../dist/agent-shared.js";
+import { readInterimWords } from "../dist/interim-words.js";
 
 const OTHER = "00000000-0000-4000-8000-000000000001";
 
@@ -89,6 +91,44 @@ test("an earlier turn's API error does not end a queued input", { skip: skipAgen
   s.state("busy", { started: [s.uuid] });
   assert.match(refusal(), /STREAM_KEY_UNSUPPORTED/);
 }));
+
+// Sparse 4 MiB+ lines: far past the longest JS string, a few blocks on disk.
+function padPastStringLimit(file) {
+  const fd = fs.openSync(file, "r+");
+  try {
+    let size = fs.fstatSync(fd).size;
+    for (const end = size + 560 * 1024 * 1024; size < end;) { size += 4 * 1024 * 1024 + 12345; fs.writeSync(fd, "\n", size - 1); }
+  } finally { fs.closeSync(fd); }
+}
+
+test("a wait started again on a turn longer than one string reads it in pieces and finds its API error", { skip: skipAgentDone }, t => seat(async s => {
+  const transcript = claudeSessionTranscriptPath(s.meta);
+  const row = text => JSON.stringify({ type: "assistant", isApiErrorMessage: true, sessionId: s.meta.vendor_session_id,
+    timestamp: new Date(Date.now() + 1000).toISOString(), apiErrorStatus: 500, message: { content: [{ type: "text", text }] } }) + "\n";
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, "");
+  padPastStringLimit(transcript);
+  s.state("busy", { started: [s.uuid] });
+  assert.equal((await s.wait()).outcome, "running", "a one-time look reads the whole backlog");
+  fs.appendFileSync(transcript, row("API Error: 長い番"));
+  const started = performance.now(), ended = await s.wait({ timeout: 600 });
+  t.diagnostic(`restarted wait: ${fs.statSync(transcript).size} bytes in ${Math.round(performance.now() - started)} ms, peak RSS ${Math.round(process.resourceUsage().maxRSS / 1024)} MiB`);
+  assert.equal(ended.outcome, "error");
+  assert.equal(ended.error, "API Error: 長い番");
+  assert.deepEqual(readInterimWords(s.meta, 0, { event_cursor: 0, unit: "byte", boundary: 0 }).words.map(word => word.text), ["API Error: 長い番"]);
+  fs.rmSync(transcript);
+}));
+
+test("file lines read in pieces are the lines of the whole text", t => {
+  const file = path.join(process.env.HOME, "file-lines.jsonl");
+  t.after(() => fs.rmSync(file, { force: true }));
+  // "あ" straddles the first chunk edge, and one line is longer than a chunk.
+  for (const text of ["a".repeat(LINE_CHUNK_BYTES - 1) + "あ\nい\n" + "b".repeat(LINE_CHUNK_BYTES + 200_000) + "\ntail", "one\n\n", ""]) {
+    fs.writeFileSync(file, text);
+    for (const from of [0, Math.min(5, text.length)])
+      assert.deepEqual([...fileLines(file, from)], fs.readFileSync(file).subarray(from).toString("utf8").split("\n"));
+  }
+});
 
 test("host: a turn claude started by itself does not cover a queued input", () => {
   const toClaude = [], states = [];

@@ -44,7 +44,7 @@ Data flow: `aiterm-wait argv` → parseArgs → observeAgentDone → outcome JSO
 | `stale_generation` | ExecutionError EXECUTION_STALE_GENERATION | all null |
 | `input_invalid` | AgentWaitInputError or bad CLI arguments | all null |
 | `input_changed` | AgentWaitInputChangedError: the bound input's marker is gone or released and it has no completion of its own | all null |
-| `other` | anything else | all null |
+| `other` | anything else | code = the error's own string `code` when it is `E[A-Z0-9_]{2,63}` or `UNKNOWN` (e.g. ENOENT, ERR_STRING_TOO_LONG, EXECUTION_BUSY), else null; never message text |
 
 ## metadataと本人性
 

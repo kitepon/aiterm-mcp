@@ -813,7 +813,7 @@ export function codexRunningTurn(meta: AgentMetadata): string | null {
 
 export function latestCodexCompletion(
   meta: AgentMetadata,
-  readTranscriptLines: (file: string) => string[],
+  readTranscriptLines: (file: string, from?: number) => Iterable<string>,
 ): AgentDoneEvent | null {
   const transcript = codexRootTranscript(meta);
   if (!transcript) return null;
@@ -1453,7 +1453,7 @@ export function codexMoreReasoningChoice(screen: string): string | null {
 export function codexTranscriptText(
   meta: AgentMetadata,
   turnId: string | null,
-  readTranscriptLines: (file: string) => string[],
+  readTranscriptLines: (file: string, from?: number) => Iterable<string>,
   transcriptUnavailable: () => never,
   exactCompletion = false,
 ): string | null {
@@ -1463,7 +1463,7 @@ export function codexTranscriptText(
   if (!transcript) transcriptUnavailable();
   const floor = codexResumeCursor(meta, transcript);
   if (turnId !== null && turnId === codexResumeTurnId(meta, meta.vendor_session_id)) transcriptUnavailable();
-  const lines = floor > 0 ? readFileRange(transcript, floor, safeStatSize(transcript)).toString("utf8").split("\n") : readTranscriptLines(transcript);
+  const lines = readTranscriptLines(transcript, floor);
   if (exactCompletion) {
     // 同じturnの本文だけを使う。完了event内の本文と、turn ID付きoutput_textの両形式を扱う。
     const matching = codexTurnAnswer();

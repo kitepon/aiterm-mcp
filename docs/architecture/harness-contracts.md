@@ -96,7 +96,7 @@ Codexのseat turnは記録上の最後のtask_started/complete/abortedを読む�
 
 ## 読取上限・結果不明・未確認
 
-Codex通常待ちは4MiBずつ読み、1行1MiB超をmalformed扱い、巨大未完行を破棄する一方、turn全体は固定総容量に縛らない。Grok通常待ちは開始位置以後の総増分16MiB上限。Grok差込照合は各増分4MiB以内・完全改行・一意照合を要求し、超過/曖昧ならunknown。steerのLineFollowerは4MiB chunkだが未改行carryの独自上限は持たず、interimは対象増分/履歴をまとめて読む。違いを未検証の共通streamingへ置換しない。
+Codex通常待ちは4MiBずつ読み、1行1MiB超をmalformed扱い、巨大未完行を破棄する一方、turn全体は固定総容量に縛らない。Grok通常待ちは開始位置以後の総増分16MiB上限。Grok差込照合は各増分4MiB以内・完全改行・一意照合を要求し、超過/曖昧ならunknown。`agent-shared`のLineFollower（差し込みの待ちとClaude通常待ち）とfileLines（Codex/Cursor/Grokの完了・回答、interim）は4MiB chunkで読み、未改行carryの独自上限は持たず、長い行も落とさない。会話記録全体を1つの文字列にしない（JSの文字列は約512MiBが上限）。Claude通常待ちは読み残しがある間は待たずに読み進め（abort・event・期限は毎chunk見る）、timeout=0は読み残しを全部読んでから答える。違いを未検証の共通streamingへ置換しない。
 
 not_takenの30秒、完了後の8秒猶予、Grok error後の描画確認、各rate-limit観測間隔などは既動作のまま。private execution、通常PTY待ち/OS/RTK/runtime errors/setup/update/releaseの入口も後続初読を完了した。全test/fixtureとの独立照合と実装受入は未確認。Windows73fail原因は未確定。実vendor/実席試験は今回0。
 

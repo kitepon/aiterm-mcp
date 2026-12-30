@@ -235,6 +235,64 @@ export function readFileRange(p: string, from: number, to: number): Buffer {
   }
 }
 
+/** How much of a record file is read at once: a turn has no size limit, and one string stops at about 512 MiB. */
+export const LINE_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/** Reads a record file one chunk at a time and hands back its whole lines. Bytes, not text, are carried over a chunk edge. */
+export class LineFollower {
+  private carry: Buffer = Buffer.alloc(0);
+  private dropFirst: boolean;
+  constructor(private readonly file: string, public offset: number, dropPartialFirst = true) {
+    // 読み始めが行の途中なら、最初の切れ端は読まない。
+    this.dropFirst = dropPartialFirst && offset > 0 && readFileRange(file, offset - 1, offset).toString("utf8") !== "\n";
+  }
+  /** 読める所まで読んで、そろった行を返す。fileが短くなった時はnull。 */
+  read(): string[] | null {
+    const size = safeStatSize(this.file);
+    if (size < this.offset) return null;
+    if (size === this.offset) return [];
+    return this.push(readFileRange(this.file, this.offset, Math.min(size, this.offset + LINE_CHUNK_BYTES)));
+  }
+  /** The lines the next bytes of the file complete. */
+  push(chunk: Buffer): string[] {
+    this.offset += chunk.length;
+    const joined = this.carry.length ? Buffer.concat([this.carry, chunk]) : chunk;
+    const last = joined.lastIndexOf(0x0a);
+    // A copy: the caller may read the next chunk into the same buffer.
+    this.carry = Buffer.from(joined.subarray(last + 1));
+    if (last < 0) return [];
+    const lines = joined.subarray(0, last).toString("utf8").split("\n");
+    if (this.dropFirst) {
+      lines.shift();
+      this.dropFirst = false;
+    }
+    return lines;
+  }
+  /** The text after the last newline read so far. */
+  tail(): string { return this.carry.toString("utf8"); }
+  /** まだ読んでいない分が在るか。 */
+  get behind(): boolean { return safeStatSize(this.file) > this.offset; }
+}
+
+/** The lines of a file from `from`, as splitting its whole text on "\n" gives them, without holding the whole text.
+ * Open and read errors are thrown. */
+export function* fileLines(file: string, from = 0): Generator<string> {
+  const fd = fs.openSync(file, "r");
+  try {
+    const end = fs.fstatSync(fd).size;
+    const lines = new LineFollower(file, from, false);
+    const buffer = Buffer.allocUnsafe(LINE_CHUNK_BYTES);
+    while (lines.offset < end) {
+      const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, end - lines.offset), lines.offset);
+      if (n === 0) break;
+      yield* lines.push(buffer.subarray(0, n));
+    }
+    yield lines.tail();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // pty_list reads several record files of every dormant seat on each call; a parsed record is reused while its file is the same one.
 const parsedRecords = new Map<string, { stamp: string; value: unknown }>();
 export function cachedRecord<T>(file: string, stat: fs.Stats, parse: () => T): T {

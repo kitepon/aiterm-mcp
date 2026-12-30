@@ -231,7 +231,7 @@ export function cursorTurnBoundary(meta: AgentMetadata): number {
 
 export function latestCursorCompletion(
   meta: AgentMetadata,
-  readTranscriptLines: (file: string) => string[],
+  readTranscriptLines: (file: string, from?: number) => Iterable<string>,
 ): AgentDoneEvent | null {
   const transcript = cursorTranscript(meta);
   if (!transcript) return null;
@@ -328,7 +328,7 @@ export async function observeCursorDone(
 
 export function cursorTranscriptText(
   meta: AgentMetadata,
-  readTranscriptLines: (file: string) => string[],
+  readTranscriptLines: (file: string, from?: number) => Iterable<string>,
   transcriptUnavailable: () => never,
 ): string | null {
   const transcript = cursorTranscript(meta);

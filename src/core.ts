@@ -135,6 +135,8 @@ import {
   runtimeStateBase,
   safeStatSize,
   readFileRange,
+  fileLines,
+  LineFollower,
   writeJson0600,
   writeText0600,
   createEmpty0600,
@@ -2288,10 +2290,17 @@ export function observeSession(name: string, cursor?: string, table?: ProcessTab
   const state = agentDormantState(meta);
   if (!state) return observeNativeSession(name, cursor, false, table);
   if (cursor !== undefined) decodeActivityCursor(cursor, name);
+  return observeDormantSeat(name, meta, state, () => nativeSessionExists(name));
+}
+
+/** A dormant seat's answer. `nativeExists` is asked before and after the recipe check: observeSession reads the
+ * multiplexer each time, readSeatTurns answers both from the one listing of its call. */
+function observeDormantSeat(name: string, meta: AgentMetadata, state: NonNullable<ReturnType<typeof agentDormantState>>,
+  nativeExists: () => boolean): SessionObservation {
   const result = emptySessionObservation(name, true);
   result.harness = agentHarness(meta); result.launch_id = meta.launch_id;
   result.state = "unknown"; result.reason = `agent_${state}`; result.pane_alive = null;
-  const native = nativeSessionExists(name);
+  const native = nativeExists();
   if (state !== "hibernated" || native) {
     if (native && state === "hibernated") result.reason = "resume_native_conflict";
     return result;
@@ -2301,7 +2310,7 @@ export function observeSession(name: string, cursor?: string, table?: ProcessTab
   catch { result.reason = "resume_unconfirmed"; return result; }
   // Discard the old pane's cursor; hibernation proves absence, not an activity delta.
   if (!isDeepStrictEqual(loadAgentMetadata(name), meta) || agentDormantState(meta) !== "hibernated"
-    || nativeSessionExists(name)) return result;
+    || nativeExists()) return result;
   // A seat whose native vanished (container replaced) and was adopted at send/launch is not an idle seat (Kiro, 2026-11-13).
   result.state = "hibernated"; result.reason = "origin" in lifecycle && lifecycle.origin === "restart" ? "native_vanished" : "idle_timeout";
   result.pane_alive = false; result.harness_alive = false; result.pending_child_deliveries = 0;
@@ -5050,13 +5059,23 @@ function transcriptNotFound(vendor: AgentKind): never {
   );
 }
 
-function readTranscriptLines(file: string): string[] {
+function* readTranscriptLines(file: string, from = 0): Generator<string> {
   try {
-    return fs.readFileSync(file, "utf8").split("\n");
+    yield* fileLines(file, from);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") transcriptUnavailable();
     throw new AitermError(`Cannot read the transcript: ${(e as Error).message}`, 2);
   }
+}
+
+/** The parsed records of the lines holding `needle`; a half-written line is skipped. */
+function readTranscriptRows(file: string, needle: string): unknown[] {
+  const rows: unknown[] = [];
+  for (const line of readTranscriptLines(file)) {
+    if (!line.includes(needle)) continue;
+    try { rows.push(JSON.parse(line)); } catch { /* not a whole record */ }
+  }
+  return rows;
 }
 
 const CLAUDE_COMPLETION_MARKER_SETTLE_TIMEOUT_MS = 1_000;
@@ -5134,10 +5153,12 @@ export interface SeatTurnsResult {
 export function readSeatTurns(sessionIds: string[]): SeatTurnsResult {
   const seats: SeatTurnsResult["seats"] = [], unread: string[] = [];
   const observedAt = new Map<string, number>();
-  let native: ReturnType<typeof listNativeSessionRows> | null = null;
-  // One listing for the call: a Claude seat with no native session and no lifecycle vanished (pty_list "vanished") and runs no turn.
+  let native: ReturnType<typeof listNativeSessionRows> | { error: unknown } | null = null;
+  // One listing for the call, failed or not: it answers every hibernated seat, and every Claude seat with no lifecycle whose
+  // native session vanished (pty_list "vanished"). Neither runs a turn.
   const vanished = (name: string) => {
-    native ??= listNativeSessionRows();
+    if (!native) try { native = listNativeSessionRows(); } catch (error) { native = { error }; }
+    if ("error" in native) throw native.error;
     if (native.unread.includes(name)) throw new PaneReadFailure("Cannot get the session list: a session was not read", 2);
     return !native.rows.some(([listed]) => listed === name);
   };
@@ -5147,7 +5168,8 @@ export function readSeatTurns(sessionIds: string[]): SeatTurnsResult {
     let turn: SeatTurn | ManagedSeatTurn | null | typeof SPAN_HELD = null;
     try {
       const state = agentDormantState(meta);
-      turn = state ? (state === "hibernated" && observeSession(name).state === "hibernated" ? { state: "idle" } : null)
+      turn = state ? (state === "hibernated" && observeDormantSeat(name, meta, state, () => !vanished(name)).state === "hibernated"
+          ? { state: "idle" } : null)
         : meta.kind === "codex" ? codexSeatTurn(meta) ?? freshCodexSeatTurn(meta)
         : meta.kind === "claude" && vanished(name) ? { state: "idle" } : readManagedSeatTurn(meta);
     } catch { /* 読めない席は、分からないまま返す */ }
@@ -5686,7 +5708,8 @@ async function observeAgentDoneInternal(
   let matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
     && marker!.operationId === operationId && (o.cursor != null ? marker!.eventCursor === o.cursor : operationId !== null);
   let transcriptCursor = matchesBoundary ? capturedTranscript!.cursor : transcriptFile ? safeStatSize(transcriptFile) : 0;
-  let transcriptCarry = "";
+  // Made at the first read from transcriptCursor; dropped whenever the cursor is moved.
+  let follower: LineFollower | null = null;
   let parentUuid: string | null = null;
   let sawUser = false;
   let sawExecution = false;
@@ -5741,7 +5764,7 @@ async function observeAgentDoneInternal(
       matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
         && marker!.operationId === operationId && marker!.eventCursor === o.cursor && marker!.inputId === o.input_id;
       if (matchesBoundary) {
-        transcriptCursor = capturedTranscript!.cursor; transcriptBound = true;
+        transcriptCursor = capturedTranscript!.cursor; transcriptBound = true; follower = null;
         transcriptIdentity = capturedTranscript!.device === null ? null : capturedTranscript;
         if (transcriptCursor === 0 && notBeforeMs === null) notBeforeMs = dispatchedAtMs();
       }
@@ -5795,25 +5818,27 @@ async function observeAgentDoneInternal(
         await sleep(AGENT_DONE_POLL_MS); continue;
       }
     }
+    let behind = false;
     if (transcriptFile && fs.existsSync(transcriptFile)) {
       const transcriptStat = fs.statSync(transcriptFile, { bigint: true });
       const transcriptSize = Number(transcriptStat.size);
       if (!transcriptStat.isFile() || !Number.isSafeInteger(transcriptSize)) throw new AitermError("CLAUDE_TRANSCRIPT_INVALID: cannot read input boundary", 2);
       if (transcriptBound && transcriptIdentity
         && (transcriptStat.dev.toString() !== transcriptIdentity.device || transcriptStat.ino.toString() !== transcriptIdentity.inode)) {
-        transcriptBound = false; parentUuid = null; transcriptCursor = transcriptSize; transcriptCarry = "";
+        transcriptBound = false; parentUuid = null; transcriptCursor = transcriptSize; follower = null;
       }
       if (transcriptBound && !transcriptIdentity) transcriptIdentity = { ...capturedTranscript!, device: transcriptStat.dev.toString(), inode: transcriptStat.ino.toString() };
       if (transcriptSize < transcriptCursor) {
         transcriptBound = false; parentUuid = null;
         transcriptCursor = transcriptSize;
-        transcriptCarry = "";
+        follower = null;
       }
       if (transcriptSize > transcriptCursor) {
-        transcriptCarry += readFileRange(transcriptFile, transcriptCursor, transcriptSize).toString("utf8");
-        transcriptCursor = transcriptSize;
-        const lines = transcriptCarry.split("\n");
-        transcriptCarry = lines.pop() ?? "";
+        // One chunk per round: a wait started again on a long turn has more behind it than one string holds.
+        follower ??= new LineFollower(transcriptFile, transcriptCursor, false);
+        const lines = follower.read() ?? [];
+        behind = follower.offset > transcriptCursor && follower.offset < transcriptSize;
+        transcriptCursor = follower.offset;
         for (const line of lines) {
           if (notBeforeMs !== null) {
             let stamp = NaN;
@@ -5842,6 +5867,8 @@ async function observeAgentDoneInternal(
         }
       }
     }
+    // Read on without sleeping while there is a backlog; a timeout=0 look answers from all of it, as before.
+    if (behind && (timeout === 0 || performance.now() < deadline)) continue;
     // timeout=0 は「待たずに一度だけ見る」照会＝未完了は失敗ではなく running。
     // 1秒以上を指定した待機の未完了は従来どおり timeout で、待ち方の意味は変えない。
     // 最初の周回では必ず見る（timeout=0の照会も1回は見る）。
@@ -8358,8 +8385,7 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
         if (!meta || meta.launch_id!==target.launch_id || meta.vendor_session_id!==target.vendor_session_id) throw new Error("generation_replaced");
         const file=claudeSessionTranscriptPath(meta);
         // No transcript yet (before the first turn) is a session without a goal. A half-written last line is skipped.
-        const rows=!file || !fs.existsSync(file) ? [] : readTranscriptLines(file).filter(line=>line.includes('"goal_status"'))
-          .flatMap(line=>{try{return [JSON.parse(line) as unknown];}catch{return [];}});
+        const rows=!file || !fs.existsSync(file) ? [] : readTranscriptRows(file, '"goal_status"');
         return observeClaudeGoalRows(rows,target.vendor_session_id!);
       },
       // a471: a machine seat has no composer to read; its goal command is the same `/goal ...` line pasted into the host.

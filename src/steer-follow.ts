@@ -20,6 +20,8 @@ import {
   agentsDir,
   assertSessionName,
   LAUNCH_ID_RE,
+  LINE_CHUNK_BYTES,
+  LineFollower,
   readFileRange,
   safeStatSize,
   scanLinesNewestFirst,
@@ -158,7 +160,7 @@ const STEER_NOT_TAKEN_GRACE_MS = 30_000;
 // 動いている番が在るかを記録で見直す間隔（Codex。番の開始の印までさかのぼって読む）。
 const STEER_RUNNING_CHECK_MS = 5_000;
 // 1回の見回りで読む上限。長い番の途中から待ち始めても、まとめて読まない。
-const STEER_READ_CHUNK_BYTES = 4 * 1024 * 1024;
+const STEER_READ_CHUNK_BYTES = LINE_CHUNK_BYTES;
 // Stopの知らせの時刻は、最後の文の行の時刻の少し後（実物で50〜70ミリ秒）。時計の刻みの分だけ許す。
 const CLAUDE_STOP_AFTER_ANSWER_SLACK_MS = 250;
 
@@ -178,39 +180,6 @@ export interface SteerWaitDeps {
 const fate = (placement: AgentSteerFate["placement"], takenAt: string | null = null): AgentSteerFate => ({ placement, taken_at: takenAt });
 
 /** 記録の増えた分を、行ごとに読む。行の途中で終わった分は次の回へ持ち越す。 */
-class LineFollower {
-  private carry: Buffer = Buffer.alloc(0);
-  private dropFirst: boolean;
-  constructor(private readonly file: string, public offset: number) {
-    // 読み始めが行の途中なら、最初の切れ端は読まない。
-    this.dropFirst = offset > 0 && readFileRange(file, offset - 1, offset).toString("utf8") !== "\n";
-  }
-  /** 読める所まで読んで、そろった行を返す。fileが短くなった時はnull。 */
-  read(): string[] | null {
-    const size = safeStatSize(this.file);
-    if (size < this.offset) return null;
-    if (size === this.offset) return [];
-    const end = Math.min(size, this.offset + STEER_READ_CHUNK_BYTES);
-    const chunk = readFileRange(this.file, this.offset, end);
-    this.offset += chunk.length;
-    const joined = this.carry.length ? Buffer.concat([this.carry, chunk]) : chunk;
-    const last = joined.lastIndexOf(0x0a);
-    if (last < 0) {
-      this.carry = joined;
-      return [];
-    }
-    this.carry = joined.subarray(last + 1);
-    const lines = joined.subarray(0, last).toString("utf8").split("\n");
-    if (this.dropFirst) {
-      lines.shift();
-      this.dropFirst = false;
-    }
-    return lines;
-  }
-  /** まだ読んでいない分が在るか。 */
-  get behind(): boolean { return safeStatSize(this.file) > this.offset; }
-}
-
 function baseObservation(meta: AgentMetadata): Omit<AgentWaitObservation, "outcome" | "steer"> {
   return {
     schema: "aiterm.agent-wait-result.v1",

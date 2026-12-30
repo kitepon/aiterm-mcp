@@ -278,7 +278,7 @@ export function grokCompletionEvent(meta: AgentMetadata, record: any): AgentDone
 
 export function latestGrokCompletion(
   meta: AgentMetadata,
-  readTranscriptLines: (file: string) => string[],
+  readTranscriptLines: (file: string, from?: number) => Iterable<string>,
 ): AgentDoneEvent | null {
   const transcript = grokEventsTranscript(meta);
   if (!transcript || !fs.existsSync(transcript)) return null;
@@ -669,7 +669,7 @@ export function grokUserPrompt(record: any): string | null {
 // 配送では完了eventのturn_numberと履歴のprompt_indexを相関する。通常照会は直近の実user発話を読む。
 export function grokTranscriptText(
   meta: AgentMetadata,
-  readTranscriptLines: (file: string) => string[],
+  readTranscriptLines: (file: string, from?: number) => Iterable<string>,
   transcriptUnavailable: () => never,
   completedTurnId?: string | null,
 ): string | null {

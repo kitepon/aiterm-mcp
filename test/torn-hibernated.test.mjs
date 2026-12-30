@@ -45,6 +45,26 @@ test('a torn hibernated record is retired after the grace period, and never insi
   assert.ok(files('torn_new').length > 0);
 });
 
+// A power cut emptied the lifecycle record (Records damaged by a power cut): torn all the same, with or without a readable active-launch.
+for (const [label, content, pointer] of [['0 bytes', '', false], ['NULs beside an active-launch record', '\0'.repeat(64), true], ['0 bytes beside an empty active-launch record', '', 'empty']]) {
+  test('an emptied lifecycle record without an agent record is torn: ' + label, async () => {
+    const name = 'emptied_' + (++n), launch = launchId();
+    const record = () => {
+      fs.writeFileSync(path.join(agentsDir(), name + '.' + launch + '.lifecycle.json'), content);
+      if (pointer) fs.writeFileSync(path.join(agentsDir(), name + '.active-launch.json'), pointer === 'empty' ? '' : JSON.stringify({ schema: 'aiterm.agent-generation.v1', launch_id: launch, previous_launch_id: null }));
+    };
+    record();
+    assert.equal(isAgentSession(name), false);
+    await assert.rejects(sendAgentMessage(name, 'hello'), /AGENT_SESSION_REQUIRED/);
+    assert.equal(closeSessionResult(name).outcome, 'closed');
+    assert.deepEqual(files(name), []);
+    record(); // the age of an empty record is its file time
+    assert.ok(!(await retireSavedAgentSessions(new Set(), { now: Date.now() + DAY })).includes(name));
+    assert.ok((await retireSavedAgentSessions(new Set(), { now: Date.now() + 4 * DAY })).includes(name));
+    assert.deepEqual(files(name), []);
+  });
+}
+
 const protectedCases = {
   'a resume attempt exists': name => fs.writeFileSync(path.join(agentsDir(), name + '.' + launchId() + '.resume-attempt.json'), '{}'),
   'a lifecycle is stopping': name => { const l = launchId(); writeAgentLifecycle({ aiterm_session: name, launch_id: l }, lifecycle(l, { override: { state: 'stopping' } })); },

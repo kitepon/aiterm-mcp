@@ -50,7 +50,15 @@ test("input_invalid", () => {
 test("other never leaks message text", () => {
   assert.deepEqual(waitFailure(new Error("boom /home/x secret")), F("other"));
   assert.deepEqual(waitFailure(new AitermError("SOME_CODE: detail", 2)), F("other"));
-  assert.deepEqual(waitFailure(new ExecutionError("EXECUTION_BUSY")), F("other"));
+});
+
+test("other carries the error's own string code and nothing else", () => {
+  const coded = code => Object.assign(new Error("boom /home/x secret"), { code });
+  for (const code of ["ENOENT", "ERR_STRING_TOO_LONG", "UNKNOWN"]) assert.deepEqual(waitFailure(coded(code)), F("other", { code }));
+  assert.deepEqual(waitFailure(new ExecutionError("EXECUTION_BUSY")), F("other", { code: "EXECUTION_BUSY" }));
+  for (const code of ["/home/x", "ENV=1", "ENOENT\n", "E1", "E" + "A".repeat(64), "boom", 2, undefined])
+    assert.deepEqual(waitFailure(coded(code)), F("other"));
+  assert.deepEqual(waitFailure(null), F("other"));
 });
 
 function runCli(args, base) {

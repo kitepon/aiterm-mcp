@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.201] - 2026-12-30
+
+- Fixed: a power cut no longer leaves an agent seat unusable. Seat records are flushed to disk before they replace the old one. A hibernate, resume or launch-pointer record that an earlier power cut left empty counts as absent, so `pty_send` and `agent_launch` resume the same conversation instead of answering `AGENT_LIFECYCLE_UNCONFIRMED`. In the activity record only the damaged lines are lost.
+- Fixed: on Windows, `aiterm-remote-terminal retire-stale` recognises Aiterm processes whose command line is quoted, so idle seats on older code are hibernated after an update. As on POSIX, it now also ends `aiterm-mcp` servers outside every seat that started before the update and are over 15 minutes old, including those of other MCP clients; such a client may need to be restarted.
+- Changed: when `aiterm-wait` fails for an unclassified reason (`kind: "other"`), `code` carries the error's own code (for example `ENOENT` or `ERR_STRING_TOO_LONG`) instead of `null`. Message text is never included.
+
 ## [0.70.200] - 2026-12-30
 
 - Fixed: a wait started again on a very long turn no longer fails. It read everything the conversation record had gained since the input at once, and above about 512 MiB that cannot be held as one text, so a turn still running was reported as `AITERM_WAIT_FAILED`. Records are now read in 4 MiB pieces, in the Claude wait and in the completion, answer and interim reads of Codex, Cursor and Grok.
@@ -4137,7 +4143,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.200...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.201...HEAD
+[0.70.201]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.200...v0.70.201
 [0.70.200]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.199...v0.70.200
 [0.70.199]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.198...v0.70.199
 [0.70.198]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.197...v0.70.198

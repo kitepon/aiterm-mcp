@@ -47,11 +47,8 @@ test("dispatch/observe: Codex task_complete 到着まで transcript 正本を待
       await core.observeAgentDone(sid, { cursor: receipt.event_cursor, timeout: 0 });
       assert.equal(readAgentActivity(meta).last_turn_end_at, endedAt);
       fs.appendFileSync(path.join(agentStateDir(), `${sid}.${meta.launch_id}.activity.jsonl`), '{partial');
-      const warning = t.mock.method(process.stderr, "write", () => true);
       assert.equal((await core.observeAgentDone(sid, { cursor: receipt.event_cursor, timeout: 0 })).outcome, "done");
-      assert.ok(warning.mock.calls.some(call => call.arguments[0].includes("AGENT_ACTIVITY_UNCONFIRMED")));
-      warning.mock.restore();
-      assert.throws(() => readAgentActivity(meta), /AGENT_ACTIVITY_UNCONFIRMED/);
+      assert.equal(readAgentActivity(meta).last_turn_end_at, endedAt, "a half line costs only itself");
     } catch (error) {
       t.diagnostic(JSON.stringify(await capturePtyFailure(core, sid, { boundary: 'Codex initial dispatch' })));
       throw error;

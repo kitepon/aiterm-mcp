@@ -92,6 +92,8 @@ export interface WaitFailure { kind: WaitFailureKind; probe: string | null; code
 
 const PROBE_CODES = new Set(["ETIMEDOUT", "ENOBUFS", "EAGAIN", "ENOENT", "EACCES", "ENOMEM", "EMFILE", "ENFILE", "E2BIG", "EPERM", "UNKNOWN"]);
 const TMUX_CODES = new Set(["timeout", "output_limit"]);
+// An error's own string code is a word from Node or from our own fixed lists, never text read from a message or a record.
+const ERROR_CODE = /^(?:E[A-Z0-9_]{2,63}|UNKNOWN)$/;
 const token = (v: unknown): string | null => typeof v === "string" && SAFE_DIAG_TOKEN.test(v) ? v : null;
 const failure = (kind: WaitFailureKind, f: Partial<Omit<WaitFailure, "kind">> = {}): WaitFailure => ({ kind, probe: f.probe ?? null, code: f.code ?? null, signal: f.signal ?? null });
 
@@ -105,7 +107,8 @@ export function waitFailure(e: unknown): WaitFailure {
   if (e instanceof AgentMetadataError) return failure("metadata");
   if (e instanceof AgentWaitInputChangedError) return failure("input_changed");
   if (e instanceof AgentWaitInputError || (e instanceof Error && e.message.includes(USAGE))) return failure("input_invalid");
-  return failure("other");
+  const code = (e as { code?: unknown } | null)?.code;
+  return failure("other", { code: typeof code === "string" && ERROR_CODE.test(code) ? code : null });
 }
 
 function emit(value: unknown): void {

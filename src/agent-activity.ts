@@ -29,12 +29,12 @@ function parse(file: string): { activity: AgentActivity; completed: Set<string> 
   let text: string;
   try { text = fs.readFileSync(file, "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { activity, completed }; throw unreadable(); }
-  if (!text.endsWith("\n")) throw unreadable();
-  for (const line of text.trimEnd().split("\n")) {
+  // A power cut can leave NULs or half a line: only that line is lost. The last piece is empty or an unterminated tail.
+  for (const line of text.split("\n").slice(0, -1)) {
     let record: ActivityRecord;
-    try { record = JSON.parse(line); } catch { throw unreadable(); }
+    try { record = JSON.parse(line); } catch { continue; }
     if (!record || !["created", "input", "turn_end"].includes(record.kind) || !validTime(record.at)
-      || (record.kind === "turn_end" && (typeof record.key !== "string" || !/^[a-f0-9]{64}$/.test(record.key)))) throw unreadable();
+      || (record.kind === "turn_end" && (typeof record.key !== "string" || !/^[a-f0-9]{64}$/.test(record.key)))) continue;
     activity.tracked = true;
     if (record.kind === "created") continue;
     if (record.kind === "turn_end") {
@@ -49,9 +49,21 @@ function parse(file: string): { activity: AgentActivity; completed: Set<string> 
 
 export function readAgentActivity(launch: Launch): AgentActivity { return read(launch).activity; }
 
+/** A tail a power cut left without its newline: the next record must not be glued to it. */
+function unterminated(file: string): boolean {
+  let fd: number;
+  try { fd = fs.openSync(file, "r"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+  try {
+    const { size } = fs.fstatSync(fd), last = Buffer.alloc(1);
+    return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+  } finally { fs.closeSync(fd); }
+}
+
 function append(launch: Launch, record: ActivityRecord): void {
   // Hook and sender must not overwrite each other's metadata snapshots.
-  fs.appendFileSync(activityPath(launch), JSON.stringify(record) + "\n", { mode: 0o600 });
+  const file = activityPath(launch);
+  fs.appendFileSync(file, (unterminated(file) ? "\n" : "") + JSON.stringify(record) + "\n", { mode: 0o600 });
 }
 
 export function initializeAgentActivity(meta: AgentMetadata): void {

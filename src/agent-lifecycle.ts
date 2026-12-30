@@ -3,7 +3,7 @@ import { launchEnvValue } from "./private-env.js";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { agentMetadataPath, cachedRecord, writeJson0600, type AgentMetadata } from "./agent-shared.js";
+import { agentMetadataPath, cachedRecord, isEmptyRecord, writeJson0600, type AgentMetadata } from "./agent-shared.js";
 import { AitermError } from "./errors.js";
 
 const launchId = z.string().regex(/^[a-f0-9]{32}$/);
@@ -44,12 +44,16 @@ export type AgentLifecycle = z.infer<typeof agentLifecycleSchema>;
 type Launch = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
 const file = (meta: Launch, suffix: string) => agentMetadataPath(meta.aiterm_session, meta.launch_id).replace(/\.agent\.json$/, suffix);
 const unavailable = () => new AitermError("AGENT_LIFECYCLE_UNCONFIRMED: Cannot confirm the seat's hibernate/resume record.", 2);
+const EMPTY_IS_ABSENT = new Set([".lifecycle.json", ".resume-attempt.json"]);
 function read<T>(meta: Launch, suffix: string, schema: z.ZodType<T>): T | null {
   const path = file(meta, suffix);
   try {
     const item = fs.lstatSync(path);
     if (!item.isFile() || item.isSymbolicLink() || item.size > 4 * 1024 * 1024) throw unavailable();
-    return cachedRecord(path, item, () => schema.parse(JSON.parse(fs.readFileSync(path, "utf8"))));
+    return cachedRecord(path, item, () => {
+      const text = fs.readFileSync(path, "utf8");
+      return EMPTY_IS_ABSENT.has(suffix) && isEmptyRecord(text) ? null : schema.parse(JSON.parse(text));
+    });
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw unavailable(); }
 }
 export function readAgentResumeRecipe(meta: Launch): AgentResumeRecipe | null {
@@ -84,6 +88,11 @@ export function writeAgentLifecycle(meta: Launch, input: AgentLifecycle): void {
   const value = agentLifecycleSchema.parse(input);
   if (value.launch_id !== meta.launch_id) throw unavailable();
   writeJson0600(file(meta, ".lifecycle.json"), value);
+}
+/** The lifecycle file is there but a power cut left it empty: the seat had been stopping or hibernated. */
+export function agentLifecycleEmptied(meta: Launch): boolean {
+  try { return isEmptyRecord(fs.readFileSync(file(meta, ".lifecycle.json"), "utf8")); }
+  catch { return false; }
 }
 export function cancelAgentStopping(meta: Launch, anchor: string): void {
   const value = readAgentLifecycle(meta);

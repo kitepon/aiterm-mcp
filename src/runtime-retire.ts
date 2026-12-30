@@ -22,13 +22,15 @@ export interface RetireDeps {
   signal(target: NativeProcessIdentity): void;
   now(): number;
   selfPid: number;
+  /** How this OS splits a process command line. Absent: on whitespace (POSIX). */
+  argv?(command: string): string[];
 }
 
-/** An Aiterm server or machine host: the program is the command itself, or node running it (a path with spaces is never matched). */
-export function isAitermEntry(command: string): boolean {
-  const tokens = command.trim().split(/\s+/u);
+/** An Aiterm server or machine host: the program is the command itself, or node running it (POSIX: a path with spaces is never matched). */
+export function isAitermEntry(command: string, argv: (command: string) => string[] = value => value.trim().split(/\s+/u)): boolean {
+  const tokens = argv(command);
   const entry = (token: string) => /(?:^|[/\\])(?:claude-machine-host\.js|aiterm-mcp(?:\.cmd)?|aiterm-mcp[/\\]dist[/\\]index\.js)$/u.test(token);
-  return entry(tokens[0]) || (/(?:^|[/\\])node(?:\.exe)?$/u.test(tokens[0]) && tokens.slice(1, 5).some(entry));
+  return entry(tokens[0]) || (/(?:^|[/\\])node(?:\.[Ee][Xx][Ee])?$/u.test(tokens[0]) && tokens.slice(1, 5).some(entry));
 }
 
 const WARM_MAX_AGE_MS = 15 * 60_000; // remote.ts keeps a warm session 10 minutes; an older server outside every seat is not serving a call
@@ -39,7 +41,7 @@ export async function retireStale(sinceMs: number, force: boolean, deps: RetireD
   const byPid = new Map(rows.map(row => [row.pid, row]));
   const self = new Set<number>();
   for (let row = byPid.get(deps.selfPid); row && !self.has(row.pid); row = byPid.get(row.parent_pid)) self.add(row.pid);
-  const stale = (row: RuntimeProcess) => isAitermEntry(row.command) && Date.parse(row.started_identity) < sinceMs;
+  const stale = (row: RuntimeProcess) => isAitermEntry(row.command, deps.argv) && Date.parse(row.started_identity) < sinceMs;
   const owned = new Set<number>();
   let unread = false;
   for (const seat of deps.seats()) {
@@ -84,6 +86,7 @@ export async function retireStaleHere(sinceMs: number, force: boolean): Promise<
   const core = await import("./core.js");
   return retireStale(sinceMs, force, {
     rows: () => readRuntimeProcesses(false),
+    argv: isWin ? core.windowsCommandLineArgv : undefined,
     seats: () => {
       const listed = core.listSessionsResult().sessions.map(row => row.session_id);
       return [...listed.map(session_id => {

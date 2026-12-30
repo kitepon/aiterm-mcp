@@ -38,12 +38,22 @@ test('repeated completion observations and older events cannot restart the idle 
  assert.equal(readAgentActivity(meta).last_turn_end_at,time(4));
 });
 
-test('launch generation isolates clocks, and malformed or partial records stay unconfirmed',()=>{
+test('a power cut costs only the damaged lines',()=>{
+ const meta=launch();initializeAgentActivity(meta);recordAgentInput(meta,time(5));
+ appendFileSync(file(meta),'\0'.repeat(174)); // the NUL tail a power cut left on the main server
+ assert.deepEqual(readAgentActivity(meta),{tracked:true,last_input_at:time(5),last_turn_end_at:null});
+ recordAgentInput(meta,time(7));
+ assert.equal(readAgentActivity(meta).last_input_at,time(7),'an append after a NUL tail stays readable');
+ appendFileSync(file(meta),'\0\0\0\nnot json\n{"kind":"input","at":"never"}\n');recordAgentTurnEnd(meta,done('after-damage',time(9)));
+ assert.deepEqual(readAgentActivity(meta),{tracked:true,last_input_at:time(7),last_turn_end_at:time(9)},'bad middle lines are skipped');
+});
+
+test('launch generation isolates clocks, and a partial line is skipped and a bad time is refused',()=>{
  const meta=launch();assert.equal(readAgentActivity(meta).tracked,false);
  initializeAgentActivity(meta);recordAgentInput(meta,time(5));
  assert.deepEqual(readAgentActivity({...meta,launch_id:'b'.repeat(32)}),{tracked:false,last_input_at:null,last_turn_end_at:null});
  appendFileSync(file(meta),'{"kind":"turn_end"');
- assert.throws(()=>readAgentActivity(meta),/AGENT_ACTIVITY_UNCONFIRMED/);
+ assert.equal(readAgentActivity(meta).last_input_at,time(5));
  assert.throws(()=>recordAgentInput(launch(),'invalid'),/AGENT_ACTIVITY_UNCONFIRMED/);
  assert.throws(()=>recordAgentTurnEnd(launch(),done('bad',null)),/AGENT_ACTIVITY_UNCONFIRMED/);
 });

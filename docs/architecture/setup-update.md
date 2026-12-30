@@ -72,7 +72,7 @@ BellTeamの端末（macOS arm64/x86_64、Linux x64/arm64）には、利用者の
 
 `retire-stale [--since <epoch秒>] [--force] [--json]`（端末側、新版のcodeで走る）:
 - 入力: `since`（そのcodeが有効になった時刻）。省略時はruntimeの`ACTIVATED`（provisionが入れ替えの瞬間に書く。POSIXは`active` linkのctime。書く前に落ちた run は次のprovision（`ALREADY_CURRENT`でも）が同じ値へ直す）、無ければ`active`、それも無ければ`current`のctime。
-- 対象の席: native sessionのpane以下に、`aiterm-mcp`（`dist/index.js`・binのリンク）か`claude-machine-host.js`のprocessで、`since`より前に始まった物がある席。呼び出し元自身を含む席は触らない。
+- 対象の席: native sessionのpane以下に、`aiterm-mcp`（`dist/index.js`・binのリンク）か`claude-machine-host.js`のprocessで、`since`より前に始まった物がある席。呼び出し元自身を含む席は触らない。コマンド行の分け方は、POSIXは空白区切り、Windowsは引用符を解く`windowsCommandLineArgv`。席の物かどうかは親子の連なりで決まる（Windowsは親を付け替えないので、間のprocessが先に終わるとその下は席の外と読む。`cmd.exe /c`のshimは子を待つので切れない）。
 - 席ごとの結果: `hibernated`（`hibernateAgentSession`。idleで復帰記録があり、次の配送が新版のcodeで起こす）／`busy`（作業中。触らない。idle時計かもう一度の呼び出しで休止する）／`unavailable`（理由つき: 復帰記録が無い、状態が`unknown`など。触らない。BellTeamが`restart_session`で起こし直す）／`ended`（`--force`の時だけ。旧processを終わらせ、席は`exited`になって次の配送のwakeを待つ。作業中のturnは失われる）。
 - 席に属さない旧aiterm-mcp（15分以上前から動き、`since`より前に始まった物）はSIGTERM。warm sessionは10分で入れ替わるので、実作業を切らない。
 - 席の状態・会話・復帰記録は書き換えない。休止は既存の休止の手順そのもの。

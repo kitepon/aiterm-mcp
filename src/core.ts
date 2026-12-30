@@ -69,7 +69,7 @@ import { initializeAgentActivity, recordAgentInput, recordAgentTurnEnd, readAgen
 import { checkIdleSeat, decideIdleSeat, idleMinutes, type IdleSeatSnapshot, type IdleCheckResult } from "./agent-idle.js";
 import { AGENT_IDLE_ENABLED, armAgentIdleClock, endAgentIdleClock, idleClockDeadline, isAgentIdleClockOwner, requestAgentIdleClock, requestAgentIdleClocks } from "./agent-idle-clock.js";
 import { stopProcessTree } from "./process-tree-stop.js";
-import { agentLifecycleSchema, abandonAgentResumeAttempt, readAgentResumeRecoveryOrigin, writeAgentResumeRecoveryOrigin, confirmedAgentResumeRecoveryOrigin, type AgentResumeRecoveryOrigin, readAgentResumeResolution, writeAgentResumeResolution, agentResumeRecordDigest, captureAgentResumeTemplate, readAgentResumeTemplate, writeAgentResumeTemplate, finishAgentResumeConfiguration, refreshAgentResumeRecipe, readAgentIdleClock, retireAgentIdleClock, readAgentResumeRecipe, writeAgentResumeRecipe, agentResumeRecipeDigest, isSecretEnvName, recipeSecretNames, withoutSecretValues, readAgentLifecycle, writeAgentLifecycle, cancelAgentStopping, readAgentResumeAttempt, writeAgentResumeAttempt, readAgentResumeNative, writeAgentResumeNative, type AgentResumeRecipe, type AgentLifecycle, type AgentResumeAttempt, type AgentResumeNative } from "./agent-lifecycle.js";
+import { agentLifecycleSchema, abandonAgentResumeAttempt, readAgentResumeRecoveryOrigin, writeAgentResumeRecoveryOrigin, confirmedAgentResumeRecoveryOrigin, type AgentResumeRecoveryOrigin, readAgentResumeResolution, writeAgentResumeResolution, agentResumeRecordDigest, captureAgentResumeTemplate, readAgentResumeTemplate, writeAgentResumeTemplate, finishAgentResumeConfiguration, refreshAgentResumeRecipe, readAgentIdleClock, retireAgentIdleClock, readAgentResumeRecipe, writeAgentResumeRecipe, agentResumeRecipeDigest, isSecretEnvName, recipeSecretNames, withoutSecretValues, readAgentLifecycle, writeAgentLifecycle, cancelAgentStopping, agentLifecycleEmptied, readAgentResumeAttempt, writeAgentResumeAttempt, readAgentResumeNative, writeAgentResumeNative, type AgentResumeRecipe, type AgentLifecycle, type AgentResumeAttempt, type AgentResumeNative } from "./agent-lifecycle.js";
 import { claudeBannerSettings } from "./started-settings.js";
 import { checkSettingsEnv, wantsCodeMode } from "./settings-env.js";
 import { createCodexGoalObjective, editCodexGoalObjective, submitCodexGoalCommand, type CodexGoalUi } from "./harnesses/codex-goal-editor.js";
@@ -152,7 +152,7 @@ import {
   stateRoot,
   ensureStateRoot,
   agentsDir,
-  agentFilesOf,
+  agentFilesOf, isEmptyRecord,
   withSeatFilesListed,
   withEnsuredStateRoot,
   forgetRecord,
@@ -715,18 +715,24 @@ function isTornHibernatedRecord(name: string): boolean {
   const dir = existingAgentsDir();
   if (!dir) return false;
   try {
-    const files = agentFilesOf(dir, name);
+    // An empty attempt or active-launch counts as absent; an empty lifecycle stays, as a torn lifecycle record.
+    const files = agentFilesOf(dir, name).filter(file => !(/\.(?:resume-attempt|active-launch)\.json$/.test(file) && isEmptyRecordFile(path.join(dir, file))));
     const lifecycles = files.filter(file => file.endsWith(".lifecycle.json"));
     if (!lifecycles.length || files.some(file => file.endsWith(".agent.json") || file.endsWith(".resume-attempt.json"))) return false;
     for (const file of lifecycles) {
       const full = path.join(dir, file), item = fs.lstatSync(full);
       if (!item.isFile() || item.isSymbolicLink() || item.size > 4 * 1024 * 1024) return false;
-      const lifecycle = agentLifecycleSchema.parse(JSON.parse(fs.readFileSync(full, "utf8")));
+      const text = fs.readFileSync(full, "utf8");
+      if (isEmptyRecord(text)) continue; // no state or socket to check
+      const lifecycle = agentLifecycleSchema.parse(JSON.parse(text));
       if (lifecycle.state !== "hibernated" || lifecycle.socket !== SOCK) return false;
     }
     if (files.includes(`${name}.active-launch.json`)) readAgentGeneration(name); // throws when malformed
     return true;
   } catch { return false; }
+}
+function isEmptyRecordFile(file: string): boolean {
+  try { return isEmptyRecord(fs.readFileSync(file, "utf8")); } catch { return false; }
 }
 /** The native listing is known and has no session of this name (an unknown listing is never absence). */
 function nativeKnownAbsent(name: string): boolean {
@@ -2277,8 +2283,9 @@ function agentDormantState(meta: AgentMetadata): "hibernated" | "stopping" | "re
   if (lifecycle) return lifecycle.state;
   if (meta.resumed_from) {
     const previous = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: meta.resumed_from });
-    if (!previous || previous.next_launch_id !== meta.launch_id) return "unknown";
-    if (previous.state !== "ready" && !hasCompletedResumeRecovery(meta)) return previous.state;
+    // No old attempt (lost or emptied by a power cut): this launch is the published one, so it is the seat.
+    if (previous && previous.next_launch_id !== meta.launch_id) return "unknown";
+    if (previous && previous.state !== "ready" && !hasCompletedResumeRecovery(meta)) return previous.state;
   }
   return null;
 }
@@ -2875,7 +2882,10 @@ function tornHibernatedRetirees(live: ReadonlySet<string>, now: number): { name:
       const match = /^([A-Za-z0-9_-]{1,64})\.([a-f0-9]{32})\.lifecycle\.json$/.exec(file);
       if (!match || live.has(match[1])) continue;
       let at = 0;
-      try { at = Date.parse(JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")).at) || 0; } catch { continue; }
+      try {
+        const full = path.join(dir, file), text = fs.readFileSync(full, "utf8");
+        at = isEmptyRecord(text) ? fs.statSync(full).mtimeMs : Date.parse(JSON.parse(text).at) || 0;
+      } catch { continue; }
       const seen = found.get(match[1]);
       if (!seen || at > seen.at) found.set(match[1], { launch_id: match[2], at });
     }
@@ -6563,7 +6573,7 @@ export function isAgentSession(name: string): boolean {
   assertSessionName(name);
   const dir = existingAgentsDir();
   const files = dir ? agentFilesOf(dir, name) : [];
-  const lifecycle = files.some(file => /\.(?:lifecycle|resume-attempt)\.json$/.test(file))
+  const lifecycle = files.some(file => /\.(?:lifecycle|resume-attempt)\.json$/.test(file) && !isEmptyRecordFile(path.join(dir!, file)))
     || files.some(file => file.endsWith(".resume-native.json")) && files.some(file => file.endsWith(".agent.json"));
   if (readAgentGeneration(name) || lifecycle) {
     try { loadAgentMetadata(name); }
@@ -9831,12 +9841,12 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   if (!lifecycle) {
     if (previous.resumed_from) {
       const attempt = readAgentResumeAttempt({ aiterm_session: name, launch_id: previous.resumed_from });
-      if (attempt?.next_launch_id !== previous.launch_id) throw uncertain();
-      if (attempt.state === "resuming" && !ownAttempt && isClaudeMachine(previous) && sessionExists(name)) {
+      if (attempt && attempt.next_launch_id !== previous.launch_id) throw uncertain();
+      if (attempt?.state === "resuming" && !ownAttempt && isClaudeMachine(previous) && sessionExists(name)) {
         try { return await settlePendingResume(name, previous, attempt, readyTimeout); }
         catch (error) { if (error instanceof AgentResumePendingError) watchPendingResume(name); throw error; }
       }
-      if (attempt.state !== "ready" && !hasCompletedResumeRecovery(previous)) {
+      if (attempt && attempt.state !== "ready" && !hasCompletedResumeRecovery(previous)) {
         if (ownAttempt || attempt.state !== "failed") throw uncertain();
         try {
           const native = observeExecutionNativeSessions(name);
@@ -11592,8 +11602,10 @@ export async function openAgentWithInitialPrompt(
   if (opts.session_name) {
     assertSessionName(opts.session_name);
     const name = opts.session_name, saved = opts.require_existing_resume ? null : tryLoadAgentMetadata(name);
-    if (opts.require_existing_resume || (saved && (readAgentLifecycle(saved) || agentDormantState(saved)))) {
-      return withAgentSendLock(name, async () => {
+    // A power cut emptied the lifecycle of a seat with no native: a plain launch resumes its conversation too, never drops it.
+    const emptied = !!saved && agentLifecycleEmptied(saved) && nativeKnownAbsent(name);
+    if (opts.require_existing_resume || (saved && (emptied || readAgentLifecycle(saved) || agentDormantState(saved)))) {
+      const resumedSeat = await withAgentSendLock(name, async (): Promise<Awaited<ReturnType<typeof openAgentWithInitialPrompt>> | null> => {
         let previous: AgentMetadata, recipe: AgentResumeRecipe, preparedLifecycle: AgentLifecycle | null = null;
         try {
           previous = loadAgentMetadata(name);
@@ -11601,7 +11613,12 @@ export async function openAgentWithInitialPrompt(
           let lifecycle = readAgentLifecycle(previous);
           if (opts.require_existing_resume && !lifecycle && kind === previous.kind && !readAgentResumeAttempt(previous)
             && !failedCodexResumeRecipe(previous)) lifecycle = preparedLifecycle = prepareWorkingAgentResume(previous);
-          if ((saved && !isDeepStrictEqual(previous, saved)) || (lifecycle?.state !== "hibernated" && !failedCodexResumeRecipe(previous)) || readAgentResumeAttempt(previous))
+          if (emptied && !lifecycle && !readAgentResumeAttempt(previous)) {
+            try { lifecycle = preparedLifecycle = prepareWorkingAgentResume(previous); }
+            catch (error) { if (error instanceof ExecutionError) throw error; return null; } // cannot be adopted: an ordinary fresh launch
+          }
+          // preparing may fill in a Codex seat's model; it rechecks the stored metadata itself
+          if ((saved && !preparedLifecycle && !isDeepStrictEqual(previous, saved)) || (lifecycle?.state !== "hibernated" && !failedCodexResumeRecipe(previous)) || readAgentResumeAttempt(previous))
             throw new AitermError("AGENT_RESUME_UNCONFIRMED: Could not confirm the resume generation of the saved conversation seat.", 2);
           recipe = lifecycle ? confirmedAgentResumeRecipe(previous, lifecycle) : failedCodexResumeRecipe(previous)!;
         } catch (error) {
@@ -11696,7 +11713,8 @@ export async function openAgentWithInitialPrompt(
               current.initial_prompt_cursor ?? null, { status: "blocked", reason: "startup_failed" });
           }
         });
-      }, AGENT_SEND_UNSENT, !opts.require_existing_resume);
+      }, AGENT_SEND_UNSENT, !opts.require_existing_resume && !emptied);
+      if (resumedSeat) return resumedSeat;
     }
   }
   // ファスト（ADR 0114）。設定の誤りは席を作る前に断る。fastへ出来ない訳がアカウントの都合なら、通常で起こして返りへ訳を入れる。

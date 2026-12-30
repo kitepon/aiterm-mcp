@@ -309,13 +309,20 @@ export function writeJson0600(p: string, v: unknown): void {
   forgetRecord(p);
   // truncate-in-place はクラッシュ/ENOSPC の窓で空・途中 JSON を残すので、temp→rename の原子的置換にする
   const tmp = `${p}.${randomBytes(6).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  const fd = fs.openSync(tmp, "wx", 0o600);
   try {
-    fs.chmodSync(tmp, 0o600);
-  } catch {
-    /* noop */
-  }
-  try {
+    // flushed before the rename: after a power cut the name holds the old record, the new one, or nothing, never an empty new one
+    try {
+      fs.writeFileSync(fd, JSON.stringify(v, null, 2) + "\n");
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {
+      /* noop */
+    }
     fs.renameSync(tmp, p);
   } catch (e) {
     try {
@@ -325,6 +332,11 @@ export function writeJson0600(p: string, v: unknown): void {
     }
     throw e;
   }
+}
+
+/** A record a power cut left empty (0 bytes or only NULs) holds no fact: its readers treat it as absent. */
+export function isEmptyRecord(text: string): boolean {
+  return /^\0*$/.test(text);
 }
 
 export function writeText0600(p: string, text: string): void {
@@ -515,6 +527,7 @@ export function readAgentGeneration(name: string): AgentGeneration | null {
   let body: string;
   try { body = fs.readFileSync(generationPath(name), "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  if (isEmptyRecord(body)) return null;
   try {
     const value = JSON.parse(body);
     if (value.schema !== "aiterm.agent-generation.v1" || typeof value.launch_id !== "string" || !LAUNCH_ID_RE.test(value.launch_id)

@@ -164,26 +164,30 @@ Source: `agent-shared.writeJson0600` renames a temporary file that was never flu
 
 Contract:
 
-1. `writeJson0600` flushes the temporary file (`fsync`) before the rename. After a power cut the name holds the old record, the new record, or nothing.
-2. An **empty record** (0 bytes, or NUL bytes only) of `.lifecycle.json`, `.resume-attempt.json` or `.active-launch.json` counts as absent, for the readers and for the file-name checks of `isAgentSession` and `isTornHibernatedRecord`. It holds no fact to protect.
+1. `writeJson0600` flushes the temporary file (`fsync`) before the rename, and removes it when the write, the flush or the rename fails. After a power cut the name holds the old record, the new record, or nothing.
+2. An **empty record** (0 bytes, or NUL bytes only) of `.lifecycle.json`, `.resume-attempt.json` or `.active-launch.json` counts as absent, for the readers and for the file-name checks of `isAgentSession`. It holds no fact to protect. In `isTornHibernatedRecord` an empty resume attempt or active-launch counts as absent, but an empty lifecycle stays a torn lifecycle record (no state or socket to check); its age for retirement is the file time.
 3. A record with other content that cannot be parsed or validated stays refused. Protects: resuming the wrong conversation or launch.
 4. `agent-activity` skips a line it cannot parse or validate, and an unterminated last line; the other lines count. An append to a file whose last byte is not a newline writes a newline first.
 
 | State | Event | Next state |
 | --- | --- | --- |
-| Lifecycle empty, agent record readable, native absent | observe / list | vanished seat, idle (as without a lifecycle) |
-| Lifecycle empty, agent record readable, native absent | send / `agent_launch` resume | `origin: restart` hibernated record, then the normal resume of the same conversation |
+| Lifecycle empty, agent record readable, native absent | observe / list | a seat without a lifecycle: observe answers `missing`, list keeps it as `vanished` |
+| Lifecycle empty, agent record readable, native absent | send / `agent_launch` (with or without `require_existing_resume`) | `origin: restart` hibernated record, then the normal resume of the same conversation (Claude, Codex, antigravity-machine) |
+| Lifecycle empty, cursor-machine or grok-machine seat, native absent | send / plain `agent_launch` | `AGENT_SESSION_REQUIRED` / an ordinary fresh launch (these cannot resume a vanished seat: restart-resume-only.md) |
+| Lifecycle empty, native absent, the saved conversation cannot be proved | plain `agent_launch` | ordinary fresh launch |
 | Lifecycle empty, native alive | any | live seat; a stop in progress sees the changed record and ends without its effect |
 | Lifecycle empty, agent record absent, native known absent, no resume attempt | observe / send / close / retire | torn record: no seat, and close or retire cleans it |
 | Resume attempt empty, the next launch not published, native absent | send / `agent_launch` | dormant seat without an attempt: normal resume |
-| Resume attempt empty, active-launch names a launch resumed from this one | any | the published launch is the seat: live when its native exists, else vanished and resumable (today `agentDormantState` answers `unknown` for ever when the old attempt is missing) |
-| Active-launch empty, one agent record | any | that launch, as before the first resume |
-| Active-launch empty, several agent records | any | refused with "Close it and launch again" (which launch is current is not known); `pty_close` cleans the records and is the exit |
+| Resume attempt empty or gone, active-launch names a launch resumed from this one, native alive | any | the published launch is the live seat |
+| Same, native absent, the resume had reached ready | send / `agent_launch` | vanished seat: resumed |
+| Same, native absent, ready not reached (no resume template) | send / `agent_launch` | a seat that cannot prove its conversation: `AGENT_SESSION_REQUIRED`; exit `agent_launch` or `pty_close` |
+| Active-launch empty, one agent record, never resumed | any | that launch, as before the first resume |
+| Active-launch empty, several agent records, or one record that is itself a resumed launch | any | refused (which launch is current is not known); `pty_close` cleans the records and is the exit |
 | Activity with unreadable lines | read | values of the readable lines |
 | Activity with an unterminated tail | next append | newline, then the record; readable again |
 | Native listing unknown | any row above that needs absence | refused as today; the next call asks again |
 
-An empty `.agent.json` or `.resume.json` is not repaired: the conversation or its launch settings are known only there. Contract 1 prevents new ones.
+An empty `.agent.json` or `.resume.json` is not repaired: the conversation or its launch settings are known only there. Contract 1 prevents new ones; `pty_close` cleans the seat's records and is the exit.
 
 ### 共有一時領域の信頼（SEC-300 / SEC-301）
 

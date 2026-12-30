@@ -5,7 +5,7 @@ import {NATIVE_PANE_FORMAT} from '../dist/tmux-runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {join} from 'node:path';
+import {join,dirname} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import childProcess from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
@@ -477,6 +477,60 @@ test('a damaged dormant record cannot become an ordinary PTY or a missing seat',
  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),/AGENT_RESUME_UNCONFIRMED/);
  await assert.rejects(core.readOutput(f.name,{screen:true}),/AGENT_RESUME_UNCONFIRMED/);
  assert.equal(readAgentLifecycle(f.meta).state,'hibernated');
+});
+
+// A power cut leaves a renamed record empty (lifecycle-state-ownership "Records damaged by a power cut"; the main server's was 0 bytes).
+const agentStateDir=f=>dirname(agentMetadataPath(f.name,f.meta.launch_id));
+const launches=f=>fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').map(line=>JSON.parse(line).argv);
+const metaOf=f=>JSON.parse(fs.readFileSync(agentMetadataPath(f.name,core.observeSession(f.name).launch_id),'utf8'));
+for(const [label,call] of [
+ ['send',f=>core.sendAgentMessage(f.name,'after-power-cut')],
+ ['plain agent_launch',f=>core.openAgentWithInitialPrompt('codex',{session_name:f.name,agent_done:true,ready_timeout:3000})],
+ ['require_existing_resume',f=>core.openAgentWithInitialPrompt('codex',{session_name:f.name,require_existing_resume:true,ready_timeout:3000})],
+])test(`an empty lifecycle record resumes the same conversation through ${label}`,{skip,timeout:30000},async t=>{
+ const f=await fixture(t);core.openSession('power-cut-bridge');assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ fs.writeFileSync(f.lifecycle,'');
+ // as a seat without a lifecycle: a vanished seat, still listed
+ assert.equal(core.listSessionsResult([],undefined,{all:true}).sessions.find(row=>row.session_id===f.name)?.current_command,'vanished');
+ await call(f);
+ const next=metaOf(f);
+ assert.equal(next.resumed_from,f.meta.launch_id);assert.equal(next.vendor_session_id,f.meta.vendor_session_id);
+ assert.ok(launches(f).at(-1).includes('resume'));assert.ok(launches(f).at(-1).includes(f.meta.vendor_session_id));
+});
+
+test('an empty lifecycle that cannot be adopted leaves plain agent_launch an ordinary fresh launch',{skip,timeout:30000},async t=>{
+ const f=await fixture(t);core.openSession('power-cut-bridge');assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ fs.writeFileSync(f.lifecycle,'');fs.rmSync(f.rollout); // no saved conversation left to prove
+ await core.openAgentWithInitialPrompt('codex',{session_name:f.name,agent_done:true,cwd:process.env.HOME,ready_timeout:3000});
+ for(const until=Date.now()+10000;launches(f).length<2&&Date.now()<until;)await sleep(40); // a launch without a prompt returns before the CLI is up
+ assert.equal(launches(f).length,2);assert.equal(launches(f)[1].includes('resume'),false);
+ assert.equal(fs.existsSync(agentMetadataPath(f.name,f.meta.launch_id)),false,'an ordinary fresh launch of the same name');
+});
+
+test('an empty resume attempt leaves the published launch as the seat, running or vanished',{skip,timeout:60000},async t=>{
+ const f=await fixture(t);core.openSession('power-cut-bridge');assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ await core.sendAgentMessage(f.name,'first-wake');
+ const next=metaOf(f);assert.equal(next.resumed_from,f.meta.launch_id);
+ fs.writeFileSync(f.lifecycle.replace(/\.lifecycle\.json$/,'.resume-attempt.json'),'\0'.repeat(40));
+ assert.notEqual(core.observeSession(f.name).state,'unknown');
+ await core.sendAgentMessage(f.name,'native-alive');assert.equal(launches(f).length,2);
+ assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'kill-session','-t',f.name]).status,0);
+ await core.sendAgentMessage(f.name,'native-gone');
+ assert.equal(metaOf(f).resumed_from,next.launch_id);assert.equal(metaOf(f).vendor_session_id,f.meta.vendor_session_id);
+});
+
+test('an empty active-launch record: one launch record resumes; several are refused until close',{skip,timeout:60000},async t=>{
+ const f=await fixture(t);core.openSession('power-cut-bridge');assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ const pointer=join(agentStateDir(f),`${f.name}.active-launch.json`);
+ fs.writeFileSync(pointer,'');
+ await core.sendAgentMessage(f.name,'one-record');
+ assert.equal(metaOf(f).vendor_session_id,f.meta.vendor_session_id);
+ spawnSync(resolveTmux(),['-S',SOCK,'kill-session','-t',f.name]);
+ fs.writeFileSync(pointer,'');
+ await assert.rejects(core.sendAgentMessage(f.name,'two-records'),/Close it and launch again|AGENT_RESUME_UNCONFIRMED/);
+ assert.equal(launches(f).length,2);
+ core.closeSessionResult(f.name);
+ assert.equal(fs.readdirSync(agentStateDir(f)).some(file=>file.startsWith(f.name+'.')&&file.endsWith('.agent.json')),false);
 });
 
 // 別processからの入力の排他は0.63.12から呼び手の受け持ち（native-runtime.md「Managed-agent first-input ownership」）。

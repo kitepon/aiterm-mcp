@@ -48,8 +48,13 @@ digraph lifecycle {
   required [label="Not resumable (harness / vendor ID / recipe / proof)\nAGENT_SESSION_REQUIRED, input not_sent, records unchanged\ncaller launches fresh under the same name",fillcolor="#fff0d8"];
   closed [label="pty_close / killAll / same-name fresh launch\ncleanupAgentState: before removing .idle-clock.json\nend its sleep worker (owner PID + birth identity; POSIX: its own process group)\nnever the caller's own clock; failure leaves the finite sleep to its token check",fillcolor="#eaf7ed"];
   active -> closed [label="normal close"];
-  torn [label="Torn hibernated record: all lifecycles hibernated on this socket,\nno agent.json / resume-attempt, active-launch readable, native known absent\nobserve: no seat / send: AGENT_SESSION_REQUIRED\nclose and 3-day retirement: cleanupAgentState under the send lock\nany other shape: AGENT_RESUME_UNCONFIRMED",fillcolor="#eaf7ed"];
+  torn [label="Torn hibernated record: all lifecycles hibernated on this socket,\nno agent.json / resume-attempt, active-launch readable, native known absent\nobserve: no seat / send: AGENT_SESSION_REQUIRED\nclose and 3-day retirement: cleanupAgentState under the send lock\nan empty lifecycle also counts as torn (age = file time)\nany other shape: AGENT_RESUME_UNCONFIRMED",fillcolor="#eaf7ed"];
   torn -> closed [label="pty_close / retirement"];
+  emptied [label="Power cut: a record renamed without its data (0 bytes / NULs)\nempty lifecycle / resume attempt / active-launch = absent\nwriteJson0600 now fsyncs before the rename",fillcolor="#fff0d8"];
+  emptied -> vanished [label="empty lifecycle, agent.json readable, native absent\n(send or agent_launch)"];
+  emptied -> torn [label="empty lifecycle, no agent.json"];
+  emptied -> active [label="empty attempt / pointer, one current launch"];
+  emptied -> closed [label="empty pointer, several records: refused; pty_close"];
   statebase [label="Durable state root: AITERM_STATE_BASE > win32 TMPDIR > XDG_RUNTIME_DIR > <home>/.aiterm/state > os.tmpdir()\ndefault mode: stay on os.tmpdir() root until a quiescent process migrates the whole tree (lock + staging + rename, or no-overwrite merge)\nskipped file: legacy kept / fatal I/O: stay legacy, retry later / one marker per legacy root: newRoot/.migrated-from/<hash>\nmigration lock covers stamp, move/merge and delivery-owner registration",fillcolor="#eaf7ed"];
   statebase -> active [label="records survive OS temp cleaning"];
   asleep -> closed [label="dormant close"];

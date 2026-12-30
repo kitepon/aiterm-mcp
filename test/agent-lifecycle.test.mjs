@@ -2,6 +2,8 @@ import './seat-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {dirname} from 'node:path';
+import {syncBuiltinESMExports} from 'node:module';
 import {agentMetadataPath} from '../dist/agent-shared.js';
 import {writeAgentResumeRecipe,readAgentResumeRecipe,agentResumeRecipeDigest,writeAgentLifecycle,readAgentLifecycle,cancelAgentStopping} from '../dist/agent-lifecycle.js';
 const meta={aiterm_session:'lifecycle-fixture',launch_id:'a'.repeat(32),kind:'codex',vendor_session_id:'11111111-2222-4333-8444-555555555555'};
@@ -16,6 +18,17 @@ test('private resume recipes preserve only their matching launch and reject malf
  assert.throws(()=>writeAgentResumeRecipe(meta,{...recipe,executable:'relative'}));
  fs.writeFileSync(file('.resume.json'),'{partial');assert.throws(()=>readAgentResumeRecipe(meta),/UNCONFIRMED/);
  writeAgentResumeRecipe(meta,recipe);
+});
+test('a record is flushed before it takes its name, and a failed flush leaves the old one and no temporary file',t=>{
+ writeAgentResumeRecipe(meta,recipe);const order=[];
+ const sync=t.mock.method(fs,'fsyncSync',()=>{order.push('fsync');});
+ const rename=fs.renameSync;t.mock.method(fs,'renameSync',(a,b)=>{order.push('rename');rename(a,b);});
+ syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+ writeAgentResumeRecipe(meta,recipe);assert.deepEqual(order,['fsync','rename']);
+ sync.mock.mockImplementation(()=>{throw new Error('flush failed');});syncBuiltinESMExports();
+ assert.throws(()=>writeAgentResumeRecipe(meta,{...recipe,model:'other-model'}),/flush failed/);
+ assert.equal(readAgentResumeRecipe(meta).model,'fixture-model');
+ assert.deepEqual(fs.readdirSync(dirname(file('.resume.json'))).filter(name=>name.endsWith('.tmp')),[]);
 });
 test('stopping can be cancelled; a committed hibernation cannot be cancelled accidentally',()=>{
  const state={schema:'aiterm.agent-lifecycle.v1',launch_id:meta.launch_id,state:'stopping',at:new Date().toISOString(),

@@ -303,6 +303,18 @@ test("Claude Code: 文を取った番がAPIエラーで終わった時は、erro
   assert.equal(result.steer.placement, "next_turn");
 });
 
+test("Claude Code: 文を取った番が利用上限で終わった時は、普通の待ちと同じくrate_limitedで返す", async () => {
+  const seat = claudeSeat(HEAD);
+  const waiting = waitSteer(seat, seat.steer());
+  const text = "You've hit your weekly limit · resets 7pm (UTC)";
+  seat.append(prompted(TEXT, 1), said(text, "stop_sequence", 2, { isApiErrorMessage: true, apiErrorStatus: 429 }));
+  const result = await waiting.result;
+  assert.equal(result.outcome, "rate_limited");
+  assert.equal(result.rate_limit, text);
+  assert.equal(result.error, null);
+  assert.ok(result.reset_at);
+});
+
 test("Claude Code: 打った後、待ち行列の行も番を始めた文の行も無い時は、not_taken。ほかの入力が在る間は決めない", async () => {
   const seat = claudeSeat(HEAD);
   const entry = seat.steer();

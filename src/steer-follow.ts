@@ -28,7 +28,7 @@ import {
   sleep,
 } from "./agent-shared.js";
 import type { AgentDoneEvent, AgentMetadata, AgentSteerFate, AgentWaitObservation } from "./agent-shared.js";
-import { claudeApiErrorFromLine, claudeFailureCategory, claudeSessionTranscriptPath } from "./harnesses/claude.js";
+import { claudeApiErrorFromLine, claudeFailureCategory, claudeLimitResetAt, claudeSessionTranscriptPath } from "./harnesses/claude.js";
 import {
   codexCompletionEvent,
   codexResolveCursor,
@@ -544,9 +544,14 @@ async function observeClaudeSteerDone(
       if (!taken || parsed?.type !== "assistant" || parsed.isSidechain === true) continue;
       // Stopが来ない終わり方（APIエラー）は、今までの待ちと同じく、誤りとして返す。
       const failed = claudeApiErrorFromLine(line);
-      if (failed && (failed.session_id === null || failed.session_id === meta.vendor_session_id)) return {
-        ...observed("error", null, taken), at: failed.at, error: failed.text, error_kind: failed.status ? `http_${failed.status}` : null,
-        failure: { category: claudeFailureCategory(failed), execution: "unknown", boundary: null, terminal: false, future_effects: "unknown" } };
+      if (failed && (failed.session_id === null || failed.session_id === meta.vendor_session_id)) {
+        const category = claudeFailureCategory(failed), limited = category === "rate_limited";
+        return {
+          ...observed(limited ? "rate_limited" : "error", null, taken), at: failed.at,
+          ...(limited ? { rate_limit: failed.text, reset_at: failed.at ? claudeLimitResetAt(failed.text, Date.parse(failed.at)) : null } : {}),
+          error: limited ? null : failed.text, error_kind: failed.status ? `http_${failed.status}` : null,
+          failure: { category, execution: "unknown", boundary: null, terminal: false, future_effects: "unknown" } };
+      }
       const at = stamp ? Date.parse(stamp) : NaN;
       for (const digest of claudeAnswerDigests(parsed.message?.content)) answers.set(digest, Number.isFinite(at) ? at : -Infinity);
     }

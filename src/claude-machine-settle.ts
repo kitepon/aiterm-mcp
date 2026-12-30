@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { claudeInputUuid, claudeMachineForeignTurn } from "./claude-machine.js";
 import { parseClaudeOperationMarker } from "./claude-operation-marker.js";
-import { agentClaudeOperationPath, claudeHookScriptPath } from "./harnesses/claude.js";
+import { agentClaudeOperationPath, claudeHookScriptPath, claudeSessionTranscriptPath } from "./harnesses/claude.js";
 import { agentClaudeMachineFilePath, isClaudeMachine, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import type { AgentMetadata } from "./agent-shared.js";
 
@@ -31,6 +31,12 @@ function lastStreamResult(meta: AgentMetadata): { text: string; at: number } | n
     }
   } catch { /* no stream */ }
   return null;
+}
+
+/** Where the released input's part of the transcript ends; unknown without a transcript. */
+function transcriptSize(meta: AgentMetadata): number | undefined {
+  const file = claudeSessionTranscriptPath(meta);
+  try { return file ? fs.statSync(file).size : undefined; } catch { return undefined; }
 }
 
 /** The input the open marker reserves: null without a marker, inputId absent for the older marker forms or an unreadable file. */
@@ -76,6 +82,6 @@ export function releaseStaleMachineMarker(meta: AgentMetadata, hasDone: (inputId
   settleMachineTurnWithoutStop(meta, hasDone, Infinity);
   if (heldMarker(meta)?.inputId !== inputId) return;
   if (!hasDone(inputId)) fs.appendFileSync(meta.event_file!, `${JSON.stringify({ type: "input_released", vendor: "claude", aiterm_session: meta.aiterm_session,
-    launch_id: meta.launch_id, input_id: inputId, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+    launch_id: meta.launch_id, input_id: inputId, transcript_cursor: transcriptSize(meta), at: new Date().toISOString() })}\n`, { mode: 0o600 });
   fs.unlinkSync(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id));
 }

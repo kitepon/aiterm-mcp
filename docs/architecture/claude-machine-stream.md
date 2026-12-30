@@ -142,7 +142,7 @@ host: owed = 送った uuid（uuid の無い行は本数だけ）
 
 番の予約の直前（`releaseStaleMachineMarker`。host idle、input file を読み切り済み、印の uuid が started に無い）
   印の uuid が last_result にある ─> Stop hook が落ちた番として確定（下。中断の番は確定しない）
-  印が残る ─> events へ {type:"input_released", input_id} を書き、印を消す（この input の待ちは input_changed で終わる）
+  印が残る ─> events へ {type:"input_released", input_id, transcript_cursor} を書き、印を消す（この input の待ちは、自分の会話記録の範囲にAPIエラーが無ければ input_changed で終わる: lifecycle-state-ownership.md「The boundary of a Claude input」）
   起動時の指示が pending のまま中断・失敗で終わった席は、この解放の後 initial_prompt を done にする
 ```
 

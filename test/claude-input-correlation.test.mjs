@@ -92,6 +92,90 @@ test("an earlier turn's API error does not end a queued input", { skip: skipAgen
   assert.match(refusal(), /STREAM_KEY_UNSUPPORTED/);
 }));
 
+// A late waiter (bug-claude-late-waiter): input A ends without a Stop, later inputs replace its marker, then A is waited for.
+const userRow = (s, input, parent = null) => ({ type: "user", uuid: claudeInputUuid(input.input_id), parentUuid: parent, sessionId: s.meta.vendor_session_id,
+  timestamp: new Date().toISOString(), message: { role: "user", content: "x" } });
+const errorRow = (s, input, text, status, parent = claudeInputUuid(input.input_id)) => ({ type: "assistant", uuid: `e-${input.input_id}`, parentUuid: parent,
+  isApiErrorMessage: true, sessionId: s.meta.vendor_session_id, timestamp: new Date().toISOString(), apiErrorStatus: status,
+  message: { content: [{ type: "text", text }] } });
+function record(s, ...rows) {
+  const transcript = claudeSessionTranscriptPath(s.meta);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.appendFileSync(transcript, rows.map(row => JSON.stringify(row) + "\n").join(""));
+}
+const last = (s, input) => s.state("idle", { covered: [claudeInputUuid(input.input_id)] });
+const late = (s, input, extra = {}) => core.observeAgentDone(s.sid, { cursor: input.event_cursor, input_id: input.input_id, timeout: 0, ...extra });
+const changed = promise => assert.rejects(promise, /AGENT_WAIT_INPUT_CHANGED/);
+
+for (const [name, text, status, outcome] of [["a usage limit", "You've hit your weekly limit · resets 7pm (UTC)", 429, "rate_limited"],
+  ["another API error", "API Error: 500 upstream", 500, "error"]]) {
+  test(`a waiter that starts after the next input reads its own input's end: ${name}`, { skip: skipAgentDone }, () => seat(async s => {
+    const a = s.receipt;
+    record(s, userRow(s, a), errorRow(s, a, text, status));
+    last(s, a);
+    const b = await core.sendAgentMessage(s.sid, "B");
+    const got = await late(s, a);
+    assert.equal(got.outcome, outcome);
+    assert.equal(got.input_id, a.input_id);
+    assert.equal(got.rate_limit ?? got.error, text);
+    assert.equal(got.failure.boundary.input_id, a.input_id);
+    assert.equal(got.failure.boundary.event_cursor, a.event_cursor);
+    s.state("busy", { started: [claudeInputUuid(b.input_id)] });
+    assert.equal((await late(s, b)).outcome, "running", "B is unaffected");
+  }));
+}
+
+test("three inputs in a row, each waited for late, each give their own end", { skip: skipAgentDone }, () => seat(async s => {
+  const inputs = [s.receipt];
+  for (const [i, text] of ["first", "second", "third"].entries()) {
+    record(s, userRow(s, inputs[i]), errorRow(s, inputs[i], `API Error: 500 ${text}`, 500));
+    last(s, inputs[i]);
+    if (i < 2) inputs.push(await core.sendAgentMessage(s.sid, text));
+  }
+  for (const [i, text] of ["first", "second", "third"].entries()) assert.equal((await late(s, inputs[i])).error, `API Error: 500 ${text}`);
+}));
+
+test("an interrupted input stays input_changed, and the next input's error is never its own", { skip: skipAgentDone }, () => seat(async s => {
+  const a = s.receipt;
+  record(s, userRow(s, a));
+  s.state("idle", { covered: [s.uuid], terminal: "aborted_streaming" });
+  const b = await core.sendAgentMessage(s.sid, "B");
+  record(s, userRow(s, b), errorRow(s, b, "API Error: 500 of B", 500));
+  await changed(late(s, a));
+  assert.equal((await late(s, b)).error, "API Error: 500 of B");
+}));
+
+test("a released input that never reached the transcript does not take a self-started turn's error", { skip: skipAgentDone }, () => seat(async s => {
+  const a = s.receipt;
+  // Claude's own turn hits an error; A has no user row, so it is released before the next input is sent.
+  record(s, { ...userRow(s, a), uuid: "self-user" }, errorRow(s, a, "API Error: 500 self", 500, "self-user"));
+  s.state("idle", { covered: [OTHER], terminal: "aborted_streaming" });
+  await core.sendAgentMessage(s.sid, "B");
+  await changed(late(s, a));
+}));
+
+test("an input sent by an older version (no reservation line) keeps the marker rule", { skip: skipAgentDone }, () => seat(async s => {
+  const a = s.receipt;
+  fs.writeFileSync(s.meta.event_file, fs.readFileSync(s.meta.event_file, "utf8").split("\n").filter(line => !line.includes('"input_reserved"')).join("\n"));
+  record(s, userRow(s, a), errorRow(s, a, "API Error: 500 old", 500));
+  last(s, a);
+  await core.sendAgentMessage(s.sid, "B");
+  await changed(late(s, a));
+}));
+
+test("a terminal seat's late Stop for the earlier input does not complete the input just reserved", { skip: skipAgentDone }, () => seat(async s => {
+  writeAgentMeta(s.sid, { ...s.meta, claude_harness: undefined });
+  const a = s.receipt;
+  record(s, userRow(s, a), errorRow(s, a, "API Error: 500", 500));
+  const b = await core.sendAgentMessage(s.sid, "B");
+  const hook = invokeClaudeStopHook({ ...s.meta, claude_harness: undefined }, "late answer of A", s.meta.vendor_session_id,
+    { transcript_path: claudeSessionTranscriptPath(s.meta) });
+  assert.equal(hook.status, 0, hook.stderr);
+  assert.equal(s.events().at(-1).input_id, undefined);
+  assert.equal(fs.existsSync(s.marker), true);
+  assert.equal((await late(s, b)).outcome, "running");
+}));
+
 // Sparse 4 MiB+ lines: far past the longest JS string, a few blocks on disk.
 function padPastStringLimit(file) {
   const fd = fs.openSync(file, "r+");

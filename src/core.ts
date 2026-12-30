@@ -3748,11 +3748,18 @@ function writeClaudeOperationMarker(meta: AgentMetadata, operationId: string | n
     if (stat && !Number.isSafeInteger(Number(stat.size))) throw new AitermError("CLAUDE_TRANSCRIPT_INVALID: input boundary is too large", 2);
     transcript = { session_id: meta.vendor_session_id, cursor: Number(stat?.size ?? 0), device: stat?.dev.toString() ?? null, inode: stat?.ino.toString() ?? null };
   }
-  withExecutionPreparation(meta.aiterm_session, () => writeJson0600(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id), eventCursor !== undefined ? {
-    schema: "aiterm.claude-operation-marker.v3", operation_id: operation, event_cursor: eventCursor, input_id: inputId, transcript,
-  } : captured ? {
-    schema: "aiterm.claude-operation-marker.v2", operation_id: null, event_cursor: captured.boundary!.event_cursor,
-  } : { schema: "aiterm.claude-operation-marker.v1", operation_id: operation }));
+  withExecutionPreparation(meta.aiterm_session, () => {
+    // The marker names only the input that is open now. The reservation line keeps each input's boundary in the
+    // launch's append-only event log, written first so a reader that sees a new marker also sees its line.
+    if (eventCursor !== undefined && inputId) fs.appendFileSync(meta.event_file!, `${JSON.stringify({ type: "input_reserved", vendor: "claude",
+      aiterm_session: meta.aiterm_session, launch_id: meta.launch_id, input_id: inputId, operation_id: operation, event_cursor: eventCursor,
+      transcript, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+    writeJson0600(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id), eventCursor !== undefined ? {
+      schema: "aiterm.claude-operation-marker.v3", operation_id: operation, event_cursor: eventCursor, input_id: inputId, transcript,
+    } : captured ? {
+      schema: "aiterm.claude-operation-marker.v2", operation_id: null, event_cursor: captured.boundary!.event_cursor,
+    } : { schema: "aiterm.claude-operation-marker.v1", operation_id: operation });
+  });
 }
 
 function readClaudeOperationMarker(meta: AgentMetadata): ClaudeOperationMarker | null {
@@ -4794,6 +4801,36 @@ function parseAgentDoneEvent(line: string, meta: AgentMetadata): AgentDoneParseR
   };
 }
 
+type ClaudeInputTranscript = NonNullable<ClaudeOperationMarker["transcript"]>;
+/** What the event log says about one input: its own reservation, the release of it, and the first input reserved after it. */
+interface ClaudeInputBoundary {
+  own: { event_cursor: number; operation_id: string | null; transcript: ClaudeInputTranscript | null; at: string } | null;
+  released: { transcript_cursor?: number } | null;
+  next: { transcript: ClaudeInputTranscript | null } | null;
+}
+
+function readClaudeInputLine(boundary: ClaudeInputBoundary, line: string, inputId: string): void {
+  if (!line.includes('"input_re')) return;
+  let record: any;
+  try { record = JSON.parse(line); } catch { return; }
+  if (record?.type === "input_reserved") {
+    if (record.input_id === inputId) boundary.own = record;
+    else if (boundary.own) boundary.next ??= record;
+  } else if (record?.type === "input_released" && record.input_id === inputId) boundary.released = record;
+}
+
+/** Where this input's part of the transcript ends; `size` while nothing later bounds it. */
+function claudeInputTranscriptEnd({ own, released, next }: ClaudeInputBoundary, size: number): number {
+  let end = Math.min(size, released?.transcript_cursor ?? size);
+  if (next) {
+    const from = own!.transcript, to = next.transcript;
+    // A later input without a comparable cursor (the file was replaced): nothing here can be told apart from its turn.
+    end = from && to && from.session_id === to.session_id && (from.device === null || (from.device === to.device && from.inode === to.inode))
+      && to.cursor >= from.cursor ? Math.min(end, to.cursor) : Math.min(end, from?.cursor ?? 0);
+  }
+  return end;
+}
+
 /** The record releaseStaleMachineMarker leaves for an input that will never complete. */
 function isInputReleasedLine(line: string, inputId: string): boolean {
   if (!line.includes('"input_released"')) return false;
@@ -4917,6 +4954,13 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
     throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
   }
   if (!scanned.event) {
+    // Reservation lines alone mean the startup turn simply has not ended.
+    if (!scanned.malformedEvents && !tail.trim()) {
+      throw new AitermError(
+        `agent session '${meta.aiterm_session}' is waiting for the startup prompt to complete. ${agentWaitGuide(meta.aiterm_session)}`,
+        2,
+      );
+    }
     const malformed = scanned.malformedEvents ? ` malformed_events=${scanned.malformedEvents}` : "";
     const partial = tail.trim() ? " partial_event=true" : "";
     throw new AitermError(
@@ -5714,6 +5758,9 @@ async function observeAgentDoneInternal(
   const inputId = o.input_id ?? (isClaudeMachine(meta) && marker && o.cursor != null && marker.eventCursor === o.cursor
     && marker.operationId === operationId ? marker.inputId : undefined);
   let otherInputEnded = false;
+  const boundary: ClaudeInputBoundary = { own: null, released: null, next: null };
+  let ownApplied = false;
+  let sawOwnRow = false;
   let capturedTranscript = marker?.transcript;
   let matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
     && marker!.operationId === operationId && (o.cursor != null ? marker!.eventCursor === o.cursor : operationId !== null);
@@ -5759,7 +5806,8 @@ async function observeAgentDoneInternal(
       error: outcome === "rate_limited" ? null : apiError?.text ?? null,
       error_kind: apiError?.status ? `http_${apiError.status}` : null,
       ...(apiError ? { failure: { category: claudeFailureCategory(apiError), execution: sawExecution ? "started" : "unknown",
-        boundary: boundError ? { event_cursor: marker!.eventCursor!, operation_id: operationId, turn_id: null, input_id: marker!.inputId } : null,
+        boundary: boundError ? { event_cursor: boundary.own?.event_cursor ?? marker!.eventCursor!, operation_id: operationId, turn_id: null,
+          input_id: boundary.own ? inputId : marker!.inputId } : null,
         terminal: !!boundError, future_effects: "unknown" } } : {}),
       ...(certifiedQuota ? { quota_exhaustion: { source: "claude_transcript" } } : {}),
     };
@@ -5768,7 +5816,7 @@ async function observeAgentDoneInternal(
     o.signal?.throwIfAborted();
     if (!fs.existsSync(metadataFile)) return observation("closed");
     if (marker && meta.kind === "claude") settleMachineTurnWithoutStop(meta, held => latestAgentDoneEvent(meta, operationId, held) !== null);
-    if (o.input_id && !marker) {
+    if (o.input_id && !marker && !boundary.own) {
       marker = readClaudeOperationMarker(meta);
       capturedTranscript = marker?.transcript;
       matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
@@ -5792,6 +5840,7 @@ async function observeAgentDoneInternal(
       cursor = size;
       const parts = carry.split("\n");
       carry = parts.pop() ?? "";
+      if (inputId) for (const line of parts) readClaudeInputLine(boundary, line, inputId);
       const scanned = scanAgentDoneLines(parts, meta, operationId, inputId);
       malformedEvents += scanned.malformedEvents;
       if (scanned.ambiguousHarnessSession) {
@@ -5815,15 +5864,32 @@ async function observeAgentDoneInternal(
       }
       if (scanned.event) return observation("done", scanned.event);
     }
+    // With the input's own reservation line, its end is read from its part of the transcript even after it was replaced.
+    const own = boundary.own && boundary.own.event_cursor === o.cursor && boundary.own.operation_id === operationId ? boundary.own : null;
+    if (own && !ownApplied) {
+      ownApplied = true;
+      capturedTranscript = own.transcript;
+      transcriptBound = !!own.transcript && own.transcript.session_id === meta.vendor_session_id
+        && (operationId !== null || o.input_id !== undefined || matchesBoundary);
+      if (own.transcript) {
+        transcriptCursor = own.transcript.cursor; follower = null; parentUuid = null;
+        transcriptIdentity = own.transcript.device === null ? null : own.transcript;
+        notBeforeMs = transcriptCursor === 0 ? Date.parse(own.at) : null;
+      }
+    }
+    let superseded = false;
     if (inputId) {
       const current = readClaudeOperationMarker(meta);
-      if ((current && (current.inputId !== inputId || current.eventCursor !== o.cursor)) || (!current && (marker || otherInputEnded))) {
+      superseded = !!((current && (current.inputId !== inputId || current.eventCursor !== o.cursor)) || (!current && (marker || otherInputEnded))
+        || (own && (boundary.next || boundary.released)));
+      // A marker replaced without a reservation line of its own came from an older Aiterm: the marker rule, as for an older A.
+      if (superseded && (!own || (current && current.inputId !== inputId && !boundary.next))) {
         // Stop saves its event before consuming the marker; capture that event
         // if it arrived after this iteration's event-file read.
         if (safeStatSize(meta.event_file) > cursor) continue;
         throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
       }
-      if (!current) {
+      if (!current && !own) {
         if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
         await sleep(AGENT_DONE_POLL_MS); continue;
       }
@@ -5843,20 +5909,31 @@ async function observeAgentDoneInternal(
         transcriptCursor = transcriptSize;
         follower = null;
       }
-      if (transcriptSize > transcriptCursor) {
+      // A later input's line is in the event file before its turn can write here: read it before trusting these bytes.
+      if (own && safeStatSize(meta.event_file) > cursor) continue;
+      const end = own ? claudeInputTranscriptEnd(boundary, transcriptSize) : transcriptSize;
+      if (end > transcriptCursor) {
         // One chunk per round: a wait started again on a long turn has more behind it than one string holds.
         follower ??= new LineFollower(transcriptFile, transcriptCursor, false);
+        let at = follower.offset - follower.pending;
         const lines = follower.read() ?? [];
-        behind = follower.offset > transcriptCursor && follower.offset < transcriptSize;
+        behind = follower.offset > transcriptCursor && follower.offset < end;
         transcriptCursor = follower.offset;
         for (const line of lines) {
+          if (own) {
+            if (at >= end) { transcriptCursor = at; follower = null; break; }
+            at += Buffer.byteLength(line) + 1;
+          }
           if (notBeforeMs !== null) {
             let stamp = NaN;
             try { stamp = Date.parse(JSON.parse(line)?.timestamp); } catch { /* not a record: the checks below ignore it too */ }
             if (Number.isFinite(stamp) && stamp < notBeforeMs) continue;
           }
+          if (boundary.released && !sawOwnRow) sawOwnRow = line.includes(claudeInputUuid(inputId!));
           const apiError = claudeApiErrorFromLine(line);
-          if (apiError && (apiError.session_id === null || apiError.session_id === meta.vendor_session_id))
+          // A released input with no row of its own never started here: the error belongs to a turn claude started by itself.
+          if (apiError && (apiError.session_id === null || apiError.session_id === meta.vendor_session_id)
+            && (!own || !boundary.released || !isClaudeMachine(meta) || sawOwnRow || sawUser && parentUuid === claudeInputUuid(inputId!)))
             return observation(claudeFailureCategory(apiError) === "rate_limited" ? "rate_limited" : "error", null, null, apiError);
           let record: any;
           try { record = JSON.parse(line); } catch { transcriptBound = false; continue; }
@@ -5879,6 +5956,10 @@ async function observeAgentDoneInternal(
     }
     // Read on without sleeping while there is a backlog; a timeout=0 look answers from all of it, as before.
     if (behind && (timeout === 0 || performance.now() < deadline)) continue;
+    if (own && superseded && !behind) {
+      if (safeStatSize(meta.event_file) > cursor) continue;
+      throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
+    }
     // timeout=0 は「待たずに一度だけ見る」照会＝未完了は失敗ではなく running。
     // 1秒以上を指定した待機の未完了は従来どおり timeout で、待ち方の意味は変えない。
     // 最初の周回では必ず見る（timeout=0の照会も1回は見る）。

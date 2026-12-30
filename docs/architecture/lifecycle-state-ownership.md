@@ -54,6 +54,28 @@ State/data flow: `allocation + witness → captured receipt → marker transfer 
 6a. claude-machineの復帰がreadiness待ちの終わりでhostの「組織設定を読めない」拒否の再起動中なら失敗にせずpending（0.70.168）: attemptは`resuming`のまま、席は開き、入力は`AGENT_RESUME_PENDING`で断る。Aitermが`settlePendingResume`でsend lockの下に確かめ、ready→ready_save・attempt=ready、拒否以外の終了→failed。固定の待ち時間は無い。
 6. attempt作成後の失敗はfailed保存を試み、失敗してもresumingが再送を止める。`AgentResumeError`は今回の本文をnot_sentと返す。nativeが作成・起動されたか、保留通知をvendorが別に処理したかまで取り消す意味ではない。 持ち主のprocessが再開の途中で死んだresumingは、再送を止め続けず下の条件で放棄する。
 
+## The boundary of a Claude input
+
+| Record | Writer | Owns | Removed |
+| --- | --- | --- | --- |
+| `<launch>.claude-operation.json` (marker) | send; consumed by the Stop hook, cleared or released by the next send | only the input that is open now | when that input ends or is replaced |
+| `input_reserved` line in `<launch>.events.jsonl` | send, under the send lock, **before** the marker: `{input_id, operation_id, event_cursor, transcript:{session_id,cursor,device,inode}\|null, at}` | where each input begins | with the seat |
+| `input_released` line | `releaseStaleMachineMarker`: `{input_id, transcript_cursor?, at}` | an input that will never complete | with the seat |
+
+A wait bound to input A (`input_id`, or a machine seat's dispatch cursor) reads A's own reservation line. A's part of the transcript runs from its cursor to the earlier of the release and the next reservation on the same file (open-ended while neither exists; a later reservation on a replaced file leaves nothing to read).
+
+| A's facts | later input reserved | answer |
+| --- | --- | --- |
+| `agent_done` with A's `input_id` | any | `done`, or `error` / `rate_limited` from the API error that ended the turn |
+| no `agent_done`, API error in A's part | any | `error` / `rate_limited` |
+| no `agent_done`, no error, A's part read to its end | yes | `input_changed` |
+| released, claude-machine, no row carrying A's uuid in A's part | any | `input_changed` (the error there is a self-started turn's) |
+| no `agent_done`, no error, marker is A's | no | `running` / `timeout` |
+| no `input_reserved` line for A, or for the input that replaced it (sent by an older Aiterm) | any | the marker rule: replaced or released = `input_changed` |
+| transcript replaced or shorter than A's cursor | yes | `input_changed`, never another turn's error |
+
+A terminal seat has no uuid per input, so attribution inside A's part is by byte range. Its Stop hook ignores the marker when the transcript has not grown since that input was reserved (an earlier input's late Stop). Everything is read from disk, so a restarted waiter answers the same.
+
 ## dispatch・差し込み・取消・close
 
 [入力受付SVG](send-admission.svg) / [PNG](send-admission.png)、[取消/closeSVG](close-interrupt.svg) / [PNG](close-interrupt.png)。

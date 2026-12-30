@@ -2288,10 +2288,17 @@ export function observeSession(name: string, cursor?: string, table?: ProcessTab
   const state = agentDormantState(meta);
   if (!state) return observeNativeSession(name, cursor, false, table);
   if (cursor !== undefined) decodeActivityCursor(cursor, name);
+  return observeDormantSeat(name, meta, state, () => nativeSessionExists(name));
+}
+
+/** A dormant seat's answer. `nativeExists` is asked before and after the recipe check: observeSession reads the
+ * multiplexer each time, readSeatTurns answers both from the one listing of its call. */
+function observeDormantSeat(name: string, meta: AgentMetadata, state: NonNullable<ReturnType<typeof agentDormantState>>,
+  nativeExists: () => boolean): SessionObservation {
   const result = emptySessionObservation(name, true);
   result.harness = agentHarness(meta); result.launch_id = meta.launch_id;
   result.state = "unknown"; result.reason = `agent_${state}`; result.pane_alive = null;
-  const native = nativeSessionExists(name);
+  const native = nativeExists();
   if (state !== "hibernated" || native) {
     if (native && state === "hibernated") result.reason = "resume_native_conflict";
     return result;
@@ -2301,7 +2308,7 @@ export function observeSession(name: string, cursor?: string, table?: ProcessTab
   catch { result.reason = "resume_unconfirmed"; return result; }
   // Discard the old pane's cursor; hibernation proves absence, not an activity delta.
   if (!isDeepStrictEqual(loadAgentMetadata(name), meta) || agentDormantState(meta) !== "hibernated"
-    || nativeSessionExists(name)) return result;
+    || nativeExists()) return result;
   // A seat whose native vanished (container replaced) and was adopted at send/launch is not an idle seat (Kiro, 2026-11-13).
   result.state = "hibernated"; result.reason = "origin" in lifecycle && lifecycle.origin === "restart" ? "native_vanished" : "idle_timeout";
   result.pane_alive = false; result.harness_alive = false; result.pending_child_deliveries = 0;
@@ -5134,10 +5141,12 @@ export interface SeatTurnsResult {
 export function readSeatTurns(sessionIds: string[]): SeatTurnsResult {
   const seats: SeatTurnsResult["seats"] = [], unread: string[] = [];
   const observedAt = new Map<string, number>();
-  let native: ReturnType<typeof listNativeSessionRows> | null = null;
-  // One listing for the call: a Claude seat with no native session and no lifecycle vanished (pty_list "vanished") and runs no turn.
+  let native: ReturnType<typeof listNativeSessionRows> | { error: unknown } | null = null;
+  // One listing for the call, failed or not: it answers every hibernated seat, and every Claude seat with no lifecycle whose
+  // native session vanished (pty_list "vanished"). Neither runs a turn.
   const vanished = (name: string) => {
-    native ??= listNativeSessionRows();
+    if (!native) try { native = listNativeSessionRows(); } catch (error) { native = { error }; }
+    if ("error" in native) throw native.error;
     if (native.unread.includes(name)) throw new PaneReadFailure("Cannot get the session list: a session was not read", 2);
     return !native.rows.some(([listed]) => listed === name);
   };
@@ -5147,7 +5156,8 @@ export function readSeatTurns(sessionIds: string[]): SeatTurnsResult {
     let turn: SeatTurn | ManagedSeatTurn | null | typeof SPAN_HELD = null;
     try {
       const state = agentDormantState(meta);
-      turn = state ? (state === "hibernated" && observeSession(name).state === "hibernated" ? { state: "idle" } : null)
+      turn = state ? (state === "hibernated" && observeDormantSeat(name, meta, state, () => !vanished(name)).state === "hibernated"
+          ? { state: "idle" } : null)
         : meta.kind === "codex" ? codexSeatTurn(meta) ?? freshCodexSeatTurn(meta)
         : meta.kind === "claude" && vanished(name) ? { state: "idle" } : readManagedSeatTurn(meta);
     } catch { /* 読めない席は、分からないまま返す */ }

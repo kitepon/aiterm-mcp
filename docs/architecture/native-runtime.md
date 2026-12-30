@@ -106,7 +106,7 @@ A macOS `/bin/ps` can sit in uninterruptible sleep, where `SIGKILL` does not end
 
 A missed deadline means unknown, never exited: a resume attempt is abandoned only on `missing_pid` or a proven different birth (`settleInterruptedResume`). No cap on leftover `ps` processes blocks a creation or resume probe.
 
-### One time limit for a whole send (design, BugHub 8c23f7cd)
+### One time limit for a whole send (BugHub 8c23f7cd)
 
 Cause (macOS, 2026-12-30): a send read the full process table twice. One `/bin/ps` may take its 60 s deadline, and `freshShared` makes a caller that arrives during a run wait for the next one, so one read can take 120 s and one send 240 s. BellTeam stops waiting for `pty_send` at 180 s, and the text was written 31-34 s after that. A table that misses its deadline is "unknown" and the send goes on anyway, so the long wait protected nothing.
 
@@ -152,6 +152,7 @@ A gate is one synchronous check: monotonic now >= deadline, or `signal.aborted`.
 | written | the send returns or fails | closed | unchanged |
 | expired | the work reaches a gate | closed | it stops there. Gates: its turn in the seat queue, after the resume, each ready sample, before `before_send`, before the steer record, and the last check before the first text |
 | expired | a resume is running | expired | the resume is finished, not abandoned (an abandoned one would leave the seat in `resuming`); the next gate then stops the send |
+| expired | the caller was answered and the work goes on | expired | the work, not the answered request, is what shutdown counts: retire waits until it has ended, and stdin end waits for it inside the existing 15 s grace ([runtime-adoption.md](runtime-adoption.md)) |
 | expired | the process ends | closed | nothing is stored, so nothing is replayed after a restart |
 
 The state belongs to one call and lives in memory only. The seat lock is held until the work has stopped at its gate, so a retry waits its turn and cannot overtake it. A send that stops at a gate after `before_send` ran ends in this order: the work stops, `core` calls the `unsent(error)` hook, `index` marks the registration failed there (`delivery.failed`, synchronous, releases the claim), then `core` releases the seat lock. Otherwise the resend would meet the claim and be refused with `PARENT_RESULT_PENDING`. `before_send` gets no deadline of its own: for a local seat it reads and writes local files only (`beforeChange` observes with timeout 0). The optional `execution.bind` port, which the shipped server does not wire, must bring its own deadline.
@@ -163,7 +164,8 @@ Relay to another machine: the first Aiterm starts the clock. When it issues the 
 | Port | Owner | In / out |
 |---|---|---|
 | `readDarwinProcessTable(waitMs?)` | `process-runtime` | rows, or `{error: ProcessProbeError ETIMEDOUT}` after `waitMs`; the shared run goes on for its other callers |
-| `sendAgentMessage(name, text, {limit_ms, signal, unsent, ...})` | `core` | owns the state above; `pty_send` in `index` passes all three |
+| `sendAgentMessage(name, text, {limit_ms, signal, unsent, behind, ...})` | `core` | owns the state above; `pty_send` in `index` passes all four |
+| `behind(work)` | `core` and the relay in `index` -> `index` | the send's own promise, given before the early answer can happen; `index` hands it to the retire drain and, through `createAitermServer({behind})`, to the stdin-end wait |
 | `callRemoteTool(..., beforeIssue)` | `remote` | called synchronously right before `callTool`; returns the `_meta` to add, or throws the refusal and nothing is issued |
 | `_meta["aiterm/send_limit_ms"]` | `index` (relay writes, terminal reads) | positive integer |
 

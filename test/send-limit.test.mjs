@@ -54,8 +54,8 @@ function seat(t, ready = true) {
   t.after(() => { try { core.closeSession(sid); } catch { /* a darwin-named seat closes with killAll */ } });
   return sid;
 }
-function mcp(t) {
-  const server = createAitermServer(), client = new Client({ name: "send-limit-test", version: "1" });
+function mcp(t, options) {
+  const server = createAitermServer(options), client = new Client({ name: "send-limit-test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   t.after(() => client.close());
   return server.connect(b).then(() => client.connect(a)).then(() => client);
@@ -247,7 +247,8 @@ const pin = { known_hosts_file: "/k/known_hosts", identity_agent: "/run/agent.so
 
 for (const [kind, extra] of [["per-call", {}], ["warm", { user: "kite", ssh: pin }]]) {
   test("relay (" + kind + "): passes the remaining time, refuses before issue, and never not_started once issued", { skip, timeout: 60000 }, async t => {
-    const client = await mcp(t);
+    let working = 0;
+    const client = await mcp(t, { behind: work => { working++; const done = () => { working--; }; work.then(done, done); } });
     const send = (host, limit, options) => client.callTool({ name: "pty_send", arguments: { session_id: "t1", text: "look", force: true, remote: { host: host + "-" + kind, ...extra } },
       _meta: { "aiterm/send_limit_ms": limit } }, undefined, options);
     fs.rmSync(relayLog, { force: true }); fs.writeFileSync(delay, "3500");
@@ -260,6 +261,7 @@ for (const [kind, extra] of [["per-call", {}], ["warm", { user: "kite", ssh: pin
     fs.rmSync(relayLog, { force: true }); fs.writeFileSync(delay, "0"); fs.writeFileSync(probeDelay, "");
     t.after(() => fs.rmSync(probeDelay, { force: true }));
     const refused = await send("slow", 300);
+    assert.equal(working, 1, "the relay's work behind the early answer is still counted for shutdown");
     assert.equal(refused.isError, true);
     assert.equal(refused._meta["aiterm/send_effect"].effect, "not_started");
     assert.equal(refused._meta["aiterm/error_code"].code, "AGENT_SEND_BUSY");

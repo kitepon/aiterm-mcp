@@ -101,10 +101,14 @@ export function createAitermServer(options: {
   runtimeAdoption?: RuntimeAdoptionConfig;
   // agent_stop's keys and goal pause: injectable for tests; the real ones when absent.
   stop?: StopDependencies;
+  // Work that goes on after its request was answered (an expired or cancelled send). main() waits for it at stdin end.
+  behind?: (work: Promise<unknown>) => void;
 } = {}): McpServer {
 const server = new McpServer({ name: "aiterm", version: pkg.version });
 // Assigned below once manager closure exists; the request wrapper only reads it.
 let adoption: RuntimeAdoption | null = null;
+// An early answer ends the handler, so retire and stdin end count the work itself.
+const keepBehind = (work: Promise<unknown>) => { adoption?.track(work); options.behind?.(work); };
 const goalOrigin = options.goalOrigin;
 if (goalOrigin !== undefined && typeof goalOrigin !== "function") throw new Error("Invalid trusted goal provenance adapter");
 // 誤りの返りでは、Claude Code親は受け口のPostToolUse hookを走らせず、配送を結ばなかった呼び出しの置き場が残る。
@@ -487,7 +491,9 @@ async function readRemoteImage(target: RemoteTarget, args: any, extra: any): Pro
 
 async function sendRemote(target: RemoteTarget, args: any, extra: any): Promise<any> {
   const gate = new core.SendGate(String(args.session_id), core.sendLimitMs(extra?._meta?.["aiterm/send_limit_ms"]), extra?.signal);
-  return gate.answer(relaySend(target, args, extra, gate));
+  const work = relaySend(target, args, extra, gate);
+  keepBehind(work);
+  return gate.answer(work);
 }
 
 async function relaySend(target: RemoteTarget, args: any, extra: any, gate: core.SendGate): Promise<any> {
@@ -780,7 +786,7 @@ registerRemoteAwareTool(
         const receipt = await core.sendAgentMessage(session_id, text, { raw, before_send: delivery?.before_send, preface,
           follow: true, images: image,
           limit_ms: core.sendLimitMs(extra?._meta?.["aiterm/send_limit_ms"]) - (performance.now() - arrived), signal: extra?.signal,
-          unsent: e => delivery?.failed(e) });
+          unsent: e => delivery?.failed(e), behind: keepBehind });
         if (receipt.schema === "aiterm.agent-steer.v1") {
           const follow = receipt.follow ?? null;
           return {
@@ -2369,16 +2375,23 @@ async function main(): Promise<void> {
   // A bound remote terminal sends its private values first (remote-terminal.md R5); never through argv or env.
   const privateLine = process.argv.includes("--private-env-stdin");
   if (privateLine) setPrivateEnv(await readPrivateEnvLine(process.stdin));
-  const server = createAitermServer();
+  // Piped batch callers close stdin right after writing requests: close only once every received request has written its response
+  // and no send is still working behind its answer.
+  const pending = new Set<string | number>();
+  const behind = new Set<Promise<unknown>>();
+  let stopping = false;
+  let stdinEnded = false;
+  const drained = () => pending.size === 0 && behind.size === 0;
+  const server = createAitermServer({ behind: work => {
+    behind.add(work);
+    const done = () => { behind.delete(work); if (stdinEnded && drained()) closeNow(); };
+    work.then(done, done);
+  } });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   // The private line reader paused stdin; the transport's listener is attached now, so nothing is lost.
   if (privateLine) process.stdin.resume();
   // The stdio transport ignores stdin EOF; without this a live handle (wait watcher, delivery interval) keeps the process and its sshd channel after the client left.
-  // Piped batch callers close stdin right after writing requests: close only once every received request has written its response.
-  const pending = new Set<string | number>();
-  let stopping = false;
-  let stdinEnded = false;
   const closeNow = () => {
     if (stopping) return;
     stopping = true;
@@ -2394,12 +2407,12 @@ async function main(): Promise<void> {
   transport.send = async (msg: JSONRPCMessage) => {
     try { await origSend(msg); } finally {
       if ("id" in msg && msg.id !== undefined && !("method" in msg)) pending.delete(msg.id);
-      if (stdinEnded && pending.size === 0) closeNow();
+      if (stdinEnded && drained()) closeNow();
     }
   };
   const onStdinEnd = () => {
     stdinEnded = true;
-    if (pending.size === 0) return closeNow();
+    if (drained()) return closeNow();
     setTimeout(closeNow, 15000).unref(); // abandoned long wait (agent_wait after the client left) must not hold the process
   };
   process.stdin.once("end", onStdinEnd);

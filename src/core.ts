@@ -10365,7 +10365,9 @@ export async function sendAgentMessage(
   o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[];
     limit_ms?: number; signal?: AbortSignal;
     /** A send that stops with no text written after before_send ran: called while the seat lock is still held. */
-    unsent?: (error: unknown) => void } = {},
+    unsent?: (error: unknown) => void;
+    /** The work itself, which outlives an early answer: shutdown waits for it, not for this call's result. */
+    behind?: (work: Promise<unknown>) => void } = {},
 ): Promise<AgentSendReceipt> {
   assertExecutionContext(name);
   assertSessionName(name);
@@ -10380,7 +10382,7 @@ export async function sendAgentMessage(
     registered = true;
     await sendGate.exit(() => o.before_send!(boundary));
   });
-  return gate.answer(withAgentSendLock(name, () => sendGate.run(gate, async () => {
+  const work = withAgentSendLock(name, () => sendGate.run(gate, async () => {
     try {
       gate.check();
       // A resume is finished, never abandoned half way: it runs outside the gate, and the gate after it stops the send.
@@ -10391,7 +10393,9 @@ export async function sendAgentMessage(
       if (registered && !gate.written) o.unsent?.(error);
       throw error;
     }
-  })));
+  }));
+  o.behind?.(work);
+  return gate.answer(work);
 }
 
 async function sendAgentMessageInLock(

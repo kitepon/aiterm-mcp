@@ -14,7 +14,7 @@ import {
   agentsDir,
   assertSessionName,
   LAUNCH_ID_RE,
-  readFileRange,
+  fileLines,
   safeStatSize,
   writeJson0600,
 } from "./agent-shared.js";
@@ -140,7 +140,7 @@ function claudeText(content: unknown): string {
   return content.map((part: any) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("");
 }
 
-export function claudeInterimWords(lines: readonly string[], notBeforeMs: number | null = null): Found[] {
+export function claudeInterimWords(lines: Iterable<string>, notBeforeMs: number | null = null): Found[] {
   const words: Found[] = [];
   for (const line of lines) {
     const record = parse(line);
@@ -162,7 +162,7 @@ export function claudeInterimWords(lines: readonly string[], notBeforeMs: number
 
 // ---------------------------------------------------------------- Codex
 
-export function codexInterimWords(lines: readonly string[]): Found[] {
+export function codexInterimWords(lines: Iterable<string>): Found[] {
   const words: Found[] = [];
   for (const line of lines) {
     const record = parse(line);
@@ -204,14 +204,14 @@ function grokRealUser(record: any): boolean {
   return record?.type === "user" && !("synthetic_reason" in record);
 }
 
-export function grokUserCount(lines: readonly string[]): number {
+export function grokUserCount(lines: Iterable<string>): number {
   let count = 0;
   for (const line of lines) if (grokRealUser(parse(line))) count++;
   return count;
 }
 
 /** boundary+1番目のuser発話（このturnの依頼）以後のassistantのうち、言葉と道具の呼び出しを両方持つもの。 */
-export function grokInterimWords(lines: readonly string[], boundary: number): Found[] {
+export function grokInterimWords(lines: Iterable<string>, boundary: number): Found[] {
   const words: Found[] = [];
   let users = 0;
   for (const line of lines) {
@@ -231,7 +231,7 @@ export function grokInterimWords(lines: readonly string[], boundary: number): Fo
  * boundary+1番目のuser発話（このturnの依頼）以後で、あとにtool_useが続いたtextの塊。
  * 次にuser発話かturn_endedが来た塊はそのturnの最後の回答なので含めない。末尾で行き先が決まっていない塊も待つ。
  */
-export function cursorInterimWords(lines: readonly string[], boundary: number): Found[] {
+export function cursorInterimWords(lines: Iterable<string>, boundary: number): Found[] {
   const words: Found[] = [];
   let users = 0;
   let pending: string[] = [];
@@ -268,11 +268,11 @@ function grokChatHistory(meta: AgentMetadata): string | null {
   return dir ? path.join(dir, "chat_history.jsonl") : null;
 }
 
-function readLines(file: string | null, from = 0): string[] {
-  if (!file) return [];
-  const size = safeStatSize(file);
-  if (size <= from) return [];
-  return readFileRange(file, from, size).toString("utf8").split("\n");
+function* readLines(file: string | null, from = 0): Generator<string> {
+  if (!file || safeStatSize(file) <= from) return;
+  try {
+    yield* fileLines(file, from);
+  } catch { /* unreadable: no words */ }
 }
 
 /**
@@ -329,16 +329,18 @@ export function interimFromNow(meta: AgentMetadata, eventCursor: number): Interi
 }
 
 /** 渡された位置より後に書かれた合間の言葉。位置の単位がharnessと合わない時は、言葉なし。 */
-function codexLinesFrom(meta: AgentMetadata, boundary: number): string[] {
+function* codexLinesFrom(meta: AgentMetadata, boundary: number): Generator<string> {
   const { transcript: file, offset } = codexResolveCursor(meta, boundary);
   const retiredTurn = codexResumeTurnId(meta, meta.vendor_session_id);
-  return readLines(file, file ? Math.max(offset, codexResumeCursor(meta, file)) : offset).filter(line => {
-    if (!retiredTurn) return true;
-    try {
-      const payload = JSON.parse(line)?.payload;
-      return payload?.turn_id !== retiredTurn && payload?.internal_chat_message_metadata_passthrough?.turn_id !== retiredTurn;
-    } catch { return false; }
-  });
+  for (const line of readLines(file, file ? Math.max(offset, codexResumeCursor(meta, file)) : offset)) {
+    if (retiredTurn) {
+      try {
+        const payload = JSON.parse(line)?.payload;
+        if (payload?.turn_id === retiredTurn || payload?.internal_chat_message_metadata_passthrough?.turn_id === retiredTurn) continue;
+      } catch { continue; }
+    }
+    yield line;
+  }
 }
 
 /** From the start of a Claude file (boundary 0) nothing older than this turn's dispatch (or, for a launch turn, the seat's creation) belongs to it. */

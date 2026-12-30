@@ -774,6 +774,36 @@ test("readAgentTranscript: Codex の単一 output_text を直近完了 turn か�
   });
 });
 
+// Sparse 4 MiB+ lines: far past the longest JS string, a few blocks on disk.
+function padPastStringLimit(file) {
+  const fd = fs.openSync(file, "r+");
+  try {
+    let size = fs.fstatSync(fd).size;
+    for (const end = size + 560 * 1024 * 1024; size < end;) { size += 4 * 1024 * 1024 + 12345; fs.writeSync(fd, "\n", size - 1); }
+  } finally { fs.closeSync(fd); }
+}
+
+test("readAgentTranscript: a Codex answer is read from a rollout longer than one string", { skip: skipAgentDone }, async () => {
+  await withFakeCodexHome(async () => {
+    const [sid] = core.openAgent("codex", { agent_done: true });
+    try {
+      const turnId = "long-turn";
+      const meta = bindTranscriptTurn(sid, "long-rollout", turnId);
+      const file = writeCodexTranscript(meta, "long-rollout", [{ type: "session_meta", payload: { id: "long-rollout" } }]);
+      padPastStringLimit(file);
+      fs.appendFileSync(file, [
+        { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Long answer" }],
+          internal_chat_message_metadata_passthrough: { turn_id: turnId } } },
+        { type: "event_msg", payload: { type: "task_complete", turn_id: turnId } },
+      ].map(record => JSON.stringify(record) + "\n").join(""));
+      assert.match(await core.readAgentTranscript(sid), /Long answer/);
+      fs.rmSync(file);
+    } finally {
+      core.closeSession(sid);
+    }
+  });
+});
+
 test("readAgentTranscript: 配送用本文は完了turnを指定して無削減で回収する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
     const [sid] = core.openAgent("codex", { agent_done: true });

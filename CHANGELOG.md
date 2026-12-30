@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.200] - 2026-12-30
+
+- Fixed: a wait started again on a very long turn no longer fails. It read everything the conversation record had gained since the input at once, and above about 512 MiB that cannot be held as one text, so a turn still running was reported as `AITERM_WAIT_FAILED`. Records are now read in 4 MiB pieces, in the Claude wait and in the completion, answer and interim reads of Codex, Cursor and Grok.
+- Fixed: `pty_list` with `include: ["turn"]` no longer slows down with every hibernated seat. All of them are answered from one session listing per call instead of two listings per seat.
+
 ## [0.70.199] - 2026-12-30
 
 - Fixed: `pty_send` to a busy machine can no longer write its text after the caller has given up. The whole send up to its first text has a 120 s limit; past it, or when the caller cancels, the send is refused with `AGENT_SEND_BUSY` (`not_started`) and nothing is written. A relaying Aiterm passes the remaining time to the terminal.
@@ -4132,7 +4137,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.199...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.200...HEAD
+[0.70.200]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.199...v0.70.200
 [0.70.199]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.198...v0.70.199
 [0.70.198]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.197...v0.70.198
 [0.70.197]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.196...v0.70.197

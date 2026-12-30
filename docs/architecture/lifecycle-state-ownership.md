@@ -66,6 +66,17 @@ A resumed launch has no turn end of its own until it gets an input, so the settl
 | Machine seat: state is `idle` with nothing pending and no `last_result`; every byte of the input file is consumed and it holds no `user` line (control lines written by resume and settings changes do not count) |
 | Other hook-route terminal seats: the event file exists. `grok_transcript` / `cursor_transcript` routes never use this fact (their inherited transcript already gives a turn end) |
 
+### Settings check before the clock hibernates
+
+The clock hibernates a Claude or Codex seat only when the settings it runs now match the resume recipe. A terminal seat is read through its own menu (`/model`, `/status`; `harnesses/idle-settings.ts`). A machine seat has no menu — a slash command written to its input would reach the model as a user message — so **the check never writes to a machine seat**. It compares one read of the host's state file in every snapshot, up to the stop signal:
+
+| Confirmed when all hold (missing, unreadable or different = unconfirmed, `native_configuration_unconfirmed`) |
+| --- |
+| state `idle`, nothing pending, `started` present, every input byte consumed |
+| `applied.model`, `applied.effort` and `applied.fast` equal the recipe's model, reasoning effort and fast |
+
+`applied` is the vendor's report, not the request. Claude: the host asks `get_settings` again after every settings line is answered and after every result; it is null while a report is owed and while `ultracode` is on. Codex: the overrides the host sends with every turn, over the thread reply; service tier `priority` = fast, `default` = standard, anything else = unconfirmed. A host started before these fields existed stays unconfirmed (retire-stale and explicit hibernate do not use this check). A recipe holding a model alias never matches, as before.
+
 Text typed by hand or sent with `pty_key` is not recorded as an input (the same as after any finished turn); the screen state protects the running turn. A new launch that was never resumed is not covered. Stopping a Codex seat without a turn pins the inherited last turn in the resume proof; an unfinished turn is still refused.
 
 ## dispatch・差し込み・取消・close

@@ -73,6 +73,16 @@ test("host: start opens a thread, reports the started settings and the hooks Cod
   assert.deepEqual(t.last().untrusted_hooks, [{ key: "a:stop:0:0", event: "stop", status: "untrusted" }]);
 });
 
+test("host: applied reads priority as fast, default as standard and any other service tier as unconfirmed", () => {
+  for (const [serviceTier, fast] of [["priority", true], ["default", false], ["flex", null], [null, null], [undefined, null]]) {
+    const t = makeHost({ mode: "resume", thread: "OLD" });
+    t.host.start(); t.reply(t.out[0], {});
+    t.reply(t.out[2], { thread: { id: "OLD" }, model: "gpt-6-luna", reasoningEffort: "low", serviceTier });
+    t.reply(t.calls("hooks/list")[0], { data: [] });
+    assert.deepEqual(t.last().applied, { model: "gpt-6-luna", effort: "low", fast }, String(serviceTier));
+  }
+});
+
 test("host: resume and fork name the thread; a failed open ends the seat as exited", () => {
   const r = makeHost({ mode: "resume", thread: "OLD", sandbox: "read-only" });
   r.host.start(); r.reply(r.out[0], {});

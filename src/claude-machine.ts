@@ -5,6 +5,8 @@ export type ClaudeMachineState = "starting" | "idle" | "busy" | "blocked" | "exi
 export type ClaudeMachineReason = "tool_approval" | "unknown_dialog";
 /** A request waiting for an answer; `stream_offset` / `stream_end` are where its line sits in the stream file (bytes). */
 export interface ClaudeMachinePending { request_id: string; subtype: string; tool_name: string | null; stream_offset: number; stream_end: number }
+/** The settings the next turn of a machine seat runs, as the vendor reports them; the idle check compares these with the resume recipe. */
+export interface MachineAppliedSettings { model: string; effort: string | null; fast: boolean | null }
 /** What the host derives from the events (claude-machine-state.json). */
 export interface ClaudeMachineStateFile {
   schema: "aiterm.claude-machine-state.v1";
@@ -20,6 +22,8 @@ export interface ClaudeMachineStateFile {
   started?: { model: string; effort: string | null };
   /** Live effective model, effort, permission mode, and optional host plan auto-approve policy tracked from init/status/get_settings/control requests. */
   current?: { model: string | null; effort: string | null; permission_mode: string | null; plan_auto_approve?: boolean };
+  /** Claude's latest get_settings report (asked again after every settings line and result); null while that report is owed. */
+  applied?: MachineAppliedSettings | null;
   exited: boolean;
   at: string;
 }

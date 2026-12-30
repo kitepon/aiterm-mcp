@@ -43,5 +43,7 @@ test('a stuck shared table read is unknown after its deadline and the next read 
  t.mock.timers.tick(60000);
  await stuck;
  t.mock.timers.reset();
+ // The next read answers from a fixture, so a slow ps on the host cannot time this test out.
+ stuckSpawn(t,`echo '${process.pid} 1 ${process.pid} S Mon Jan  1 00:00:00 2024 0:00.00 node'`);
  assert.ok((await readRuntimeProcessesShared()).some(row=>row.pid===process.pid));
 });

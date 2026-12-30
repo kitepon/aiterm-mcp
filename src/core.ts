@@ -2541,8 +2541,10 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
     const settled = meta.kind === "claude" ? done !== null && readClaudeOperationMarker(meta) === null
       : meta.kind === "codex" ? done?.turn_id != null && done.turn_id === codexCompletedTurnId(meta) : agentTurnSettled(meta);
     return { launch_id: meta.launch_id, created_at: meta.created_at, vendor_session_id: meta.vendor_session_id,
-      resume_ready: resumeReady, resume_needs_launch_values: !!recipe && recipeSecretNames(recipe).length > 0, native_configuration_confirmed: configurationScreen !== null
-        && (effectIssued || (slot?.last_attached_at != null && slot.last_attached_at < configurationStartedAt
+      resume_ready: resumeReady, resume_needs_launch_values: !!recipe && recipeSecretNames(recipe).length > 0,
+      native_configuration_confirmed: isClaudeMachine(meta) || isCodexMachine(meta)
+        ? !!recipe && (effectIssued || machineSettingsConfirmed(meta, recipe))
+        : configurationScreen !== null && (effectIssued || (slot?.last_attached_at != null && slot.last_attached_at < configurationStartedAt
           && configurationScreen === captureScreen(name, AGENT_TUI_READY_LINES))), activity, state: live.state, reason: live.reason,
       attached: slot?.attached ?? (effectIssued ? false : null), turn_settled: settled,
       untouched_resume: done === null && resumedUntouched(meta, activity),
@@ -5898,12 +5900,6 @@ async function observeAgentDoneInternal(
 const agentLaunchLines = new Map<string, string>();
 
 /**
- * 席のharnessが、この起動でturnを1つ終えていて、次のturnを始めていない事を、自分の記録で示しているか。
- * 記録はこの起動に結び付いた物だけを読む（Codexはlaunch markerかsession ID、Grokは起動時に決めたsession、
- * Cursorは最初の文に入れたmarker）。起動直後の席は記録が無いのでfalse。読めない時もfalse。
- * Claudeはturnの印で差し込みか新しいturnかを決めていて、この確かめを通らない。
- */
-/**
  * A resumed launch that provably got no input and ran no turn (docs/architecture/lifecycle-state-ownership.md). The harness's
  * own record for this launch must have been read; anything unreadable is not "no input".
  */
@@ -5931,6 +5927,24 @@ function resumedUntouched(meta: AgentMetadata, activity: AgentActivity): boolean
   } catch { return false; }
 }
 
+/** The settings a machine seat runs, from one read of its host's state file, against the resume recipe. Anything unreadable is unconfirmed. */
+function machineSettingsConfirmed(meta: AgentMetadata, recipe: IdleSettings): boolean {
+  try {
+    const claude = isClaudeMachine(meta);
+    const state = claude ? readClaudeMachineState(meta) : readCodexMachineState(meta);
+    if (!state || state.state !== "idle" || state.pending.length > 0 || !state.started || !state.applied) return false;
+    const input = (claude ? agentClaudeMachineFilePath : agentCodexMachineFilePath)(meta.aiterm_session, meta.launch_id, "input");
+    return safeStatSize(input) <= state.input_bytes_consumed && state.applied.model === recipe.model
+      && state.applied.effort === recipe.reasoning_effort && state.applied.fast === recipe.fast;
+  } catch { return false; }
+}
+
+/**
+ * 席のharnessが、この起動でturnを1つ終えていて、次のturnを始めていない事を、自分の記録で示しているか。
+ * 記録はこの起動に結び付いた物だけを読む（Codexはlaunch markerかsession ID、Grokは起動時に決めたsession、
+ * Cursorは最初の文に入れたmarker）。起動直後の席は記録が無いのでfalse。読めない時もfalse。
+ * Claudeはturnの印で差し込みか新しいturnかを決めていて、この確かめを通らない。
+ */
 function agentTurnSettled(meta: AgentMetadata): boolean {
   try {
     if (isAcpMachineSeat(meta)) return acpTurnSettled(meta);
@@ -7540,7 +7554,8 @@ export async function listAgentModels(
 }
 
 async function inspectAgentIdleSettings(name: string, meta: AgentMetadata, expected: IdleSettings): Promise<boolean> {
-  if (!readAgentResumeNative(meta)) return false;
+  // A machine seat has no menu: a slash command typed here would reach the model as a user message.
+  if (isMachineSeat(meta) || !readAgentResumeNative(meta)) return false;
   const live = observeNativeSession(name, undefined, false, await readDarwinProcessTable());
   if (live.state !== "idle" || live.reason !== "composer_ready" || live.harness_alive !== true) return false;
   return withAgentResumeTarget(meta, () => inspectIdleSettings(meta.kind, expected, {

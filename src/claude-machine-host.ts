@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
-import { CLAUDE_MACHINE_FLAGS, type ClaudeMachineState, type ClaudeMachineReason, type ClaudeMachineStateFile, type ClaudeMachinePending } from "./claude-machine.js";
+import { CLAUDE_MACHINE_FLAGS, type ClaudeMachineState, type ClaudeMachineReason, type ClaudeMachineStateFile, type ClaudeMachinePending, type MachineAppliedSettings } from "./claude-machine.js";
 import { writeMachineStateFile } from "./machine-state-file.js";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -98,6 +98,9 @@ export class ClaudeMachineHost {
   private started: { model: string; effort: string | null } | null = null; // from the get_settings answer
   private currentModel: string | null = null;
   private currentEffort: string | null = null;
+  private applied: MachineAppliedSettings | null = null;
+  private settingsAsk: string | null = null; // the id of the host's latest get_settings; only its answer counts
+  private readonly settingsOwed = new Set<string>(); // caller's settings lines claude has not answered yet
   private permissionMode: string | null = null; // from system/init or system/status or set_permission_mode
   private interactivePlan = false; // true when caller explicitly entered plan mode via set_permission_mode; holds ExitPlanMode for caller approval
   private planAutoApprove: boolean | null = null; // null = default (true, preserves a471-planmode-auto); false = hold plan-mode can_use_tool for owner approval
@@ -117,7 +120,7 @@ export class ClaudeMachineHost {
     const hasCurrent = this.currentModel !== null || this.currentEffort !== null || this.permissionMode !== null || this.planAutoApprove !== null || this.started !== null;
     this.ports.writeState({ schema: "aiterm.claude-machine-state.v1", state: this.state, reason: this.reason, pending: this.pending,
       input_bytes_consumed: this.inputBytes, last_result: this.lastResult, started_commands: [...this.startedCommands], exited: this.exited, at: this.now(),
-      ...(this.started ? { started: this.started } : {}),
+      ...(this.started ? { started: this.started } : {}), applied: this.applied,
       ...(hasCurrent ? { current: {
         model: this.currentModel ?? this.started?.model ?? null,
         effort: this.currentEffort ?? this.started?.effort ?? null,
@@ -130,6 +133,13 @@ export class ClaudeMachineHost {
     if (this.state === state && this.reason === reason) return;
     this.state = state; this.reason = reason;
     this.publish();
+  }
+
+  /** Asks claude what it runs now. A settings line can be refused or ignored with a success answer, so only this report counts. */
+  private askSettings(): void {
+    this.applied = null;
+    this.settingsAsk = `host-settings-${this.id()}`;
+    this.ports.toClaude(JSON.stringify({ type: "control_request", request_id: this.settingsAsk, request: { subtype: "get_settings" } }));
   }
 
   start(): void {
@@ -158,6 +168,11 @@ export class ClaudeMachineHost {
         this.publish();
       }
       return;
+    }
+    const subtype = line?.type === "control_request" ? (line.request as Json | undefined)?.subtype : null;
+    if (subtype === "set_model" || subtype === "apply_flag_settings") {
+      this.applied = null; this.settingsAsk = null;
+      this.settingsOwed.add(String(line!.request_id));
     }
     this.ports.toClaude(raw);
     if (line?.type === "user") { this.beginTurn(); this.owe(line.uuid); this.turnOpen = true; if (this.pending.length === 0) this.set("busy"); }
@@ -274,12 +289,21 @@ export class ClaudeMachineHost {
     if (!event) return;
     switch (event.type) {
       case "control_response": {
-        // The answer to the host's own get_settings: the model and effort claude really runs (a default-launched seat never named them).
-        const applied = String(event.response?.request_id ?? "").startsWith("host-settings-") && event.response.subtype === "success" ? event.response.response?.applied : null;
+        const responseId = String(event.response?.request_id ?? "");
+        if (this.settingsOwed.delete(responseId)) { this.askSettings(); this.publish(); return; }
+        // The answer to the host's own get_settings: the model, effort and speed claude really runs (a default-launched seat never named them).
+        const answer = responseId.startsWith("host-settings-") && event.response.subtype === "success" ? event.response.response : null;
+        const applied = answer?.applied;
         if (applied && typeof applied.model === "string" && applied.model) {
-          this.started = { model: applied.model, effort: typeof applied.effort === "string" && applied.effort ? applied.effort : null };
+          const effort = typeof applied.effort === "string" && applied.effort ? applied.effort : null;
+          this.started ??= { model: applied.model, effort };
           if (!this.currentModel) this.currentModel = this.started.model;
           if (!this.currentEffort) this.currentEffort = this.started.effort;
+          if (responseId === this.settingsAsk && this.settingsOwed.size === 0) {
+            const fast = answer.effective?.fastMode;
+            // ultracode is a session mode the recipe cannot be compared with: left unconfirmed.
+            this.applied = applied.ultracode === true ? null : { model: applied.model, effort, fast: typeof fast === "boolean" ? fast : null };
+          }
           this.publish();
           return;
         }
@@ -289,7 +313,7 @@ export class ClaudeMachineHost {
             // The thinking text is empty unless asked for: summarized, with no cap on the thinking itself (measured on Opus, Sonnet, Fable).
             this.ports.toClaude(JSON.stringify({ type: "control_request", request_id: `host-${this.id()}`,
               request: { subtype: "set_max_thinking_tokens", max_thinking_tokens: null, thinking_display: "summarized" } }));
-            this.ports.toClaude(JSON.stringify({ type: "control_request", request_id: `host-settings-${this.id()}`, request: { subtype: "get_settings" } }));
+            this.askSettings();
             this.set("idle");
             if (this.firstPrompt !== null) { const text = this.firstPrompt; this.firstPrompt = null; this.sendUser(text); }
           } else { this.exited = true; this.set("exited"); }
@@ -344,6 +368,7 @@ export class ClaudeMachineHost {
         this.startedCommands.clear();
         this.startupPolicyRefusal = event.subtype === "error_during_execution" && event.num_turns === 0
           && Array.isArray(event.errors) && event.errors.some((e: unknown) => TRANSIENT_POLICY_READ.test(String(e)));
+        this.askSettings(); // a turn can change settings too ("/effort ultracode" is a user line)
         this.cover(covered);
         this.turnOpen = this.awaiting > 0;
         if (this.startupPolicyRefusal && this.state === "starting" && this.inputBytes === 0) { this.publish(); return; } // claude exits next; the seat never looks idle
@@ -381,6 +406,7 @@ export class ClaudeMachineHost {
     if (canRetry && this.startupPolicyRefusal && this.inputBytes === 0 && this.awaiting === 0) {
       this.startupPolicyRefusal = false;
       this.state = "starting"; this.reason = null; this.pending = []; this.lastResult = null; this.turnOpen = false; this.stopHooks.clear(); this.startedCommands.clear();
+      this.applied = null; this.settingsAsk = null; this.settingsOwed.clear();
       this.publish();
       return true;
     }

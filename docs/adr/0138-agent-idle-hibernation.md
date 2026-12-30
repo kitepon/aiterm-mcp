@@ -129,6 +129,8 @@ metadata/template同士の一致や古いturn_contextは現在設定の証拠に
 
 同じ元nativeの確認後の画面をメモリ内に保持し、最初のsignal直前まで一致を確認する。検査開始秒以降にattachした記録があれば、既にdetachしていても止めない。tmuxのsession_last_attachedはTIME値0が通常のformatで空になるため、既存公式format.c/manの契約に従って条件付きformatで0を読む。native設定不一致/欠測、menu取消しやready未確認、世代/画面/attach変化は休止を許可しない。途中出力や設定表示のためのslash命令で30分の起点を更新しない。
 
+machine席（claude-machine・codex-machine）にはmenuが無く、slash命令をinputへ書くとuserの発言としてmodelに届く。確認はmachine席へ何も書かず、hostのstate fileにある`applied`（vendorが答えた今のmodel・effort・速度）をrecipeと比べる。欠測・不一致は休止を許可しない。条件は[lifecycle-state-ownership](../architecture/lifecycle-state-ownership.md)の「Settings check before the clock hibernates」。
+
 Linuxの実Codex0.166.0（gpt-6.1-sol/high/OFF）とClaude2.1.316（claude-sonnet-5/high/fast不可）を各1隔離席で起こし、同じ確認helperがtrueを返してidleへ戻ることを確認した。これは表示/取消しの受入であり、実会話の停止→resumeやconsumer受入の証拠ではない。正本原本は担当Botのintegrations/idle-seat-native-settings-20261101/、一次資料はrag/INDEX.md native-settings節。後続のLinux・Windows・Mac各実Claude/Codexで停止→同会話復帰→設定・環境確認→closeも受入した。旧席の作成証拠を後付で仮造しない。
 
 設定表示の検査中も手動force送信とキーを同じnative mutation guardへ通す。process内のheld setだけで別requestへ排他を引き渡さず、実file lock保持中のprivate owner leaseをAsyncLocalStorageと現在leaseの一致で照合する。新しいnative権限やeffect scopeは作らない。Claudeの元の通常送信拒否はこのguardより先に維持し、停止ボタンの即時中断経路は変えない。

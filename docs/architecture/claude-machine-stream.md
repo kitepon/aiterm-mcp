@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | `<session>.<launch>.claude-stream.jsonl` | host | claudeのstdoutの**1行＝1 JSON**を、改変せず追記（0600）。改行まで書けた行だけが読める |
 | `<session>.<launch>.claude-input.jsonl` | Aiterm（stream_sendと既存の送信路） | claudeへ渡すJSON行。hostが先頭から順に1度だけ読み、そのままstdinへ書く |
-| `<session>.<launch>.claude-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.claude-machine-state.v1", state, reason, pending:[{request_id, subtype, tool_name}], input_bytes_consumed, last_result:{at, subtype, terminal_reason, is_error, user_message_uuids}, started_commands:[uuid], started?, current?:{model,effort,permission_mode,plan_auto_approve?}, exited, at}` |
+| `<session>.<launch>.claude-machine-state.json` | host（原子的に置換） | `{schema:"aiterm.claude-machine-state.v1", state, reason, pending:[{request_id, subtype, tool_name}], input_bytes_consumed, last_result:{at, subtype, terminal_reason, is_error, user_message_uuids}, started_commands:[uuid], started?, applied:{model,effort,fast}|null, current?:{model,effort,permission_mode,plan_auto_approve?}, exited, at}` |
 
 `started_commands` は直前の `result` より後に claude が `command_lifecycle` `started` で知らせた command の uuid、`last_result.user_message_uuids` はその `result` が覆った uuid（claude がその欄を出さない時は、直前の `result` より後に始まった uuid）。
 

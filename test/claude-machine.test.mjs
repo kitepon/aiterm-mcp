@@ -95,6 +95,40 @@ test("host: it asks claude for the applied model and effort once, and records th
   assert.equal(toClaude.filter(l => l.request?.subtype === "get_settings").length, 1);
 });
 
+test("host: applied is claude's report after every settings line and result, never the request", () => {
+  const { host, toClaude, last, child, ready } = makeHost();
+  const asks = () => toClaude.filter(l => l.request?.subtype === "get_settings");
+  const report = (ask, applied, fastMode) => child({ type: "control_response", response: { subtype: "success", request_id: ask.request_id,
+    response: { effective: fastMode === undefined ? {} : { fastMode }, applied } } });
+  const answer = request_id => child({ type: "control_response", response: { subtype: "success", request_id } });
+  ready();
+  const sonnet = { model: "claude-sonnet-5", effort: "low" }, opus = { model: "claude-opus-5", effort: "low" };
+  report(asks()[0], sonnet, false);
+  assert.deepEqual(last().applied, { ...sonnet, fast: false });
+  input(host, { type: "control_request", request_id: "m1", request: { subtype: "set_model", model: "opus" } });
+  assert.equal(last().applied, null, "a settings line not answered yet");
+  report(asks()[0], sonnet, false);
+  assert.equal(last().applied, null, "an older report does not count");
+  answer("m1");
+  report(asks().at(-1), opus, false);
+  input(host, { type: "control_request", request_id: "m2", request: { subtype: "set_model", model: "sonnet" } });
+  child({ type: "control_response", response: { subtype: "error", request_id: "m2", error: "no" } });
+  report(asks().at(-1), opus, false);
+  assert.deepEqual(last().applied, { ...opus, fast: false }, "a refused change keeps what claude runs");
+  input(host, { type: "control_request", request_id: "e1", request: { subtype: "apply_flag_settings", settings: { effortLevel: "bogus", fastMode: true } } });
+  answer("e1");
+  report(asks().at(-1), opus, true);
+  assert.deepEqual(last().applied, { ...opus, fast: true }, "a success answer with an unchanged effort");
+  assert.deepEqual(last().started, sonnet, "started stays the launch report");
+  child({ type: "result", subtype: "success" });
+  assert.equal(last().applied, null, "asked again after a result");
+  report(asks().at(-1), opus, undefined);
+  assert.deepEqual(last().applied, { ...opus, fast: null });
+  child({ type: "result", subtype: "success" });
+  report(asks().at(-1), { ...opus, ultracode: true }, false);
+  assert.equal(last().applied, null);
+});
+
 test("claudeMachineStartedSettings gives the recorded model and effort, null while either is unknown (no guess)", () => {
   const s = seat();
   assert.equal(claudeMachineStartedSettings(s), null);

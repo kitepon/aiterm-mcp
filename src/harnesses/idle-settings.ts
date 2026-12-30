@@ -1,4 +1,4 @@
-import { claudeModelPicker, claudeModelPickerRow } from './claude.js';
+import { claudeModelPicker, claudeModelPickerRow, claudePaneObservation } from './claude.js';
 import { sleep, type AgentKind } from '../agent-shared.js';
 
 export interface IdleSettings { model: string | null; reasoning_effort: string | null; fast: boolean }
@@ -34,7 +34,7 @@ export function codexPreviewMatchesSettings(preview: string, expected: IdleSetti
 }
 
 function claudeFastMenu(screen: string): boolean {
-  return /(?:^|\n)\s*↯ Fast mode\s*\n/.test(screen) && /(?:^|\n)\s*Esc to cancel\s*$/.test(screen);
+  return /(?:^|\n)\s*↯ Fast mode\s*\n/.test(screen) && /(?:^|\n)\s*esc to cancel\s*$/i.test(screen);
 }
 
 async function until<T>(read: () => T | null): Promise<T | null> {
@@ -52,12 +52,15 @@ export async function inspectIdleSettings(kind: AgentKind, expected: IdleSetting
     const preview = await inspectCodexPreview(ui);
     return preview !== null && codexPreviewMatchesSettings(preview, expected);
   }
-  const inMenu = (screen: string) => (claudeModelPicker(screen) !== null && /Esc to cancel\s*$/.test(screen)) || claudeFastMenu(screen);
+  const inMenu = (screen: string) => (claudeModelPicker(screen) !== null && /esc to cancel\s*$/i.test(screen)) || claudeFastMenu(screen);
   const close = async (): Promise<boolean> => {
     for (let i = 0; i < 3 && inMenu(ui.screen()); i++) {
       ui.key('Escape');
       await until(() => !inMenu(ui.screen()) ? true : null);
     }
+    // The seat was at its composer before our command, so a screen that is neither ready nor busy is what we opened
+    // in a layout we cannot read. One Escape, so it does not stay open.
+    if (!['idle', 'busy'].includes(claudePaneObservation(ui.screen()).state)) ui.key('Escape');
     return !inMenu(ui.screen()) && await ui.ready();
   };
   let matched = false;

@@ -604,7 +604,8 @@ export function claudeUsageLimit(screen: string): { message: string } | null {
 export interface ClaudeSelectMenu { kind: "rate_limit_options" | "unknown"; heading: string | null }
 // 足元の案内。利用枠の画面は「Enter to confirm · Esc to cancel」。AskUserQuestion（2.1.327の実行ファイルの画面部品）は
 // 「Enter to select · ↑/↓ to navigate · Esc to cancel」（質問が複数なら「Tab/Arrow keys to navigate」）で、Escの案内は出ない時もある。
-const CLAUDE_SELECT_MENU_FOOT_RE = /^\s*Enter to (?:confirm|select) · \S.*$/u;
+// 2.1.354は案内を小文字で書く（`enter to confirm · esc to cancel`）。
+const CLAUDE_SELECT_MENU_FOOT_RE = /^\s*Enter to (?:confirm|select) · \S.*$/iu;
 // Code Mode's first-start confirm (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1, 2.1.327 screen part; a442c) draws its choices without an index,
 // the cursor first on "No, start without it", so its lowest ❯ row reads as a composer. Foot: "Enter to confirm · Esc to start without it".
 const CLAUDE_CODE_MODE_YES_RE = /^\s*(?:[❯>]\s*)?Yes, turn on Code Mode\s*$/u;
@@ -652,6 +653,7 @@ export function claudeLiveSelectMenu(screen: string): ClaudeSelectMenu | null {
 //      … +8 models
 //   ◐ Medium effort (default) ←/→ to adjust       ← 非対応の行では「○ Effort not supported for Haiku 4.5」
 //   Enter to set as default · s to use this session only · Esc to cancel
+// 2.1.354の足元は小文字で `↑/↓ to navigate · s to use this session only · enter to save · esc to cancel`。80桁では行の説明が折り返す。
 // 2.1.322は会話ごとに、別名の行と、2列目にその別名が今指す機種を出す形にもなる（キロ氏の再現 2026-11-10）。
 //     1.  Default (recommended)  Opus 5.5 · Best for everyday, complex tasks
 //   ❯ 2.  Opus ✔                 Opus 5.5 · Best for everyday, complex tasks
@@ -670,7 +672,7 @@ export function claudeModelPicker(screen: string): ClaudeModelPicker | null {
   const head = lastLineIndex(lines, /^\s*Select model\s*$/u);
   if (head < 0) return null;
   const body = lines.slice(head + 1);
-  const foot = body.findIndex((line) => /\bEsc to cancel\b/u.test(line));
+  const foot = body.findIndex((line) => /\besc to cancel\b/iu.test(line));
   if (foot < 0) return null;
   const rows: ClaudeModelPickerRow[] = [];
   let effort: string | null = null;

@@ -68,7 +68,7 @@ A resumed launch has no turn end of its own until it gets an input, so the settl
 
 ### Settings check before the clock hibernates
 
-The clock hibernates a Claude or Codex seat only when the settings it runs now match the resume recipe. A terminal seat is read through its own menu (`/model`, `/status`; `harnesses/idle-settings.ts`). A machine seat has no menu — a slash command written to its input would reach the model as a user message — so **the check never writes to a machine seat**. It compares one read of the host's state file in every snapshot, up to the stop signal:
+The clock hibernates a Claude or Codex seat only when the settings it runs now match the resume recipe. A terminal seat is read through its own menu (Claude `/model` and `/fast`, Codex `/statusline`; `harnesses/idle-settings.ts`), and the check leaves the composer as it found it: it reads the Claude footers in either case (2.1.354 writes `esc to cancel`) and, when its own command left a screen that is neither ready nor busy and it cannot read, sends one Escape; the answer stays unconfirmed. A machine seat has no menu — a slash command written to its input would reach the model as a user message — so **the check never writes to a machine seat**. It compares one read of the host's state file in every snapshot, up to the stop signal:
 
 | Confirmed when all hold (missing, unreadable or different = unconfirmed, `native_configuration_unconfirmed`) |
 | --- |

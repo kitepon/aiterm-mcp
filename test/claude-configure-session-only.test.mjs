@@ -243,7 +243,7 @@ function draw() {
   render((lines => options.clipFoot ? lines.slice(0, -2) : lines)([...top, rule, options.newLayout ? "  Choose a model" : "  Select model", "  Switch between Claude models. Your pick becomes the default for new",
     "  sessions. For other/previous model names, specify with --model.", ...view, "     … +" + (rows.length - 3) + " models",
     level ? "  ◐ " + label[level] + " effort" + (level === "medium" ? " (default)" : "") + " ←/→ to adjust" : "  ○ Effort not supported for " + rows[cursor][0],
-    options.noSessionOnly ? "  Enter to confirm · Esc to cancel" : "  Enter to set as default · s to use this session only · Esc to cancel"]));
+    options.noSessionOnly ? "  Enter to confirm · Esc to cancel" : options.lowerFoot ? "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "  Enter to set as default · s to use this session only · Esc to cancel"]));
 }
 function apply(scope) {
   current = cursor; effort = shown() ?? effort;
@@ -364,6 +364,14 @@ test("agent_configure: Claude Codeの席は、選ぶ画面の s（この会話�
     assert.match(await screen(), /Set model to Opus 5\.5 for this session only with low effort/u);
     assert.equal(saved(), false);
     assert.equal(/\/model \S|\/effort/u.test(keys()), false, keys());
+  });
+});
+
+test("agent_configure: 2.1.354の小文字の足元でも、s（この会話だけ）で替える", { skip: ptySkip }, async () => {
+  await withPickerClaude({ lowerFoot: true }, async ({ sid, screen, saved }) => {
+    assert.deepEqual(await core.configureAgent(sid, { model: "claude-opus-5-5", reasoning_effort: "high" }), done(sid, "claude-opus-5-5", "high"));
+    assert.equal(saved(), false);
+    assert.match(await screen(), /Set model to Opus 5\.5 for this session only with high effort/u);
   });
 });
 

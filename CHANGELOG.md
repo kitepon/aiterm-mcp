@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.70.202] - 2026-12-30
 
+- Fixed: a wait for a Claude input that ended with a usage limit or an API error, started after the next input was sent, returns that end (`rate_limited` or `error`) instead of failing with `AGENT_WAIT_INPUT_CHANGED`. Each input now keeps its own boundary in the launch's event log, and an error of a later input is never returned for an earlier one. Inputs sent by an older version keep the old rule.
+- Fixed: a message steered into a running Claude turn that ends at the usage limit is reported as `rate_limited` with `rate_limit` and `reset_at`, like a normal wait, instead of `error`.
 - Fixed: a seat that was resumed but got no input is hibernated by the idle clock and by `retire-stale` like any other idle seat. It used to answer `turn_end_unconfirmed` for ever and stayed on the old version after an update.
 - Fixed: the settings check before an idle hibernate no longer sends `/model` or `/statusline` to a `claude-machine` or `codex-machine` seat, where it reached the model as a user message. The check compares the settings the host recorded instead.
 - Fixed: with Claude Code 2.1.354, the settings check of a `claude-code` seat no longer leaves the `/model` menu open, which blocked every later hibernate of that seat. The reworded menu footers are read, and a menu that cannot be read is closed too. `agent_configure` reads the same menu. If `/fast` shows a text the check does not know, the clock still leaves the seat running; an explicit hibernate works.

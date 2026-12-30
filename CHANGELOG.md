@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.199] - 2026-12-30
+
 - Fixed: `pty_send` to a busy machine can no longer write its text after the caller has given up. The whole send up to its first text has a 120 s limit; past it, or when the caller cancels, the send is refused with `AGENT_SEND_BUSY` (`not_started`) and nothing is written. A relaying Aiterm passes the remaining time to the terminal.
 - Fixed: on macOS, a send waits at most 10 s for a process table that does not answer and then goes on (a limit dialog is refused instead). `pty_observe` and `own_work` wait at most 30 s.
 
@@ -4130,7 +4132,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.198...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.199...HEAD
+[0.70.199]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.198...v0.70.199
 [0.70.198]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.197...v0.70.198
 [0.70.197]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.196...v0.70.197
 [0.70.196]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.195...v0.70.196

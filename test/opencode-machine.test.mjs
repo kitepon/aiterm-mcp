@@ -268,7 +268,7 @@ test("sign-in shows the address and masks the pasted redirect address", () =>
       state = await authenticateAgent("opencode", { action: "input", session_id: session, text: redirected, submit: true });
       const screens = [state];
       for (let i = 0; i < 50 && state.status !== "authenticated"; i++) screens.push(state = await authenticateAgent("opencode", { action: "status", session_id: session }));
-      assert.equal(state.status, "authenticated");
+      assert.equal(state.status, "authenticated", state.message + "\n" + state.terminal?.screen);
       assert.ok(!JSON.stringify(screens).includes("one-time-secret"));
       assert.equal(events().find(e => e.pasted !== undefined).pasted, redirected.length);
       assert.equal((await authenticateAgent("opencode", { action: "status", ...options })).status, "authenticated");

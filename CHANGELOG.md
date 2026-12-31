@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a relayed `pty_send` whose shell probe or SSH connection failed is reported as `not_started`, not `possible`. It counts as issued only from the moment `tools/call` is written.
+
 ## [0.70.205] - 2026-12-31
 
 - Fixed: `retire-stale` on a Linux host no longer ends processes inside containers. The sweep of servers outside every seat ends only `aiterm-mcp` in the caller's own PID namespace, and no longer ends a `claude-machine-host`. Before this, an update on the host ended Claude seats running in containers.

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: a send to a terminal that has just closed is refused as `native_replaced`, not `identity_unknown`, when tmux answers the pane read with blank fields. A pinned frame judges by the native id, so a recreated name does not hide it; a blank read of a terminal that is still there stays `identity_unknown`.
+
+## [0.70.206] - 2026-12-31
+
 - Fixed: a relayed `pty_send` whose shell probe or SSH connection failed is reported as `not_started`, not `possible`. It counts as issued only from the moment `tools/call` is written.
 
 ## [0.70.205] - 2026-12-31
@@ -4169,7 +4172,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.205...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.206...HEAD
+[0.70.206]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.205...v0.70.206
 [0.70.205]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.204...v0.70.205
 [0.70.204]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.203...v0.70.204
 [0.70.203]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.202...v0.70.203

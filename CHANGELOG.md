@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Security: update `ws` from 8.23.1 to 8.23.4, which fixes CVE-2026-162250, CVE-2026-162251, CVE-2026-162252 and CVE-2026-162253 (denial of service by a WebSocket peer). Aiterm uses `ws` only as a client of the local Codex app-server.
+
 ## [0.70.202] - 2026-12-30
 
 - Fixed: a wait for a Claude input that ended with a usage limit or an API error, started after the next input was sent, returns that end (`rate_limited` or `error`) instead of failing with `AGENT_WAIT_INPUT_CHANGED`. Each input now keeps its own boundary in the launch's event log, and an error of a later input is never returned for an earlier one. Inputs sent by an older version keep the old rule.

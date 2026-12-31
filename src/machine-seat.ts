@@ -35,6 +35,12 @@ import {
   isAntigravityMachine,
 } from "./harnesses/antigravity-machine.js";
 import {
+  buildOpenCodeMachineAgentCmd,
+  isOpenCodeMachine,
+  openCodeMachineLaunchArgv,
+  openCodeMachineResumeArgv,
+} from "./harnesses/opencode-machine.js";
+import {
   appendClaudeInput,
   claudeMachineObserverScreen,
   readClaudeStream,
@@ -67,8 +73,8 @@ export type MachineStreamSendItem =
 export type MachineSeatMetaPick = Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness" | "grok_harness" | "antigravity_harness">;
 
 export interface MachineSeatDriver {
-  readonly harness: "claude-machine" | "codex-machine" | "cursor-machine" | "grok-machine" | "antigravity-machine";
-  readonly vendor: "claude" | "codex" | "cursor" | "grok" | "antigravity";
+  readonly harness: "claude-machine" | "codex-machine" | "cursor-machine" | "grok-machine" | "antigravity-machine" | "opencode-machine";
+  readonly vendor: "claude" | "codex" | "cursor" | "grok" | "antigravity" | "opencode";
   readonly protocol: "claude-stream" | "codex-app-server" | "acp";
   readonly artifactSuffixes: readonly string[];
   matches(meta: MachineSeatMetaPick | null | undefined): boolean;
@@ -216,12 +222,30 @@ const ANTIGRAVITY_MACHINE_DRIVER: MachineSeatDriver = {
   resumeArgv: antigravityMachineResumeArgv,
 };
 
+const OPENCODE_MACHINE_DRIVER: MachineSeatDriver = {
+  harness: "opencode-machine",
+  vendor: "opencode",
+  protocol: "acp",
+  artifactSuffixes: ACP_ARTIFACT_SUFFIXES,
+  matches: isOpenCodeMachine,
+  filePath: agentAcpMachineFilePath,
+  observerScreen: acpMachineObserverScreen,
+  readStream: readAcpMachineStream,
+  appendInput: appendAcpInput,
+  waitInputConsumed: waitAcpInputConsumed,
+  interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
+  launchArgv: openCodeMachineLaunchArgv,
+  buildLaunchCmd: buildOpenCodeMachineAgentCmd,
+  resumeArgv: openCodeMachineResumeArgv,
+};
+
 export const MACHINE_SEAT_DRIVERS: readonly MachineSeatDriver[] = [
   CLAUDE_MACHINE_DRIVER,
   CODEX_MACHINE_DRIVER,
   CURSOR_MACHINE_DRIVER,
   GROK_MACHINE_DRIVER,
   ANTIGRAVITY_MACHINE_DRIVER,
+  OPENCODE_MACHINE_DRIVER,
 ];
 
 /** Resolve the machine-seat driver for a seat metadata record, or null for non-machine (TUI) seats. */

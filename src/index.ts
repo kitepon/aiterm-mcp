@@ -104,6 +104,7 @@ export function createAitermServer(options: {
   // Work that goes on after its request was answered (an expired or cancelled send). main() waits for it at stdin end.
   behind?: (work: Promise<unknown>) => void;
 } = {}): McpServer {
+const allowedProvidersSchema = z.array(z.string().min(1)).min(1).optional();
 const server = new McpServer({ name: "aiterm", version: pkg.version });
 // Assigned below once manager closure exists; the request wrapper only reads it.
 let adoption: RuntimeAdoption | null = null;
@@ -753,8 +754,8 @@ registerRemoteAwareTool(
       wait_process: waitProcessOutputSchema,
       parent_delivery: parentDeliveryOutputSchema.optional(),
       launch_id: z.string().nullable(),
-      vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]).nullable(),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).nullable(),
+      vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity", "opencode"]).nullable(),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]).nullable(),
       // dispatch後のsubmit座礁観測（additive）。true=composerに送信textの残存を確認（submit未成立の疑い）/
       // false=残存を観測せず（成立の保証ではない）/ null=通常送信・判定不能。
       submit_residue: z.boolean().nullable(),
@@ -924,9 +925,9 @@ registerRemoteAwareTool(
       mode: z.enum(["terminal", "agent_transcript"]),
       session_id: z.string(),
       text: z.string(),
-      vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]).nullable(),
+      vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity", "opencode"]).nullable(),
       turn_id: z.string().nullable(),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).nullable(),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]).nullable(),
       raw_chars: z.number().int().nonnegative().nullable(),
       // remote付きは現地の結果をそのまま返す。この項目が無い旧版（0.53.2以前）の結果も通すのでoptional。
       answer_empty: z
@@ -1096,7 +1097,7 @@ registerRemoteAwareTool(
           "Foreground command. Seats in states such as hibernation show the state name (hibernated etc.); a Claude seat (with include:[\"vanished\"], any agent seat) whose terminal is gone (container restart etc.) shows \"vanished\". Resumed by the next send"),
         attached: z.boolean(),
         width: z.number(), height: z.number(),
-        harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).nullable(),
+        harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]).nullable(),
         launch_id: z.string().nullable().optional().describe(
           "Managed launch ID at listing time. null for normal PTYs or unknown metadata; older remote versions omit it. Not a substitute for fresh binding verification at operation time"),
         // 0.58.3より前の現地（remote）は返さないので、無い事も受ける。
@@ -1185,7 +1186,7 @@ registerRemoteAwareTool(
     },
     outputSchema: {
       schema: z.literal("aiterm.pty-observe-result.v1"), session_id: z.string(), observed_at: z.string(),
-      exists: z.boolean(), harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).nullable(),
+      exists: z.boolean(), harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]).nullable(),
       launch_id: z.string().nullable(), state: z.enum(["busy", "idle", "blocked", "dead", "missing", "unknown", "hibernated"]),
       reason: z.string(), pane_alive: z.boolean().nullable(), harness_alive: z.boolean().nullable(),
       pane_process: nativeProcessIdentitySchema.nullable(), harness_process: nativeProcessIdentitySchema.nullable(),
@@ -1234,7 +1235,7 @@ registerRemoteAwareTool(
     outputSchema: {
       schema: z.literal("aiterm.agent-approval-result.v1"), action: z.enum(["inspect", "respond"]),
       status: z.enum(["none", "approval_required", "submitted", "blocked"]), session_id: z.string(),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]), launch_id: z.string(),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]), launch_id: z.string(),
       reason: z.string(), kind: z.string().nullable(), prompt: z.string().nullable(), prompt_digest: z.string().nullable(),
       choices: z.array(z.object({ decision: z.enum(["approve_once", "deny"]), label: z.string() })),
       selected_choice: z.enum(["approve_once", "deny"]).nullable(), at: z.string(),
@@ -1380,8 +1381,8 @@ registerRemoteAwareTool(
       schema: z.literal("aiterm.agent-wait-result.v1"),
       session_id: z.string(),
       launch_id: z.string(),
-      vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
+      vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity", "opencode"]),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
       outcome: z.enum(["done", "running", "timeout", "closed", "rate_limited", "error", "not_taken"]),
       operation_id: z.string().nullable(),
       input_id: z.string().optional(),
@@ -1398,7 +1399,8 @@ registerRemoteAwareTool(
       answer_empty: z.boolean().optional().describe("true only when the answer of the completed turn was empty"),
       answer_error: z.string().optional().describe("Reason the answer could not be read. The done receipt does not change"),
       failure: z.object({
-        category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other"]),
+        category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other", "auth_required", "error"]),
+        reason: z.string().nullable().optional().describe("opencode-machine only"),
         execution: z.enum(["not_started", "started", "unknown"]),
         boundary: z.object({
           event_cursor: z.number().int().min(0),
@@ -1470,7 +1472,7 @@ registerRemoteAwareTool(
       session_id: z.string(),
       launch_id: z.string(),
       current_launch_id: z.string(),
-      vendor: z.enum(["claude", "codex", "cursor", "grok", "antigravity"]).optional().describe("Vendor of the returned launch; absent on old remotes"),
+      vendor: z.enum(["claude", "codex", "cursor", "grok", "antigravity", "opencode"]).optional().describe("Vendor of the returned launch; absent on old remotes"),
       harness: z.string().optional().describe("Harness of the returned launch; absent on old remotes"),
       lines: z.array(z.string()).describe("The claude stdout line as is (JSON string); only a line too large for one answer is shortened or replaced by line_omitted"),
       cursor: z.string(),
@@ -1527,7 +1529,7 @@ registerRemoteAwareTool(
       "(when re-logging into another account, or when login expiry cannot be detected from the status). logout has the official CLI delete the saved login and returns blocked after confirming unauthenticated via the official status (Aiterm itself does not directly delete credential files). " +
       "Codex's official login erases the previous login the moment it starts only with keyring storage (cancelling midway does not restore it); a file-stored auth.json is staged and survives a cancel. For Antigravity, the official CLI erases the shared authentication and cache after confirmation on the authentication screen.",
     inputSchema: {
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
       action: z.enum(["start", "status", "cancel", "respond", "input", "logout"]),
       text: z.string().optional().describe("action:\"input\". String to paste into the auth PTY (1 to 8192 characters, no control characters). Cannot be specified together with key"),
       submit: z.boolean().optional().describe("With action:\"input\", send Enter after text. Default false"),
@@ -1538,6 +1540,7 @@ registerRemoteAwareTool(
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
       cwd: z.string().optional().describe("Absolute path of the working directory where the official CLI runs"),
       env_vars: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).optional().describe("Environment variable names to carry over into the auth PTY at start. Values are not returned in the receipt"),
+      allowed_providers: allowedProvidersSchema.describe("opencode-machine only: exactly one provider to sign in to (start, and status without session_id). After sign-in the browser goes to a 127.0.0.1 address; when the browser is on another computer, send that address with action:\"input\" and submit:true"),
       relogin: z.boolean().optional().describe("At start, begin the official login even if the official status is already authenticated. Default false. When true, never returns a result that is authenticated with session_id null"),
       configuration_root: z.string().min(1).optional().describe("claude-code harness only. Settings root (CLAUDE_CONFIG_DIR) to authenticate. The accepted range is the same as agent_launch. Specifying a root different from the one set at start gives AGENT_CONFIGURATION_ROOT_REJECTED"),
       login: z.enum(["oauth_token"]).optional().describe("claude-code harness only, paired with token_file. start always runs `claude setup-token` without asking the status, and Aiterm writes the resulting token to token_file (owned by the user, 0600, replaced). " +
@@ -1547,7 +1550,7 @@ registerRemoteAwareTool(
     outputSchema: {
       schema: z.literal("aiterm.agent-auth-result.v1"),
       auth_ui: authUiSchema.optional(),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
       status: z.enum(["waiting", "authenticated", "blocked", "failed"]),
       session_id: z.string().nullable(),
       url: z.string().nullable(),
@@ -1687,20 +1690,22 @@ registerRemoteAwareTool(
     description:
       "Gets the model and reasoning effort candidates the harness currently returns, from that harness's official list. Sends no prompt or turn and consumes no inference. " +
       "Codex uses app-server model/list, Claude Code uses the models of stream-json initialize, Grok uses the modelState of agent stdio initialize, " +
-      "Cursor is cursor-agent models split into bare model ID and effort. Antigravity returns the model families and thought levels of agy acp (id is a family; older effort-including IDs stay accepted). The returned id and efforts can be passed as is to agent_launch / agent_configure. " +
+      "Cursor is cursor-agent models split into bare model ID and effort. Antigravity returns the model families and thought levels of agy acp (id is a family; older effort-including IDs stay accepted). OpenCode returns <provider>/<model> IDs and the effort levels of opencode acp. The returned id and efforts can be passed as is to agent_launch / agent_configure. " +
       "Per-model fast is whether that model can switch to fast (the value the harness returns). fast_unavailable is the reason when no model can use it due to the account. " +
       "Failure to retrieve returns a MODEL_CATALOG_UNAVAILABLE error and a malformed format returns MODEL_CATALOG_INVALID; there is no fallback to another list. " +
       "With remote, returns the candidates of the harness on another machine.",
     inputSchema: {
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).describe("Harness to get candidates from"),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]).describe("Harness to get candidates from"),
       cwd: z.string().nullish().describe("Working directory where the CLI runs (absolute path, optional). For harnesses whose candidates vary by project settings"),
       include_hidden: z.boolean().optional().describe("Also return models Codex hides from its list (default false). Other harnesses have no hidden models"),
       configuration_root: z.string().min(1).optional().describe("claude-code harness only. Settings root (CLAUDE_CONFIG_DIR) of the account whose list is read. The accepted range is the same as agent_launch (the default root, or directly under a parent listed in AITERM_CLAUDE_CONFIG_ROOTS). Others give AGENT_CONFIGURATION_ROOT_REJECTED. Omitted means the default root"),
+      allowed_providers: allowedProvidersSchema.describe("opencode-machine only. List only the models of these providers"),
+      env_vars: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).optional().describe("opencode-machine only. Names of environment variables (API keys) a provider needs; values are read from this process"),
       claude_login: z.string().min(1).optional().describe("claude-code harness only. Login whose list is read (slot name, e.g. 1st). Uses <slot>/oauth-token under AITERM_CLAUDE_CONFIG_ROOTS as CLAUDE_CODE_OAUTH_TOKEN, the same as seat launch. The token is not exposed outside Aiterm. CLAUDE_LOGIN_UNAVAILABLE when unreadable. Omitted means the login in this Aiterm's env"),
     },
     outputSchema: {
       schema: z.literal("aiterm.agent-models.v1"),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
       source: z.string().describe("The harness's official entry point used for retrieval"),
       harness_version: z.string().nullable(),
       default_model: z.string().nullable().describe("The model the harness uses when model is omitted. null if it cannot be expressed as a listed ID"),
@@ -1711,9 +1716,9 @@ registerRemoteAwareTool(
       models: z.array(agentModelChoiceSchema),
     },
   },
-  async ({ harness, cwd, include_hidden, configuration_root, claude_login }: any) => {
+  async ({ harness, cwd, include_hidden, configuration_root, claude_login, allowed_providers, env_vars }: any) => {
     try {
-      const catalog = await core.listAgentModels(kindForHarness(harness), { cwd, include_hidden, configuration_root, claude_login });
+      const catalog = await core.listAgentModels(kindForHarness(harness), { cwd, include_hidden, configuration_root, claude_login, allowed_providers, env_vars });
       const result = agentModelsResult(harness, catalog);
       return {
         content: [{ type: "text" as const, text: JSON.stringify(result) }],
@@ -1730,7 +1735,8 @@ const kindForHarness = (harness: core.AgentHarness): core.AgentKind =>
   harness === "claude-code" || harness === "claude-machine" ? "claude"
     : harness === "codex-cli" || harness === "codex-machine" ? "codex"
     : harness === "cursor-cli" || harness === "cursor-machine" ? "cursor"
-    : harness === "antigravity-cli" || harness === "antigravity-machine" ? "antigravity" : "grok";
+    : harness === "antigravity-cli" || harness === "antigravity-machine" ? "antigravity"
+    : harness === "opencode-machine" ? "opencode" : "grok";
 const fastModeLaunchDesc =
   "Fast (the harness's high-speed responses. Cost and usage increase). Omitted and false wake at normal speed (normal even if fast remains in the user's settings). " +
   "true wakes at normal speed, then switches the seat to fast. Launch is refused when the model does not support fast (FAST_MODE_NOT_SUPPORTED) and " +
@@ -1773,9 +1779,11 @@ const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "b
 
 async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown; signal?: AbortSignal }, privateEnv?: Record<string, string>): Promise<any> {
   if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: attaching images to another machine is not supported", 2);
-  const acpAutoApprove = harness === "cursor-machine" || harness === "grok-machine";
+  const acpAutoApprove = harness === "cursor-machine" || harness === "grok-machine" || harness === "opencode-machine";
+  if (args.allowed_providers !== undefined && harness !== "opencode-machine")
+    throw launchInputRefusal(harness, "allowed_providers can only be used with the opencode-machine harness. Remove it");
   if (args.auto_approve !== undefined && harness !== "antigravity-machine" && !acpAutoApprove)
-    throw launchInputRefusal(harness, "auto_approve can be used only with the antigravity-machine, cursor-machine and grok-machine harnesses.");
+    throw launchInputRefusal(harness, "auto_approve can be used only with the antigravity-machine, cursor-machine, grok-machine and opencode-machine harnesses.");
   if (args.auto_approve === true && args.write_scope === "read-only")
     throw launchInputRefusal(harness, "auto_approve:true cannot be specified on a read-only seat.");
   if (args.write_scope !== undefined && harness === "grok-machine") {
@@ -1793,7 +1801,8 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   const requirements = [
     args.seat_role === "resident" ? { minimum: SEAT_ROLE_MINIMUM_VERSION, what: "seat_role resident" } : null,
     args.auto_approve !== undefined ? { minimum: acpAutoApprove ? ACP_AUTO_APPROVE_MINIMUM_VERSION : ANTIGRAVITY_REMOTE_MINIMUM_VERSION, what: "auto_approve" } : null,
-    harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
+    harness === "opencode-machine" ? { minimum: OPENCODE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness opencode-machine" }
+    : harness === "claude-machine" ? { minimum: CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness claude-machine" }
     : harness === "codex-machine" ? { minimum: CODEX_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness codex-machine" }
     : harness === "cursor-machine" ? { minimum: CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness cursor-machine" }
     : harness === "grok-machine" ? { minimum: GROK_MACHINE_HARNESS_MINIMUM_VERSION, what: "harness grok-machine" }
@@ -1878,6 +1887,8 @@ const CURSOR_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 /** First release with the grok-machine ACP harness. An older Aiterm's agent_launch schema rejects the harness value. */
 const GROK_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 const ACP_AUTO_APPROVE_MINIMUM_VERSION = "0.70.192";
+/** First release with the opencode-machine harness. */
+const OPENCODE_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.207";
 /** First release with stream_read / stream_send (a471, ruling 13). */
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 /** First release with single-seat MCP agent_wait over the dedicated remote wait lane (F9). */
@@ -1901,6 +1912,7 @@ const CALLER_STDIO_MINIMUM_VERSION = "0.70.193";
 const TERMINAL_MINIMUM_VERSION: Record<string, string> = {
   "claude-code": REMOTE_MINIMUM_VERSION, "claude-machine": CLAUDE_MACHINE_HARNESS_MINIMUM_VERSION, "codex-cli": CODEX_REMOTE_MINIMUM_VERSION, "codex-machine": CODEX_MACHINE_HARNESS_MINIMUM_VERSION,
   "grok-cli": REMOTE_CLI_OPS_VERSION, "grok-machine": GROK_MACHINE_HARNESS_MINIMUM_VERSION, "cursor-cli": REMOTE_CLI_OPS_VERSION, "cursor-machine": CURSOR_MACHINE_HARNESS_MINIMUM_VERSION, "antigravity-cli": ANTIGRAVITY_REMOTE_MINIMUM_VERSION, "antigravity-machine": ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
+  "opencode-machine": OPENCODE_MACHINE_HARNESS_MINIMUM_VERSION,
 };
 const terminalVersions = new Map<string, string>();
 /** The private side of a remote launch (R5): env_vars values read from this process, and mcp_config header values moved to the private line. */
@@ -1983,7 +1995,7 @@ async function launchAgent(
   grokHarness?: "grok-cli" | "grok-machine",
   antigravityHarness?: "antigravity-cli" | "antigravity-machine",
 ): Promise<any> {
-  const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, auto_approve, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch, seat_role } = args;
+  const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, auto_approve, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch, seat_role, allowed_providers } = args;
   const supportsWriteScope = kind !== "claude" && grokHarness !== "grok-machine";
   let delivery: DeliveryRequest | null = null;
   try {
@@ -2012,6 +2024,7 @@ async function launchAgent(
       env_vars,
       trust_project,
       auto_approve,
+      allowed_providers,
       seat_role,
       before_send: async boundary => { inputId = boundary.input_id; await delivery?.before_send(boundary); },
       cwd: cwd ?? undefined,
@@ -2192,7 +2205,7 @@ server.registerTool(
     inputSchema: {
       require_existing_resume: z.boolean().optional().describe("Resume an existing saved conversation only; missing or unsupported target never creates a new session. Requires session_name and no prompt; local-only."),
       configuration_root: z.string().min(1).optional().describe("Absolute path of the Claude Code settings root (CLAUDE_CONFIG_DIR). Only the default root (~/.claude, without CLAUDE_CONFIG_DIR) or directly under a parent listed in AITERM_CLAUDE_CONFIG_ROOTS. Others give AGENT_CONFIGURATION_ROOT_REJECTED. When resuming a hibernated seat, it can be changed only if the new root has the record of the same conversation" + ". claude-code harness only"),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]).describe("Execution base that owns the agent loop, session, hooks, transcript, and authentication"),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]).describe("Execution base that owns the agent loop, session, hooks, transcript, and authentication"),
       prompt: z.string().nullish().describe("First prompt passed at launch (optional). Returns immediately after sending without waiting"),
       image: z.array(z.string()).optional().describe("Absolute paths of image files attached to the first prompt (png/jpg/jpeg/gif/webp)"),
       throughline_source_session: z.string().min(1).optional().describe("Injects read-only context from a Throughline session on the same machine into the first prompt"),
@@ -2200,7 +2213,8 @@ server.registerTool(
       model: z.string().nullish().describe("Model the harness selects. A model ID in the live catalog, not a provider name"),
       reasoning_effort: z.string().nullish().describe("Thinking level the harness adapter converts to the standard CLI expression. Cursor requires model to be specified too"),
       fast: z.boolean().nullish().describe(fastModeLaunchDesc),
-      auto_approve: z.boolean().optional().describe("antigravity-machine, cursor-machine and grok-machine only. Auto-approve all native tool permissions. Defaults to false on a fresh seat; omit on resume to keep the saved choice. Incompatible with read-only."),
+      allowed_providers: allowedProvidersSchema.describe("opencode-machine only. OpenCode provider IDs the seat is limited to; other providers are neither listed nor accepted. Omitted on a new seat: OpenCode's own configuration decides. Giving it on a resume replaces providers, model (then required), reasoning_effort and env_vars (the complete new list) as one set"),
+      auto_approve: z.boolean().optional().describe("antigravity-machine, cursor-machine, grok-machine and opencode-machine only. Auto-approve all native tool permissions. Defaults to false on a fresh seat; omit on resume to keep the saved choice. Incompatible with read-only."),
       env_vars: z.array(z.string()).optional().describe("Environment variable names inherited from the current MCP process"),
       trust_project: z.boolean().optional().describe("Trust the target project and proceed with the known workspace, project hooks, and initial MCP consent during launch"),
       cwd: z.string().nullish().describe("Working directory (absolute path, optional). Required when terminal is given: the absolute path of the project folder on that terminal"),
@@ -2225,8 +2239,8 @@ server.registerTool(
       startup: agentStartupSchema,
       remote_host: z.string().optional().describe("Connection target when launched on another machine"),
       remote_version: z.string().nullable().optional().describe("Aiterm version of the other machine"),
-      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
-      provider: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]).describe("Legacy compatibility field. New integrations use harness"),
+      harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
+      provider: z.enum(["claude", "codex", "grok", "cursor", "antigravity", "opencode"]).describe("Legacy compatibility field. New integrations use harness"),
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
       managed_completion: z.boolean(),
       event_cursor: z.number().int().nullable(),

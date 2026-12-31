@@ -210,6 +210,8 @@ export function resolveAgentBin(kind: AgentKind): string | null {
       ? ["CURSOR_AGENT_BIN", [".local", "bin", "cursor-agent"], "cursor-agent"]
       : kind === "antigravity"
       ? ["ANTIGRAVITY_BIN", [".local", "bin", "agy"], "agy"]
+      : kind === "opencode"
+      ? ["OPENCODE_BIN", [".opencode", "bin", isWin ? "opencode.exe" : "opencode"], "opencode"]
       : ["GROK_BIN", [".grok", "bin", isWin ? "grok.exe" : "grok"], "grok"];
   const fromEnv = process.env[envVar as string];
   if (fromEnv) {

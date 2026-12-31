@@ -173,6 +173,16 @@ export async function waitAcpInputConsumed(seat: Seat, bytes: number, timeoutMs 
   return consumed();
 }
 
+/** Did the host refuse this user line (refuseBusy)? It records that before it reports the line consumed. */
+export function acpSendRefused(seat: Seat, offset: number, promptId: string): boolean {
+  const bytes = fs.readFileSync(agentAcpMachineFilePath(seat.aiterm_session, seat.launch_id, "stream")).subarray(offset).toString("utf8");
+  return bytes.split("\n").some(line => line.includes("\"send_refused\"") && line.includes(promptId));
+}
+
+export function acpStreamSize(seat: Seat): number {
+  return fs.statSync(agentAcpMachineFilePath(seat.aiterm_session, seat.launch_id, "stream")).size;
+}
+
 export async function waitAcpControlReply(seat: Seat, requestId: string, offset: number, timeoutMs = 15_000): Promise<Record<string, unknown>> {
   const deadline = performance.now() + timeoutMs;
   let cursor = `${seat.launch_id}:${offset}`;

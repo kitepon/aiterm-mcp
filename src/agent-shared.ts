@@ -8,9 +8,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { AitermError, NativeIdentityError } from "./errors.js";
 
 /** 既存launcher／stateとの互換に残す内部profile名。新規公開APIの選択軸は AgentHarness。 */
-export type AgentKind = "claude" | "codex" | "grok" | "cursor" | "antigravity";
+export type AgentKind = "claude" | "codex" | "grok" | "cursor" | "antigravity" | "opencode";
 export type AgentSeatRole = "delegated" | "resident";
-export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "grok-cli" | "grok-machine" | "cursor-cli" | "cursor-machine" | "antigravity-cli" | "antigravity-machine";
+export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "grok-cli" | "grok-machine" | "cursor-cli" | "cursor-machine" | "antigravity-cli" | "antigravity-machine" | "opencode-machine";
 export type InitialPromptState = "none" | "not_sent" | "sent" | "pending" | "done" | "failed";
 
 export interface HarnessPaneObservation {
@@ -86,7 +86,7 @@ export interface AgentMetadata {
     server: { pid: number; started_identity: string } };
   launch_operation_id?: string | null;
   launch_request_digest?: string | null;
-  hook_route: "shared_claude_settings" | "shared_codex_home" | "shared_grok_home" | "shared_cursor_home" | "shared_antigravity_home";
+  hook_route: "shared_claude_settings" | "shared_codex_home" | "shared_grok_home" | "shared_cursor_home" | "shared_antigravity_home" | "opencode_acp_stream";
   completion_route?: "codex_transcript" | "grok_transcript" | "cursor_transcript";
   agent_role?: "subagent";
   /** Launch intent: absent/"delegated" keeps standalone subagent reporting text; "resident" (host-root/depth 1 only) defers reporting rules to the caller. */
@@ -108,6 +108,11 @@ export interface AgentMetadata {
   grok_harness?: "grok-machine";
   // ACP v1 machine seat for Antigravity (`agy acp` under acp-machine-host). Absent = the antigravity TUI harness.
   antigravity_harness?: "antigravity-machine";
+  // opencode seats (kind "opencode" is always opencode-machine). allowed_providers absent = OpenCode's own configuration decides.
+  opencode_providers?: string[];
+  opencode_env_vars?: string[];
+  opencode_caller_prompt_file?: string;
+  opencode_caller_mcp_file?: string;
   // Caller launch instructions / MCP servers kept in Aiterm's own state (remote-terminal.md R7), never in the project or home config.
   claude_caller_prompt_file?: string;
   claude_caller_mcp_file?: string;
@@ -642,7 +647,10 @@ export interface AgentWaitObservation {
 }
 
 export interface AgentFailureObservation {
-  category: "capacity" | "rate_limited" | "transient" | "authentication" | "other";
+  /** `auth_required` and `error` are used by opencode-machine only. */
+  category: "capacity" | "rate_limited" | "transient" | "authentication" | "other" | "auth_required" | "error";
+  /** opencode-machine only (null for an error it has no name for); absent for every other harness. */
+  reason?: string | null;
   execution: "not_started" | "started" | "unknown";
   boundary: { event_cursor: number; operation_id: string | null; turn_id: string | null; input_id?: string } | null;
   terminal: boolean;
@@ -668,6 +676,7 @@ export function writeAgentMetadata(meta: AgentMetadata): void {
 
 export function agentLabel(kind: AgentKind): string {
   if (kind === "antigravity") return "Antigravity CLI";
+  if (kind === "opencode") return "OpenCode";
   return kind === "claude"
     ? "Claude Code"
     : kind === "grok"
@@ -686,6 +695,7 @@ export function agentHarness(of: AgentKind | Pick<AgentMetadata, "kind" | "claud
   if (typeof of !== "string" && of.kind === "grok" && of.grok_harness === "grok-machine") return "grok-machine";
   if (typeof of !== "string" && of.kind === "antigravity" && of.antigravity_harness === "antigravity-machine") return "antigravity-machine";
   if (kind === "antigravity") return "antigravity-cli";
+  if (kind === "opencode") return "opencode-machine";
   return kind === "claude"
     ? "claude-code"
     : kind === "codex"

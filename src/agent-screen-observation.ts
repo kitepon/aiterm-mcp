@@ -70,10 +70,12 @@ export function agentPaneObservation(kind: AgentKind, screen: string): HarnessPa
   // A codex-machine seat hands its observers the same one-line form (harnesses/codex-machine.ts); the codex readers never see it.
   if (kind === "codex") return codexMachinePaneObservation(screen) ?? codexPaneObservation(screen);
   if (kind === "cursor") return acpMachinePaneObservation(screen) ?? cursorPaneObservation(screen);
+  if (kind === "opencode") return acpMachinePaneObservation(screen) ?? { state: "unknown", reason: "machine_starting" };
   return acpMachinePaneObservation(screen) ?? grokPaneObservation(screen);
 }
 
 export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
+  if (kind === "opencode") return acpMachinePaneObservation(screen)?.state === "idle";
   if (kind === "antigravity") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "idle" : ["idle", "busy"].includes(antigravityPaneObservation(screen).state); }
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "idle" : claudeTuiReady(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "idle" : codexTuiReady(screen); }
@@ -85,6 +87,7 @@ export function isAgentTuiReady(kind: AgentKind, screen: string): boolean {
 // 別の正規表現があった。Claudeは会話欄に残った「esc to interrupt」を動作中と読み、止まった席の設定替え（agent_configure）
 // が入力待ちを待ち続けていた。同じ画面を2つの読みで判断しない。
 export function isAgentTuiBusy(kind: AgentKind, screen: string): boolean {
+  if (kind === "opencode") return acpMachinePaneObservation(screen)?.state === "busy";
   if (kind === "antigravity") { const machine = acpMachinePaneObservation(screen); return machine ? machine.state === "busy" : antigravityPaneObservation(screen).state === "busy"; }
   if (kind === "claude") { const machine = claudeMachinePaneObservation(screen); return machine ? machine.state === "busy" : claudeTuiBusy(screen); }
   if (kind === "codex") { const machine = codexMachinePaneObservation(screen); return machine ? machine.state === "busy" : codexTuiBusy(screen); }

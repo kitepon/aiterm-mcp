@@ -18,6 +18,7 @@
 | [src/background-tasks.ts](../../src/background-tasks.ts) | harnessごとの未完了background taskを会話記録から読む | [observation-results.md](observation-results.md) |
 | [src/claude-machine-settle.ts](../../src/claude-machine-settle.ts) | Stop hookが失敗したclaude-machineのturnを同じhookで確定する | [claude-machine-stream.md](claude-machine-stream.md) |
 | [src/harnesses/antigravity-machine.ts](../../src/harnesses/antigravity-machine.ts) | `agy acp`常駐席の起動・再開argv | [antigravity-machine-adapter.md](antigravity-machine-adapter.md) |
+| [src/harnesses/opencode-machine.ts](../../src/harnesses/opencode-machine.ts) | `opencode acp`常駐席の起動・再開、読み取り専用の拒否設定、認証、model一覧 | [opencode-machine-adapter.md](opencode-machine-adapter.md) |
 | [src/private-env.ts](../../src/private-env.ts) | bound terminalが専用stdin行で渡す値を`process.env`の外で持つ | [remote-terminal.md](remote-terminal.md) |
 | [src/remote-path.ts](../../src/remote-path.ts) | terminal側のpath確認・一覧・作成 | [remote-terminal.md](remote-terminal.md) |
 | [src/resume-state-cli.ts](../../src/resume-state-cli.ts) | `aiterm-resume-state`（offlineのcheckpoint／restore） | [resume-checkpoint.md](resume-checkpoint.md) |

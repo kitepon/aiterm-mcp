@@ -15,7 +15,7 @@ export function isSecretEnvName(name: string): boolean {
 }
 export const agentResumeRecipeSchema = z.object({
   schema: z.literal("aiterm.agent-resume.v1"), launch_id: launchId,
-  kind: z.enum(["claude", "codex", "cursor", "grok", "antigravity"]), vendor_session_id: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
+  kind: z.enum(["claude", "codex", "cursor", "grok", "antigravity", "opencode"]), vendor_session_id: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
   executable: absolute, cwd: absolute, configuration_root: absolute, model: z.string().nullable(), reasoning_effort: z.string().nullable(), reasoning_effort_source: z.literal("vendor_default").optional(), fast: z.boolean(),
   environment: z.record(envName, z.string().refine(value => !value.includes("\0")).nullable()),
   // E8: names whose values a resume takes from its own launch; the values are never stored.
@@ -25,7 +25,9 @@ export const agentResumeRecipeSchema = z.object({
   // ACP adapters with native caller config files bind header references to the new launch.
   caller_mcp_template: z.record(z.string(), z.unknown()).optional(),
   // a471 (ruling 14): the machine harness of the seat; absent = TUI harness. A wake takes it from here unless the launch names the other.
-  harness: z.enum(["claude-machine", "codex-machine", "cursor-machine", "grok-machine", "antigravity-machine"]).optional(),
+  harness: z.enum(["claude-machine", "codex-machine", "cursor-machine", "grok-machine", "antigravity-machine", "opencode-machine"]).optional(),
+  // opencode-machine: the providers the seat is limited to.
+  allowed_providers: z.array(z.string().min(1)).min(1).optional(),
 }).strict();
 export type AgentResumeRecipe = z.infer<typeof agentResumeRecipeSchema>;
 const identity = z.object({ pid: z.number().int().positive(), process_group_id: z.number().int().positive().nullable(),
@@ -187,7 +189,8 @@ export function captureAgentResumeTemplate(meta: AgentMetadata, effort: string |
   if (meta.kind !== "claude" && meta.kind !== "codex"
     && !(meta.kind === "cursor" && meta.cursor_harness === "cursor-machine")
     && !(meta.kind === "grok" && meta.grok_harness === "grok-machine")
-    && !(meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine")) return;
+    && !(meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine")
+    && meta.kind !== "opencode") return;
   const isCursorMachine = meta.kind === "cursor" && meta.cursor_harness === "cursor-machine";
   const isGrokMachine = meta.kind === "grok" && meta.grok_harness === "grok-machine";
   const isAntigravityMachine = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
@@ -201,10 +204,12 @@ export function captureAgentResumeTemplate(meta: AgentMetadata, effort: string |
     ...(secrets.length ? { secret_environment: secrets } : {}), ...(settingsEnv && meta.kind === "claude" ? { settings_env: settingsEnv } : {}),
     ...(meta.kind === "claude" && meta.claude_harness === "claude-machine" ? { harness: "claude-machine" as const } : {}),
     ...(meta.kind === "codex" && meta.codex_harness === "codex-machine" ? { harness: "codex-machine" as const } : {}),
-    ...((isGrokMachine || isAntigravityMachine) && callerMcpTemplate ? { caller_mcp_template: callerMcpTemplate } : {}),
+    ...((isGrokMachine || isAntigravityMachine || meta.kind === "opencode") && callerMcpTemplate ? { caller_mcp_template: callerMcpTemplate } : {}),
     ...(isCursorMachine ? { harness: "cursor-machine" as const } : {}),
     ...(isGrokMachine ? { harness: "grok-machine" as const } : {}),
-    ...(isAntigravityMachine ? { harness: "antigravity-machine" as const } : {}), state: "confirmed" });
+    ...(isAntigravityMachine ? { harness: "antigravity-machine" as const } : {}),
+    ...(meta.kind === "opencode" ? { harness: "opencode-machine" as const,
+      ...(meta.opencode_providers ? { allowed_providers: meta.opencode_providers } : {}) } : {}), state: "confirmed" });
 }
 export function finishAgentResumeConfiguration(meta: AgentMetadata, before: AgentResumeTemplate, model: string | null, effort: string | null): void {
   const complete = !!model && !!effort;
@@ -223,7 +228,7 @@ export function refreshAgentResumeRecipe(meta: AgentMetadata): AgentResumeRecipe
     if (agentResumeRecipeDigest(recipe) !== agentResumeRecipeDigest(stored)) writeAgentResumeRecipe(meta, recipe);
     return recipe;
   }
-  const isAcpMachine = template.harness === "cursor-machine" || template.harness === "grok-machine" || template.harness === "antigravity-machine";
+  const isAcpMachine = template.harness === "cursor-machine" || template.harness === "grok-machine" || template.harness === "antigravity-machine" || template.harness === "opencode-machine";
   if (template.state !== "confirmed" || (!isAcpMachine && !template.model)
     || (!isAcpMachine && !template.reasoning_effort && !(meta.kind === "codex" && template.reasoning_effort === null && template.reasoning_effort_source === "vendor_default"))
     || template.model !== meta.model

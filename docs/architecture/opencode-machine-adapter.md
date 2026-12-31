@@ -1,6 +1,6 @@
 # OpenCode ACP machine adapter (`opencode-machine`)
 
-Harness identifier: `opencode-machine` (kind `opencode`, protocol `acp`). OpenCode has no TUI harness in Aiterm. Status: design; probed with OpenCode 2.7.0 (`@opencode/cli`, Linux x64) on 2026-12-31 against a mock model.
+Harness identifier: `opencode-machine` (kind `opencode`, protocol `acp`), the one name for launch, configure, `agent_models` and `agent_auth`. There is no `opencode-cli`: OpenCode has no TUI harness in Aiterm. Status: design; probed with OpenCode 2.7.0 (`@opencode/cli`, Linux x64) on 2026-12-31 against a mock model.
 
 Modules: `src/harnesses/opencode-machine.ts` (new: argv, environment, failure reading), `src/harnesses/acp-seat.ts`, `src/acp-machine-host.ts`, `src/machine-seat.ts` (driver entry). The [ACP host](acp-machine-host.md) keeps process, stream, queue and cancel; this adapter adds no second host.
 
@@ -22,7 +22,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  P[opencode_providers] -->|enabled_providers| E[OPENCODE_CONFIG_CONTENT]
+  P[allowed_providers] -->|enabled_providers| E[OPENCODE_CONFIG_CONTENT]
   W[write_scope / auto_approve] -->|permission| E
   K[launch secret environment] --> CH[child environment]
   E --> CH --> O[opencode acp]
@@ -35,35 +35,41 @@ flowchart LR
 
 | Port | Input | Output | State owner | Failure |
 |---|---|---|---|---|
-| launch | model, effort, `opencode_providers`, cwd, MCP, secret environment | launch receipt with `vendor_session_id` and the model read back | host state file; OpenCode owns the conversation | `session_open_failed`; no first prompt is sent |
-| resume | saved recipe; a given `opencode_providers` replaces the saved one, omitted keeps it | same conversation | same | unknown session is an error from OpenCode; never a new conversation |
+| launch | model, effort, `allowed_providers`, cwd, MCP, secret environment | launch receipt with `vendor_session_id` and the model read back | host state file; OpenCode owns the conversation | `session_open_failed`; no first prompt is sent |
+| resume | saved recipe; a given `allowed_providers` replaces the saved one, omitted keeps it | same conversation | same | unknown session is an error from OpenCode; never a new conversation |
 | send | text, images | answer of that prompt | host queue | typed failure below |
 | interrupt / stop | cancel / close | `cancelled` / exit | host | child exit ends in-flight prompts as transport errors |
-| `agent_models` | cwd, `opencode_providers` | models and efforts OpenCode offers | none: the empty session is deleted with `session/delete` | catalog error |
+| `agent_auth` | `allowed_providers` with exactly one provider | sign-in URL, then authenticated or not | OpenCode data directory | existing auth results |
+| `agent_models` | cwd, `allowed_providers` | models and efforts OpenCode offers | none: the empty session is deleted with `session/delete` | catalog error |
 
 ## Contract
 
 - **Child**: `opencode acp`, no arguments. It starts its own private server and ends it at stdin EOF; no shared background service is used.
-- **Providers (`opencode_providers`, non-empty list of provider IDs)**: passed as `enabled_providers`. OpenCode then neither lists nor accepts a model of another provider. The value is fixed for the life of the process; changing it needs a resume. Omitted on a new seat: OpenCode's own configuration decides. Aiterm does not know fuels, prices or trials; the caller chooses the list.
-- **Model**: `<provider>/<model>`, passed unchanged and confirmed from the returned `model` option. A model that is not offered fails the launch, resume or configure. There is no fallback to another model or provider.
+- **Providers (`allowed_providers`, non-empty list of provider IDs; `opencode-machine` only, refused elsewhere)**: passed as `enabled_providers`. OpenCode then neither lists nor accepts a model of another provider. The value is fixed for the life of the process; changing it needs a resume. Omitted on a new seat: OpenCode's own configuration decides. OpenCode's helper model (titles) and subagents are under the same list, so a one-provider list keeps every request of the seat on that provider; there is no separate helper-model input. Aiterm does not know fuels, prices or trials; the caller chooses the list.
+- **Model**: required on a new seat, because OpenCode otherwise selects one itself (a third-party free model when nothing is configured). `<provider>/<model>`, passed unchanged and confirmed from the returned `model` option. A model that is not offered fails the launch, resume or configure. There is no fallback to another model or provider.
 - **Effort**: config option `effort` (category `thought_level`). The host must read this ID as effort like `reasoning_effort` and `thought_level`.
 - **Send during a turn**: queued and run as the next turn, as for Grok. A second `session/prompt` is refused by OpenCode, so the host runs without `--concurrent-steer`. OpenCode's own `_session/steering` extension is not used.
 - **Approval**: normal seats set `permission` to ask for `edit` and `bash`; requests arrive as `session/request_permission` and use the host's pending path. `auto_approve: true` uses the host's existing auto-approval.
 - **Read-only (`write_scope: "read-only"`)**: `permission` denies `edit` and `bash`, plus initial mode `plan` and the host's mode lock. The `edit`, `write` and `shell` tools are then not offered.
 - **MCP**: caller servers go through `mcpServers` (stdio and HTTP). A stdio server gets its own `env` and also inherits the seat environment. OpenCode offers MCP tools through its `execute` tool.
-- **Secrets**: API keys come only through the existing launch secret environment and are never written to argv, recipe or stream.
+- **Secrets**: an API key comes only through the existing `env_vars` (names; the value is read from the calling process) and is never written to argv, recipe, stream or an OpenCode file. For provider `google` OpenCode reads `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`. The seat's own tools and MCP servers inherit the environment, so the agent on such a seat can read the key.
 - **Updates and free models**: `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_FREE_MODELS=1`. The free models need no sign-in and would send the conversation to other vendors.
-- **Sign-in**: outside this adapter (`opencode auth login`). Seats of one OS user share one OpenCode data directory. A refresh runs under a file lock across processes and reads the saved credential again first, so seats do not refresh the same token twice (OpenCode v2.7.0 source, `packages/core/src/credential.ts`; not run with a live Google sign-in).
+- **Sign-in (`agent_auth`)**: `opencode auth login <provider> --standalone` in the existing auth PTY; without `--standalone` it would leave a background service. The URL is Google's. After approval the browser goes to a 127.0.0.1 address; when that is another computer, the caller pastes the address with `action: "input"`. That address holds a one-time code and is masked in every returned screen. Status comes from `opencode auth list --standalone`, which shows a saved sign-in, not that Google still accepts it; an expired one appears as `sign_in_required` on the next turn. Seats of one OS user share one OpenCode data directory. A refresh runs under a file lock across processes and reads the saved credential again first, so seats do not refresh the same token twice (OpenCode v2.7.0 source, `packages/core/src/credential.ts`; not run with a live Google sign-in).
 
 ## Failures
 
-| OpenCode answer | Meaning | Aiterm result |
-|---|---|---|
-| `session/new` -32603, `errorName: CatalogNotReady` | none of the allowed providers can be used, for example not signed in | launch fails; OpenCode's message is kept |
-| -32000 | provider refuses the sign-in or key | `failure.category: auth_required` |
-| -32003, `errorName: provider.quota` | plan or credit used up | `rate_limited`, `quota_exhaustion.source: opencode_acp`, message unchanged |
-| other error | request failed | `error`, message unchanged |
-| HTTP 429 from the provider | OpenCode waits and retries itself | seat stays `busy`; cancel ends it |
+Each failure keeps OpenCode's message unchanged. `reason` is what a caller branches on.
+
+| OpenCode answer | `failure.category` | `failure.reason` | Evidence |
+|---|---|---|---|
+| `session/new` -32603, `errorName: CatalogNotReady` | launch fails | `provider_unavailable`: no allowed provider can be used, for example never signed in or no key | measured |
+| -32000 | `auth_required` | `sign_in_required`: the provider refuses the sign-in or key; an expired Google sign-in arrives here too | code measured with a mock 401; the expiry path read from source |
+| -32003 `provider.quota` on `google-ai-plan`, message says the account has no eligible plan | `rate_limited` | `plan_not_eligible`: the trial ended | text from source |
+| -32003 `provider.quota` on `google-ai-plan`, message says the monthly allowance is reached | `rate_limited` | `allowance_used` | text from source |
+| any other -32003 `provider.quota` | `rate_limited` | `quota_used`; on provider `google` this is the credit | code measured with a mock 402 |
+| other error | `error` | null | measured with a mock 400 |
+
+HTTP 429: OpenCode retries by itself without an end and the seat stays `busy`. Each wait is in the stream as `session_info_update` with `_meta["opencode/retry"]` (attempt, next time, provider message); cancel ends it. Aiterm adds no limit. Whether Google reports a used-up credit as 429 or as a quota error is not known; if it is 429, the caller sees it only in that record.
 
 ## Seat states
 
@@ -83,4 +89,5 @@ flowchart LR
 
 - `execute` cannot write files or run commands on a read-only seat. If it can, deny it there.
 - macOS and Windows: finding the binary (npm installs `bin/opencode.exe` on every OS; `postinstall.mjs` must have run) and child exit.
-- A stop leaves no `opencode` process.
+- A stop, and a finished or cancelled sign-in, leaves no `opencode` process.
+- Signed in to Google: one turn, resume after a seat restart, and two seats refreshing one expired token at the same time (one refresh request, both seats answer).

@@ -3,7 +3,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { processIdentity, processSubtree, readRuntimeProcesses, signalRuntimeProcess, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { pidNamespaceFilter, processIdentity, processSubtree, readRuntimeProcesses, signalRuntimeProcess, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 import { isWin, unreadPsmuxSessions } from "./tmux-runtime.js";
 import { PaneReadFailure } from "./errors.js";
 
@@ -22,15 +22,26 @@ export interface RetireDeps {
   signal(target: NativeProcessIdentity): void;
   now(): number;
   selfPid: number;
+  /** Whether the pid is in this process's PID namespace; a server that is not is never ended. */
+  samePidNamespace(pid: number): boolean;
   /** How this OS splits a process command line. Absent: on whitespace (POSIX). */
   argv?(command: string): string[];
 }
 
-/** An Aiterm server or machine host: the program is the command itself, or node running it (POSIX: a path with spaces is never matched). */
-export function isAitermEntry(command: string, argv: (command: string) => string[] = value => value.trim().split(/\s+/u)): boolean {
+const SERVER_ENTRY = /(?:^|[/\\])(?:aiterm-mcp(?:\.cmd)?|aiterm-mcp[/\\]dist[/\\]index\.js)$/u;
+const MACHINE_HOST_ENTRY = /(?:^|[/\\])claude-machine-host\.js$/u;
+const posixArgv = (value: string) => value.trim().split(/\s+/u);
+
+/** The program is the command itself, or node running it (POSIX: a path with spaces is never matched). */
+function runsEntry(entries: RegExp[], command: string, argv: (command: string) => string[]): boolean {
   const tokens = argv(command);
-  const entry = (token: string) => /(?:^|[/\\])(?:claude-machine-host\.js|aiterm-mcp(?:\.cmd)?|aiterm-mcp[/\\]dist[/\\]index\.js)$/u.test(token);
+  const entry = (token: string) => entries.some(pattern => pattern.test(token));
   return entry(tokens[0]) || (/(?:^|[/\\])node(?:\.[Ee][Xx][Ee])?$/u.test(tokens[0]) && tokens.slice(1, 5).some(entry));
+}
+
+/** An Aiterm server or machine host. */
+export function isAitermEntry(command: string, argv: (command: string) => string[] = posixArgv): boolean {
+  return runsEntry([SERVER_ENTRY, MACHINE_HOST_ENTRY], command, argv);
 }
 
 const WARM_MAX_AGE_MS = 15 * 60_000; // remote.ts keeps a warm session 10 minutes; an older server outside every seat is not serving a call
@@ -64,8 +75,10 @@ export async function retireStale(sinceMs: number, force: boolean, deps: RetireD
     result.seats.push({ session_id: seat.session_id, outcome: "ended" });
   }
   // An unread seat's processes cannot be told from leftovers, so no server is ended this time.
+  // Only servers: a machine host outside the listed seats may be a live seat of another multiplexer, and ending it loses the turn.
   for (const row of unread ? [] : rows) {
     if (owned.has(row.pid) || self.has(row.pid) || !stale(row) || deps.now() - Date.parse(row.started_identity) < WARM_MAX_AGE_MS) continue;
+    if (!runsEntry([SERVER_ENTRY], row.command, deps.argv ?? posixArgv) || !deps.samePidNamespace(row.pid)) continue;
     deps.signal(processIdentity(row));
     result.ended_servers++;
   }
@@ -97,6 +110,6 @@ export async function retireStaleHere(sinceMs: number, force: boolean): Promise<
     },
     hibernate: async session => { await core.hibernateAgentSession(session); },
     signal: target => signalRuntimeProcess(target, isWin ? "SIGKILL" : "SIGTERM", false),
-    now: Date.now, selfPid: process.pid,
+    now: Date.now, selfPid: process.pid, samePidNamespace: pidNamespaceFilter(),
   });
 }

@@ -10,7 +10,7 @@ import { windowsAgentArgv, resolveWinPaneShell } from "../agent-resolver.js";
 import { tryLoadAgentMetadata } from "../agent-metadata-reader.js";
 import { agentsDir, assertSessionName, LAUNCH_ID_RE, shq, type AgentMetadata } from "../agent-shared.js";
 import { codexMachineMarker, type CodexMachineStateFile } from "../codex-machine.js";
-import { readRuntimeProcesses, signalRuntimeProcess } from "../process-runtime.js";
+import { pidNamespaceFilter, readRuntimeProcesses, signalRuntimeProcess } from "../process-runtime.js";
 import { codexAgentArgv } from "./codex.js";
 import { hookNodeExecutable } from "./claude.js";
 
@@ -133,15 +133,15 @@ export function findCodexMachineSeat(threadId: string): AgentMetadata | null {
 /**
  * Ruling (d): Codex's own writer lock stays; a seat is TUI or machine at a time. Before a machine launch resumes a thread, the seat's own
  * leftover TUI codex (a `codex resume <thread id>` process of an earlier launch) is ended, so the same thread opens without the lock held.
- * Only a codex process that names this exact thread id is touched. Returns how many it ended.
+ * Only a codex process that names this exact thread id, in this PID namespace, is touched. Returns how many it ended.
  */
-export function endOwnLeftoverTuiCodex(threadId: string | undefined | null, rows = readRuntimeProcesses(), signal: typeof signalRuntimeProcess = signalRuntimeProcess): number {
+export function endOwnLeftoverTuiCodex(threadId: string | undefined | null, rows = readRuntimeProcesses(), signal: typeof signalRuntimeProcess = signalRuntimeProcess, samePidNamespace: (pid: number) => boolean = pidNamespaceFilter()): number {
   if (!threadId) return 0;
   let ended = 0;
   for (const row of rows) {
     if (row.pid === process.pid || !row.command.includes(threadId)) continue;
     const program = path.basename(row.command.trim().split(/\s+/u)[0] ?? "").toLowerCase().replace(/\.(exe|cmd)$/u, "");
-    if (program !== "codex" || /\b(app-server|codex-machine-host)\b/u.test(row.command)) continue;
+    if (program !== "codex" || /\b(app-server|codex-machine-host)\b/u.test(row.command) || !samePidNamespace(row.pid)) continue;
     try { signal(row, "SIGTERM", false); ended++; } catch { /* already gone */ }
   }
   return ended;

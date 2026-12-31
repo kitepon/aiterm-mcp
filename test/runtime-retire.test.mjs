@@ -7,6 +7,7 @@ import test from "node:test";
 import { activationMs, isAitermEntry, retireStale } from "../dist/runtime-retire.js";
 import { parseRetireOutput } from "../dist/remote-provision.js";
 import { windowsCommandLineArgv } from "../dist/core.js";
+import { pidNamespaceFilter } from "../dist/process-runtime.js";
 
 const since = Date.parse("2026-11-21T10:00:00Z");
 const row = (pid, parent_pid, command, started) => ({ pid, parent_pid, command, process_group_id: pid, started_identity: started, argv_digest: String(pid) });
@@ -44,7 +45,7 @@ test("retireStale on Windows rows: the server under a cmd.exe shim belongs to it
 
 function deps(rows, seats, hibernate, now = Date.parse(NEW) + 3_600_000) {
   const ended = [];
-  return { ended, deps: { rows: () => rows, seats: () => seats, hibernate, signal: t => ended.push(t.pid), now: () => now, selfPid: 900 } };
+  return { ended, deps: { rows: () => rows, seats: () => seats, hibernate, signal: t => ended.push(t.pid), now: () => now, selfPid: 900, samePidNamespace: () => true } };
 }
 const mcp = "node /r/aiterm-mcp/dist/index.js", host = "node /r/aiterm-mcp/dist/claude-machine-host.js -- claude";
 
@@ -97,6 +98,28 @@ test("a young stale server outside every seat is left (it may serve a warm call)
   const { deps: d, ended } = deps(rows, [], async () => {}, Date.parse(OLD) + 60_000);
   assert.equal((await retireStale(since, false, d)).ended_servers, 0);
   assert.deepEqual(ended, []);
+});
+
+test("the sweep ends only servers of its own PID namespace, never a machine host outside every seat", async () => {
+  const rows = [row(60, 1, mcp, OLD), row(70, 1, mcp, OLD), row(80, 1, mcp, OLD), row(90, 1, host, OLD)];
+  const link = file => {
+    if (file === "/proc/80/ns/pid") throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    return file === "/proc/70/ns/pid" ? "pid:[2]" : "pid:[1]";
+  };
+  const { deps: d, ended } = deps(rows, [], async () => {});
+  const result = await retireStale(since, false, { ...d, samePidNamespace: pidNamespaceFilter("linux", link) });
+  assert.deepEqual(ended, [60]);
+  assert.equal(result.ended_servers, 1);
+});
+
+test("pidNamespaceFilter: an unreadable own namespace matches nothing; other OS tables list no container", () => {
+  const unreadable = () => { throw new Error("EACCES"); };
+  assert.equal(pidNamespaceFilter("linux", unreadable)(60), false);
+  assert.equal(pidNamespaceFilter("linux", file => { if (file === "/proc/self/ns/pid") throw new Error("EACCES"); return "pid:[1]"; })(60), false);
+  assert.equal(pidNamespaceFilter("linux", () => "")(60), false);
+  assert.equal(pidNamespaceFilter("darwin", unreadable)(60), true);
+  assert.equal(pidNamespaceFilter("win32", unreadable)(60), true);
+  if (process.platform === "linux") assert.equal(pidNamespaceFilter()(process.pid), true);
 });
 
 test("activationMs: ACTIVATED first, else the ctime of current", () => {

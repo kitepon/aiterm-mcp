@@ -398,6 +398,20 @@ export function backgroundProcesses(rows: RuntimeProcess[], root: RuntimeProcess
   });
 }
 
+/** Which pids share this process's PID namespace. A Linux process table also lists same-uid processes inside containers, which
+ * belong to the Aiterm in there: a pid matches only when both namespaces are read and equal. Other OS tables never list them. */
+export function pidNamespaceFilter(platform: NodeJS.Platform = process.platform, readlink: (file: string) => string = file => fs.readlinkSync(file)): (pid: number) => boolean {
+  if (platform !== "linux") return () => true;
+  const read = (pid: number | "self") => {
+    try {
+      const domain = readlink(`/proc/${pid}/ns/pid`);
+      return /^pid:\[\d+\]$/u.test(domain) ? domain : null;
+    } catch { return null; }
+  };
+  const own = read("self");
+  return pid => own !== null && read(pid) === own;
+}
+
 /** Official native registries use Linux boot ticks and a PID namespace.
  * Other OS registry birth formats require their own accepted adapter. */
 export function readLinuxProcessRegistrationIdentity(pid:number): {procStart:string;pidDomain:string}|null {

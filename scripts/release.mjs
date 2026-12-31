@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-// releaseの正規入口。version同期、CHANGELOG見出し、metadata検査、commit、push、tag、MCPB、
-// GitHub Releaseまでを一回で行う。npm publishはtag起点のCIが行い、本scriptはその完了を待たない。
+// releaseの正規入口。同じcommandを2回実行する。mainの版が未準備なら、version同期、CHANGELOG見出し、
+// metadata検査を行ってrelease枝とPRを作る（mainはpushしない）。PRをmergeしたmainではtag、MCPB、
+// GitHub Releaseを行う。npm publishはtag起点のCIが行い、本scriptはその完了を待たない。
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -94,23 +95,31 @@ run(process.execPath, ["scripts/run-seat-tests.mjs", "--test", "test/release-met
 const files = [
   "CHANGELOG.md", "package.json", "package-lock.json", "server.json", "mcpb/manifest.json", "README.md", "README.ja.md",
 ];
-if (!prepared) {
-run("git", ["add", "--", ...files]);
-run("git", ["commit", "--quiet", "-m", `${version}を公開する`, "--", ...files]);
-run("git", ["push", "origin", "main"], { stdio: "inherit" });
-}
-run("git", ["tag", `v${version}`]);
-run("git", ["push", "origin", `v${version}`], { stdio: "inherit" });
-
-// Windowsのnpm.cmdも、起動元npmのJS入口をNodeへ渡してshell差を吸収する。
-run(process.execPath, [npmCli, "run", "mcpb:build"], { stdio: "inherit" });
 const escaped = version.replace(/\./gu, "\\.");
 const notes = nextChangelog.match(new RegExp(`^## \\[${escaped}\\][^\\n]*\\n\\n([\\s\\S]*?)(?=^## \\[)`, "mu"))[1].trim();
-run("gh", ["release", "create", `v${version}`, "dist/aiterm-mcp.mcpb", "--title", `v${version}`, "--notes", notes], { stdio: "inherit" });
 
-process.stdout.write([
-  `v${version}: main push、tag、GitHub Releaseまで完了。`,
-  "npm publishはtag起点のCI、Official Registry登録はrelease起点のCIが進めます。",
-  `確認: npm view aiterm-mcp@${version} version`,
-  "",
-].join("\n"));
+if (!prepared) {
+  // mainへの変更はPRからだけ入る。
+  const branch = `release/${version}`;
+  run("git", ["switch", "--quiet", "-c", branch]);
+  run("git", ["add", "--", ...files]);
+  run("git", ["commit", "--quiet", "-m", `${version}を公開する`, "--", ...files]);
+  run("git", ["push", "--set-upstream", "origin", branch], { stdio: "inherit" });
+  run("gh", ["pr", "create", "--base", "main", "--head", branch, "--title", `${version}を公開する`, "--body", notes], { stdio: "inherit" });
+  run("git", ["switch", "--quiet", "main"]);
+  process.stdout.write(`v${version}: release PRを作成しました。mergeしてmainをpullし、同じcommandをもう一度実行してください。\n`);
+} else {
+  run("git", ["tag", `v${version}`]);
+  run("git", ["push", "origin", `v${version}`], { stdio: "inherit" });
+
+  // Windowsのnpm.cmdも、起動元npmのJS入口をNodeへ渡してshell差を吸収する。
+  run(process.execPath, [npmCli, "run", "mcpb:build"], { stdio: "inherit" });
+  run("gh", ["release", "create", `v${version}`, "dist/aiterm-mcp.mcpb", "--title", `v${version}`, "--notes", notes], { stdio: "inherit" });
+
+  process.stdout.write([
+    `v${version}: tag、GitHub Releaseまで完了。`,
+    "npm publishはtag起点のCI、Official Registry登録はrelease起点のCIが進めます。",
+    `確認: npm view aiterm-mcp@${version} version`,
+    "",
+  ].join("\n"));
+}

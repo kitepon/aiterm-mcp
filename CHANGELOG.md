@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a Claude Code seat starts again in a folder Claude Code has not trusted yet. Claude Code 2.1.358 changed the folder trust screen ("Trust this folder?"), so the launch ended `AGENT_STARTUP_BLOCKED` / `unrecognized_screen`. Both the new and the older screen are answered.
+
 ## [0.70.207] - 2026-12-31
 
 - Fixed: on Windows, `agent_auth` no longer reports `failed` (`signal=0`) when the official sign-in process exits normally.

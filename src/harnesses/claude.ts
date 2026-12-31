@@ -796,6 +796,18 @@ export function claudeLoginMethodMenu(screen: string): boolean {
 // First-run theme choices. 2.1.282 numbered them ("❯ 2. Dark mode ✔"); 2.1.322 does not ("❯ ✔ Dark mode").
 const CLAUDE_THEME_CHOICE_RE = /^❯\s*(?:[1-7]\.\s*)?(?:✔\s*)?(?:Auto \(match terminal\)|(?:Dark|Light) mode(?: \((?:colorblind-friendly|ANSI colors only)\))?)(?:\s*✔)?\s*$/u;
 
+/**
+ * The folder trust screen. Claude Code 2.1.358 asks "Trust this folder?" without the older sentence. That form counts only as the
+ * dialog itself (heading and choice rows as whole lines, the key foot last), not as the same words quoted in a conversation.
+ */
+export function claudeTrustScreen(screen: string): boolean {
+  if (!screen.includes("No, exit") || !screen.includes("Yes, I trust this folder")) return false;
+  if (screen.includes("Is this a project you created or one you trust")) return true;
+  const lines = screen.split("\n").map(line => line.trim()).filter(Boolean).slice(-16);
+  return /^enter to confirm · esc to cancel$/iu.test(lines.at(-1) ?? "") && lines.includes("Trust this folder?")
+    && ["No, exit", "Yes, I trust this folder"].every(choice => lines.some(line => line.replace(/^❯\s*(?:\d+\.\s*)?|^\d+\.\s*/u, "") === choice));
+}
+
 export function claudeStartupAction(screen: string, trustProject: boolean, answerCodeMode = false): import("../agent-shared.js").StartupAction | null {
   const tail = screen.split("\n").slice(-32).join("\n");
   const lastMarker = tail.split(/\r?\n/u).filter(line => /^\s*❯/u.test(line)).at(-1)?.trim();
@@ -803,8 +815,7 @@ export function claudeStartupAction(screen: string, trustProject: boolean, answe
     && CLAUDE_THEME_CHOICE_RE.test(lastMarker ?? ""))
     return { kind: "initial_theme_selected", keys: ["Enter"] };
   // 既存launcherで扱っていた2確認は従来の起動契約を維持する。
-  if (screen.includes("Is this a project you created or one you trust")
-    && screen.includes("No, exit") && screen.includes("Yes, I trust this folder"))
+  if (claudeTrustScreen(screen))
     return { kind: "workspace_trusted", keys: ["Down", "Enter"], selected: /^❯\s*(?:\d+\.\s*)?Yes, I trust this folder\b/u };
   if (screen.includes("Claude Code running in Bypass Permissions mode")
     && screen.includes("No, exit") && screen.includes("Yes, I accept"))
@@ -1268,7 +1279,7 @@ export function claudeAuthInput(screen: string): Pick<AgentAuthPane, "ui" | "nat
 export function claudeAuthPane(screen: string, onboarding = false): AgentAuthPane {
   const url = claudeAuthorizationUrl(screen);
   const input = /Paste (?:the )?code|Enter (?:the )?(?:authorization )?code|Choose the text style|Select login method:|Press (?:Enter|Return)|do you trust|trust this folder/i.test(screen);
-  const complete = onboarding && (claudeTuiReady(screen) || /Is this a project you created or one you trust/.test(screen));
+  const complete = onboarding && (claudeTuiReady(screen) || claudeTrustScreen(screen) || /Is this a project you created or one you trust/.test(screen));
   return { url, user_code: null, input_required: input && !complete,
     message: complete ? null : input ? "Complete the input or first-run guidance selection on the official Claude Code screen." : null,
     onboarding_complete: complete, ...(complete ? {} : claudeAuthInput(screen)) };

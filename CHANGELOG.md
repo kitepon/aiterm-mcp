@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.207] - 2026-12-31
+
 - Fixed: on Windows, `agent_auth` no longer reports `failed` (`signal=0`) when the official sign-in process exits normally.
 - Added: the `opencode-machine` harness, which runs OpenCode (`opencode acp`) as a machine seat: launch, resume, send, cancel, stop, configure, `agent_models` and `agent_auth`, with `allowed_providers` to limit a seat to chosen providers. A send during a turn is refused with `AGENT_SEND_BUSY` and nothing is queued. Contract: `docs/architecture/opencode-machine-adapter.md`.
 - Fixed: a send to a terminal that has just closed is refused as `native_replaced`, not `identity_unknown`, when tmux answers the pane read with blank fields. A pinned frame judges by the native id, so a recreated name does not hide it; a blank read of a terminal that is still there stays `identity_unknown`.
@@ -4174,7 +4176,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.206...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.207...HEAD
+[0.70.207]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.206...v0.70.207
 [0.70.206]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.205...v0.70.206
 [0.70.205]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.204...v0.70.205
 [0.70.204]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.203...v0.70.204

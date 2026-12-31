@@ -112,8 +112,9 @@ function isGrokFreeQuotaReply(line: string, rpcId: number): boolean {
     const data = reply.error.data;
     const detail = typeof data === "string" ? data : data?.message;
     // xAI uses -32003 for every HTTP 429. Only its free-subscription marker establishes exhaustion.
+    // grok prints the status with or without its reason phrase ("429 Too Many Requests").
     return typeof detail === "string"
-      && /^(?:API error \(status 429\): )?subscription:free-usage-exhausted(?:[:\s]|$)/.test(detail);
+      && /^(?:API error \(status 429(?: [^)]*)?\): )?subscription:free-usage-exhausted(?:[:\s]|$)/.test(detail);
   } catch {
     return false;
   }

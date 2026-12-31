@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a `grok-machine` turn cut by the free-usage limit is reported with `quota_exhaustion` when the CLI writes the status with its reason phrase (`API error (status 429 Too Many Requests): …`).
+
 ## [0.70.203] - 2026-12-31
 
 - Security: update `ws` from 8.23.1 to 8.23.4, which fixes CVE-2026-162250, CVE-2026-162251, CVE-2026-162252 and CVE-2026-162253 (denial of service by a WebSocket peer). Aiterm uses `ws` only as a client of the local Codex app-server.

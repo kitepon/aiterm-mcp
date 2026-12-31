@@ -23,6 +23,7 @@ import { acpMachineMarker } from "../acp-machine.js";
 import { agentAcpMachineFilePath, readAcpMachineState } from "../acp-machine-stream.js";
 import { resolveWinPaneShell, windowsAgentArgv } from "../agent-resolver.js";
 import { hookNodeExecutable } from "./claude.js";
+import { classifyOpenCodeError } from "./opencode-machine.js";
 
 const ACP_IMAGE_MAX_BYTES = 100 * 1024 * 1024;
 const ACP_IMAGE_TOTAL_MAX_BYTES = 100 * 1024 * 1024;
@@ -182,6 +183,22 @@ function isAcpEndTurnReply(line: string, rpcId: number): boolean {
   }
 }
 
+/** opencode-machine: the typed failure of the turn, from the JSON-RPC error reply the host appended just before the record. */
+function applyOpenCodeFailure(observation: AgentWaitObservation, completed: AcpPromptCompletedRecord, replyLine: string | null, eventCursor: number | null): void {
+  let reply: { id?: unknown; method?: unknown; error?: { code?: unknown; message?: unknown; data?: unknown } } | null = null;
+  try { reply = replyLine === null ? null : JSON.parse(replyLine); } catch { /* not a reply */ }
+  if (!reply?.error || reply.method !== undefined || reply.id !== completed.rpc_id) return;
+  const { category, reason } = classifyOpenCodeError(reply.error);
+  if (category === "rate_limited") {
+    observation.outcome = "rate_limited";
+    observation.rate_limit = completed.error;
+    observation.error = null;
+    observation.error_kind = null;
+  }
+  observation.failure = { category, reason, execution: "unknown", terminal: true, future_effects: "unknown",
+    boundary: { event_cursor: eventCursor ?? 0, operation_id: null, turn_id: completed.prompt_id } };
+}
+
 /** Latest live prompt_completed record in the launch's ACP stream (session/load replay never emits prompt_completed). */
 export function latestAcpCompletion(meta: AgentMetadata): AgentDoneEvent | null {
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
@@ -227,6 +244,8 @@ export async function observeAcpDone(
   const isGrok = meta.kind === "grok" && meta.grok_harness === "grok-machine";
   const isAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
   const isCursor = meta.kind === "cursor" && meta.cursor_harness === "cursor-machine";
+  const isOpenCode = meta.kind === "opencode";
+  let errorReplyLine: string | null = null;
   let quotaCursor = (isGrok || isAntigravity || isCursor) ? cursor ?? null : null;
   let previousQuotaLine: string | null = null;
   let previousReplyLine: string | null = null;
@@ -280,6 +299,7 @@ export async function observeAcpDone(
         start = nl + 1;
         const completed = parsePromptCompleted(line);
         if (!completed) {
+          if (isOpenCode && line.includes('"error"')) errorReplyLine = line;
           if (quotaCursor !== null) {
             if (isGrok) previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
             if (isCursor) previousReplyLine = line;
@@ -342,6 +362,7 @@ export async function observeAcpDone(
             }
           }
           const observation = makeObservation("error", completed);
+          if (isOpenCode && !completed.transport_error) applyOpenCodeFailure(observation, completed, errorReplyLine, cursor ?? null);
           if (isGrok && quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
               && !completed.transport_error && completed.prompt_id && completed.session_id
               && completed.session_id === meta.vendor_session_id && isGrokFreeQuotaReply(previousQuotaLine, completed.rpc_id)) {
@@ -525,6 +546,10 @@ export interface AcpHostLaunchOptions {
   concurrentSteer?: boolean;
   prompt?: string | Array<Record<string, unknown>> | null;
   mcpServers?: Array<Record<string, unknown>> | null;
+  childEnv?: Record<string, string>;
+  childEnvUnset?: readonly string[];
+  refuseBusy?: boolean;
+  confirmModel?: boolean;
 }
 
 export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
@@ -554,6 +579,10 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   if (opts.verifyLoadViaList) extraFlags.push("--verify-load-list");
   if (opts.autoApprove) extraFlags.push("--auto-approve");
   if (opts.concurrentSteer) extraFlags.push("--concurrent-steer");
+  if (opts.refuseBusy) extraFlags.push("--refuse-busy");
+  if (opts.confirmModel) extraFlags.push("--confirm-model");
+  for (const [name, value] of Object.entries(opts.childEnv ?? {})) extraFlags.push("--child-env", `${name}=${value}`);
+  for (const name of opts.childEnvUnset ?? []) extraFlags.push("--child-env-unset", name);
 
   if (opts.mcpServers && opts.mcpServers.length > 0) {
     const mcpFile = `${stateFile}.mcp-servers`;

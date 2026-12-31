@@ -133,7 +133,7 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
   assert.equal(ptySend.inputSchema.properties.require_agent.default, false);
   assert.equal(ptySend.outputSchema.properties.schema.const, "aiterm.pty-send-result.v1", "pty_send result schema");
   assert.deepEqual(ptySend.outputSchema.properties.mode.enum, ["sent", "agent_dispatch", "agent_steer"], "pty_send mode schema");
-  assert.deepEqual(ptySend.outputSchema.properties.harness.anyOf[0].enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"], "pty_send harness schema");
+  assert.deepEqual(ptySend.outputSchema.properties.harness.anyOf[0].enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"], "pty_send harness schema");
   const schemaTypes = (prop) => prop?.anyOf ? prop.anyOf.map((v) => v.type) : Array.isArray(prop?.type) ? prop.type : prop?.type ? [prop.type] : [];
   assert.ok(
     schemaTypes(ptySend.outputSchema.properties.event_cursor).includes("integer"),
@@ -235,11 +235,11 @@ test("smoke: stdout は JSON-RPC のみ / diagnostics と agent_goal を含む28
   assert.ok(schemaTypes(agentConfigure.inputSchema.properties.reasoning_effort).includes("string"));
   assert.deepEqual(agentConfigure.outputSchema.properties.schema.enum, ["aiterm.agent-configure-result.v1", "aiterm.agent-configure-error.v1", "aiterm.agent-configure-request-result.v1", "aiterm.agent-configure-lock.v1"]);
   assert.equal(agentConfigure.inputSchema.properties.configuration_lock.enum.join(), "lock,unlock");
-  assert.deepEqual(agentConfigure.outputSchema.properties.provider.enum, ["claude", "codex", "grok", "cursor", "antigravity"]);
-  assert.deepEqual(agentConfigure.outputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]);
+  assert.deepEqual(agentConfigure.outputSchema.properties.provider.enum, ["claude", "codex", "grok", "cursor", "antigravity", "opencode"]);
+  assert.deepEqual(agentConfigure.outputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]);
   const agentLaunch = toolsResp.result.tools.find((t) => t.name === "agent_launch");
-  assert.deepEqual(agentLaunch.inputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]);
-  assert.deepEqual(agentLaunch.outputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]);
+  assert.deepEqual(agentLaunch.inputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]);
+  assert.deepEqual(agentLaunch.outputSchema.properties.harness.enum, ["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]);
   assert.match(agentLaunch.description, /harness is the execution base that owns the agent loop, authentication, hooks, and transcript/);
   assert.match(agentLaunch.description, /Choosing GPT \/ Claude \/ Grok etc\. from the Cursor harness/);
   assert.match(agentLaunch.description, /Composer is one of Cursor's models.*harness=cursor-cli and model=composer-2\.5-fast/);

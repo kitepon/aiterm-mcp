@@ -29,6 +29,8 @@ import type {
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type PendingEntry = AcpMachinePending & { rpcId: string | number };
 
+const isEffortConfigId = (id: string): boolean => id === "reasoning_effort" || id === "thought_level" || id === "effort";
+
 const VALID_STOP_REASONS = new Set(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
 
 /** One `session/prompt` RPC that has no response yet (docs/architecture/acp-machine-host.md). */
@@ -79,6 +81,10 @@ export interface AcpMachineHostOptions {
   autoApprove?: boolean;
   /** When true (agy acp, cursor-agent acp), a user line during a turn is sent at once as another session/prompt (mid-turn steer). */
   concurrentSteer?: boolean;
+  /** opencode-machine: a user line the host cannot start now is refused and recorded, never queued. */
+  refuseBusy?: boolean;
+  /** opencode-machine: the initial model must be read back from the returned `model` option. */
+  confirmModel?: boolean;
 }
 
 export class AcpMachineHost {
@@ -201,7 +207,9 @@ export class AcpMachineHost {
       const sanitizeOpenError = (stage: "session/new" | "session/load", err: unknown): Json => {
         const rec = err && typeof err === "object" ? (err as Json) : {};
         const code = typeof rec.code === "number" ? rec.code : null;
-        return { code, message: `${stage} failed` };
+        // errorName is a fixed identifier (never message text), and tells the caller why no session could open.
+        const errorName = typeof rec.data?.errorName === "string" && /^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(rec.data.errorName) ? rec.data.errorName : null;
+        return { code, message: `${stage} failed`, ...(errorName ? { errorName } : {}) };
       };
 
       const openSession = () => {
@@ -315,7 +323,7 @@ export class AcpMachineHost {
       ? result.modes.currentModeId
       : (typeof configOptions.find((c: Json) => c.id === "mode")?.currentValue === "string"
         ? configOptions.find((c: Json) => c.id === "mode").currentValue : null);
-    const effortOpt = configOptions.find((c: Json) => c.id === "reasoning_effort" || c.id === "thought_level");
+    const effortOpt = configOptions.find((c: Json) => c.id === "reasoning_effort" || c.id === "thought_level" || c.category === "thought_level");
     const effort = typeof effortOpt?.currentValue === "string" ? effortOpt.currentValue : null;
     this.currentModel = model;
     this.currentMode = mode;
@@ -355,6 +363,13 @@ export class AcpMachineHost {
           : { sessionId, modelId: targetModel };
         this.call(method, params, reply => {
           if (reply.error) { this.failOpen("initial_model", reply.error); return; }
+          const options = Array.isArray(reply.result?.configOptions) ? reply.result.configOptions as Json[] : [];
+          const read = options.find(option => option.id === "model")?.currentValue;
+          if (this.options.confirmModel && read !== targetModel) {
+            this.failOpen("initial_model", { message: `the agent did not select ${targetModel} (model is ${String(read)})` });
+            return;
+          }
+          if (this.options.confirmModel) this.syncConfigOptions(options);
           if (this.started) this.started.model = targetModel;
           this.currentModel = targetModel;
           runNext();
@@ -366,7 +381,7 @@ export class AcpMachineHost {
       steps.push(() => {
         this.call("session/set_config_option", { sessionId, configId: cfg.configId, value: cfg.value }, reply => {
           if (reply.error) { this.failOpen(`initial_config:${cfg.configId}`, reply.error); return; }
-          if (cfg.configId === "reasoning_effort" || cfg.configId === "thought_level") this.currentEffort = cfg.value;
+          if (isEffortConfigId(cfg.configId)) this.currentEffort = cfg.value;
           else if (cfg.configId === "model") this.currentModel = cfg.value;
           else if (cfg.configId === "mode") this.currentMode = cfg.value;
           runNext();
@@ -408,7 +423,9 @@ export class AcpMachineHost {
       return;
     }
     if (line.type === "user") {
-      if (!this.ready || this.sessionId === null || (!this.concurrentSteer && this.inFlight.size > 0) || this.pending.length > 0) this.queue.push(line);
+      if (this.options.refuseBusy && (!this.ready || this.sessionId === null || this.inFlight.size > 0 || this.pending.length > 0)) {
+        this.append(JSON.stringify({ aiterm: "send_refused", at: this.now(), prompt_id: typeof line.uuid === "string" ? line.uuid : null }));
+      } else if (!this.ready || this.sessionId === null || (!this.concurrentSteer && this.inFlight.size > 0) || this.pending.length > 0) this.queue.push(line);
       else this.sendPrompt(line);
     } else if (line.type === "control") {
       this.control(line);
@@ -604,7 +621,7 @@ export class AcpMachineHost {
           const strVal = typeof request.value === "string" ? request.value : null;
           if (configId === "model" && strVal) this.currentModel = strVal;
           else if (configId === "mode" && strVal) this.currentMode = strVal;
-          else if ((configId === "reasoning_effort" || configId === "thought_level") && strVal) this.currentEffort = strVal;
+          else if (isEffortConfigId(configId) && strVal) this.currentEffort = strVal;
           if (Array.isArray(message.result?.configOptions)) this.syncConfigOptions(message.result.configOptions);
           this.publish();
           reply(true, { result: message.result ?? {} });
@@ -697,7 +714,7 @@ export class AcpMachineHost {
       if (typeof opt.currentValue !== "string") continue;
       if (opt.id === "model") this.currentModel = opt.currentValue;
       else if (opt.id === "mode") this.currentMode = opt.currentValue;
-      else if (opt.id === "reasoning_effort" || opt.id === "thought_level") this.currentEffort = opt.currentValue;
+      else if (isEffortConfigId(String(opt.id)) || opt.category === "thought_level") this.currentEffort = opt.currentValue;
     }
   }
 
@@ -961,6 +978,17 @@ export function resolveAcpMcpServers(entries: unknown, env: NodeJS.ProcessEnv = 
   });
 }
 
+/** The host's environment with an adapter's own settings (`NAME=VALUE`) added and names removed. */
+function childEnvironment(set: string[], unset: string[]): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of unset) delete env[name];
+  for (const spec of set) {
+    const eq = spec.indexOf("=");
+    if (eq > 0) env[spec.slice(0, eq)] = spec.slice(eq + 1);
+  }
+  return env;
+}
+
 function main(): void {
   const args = parseAcpHostArgs(process.argv.slice(2));
   const streamFile = args.flag("--stream-file"), inputFile = args.flag("--input-file"), stateFile = args.flag("--state-file");
@@ -1047,7 +1075,7 @@ function main(): void {
   const child: ChildProcess = spawn(spawnTarget.command, spawnTarget.args, {
     cwd,
     stdio: ["pipe", "pipe", "inherit"],
-    env: process.env,
+    env: childEnvironment(args.flags("--child-env"), args.flags("--child-env-unset")),
   });
   let timer: ReturnType<typeof setInterval> | null = null;
   let rlClosed = false;
@@ -1086,6 +1114,8 @@ function main(): void {
     verifyLoadViaList: args.has("--verify-load-list"),
     autoApprove: args.has("--auto-approve"),
     concurrentSteer: args.has("--concurrent-steer"),
+    refuseBusy: args.has("--refuse-busy"),
+    confirmModel: args.has("--confirm-model"),
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");

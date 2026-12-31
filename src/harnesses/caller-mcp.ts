@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { AitermError } from "../errors.js";
 import { writeJson0600 } from "../agent-shared.js";
 
-export type CallerLabel = "CODEX" | "GROK" | "CURSOR" | "ANTIGRAVITY";
+export type CallerLabel = "CODEX" | "GROK" | "CURSOR" | "ANTIGRAVITY" | "OPENCODE";
 /** `bearer`: Authorization 'Bearer ${NAME}'. `env`: a header whose whole value is '${NAME}'. `literal`: the value as written. */
 export interface CallerHeader { name: string; kind: "bearer" | "env" | "literal"; value: string }
 export interface CallerHttpServer { transport: "http"; name: string; url: string; headers: CallerHeader[]; replace: boolean }

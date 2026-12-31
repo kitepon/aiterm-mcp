@@ -98,7 +98,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   }
   const m = raw as Partial<AgentMetadata>;
   if (
-    (m.kind !== "claude" && m.kind !== "codex" && m.kind !== "grok" && m.kind !== "cursor" && m.kind !== "antigravity") ||
+    (m.kind !== "claude" && m.kind !== "codex" && m.kind !== "grok" && m.kind !== "cursor" && m.kind !== "antigravity" && m.kind !== "opencode") ||
     m.aiterm_session !== name ||
     typeof m.launch_id !== "string" ||
     !LAUNCH_ID_RE.test(m.launch_id)
@@ -146,6 +146,23 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     ? { startup_process_shapes: m.startup_process_shapes as StartupProcessShape[] } : {};
   const startupFields = Array.isArray(m.startup_processes) && m.startup_processes.every((identity: unknown) => typeof identity === "string")
     ? { startup_processes: m.startup_processes as string[], ...startupShapes } : {};
+  if (m.kind === "opencode") {
+    const callerFile = (suffix: string) => path.join(agentsDir(), `${name}.${suffix}`);
+    if (m.hook_route !== "opencode_acp_stream"
+      || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(m.vendor_session_id)))
+      || (m.opencode_providers !== undefined && !names(m.opencode_providers))) throw new AgentMetadataError("Invalid OpenCode metadata", 2);
+    return { kind: "opencode", aiterm_session: name, launch_id: m.launch_id, event_file: expectedEvent,
+      cwd: typeof m.cwd === "string" ? m.cwd : null, created_at: typeof m.created_at === "string" ? m.created_at : "",
+      vendor_session_id: m.vendor_session_id ?? null, initial_prompt: normalizeInitialPromptState(m.initial_prompt),
+      hook_route: "opencode_acp_stream", node_platform: process.platform,
+      ...(typeof m.write_scope === "string" ? { write_scope: m.write_scope } : {}),
+      ...(m.auto_approve === true && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}),
+      ...(m.opencode_providers ? { opencode_providers: m.opencode_providers } : {}),
+      ...(names(m.opencode_env_vars) ? { opencode_env_vars: m.opencode_env_vars } : {}),
+      ...(m.opencode_caller_prompt_file === callerFile("opencode-caller-prompt.md") ? { opencode_caller_prompt_file: m.opencode_caller_prompt_file } : {}),
+      ...(m.opencode_caller_mcp_file === callerFile("opencode-caller-mcp.json") ? { opencode_caller_mcp_file: m.opencode_caller_mcp_file } : {}),
+      ...deliveryFields, ...executableFields, ...fastFields, ...callerMcpFields, ...resumeFields, ...startupFields, ...loadAgentLineageFields(m, true) };
+  }
   if (m.kind === "antigravity") {
     if (m.hook_route !== "shared_antigravity_home" || typeof m.antigravity_home !== "string" || !path.isAbsolute(m.antigravity_home)
       || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))) throw new AgentMetadataError("Invalid Antigravity metadata", 2);

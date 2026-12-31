@@ -199,7 +199,7 @@ When the launcher fails after the native session exists (core.ts, the vendor lau
 | field | closed values |
 | --- | --- |
 | `code` | `AGENT_LAUNCH_UNCONFIRMED` (default), `AGENT_LAUNCH_NOT_STARTED` (a complete listing proved the session absent) |
-| `harness` | `claude-code`, `claude-machine`, `codex-cli`, `codex-machine`, `cursor-cli`, `cursor-machine`, `grok-cli`, `grok-machine`, `antigravity-cli`, `antigravity-machine` (else `unknown`) |
+| `harness` | `claude-code`, `claude-machine`, `codex-cli`, `codex-machine`, `cursor-cli`, `cursor-machine`, `grok-cli`, `grok-machine`, `antigravity-cli`, `antigravity-machine`, `opencode-machine` (else `unknown`) |
 | `launch_stage` | `metadata_prepare` (runtime-error kind `AITERM.VENDOR_LAUNCHER_PREPARE_FAILED`), `launch_argv` (`..._ARGV_FAILED`), `pane_send` (`AITERM.VENDOR_LAUNCHER_FAILED`: the launch line could not be typed into the pane) |
 | `error_name` | the thrown error's `name` (`Error`, `TypeError`, ...); `Error` when it is not a token |
 | `cause_code` | the thrown error's `code`: a system code (`ETIMEDOUT`, `ENOENT`, `EPERM`...), an Aiterm exit code as digits (`2`), or `none` |

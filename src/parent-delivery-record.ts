@@ -11,7 +11,8 @@ import { parentSourceSchema } from "./execution-parent-source.js";
 import { executionActorSchema } from "./execution-inventory.js";
 
 export const failureObservationSchema = z.object({
-  category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other"]),
+  category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other", "auth_required", "error"]),
+  reason: z.string().nullable().optional(),
   execution: z.enum(["not_started", "started", "unknown"]),
   boundary: z.object({ event_cursor: z.number().int().nonnegative(), operation_id: z.string().nullable(), turn_id: z.string().nullable(),
     input_id: z.string().regex(/^[a-f0-9]{32}$/).optional() }).strict().nullable(),
@@ -27,8 +28,8 @@ export const recordSchema = z.object({
   boundary: z.object({
     session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     launch_id: z.string().regex(/^[0-9a-f]{32}$/),
-    vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity"]),
-    harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine"]),
+    vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity", "opencode"]),
+    harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
     event_cursor: z.number().int().nonnegative(), operation_id: z.string().nullable(),
     input_id: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     // 別端末の子。remote用の保存場所にだけ書き、旧版のreaderへ渡さない。

@@ -18,8 +18,9 @@ import {
 import { agentClaudeMachineFilePath } from "../dist/harnesses/claude-machine.js";
 import { agentCodexMachineFilePath } from "../dist/harnesses/codex-machine.js";
 
-test("machineSeatDriver resolves claude-machine, codex-machine, cursor-machine, grok-machine, and antigravity-machine and returns null for TUI seats", () => {
-  assert.equal(MACHINE_SEAT_DRIVERS.length, 5);
+test("machineSeatDriver resolves claude-machine, codex-machine, cursor-machine, grok-machine, antigravity-machine, and opencode-machine and returns null for TUI seats", () => {
+  assert.equal(MACHINE_SEAT_DRIVERS.length, 6);
+  assert.equal(machineSeatDriver({ kind: "opencode" }).harness, "opencode-machine");
 
   const claude = machineSeatDriver({ kind: "claude", claude_harness: "claude-machine" });
   assert.ok(claude);

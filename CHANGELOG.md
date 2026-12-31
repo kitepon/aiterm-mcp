@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added: the `opencode-machine` harness, which runs OpenCode (`opencode acp`) as a machine seat: launch, resume, send, cancel, stop, configure, `agent_models` and `agent_auth`, with `allowed_providers` to limit a seat to chosen providers. A send during a turn is refused with `AGENT_SEND_BUSY` and nothing is queued. Contract: `docs/architecture/opencode-machine-adapter.md`.
 - Fixed: a send to a terminal that has just closed is refused as `native_replaced`, not `identity_unknown`, when tmux answers the pane read with blank fields. A pinned frame judges by the native id, so a recreated name does not hide it; a blank read of a terminal that is still there stays `identity_unknown`.
 
 ## [0.70.206] - 2026-12-31

@@ -66,6 +66,8 @@ export interface AgentAuthMetadata {
   phase: "login" | "onboarding";
   env_vars: string[];
   antigravity_relogin?: "confirm" | "issued";
+  /** OpenCode only: the one provider this session signs in to. */
+  provider?: string;
   /** ISO time the auth PTY was created (idle/absolute TTL). The idle clock is a sidecar file, not part of this record. */
   created_at?: string;
   /** Codex relogin over a file login: login and status run with CODEX_HOME=codex_stage_dir (inside codex_real_home); auth.json is swapped in only once verified. */

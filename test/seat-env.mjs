@@ -121,7 +121,7 @@ const refusers = join(root, 'no-harness');
 mkdirSync(refusers);
 // 記録の場所は、偽物の中へ絶対pathで書く（Git Bashは`/`区切りのWindowsのpathを読める）。
 const quoted = `'${(process.platform === 'win32' ? refusals.replace(/\\/g, '/') : refusals).replace(/'/g, `'\\''`)}'`;
-for (const [variable, name] of [['CLAUDE_BIN', 'claude'], ['CODEX_BIN', 'codex'], ['GROK_BIN', 'grok'], ['CURSOR_AGENT_BIN', 'cursor-agent'], ['ANTIGRAVITY_BIN', 'agy']]) {
+for (const [variable, name] of [['CLAUDE_BIN', 'claude'], ['CODEX_BIN', 'codex'], ['GROK_BIN', 'grok'], ['CURSOR_AGENT_BIN', 'cursor-agent'], ['ANTIGRAVITY_BIN', 'agy'], ['OPENCODE_BIN', 'opencode']]) {
   // 変数が指すのは、席のshell（WindowsはGit Bash）が動かすscript。製品は、Windowsでも拡張子の無いscriptを受け取る。
   process.env[variable] = join(refusers, name);
   writeFileSync(process.env[variable],

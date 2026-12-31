@@ -127,6 +127,10 @@ rl.on("line", (raw) => {
   if (msg.method === "session/prompt") {
     const prompt = msg.params?.prompt ?? [];
     const textPart = prompt.filter(b => b.type === "text").map(b => b.text).join(" ");
+    if (textPart.includes("GROK_QUOTA")) {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32003, message: "Rate limited", data: "API error (status 429 Too Many Requests): subscription:free-usage-exhausted: quota" } });
+      return;
+    }
     const imgCount = prompt.filter(b => b.type === "image" && typeof b.data === "string" && b.mimeType === "image/png").length;
     const reply = \`GROK[model=\${currentModel},effort=\${currentEffort},imgs=\${imgCount}]: \${textPart.trim().slice(-40)}\`;
     const db = loadDb();
@@ -219,6 +223,42 @@ test("grok-machine driver argv sets model/reasoning_effort via ACP config and gu
       /MISSING_TOK/,
     );
   } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
+  }
+});
+
+test("grok-machine: the send receipt points into the ACP stream even when grok keeps an events.jsonl, so a later turn returns its own end", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-grok-cursor-"));
+  const fakeBin = makeFakeGrokCli(dir, path.join(dir, "grok-db.json"), path.join(dir, "grok-log.jsonl"));
+  const prevGrokBin = process.env.GROK_BIN;
+  process.env.GROK_BIN = fakeBin;
+  const grokHome = path.join(process.env.HOME, ".grok");
+  fs.mkdirSync(grokHome, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(grokHome, "auth.json"), JSON.stringify({ access_token: "test-token" }), { mode: 0o600 });
+  const sid = `grk-c-${process.pid}-${Date.now().toString(36).slice(-4)}`;
+  try {
+    const [, , cursor1] = await openAgentWithInitialPrompt("grok", { session_name: sid, cwd: dir, grok_harness: "grok-machine", prompt: "GROK_T1" });
+    const done1 = await observeAgentDone(sid, { timeout: 15, cursor: cursor1 ?? 0 });
+    assert.equal(done1.outcome, "done");
+
+    // The real CLI writes its own, much smaller, events.jsonl beside the session.
+    const meta = loadAgentMetadata(sid);
+    const events = path.join(meta.grok_home, "sessions", encodeURIComponent(meta.cwd), meta.vendor_session_id, "events.jsonl");
+    fs.mkdirSync(path.dirname(events), { recursive: true });
+    fs.writeFileSync(events, "{}\n");
+
+    const second = await sendAgentMessage(sid, "GROK_T2");
+    const done2 = await observeAgentDone(sid, { timeout: 15, cursor: second.event_cursor });
+    assert.equal(done2.outcome, "done");
+    assert.notEqual(done2.turn_id, done1.turn_id);
+
+    const third = await sendAgentMessage(sid, "GROK_QUOTA");
+    const done3 = await observeAgentDone(sid, { timeout: 15, cursor: third.event_cursor });
+    assert.deepEqual(done3.quota_exhaustion, { source: "grok_acp", reason: "subscription:free-usage-exhausted" });
+  } finally {
+    try { closeSession(sid); } catch { /* already closed */ }
+    if (prevGrokBin === undefined) delete process.env.GROK_BIN;
+    else process.env.GROK_BIN = prevGrokBin;
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   }
 });

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: every `grok-machine` turn after a seat's first was settled from an older turn when the Grok CLI kept its own `events.jsonl` for the session; a send now returns a cursor into the ACP stream.
+
 ## [0.70.204] - 2026-12-31
 
 - Fixed: a `grok-machine` turn cut by the free-usage limit is reported with `quota_exhaustion` when the CLI writes the status with its reason phrase (`API error (status 429 Too Many Requests): …`).

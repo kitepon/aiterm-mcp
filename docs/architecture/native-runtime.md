@@ -151,6 +151,8 @@ shell方言はOSだけでなく現foreground/promptから判定する。PowerShe
 
 ## process観測・停止と欠測
 
+Which reads run outside the main thread, on every OS, and why: [main-thread-waits.md](main-thread-waits.md).
+
 POSIXはLC_ALL=Cのpsで出生/CPU/commandを解釈し、Macのsession IDはkernel pointerの値を使わず、statのleaderと親系統から復元する。Windows全表はCIM、process-runtimeの限定PID出生は.NETを使い、権限不足だけCIMで補う。`process-start.ts`の限定PID出生は同梱の`aiterm-process-start.exe`（Win32 `GetProcessTimes`）を使う。開始時刻が読めない存在行はnullで保持する。全表・identity・elapsedの拒否には安全なOS code/status/signal/bytesだけを追加し、argv/stderr本文を公開例外へ載せない。
 
 空identity結果だけで不在を証明せず、private actor回復はnative kill(0)のESRCHも必要とする。親が子より新しいPID再利用は親系統から除く。background集計の既定60秒、probe/console/caffeinate等の分類条件は維持する。POSIX signalは既存group/PID、Windowsはprocess handleと出生を確認したCloseMainWindow/Killを使う。担当外ホストへのsignalを今回実行したわけではない。

@@ -1,8 +1,8 @@
 # OpenCode ACP machine adapter (`opencode-machine`)
 
-Harness identifier: `opencode-machine` (kind `opencode`, protocol `acp`), the one name for launch, configure, `agent_models` and `agent_auth`. There is no `opencode-cli`: OpenCode has no TUI harness in Aiterm. Status: design; probed with OpenCode 2.7.0 (`@opencode/cli`, Linux x64) on 2026-12-31 against a mock model.
+Harness identifier: `opencode-machine` (kind `opencode`, protocol `acp`), the one name for launch, configure, `agent_models` and `agent_auth`. There is no `opencode-cli`: OpenCode has no TUI harness in Aiterm. Status: design, audited by Eternity on 2026-12-31 (CONDITIONAL_PASS, conditions included here); probed with OpenCode 2.7.0 (`@opencode/cli`, Linux x64) on 2026-12-31 against a mock model.
 
-Modules: `src/harnesses/opencode-machine.ts` (new: argv, environment, failure reading), `src/harnesses/acp-seat.ts`, `src/acp-machine-host.ts`, `src/machine-seat.ts` (driver entry). The [ACP host](acp-machine-host.md) keeps process, stream, queue and cancel; this adapter adds no second host.
+Modules: `src/harnesses/opencode-machine.ts` (new: argv, environment, failure reading), `src/harnesses/acp-seat.ts`, `src/acp-machine-host.ts`, `src/machine-seat.ts` (driver entry). The [ACP host](acp-machine-host.md) keeps process, stream and cancel; this adapter adds no second host.
 
 ## Function diagram
 
@@ -36,19 +36,20 @@ flowchart LR
 | Port | Input | Output | State owner | Failure |
 |---|---|---|---|---|
 | launch | model, effort, `allowed_providers`, cwd, MCP, secret environment | launch receipt with `vendor_session_id` and the model read back | host state file; OpenCode owns the conversation | `session_open_failed`; no first prompt is sent |
-| resume | saved recipe; a given `allowed_providers` replaces the saved one, omitted keeps it | same conversation | same | unknown session is an error from OpenCode; never a new conversation |
-| send | text, images | answer of that prompt | host queue | typed failure below |
+| resume | saved recipe, unchanged or with one replacement set (see Changing the fuel) | same conversation | same | unknown session is an error from OpenCode; never a new conversation |
+| send | text, images | answer of that prompt | host, one prompt at a time | busy seat: `AGENT_SEND_BUSY`, `send_effect: not_started`, nothing sent; otherwise a typed failure below |
 | interrupt / stop | cancel / close | `cancelled` / exit | host | child exit ends in-flight prompts as transport errors |
 | `agent_auth` | `allowed_providers` with exactly one provider | sign-in URL, then authenticated or not | OpenCode data directory | existing auth results |
-| `agent_models` | cwd, `allowed_providers` | models and efforts OpenCode offers | none: the empty session is deleted with `session/delete` | catalog error |
+| `agent_models` | cwd, `allowed_providers`, `env_vars` (names, for a provider that needs a key) | models and efforts OpenCode offers | none: the empty session is deleted with `session/delete` | catalog error |
 
 ## Contract
 
 - **Child**: `opencode acp`, no arguments. It starts its own private server and ends it at stdin EOF; no shared background service is used.
-- **Providers (`allowed_providers`, non-empty list of provider IDs; `opencode-machine` only, refused elsewhere)**: passed as `enabled_providers`. OpenCode then neither lists nor accepts a model of another provider. The value is fixed for the life of the process; changing it needs a resume. Omitted on a new seat: OpenCode's own configuration decides. OpenCode's helper model (titles) and subagents are under the same list, so a one-provider list keeps every request of the seat on that provider; there is no separate helper-model input. Aiterm does not know fuels, prices or trials; the caller chooses the list.
+- **Providers (`allowed_providers`, non-empty list of provider IDs; `opencode-machine` only, refused elsewhere)**: passed as `enabled_providers`. OpenCode then neither lists nor accepts a model of another provider. The value is fixed for the life of the process; changing it needs a stop and a resume. Omitted on a new seat: OpenCode's own configuration decides. OpenCode's helper model (titles) and subagents are under the same list, so a one-provider list keeps every request of the seat on that provider; there is no separate helper-model input. Aiterm does not know fuels, prices or trials; the caller chooses the list.
 - **Model**: required on a new seat, because OpenCode otherwise selects one itself (a third-party free model when nothing is configured). `<provider>/<model>`, passed unchanged and confirmed from the returned `model` option. A model that is not offered fails the launch, resume or configure. There is no fallback to another model or provider.
+- **Changing the fuel**: a resume of a stopped seat may replace `allowed_providers`, `model`, `reasoning_effort` and `env_vars` as one set. Giving `allowed_providers` selects the replacement: `model` is then required, `env_vars` is the complete new list of names (omitted means none), and omitted `reasoning_effort` means the new model's default. Saved key names that are not in the new list are dropped and not asked for. Without `allowed_providers` the existing resume rule stays: the saved values, and any difference is `AGENT_RESUME_CONFLICT`. The new recipe is saved only when the session is open with the new model confirmed; a failure keeps the old recipe. Within one provider use `agent_configure`. Measured: a conversation started on one provider loads and continues with its history when only another provider is allowed.
 - **Effort**: config option `effort` (category `thought_level`). The host must read this ID as effort like `reasoning_effort` and `thought_level`.
-- **Send during a turn**: queued and run as the next turn, as for Grok. A second `session/prompt` is refused by OpenCode, so the host runs without `--concurrent-steer`. OpenCode's own `_session/steering` extension is not used.
+- **Send during a turn**: refused, never queued. The host decides when it reads the `user` line: with a prompt in flight, a pending request or before `ready`, it does not send the line to OpenCode and records the refusal for that prompt ID; `pty_send` and `stream_send` return it as `AGENT_SEND_BUSY` with `send_effect: not_started`. Checking in the host closes the gap between a caller looking and sending. Reason: a queued prompt would start later without the caller's fuel check. The caller keeps the message and sends it again. This is a host option used only by `opencode-machine`; the other harnesses keep their queue. OpenCode's own `_session/steering` extension is not used.
 - **Approval**: normal seats set `permission` to ask for `edit` and `bash`; requests arrive as `session/request_permission` and use the host's pending path. `auto_approve: true` uses the host's existing auto-approval.
 - **Read-only (`write_scope: "read-only"`)**: `permission` denies `edit` and `bash`, plus initial mode `plan` and the host's mode lock. The `edit`, `write` and `shell` tools are then not offered.
 - **MCP**: caller servers go through `mcpServers` (stdio and HTTP). A stdio server gets its own `env` and also inherits the seat environment. OpenCode offers MCP tools through its `execute` tool.
@@ -58,7 +59,7 @@ flowchart LR
 
 ## Failures
 
-Each failure keeps OpenCode's message unchanged. `reason` is what a caller branches on.
+Each failure keeps OpenCode's message unchanged. A caller branches on provider and `reason`. `failure.reason` is present only for `opencode-machine`; the failure object of every other harness keeps its exact keys.
 
 | OpenCode answer | `failure.category` | `failure.reason` | Evidence |
 |---|---|---|---|
@@ -67,9 +68,10 @@ Each failure keeps OpenCode's message unchanged. `reason` is what a caller branc
 | -32003 `provider.quota` on `google-ai-plan`, message says the account has no eligible plan | `rate_limited` | `plan_not_eligible`: the trial ended | text from source |
 | -32003 `provider.quota` on `google-ai-plan`, message says the monthly allowance is reached | `rate_limited` | `allowance_used` | text from source |
 | any other -32003 `provider.quota` | `rate_limited` | `quota_used`; on provider `google` this is the credit | code measured with a mock 402 |
+| -32603, `errorName: provider.rate-limit` | `rate_limited` | `rate_limit`: OpenCode gave up after its own retries | measured with a mock 429 |
 | other error | `error` | null | measured with a mock 400 |
 
-HTTP 429: OpenCode retries by itself without an end and the seat stays `busy`. Each wait is in the stream as `session_info_update` with `_meta["opencode/retry"]` (attempt, next time, provider message); cancel ends it. Aiterm adds no limit. Whether Google reports a used-up credit as 429 or as a quota error is not known; if it is 429, the caller sees it only in that record.
+HTTP 429: OpenCode retries by itself, at most 10 times and at most 15 minutes per wait (`packages/core/src/model-retry.ts`), then ends the turn with the `provider.rate-limit` row. Measured without a Retry-After: 10 retries, 83 s; with long ones it can take about 2.5 hours. The seat is `busy` meanwhile. Each wait is in the stream as `session_info_update` with `_meta["opencode/retry"]` (attempt, `nextRetryAt`, provider message), `null` when the retry starts; cancel ends it. Aiterm adds no limit. Whether Google reports a used-up credit as 429 or as a quota error is not known.
 
 ## Seat states
 
@@ -78,16 +80,21 @@ HTTP 429: OpenCode retries by itself without an end and the seat stays `busy`. E
 | starting | session opened, model and effort confirmed | idle |
 | starting | error, refused model, child exit | exited (`session_open_failed`) |
 | idle | send | busy |
-| busy | send | busy, queued |
+| busy, waiting for an answer to a request, or starting | send | unchanged; the send is refused with `AGENT_SEND_BUSY`, nothing sent |
+| busy | provider asks to wait (`opencode/retry`) | busy, retrying; the next try returns to busy, 10 failed retries end the turn as `rate_limit`, cancel ends it |
 | busy | permission request | waiting for the answer; answer or cancel returns to busy |
-| busy | `end_turn` or error | idle, or busy with the next queued prompt |
-| busy | cancel | idle after OpenCode answers `cancelled`; the queue is dropped |
+| busy | `end_turn` or error | idle |
+| busy | cancel | idle after OpenCode answers `cancelled` |
 | any | stop or child exit | exited; the conversation stays in OpenCode's data directory |
-| exited, after a restart too | resume | starting, with `session/load` |
+| exited, after a restart too | resume, saved recipe | starting, with `session/load` |
+| exited | resume with a replacement set | starting, with `session/load`, the new providers, key names and model; on failure exited with the old recipe |
 
 ## To prove in the implementation
 
-- `execute` cannot write files or run commands on a read-only seat. If it can, deny it there.
+- On a read-only seat neither `execute` nor the `subagent` tool (with its own permissions) can write files or run commands. If one can, deny it there.
+- A send that reaches the host just after another turn started is refused with nothing sent, and a refused text never runs later.
+- A replacement resume from a seat with a key to one without: the new process has no key and no resume asks for it.
+- The end of the 429 retries, against the mock, maps to `rate_limit`.
 - macOS and Windows: finding the binary (npm installs `bin/opencode.exe` on every OS; `postinstall.mjs` must have run) and child exit.
 - A stop, and a finished or cancelled sign-in, leaves no `opencode` process.
 - Signed in to Google: one turn, resume after a seat restart, and two seats refreshing one expired token at the same time (one refresh request, both seats answer).

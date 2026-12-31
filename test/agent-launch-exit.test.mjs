@@ -99,6 +99,7 @@ test('a new Windows Cursor launch is alive while the CLI runs and dead once it h
   const bin = path.join(temporary, 'cursor-agent.cmd');
   const release = path.join(temporary, 'release');
   fs.writeFileSync(script, `import fs from 'node:fs';
+if(process.argv[2]==='status')process.exit(0);
 setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)}))process.exit(1)},25);
 `);
   fs.writeFileSync(bin, `@"${process.execPath}" "${script}" %*\r\n`);

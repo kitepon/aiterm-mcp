@@ -74,7 +74,8 @@ test("ACP wait exposes only a correlated Grok free-subscription error as quota e
     return { observation: await observeAcpDone(seat, 0, cursor), cursor };
   };
 
-  for (const data of [`${marker} quota hit`, { message: `API error (status 429): ${marker}: quota hit`, promptUsage: {} }]) {
+  const texts = [`${marker} quota hit`, ...["429", "429 Too Many Requests"].map(status => `API error (status ${status}): ${marker}: quota hit`)];
+  for (const data of [...texts, ...texts.map(message => ({ message, promptUsage: {} }))]) {
     const { observation, cursor } = await run({ code: -32003, message: "Rate limited", data });
     assert.equal(observation.outcome, "error");
     assert.equal(observation.error_kind, "acp_error");
@@ -92,6 +93,9 @@ test("ACP wait exposes only a correlated Grok free-subscription error as quota e
     [{ ...exact, data: { message: "Retry later", promptUsage: { contextWindow: 100 } } }],
     [{ ...exact, data: `Echoed user input: ${marker}` }],
     [{ ...exact, code: -32603 }],
+    [{ ...exact, data: "API error (status 429 Too Many Requests): Retry later" }],
+    [{ ...exact, data: `API error (status 503 Service Unavailable): ${marker}` }],
+    [{ ...exact, data: `API error (status 4290): ${marker}` }],
     [exact, { wrongId: true }],
     [exact, { skipReply: true }],
     [exact, { seat: { ...meta, vendor_session_id: "another-session" } }],

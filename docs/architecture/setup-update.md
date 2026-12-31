@@ -79,7 +79,19 @@ BellTeamの端末（macOS arm64/x86_64、Linux x64/arm64）には、利用者の
   - Linuxでは、呼び出し元と同じPID namespaceのprocessだけが対象（`/proc/<pid>/ns/pid`が`/proc/self/ns/pid`と一致）。違う物と読めない物は残す。hostのprocess表には同じuidのcontainerの中も載り、そこの席はcontainerの中のAitermが受け持つ（2026-12-31、Rabbitで3つのcontainerの席13個を止めた）。macOSとWindowsの表にcontainerの中は載らないので、この確認は無い。
 - 席の状態・会話・復帰記録は書き換えない。休止は既存の休止の手順そのもの。
 
-機能・データの流れ・状態（席の整理の後に走る、席に属さないserverの掃除）:
+### 掃除の機能
+
+席の整理の後に走る、席に属さないserverの掃除。
+
+```mermaid
+flowchart LR
+  U[更新した端末] --> R[retire-stale]
+  R --> H[自分の席を休止する]
+  R --> K[自分のPID namespaceの、席に属さない旧aiterm-mcpを終える]
+  R -.->|触らない| C[containerの中・読めないprocess・席の外のmachine host]
+```
+
+### 掃除のデータの流れ
 
 ```mermaid
 flowchart LR
@@ -91,6 +103,8 @@ flowchart LR
   S -->|いいえ| L[残す]
   M -->|違う・読めない| L
 ```
+
+### 掃除の状態遷移（processごと）
 
 ```mermaid
 stateDiagram-v2

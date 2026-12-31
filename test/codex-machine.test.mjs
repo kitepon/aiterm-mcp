@@ -286,7 +286,8 @@ test("ruling d: only a TUI codex that names this exact thread is ended before a 
   const rows = [row(900001, `/bin/codex resume ${thread} --cd /w`), row(900002, `node codex-machine-host.js --thread ${thread} -- /bin/codex app-server`),
     row(900003, `/bin/codex app-server --thread ${thread}`), row(900004, "/bin/codex resume 99999999-1234-1234-1234-123456789abc"), row(900005, `/usr/bin/vim ${thread}`)];
   const killed = [];
-  assert.equal(endOwnLeftoverTuiCodex(thread, rows, target => killed.push(target.pid)), 1);
+  rows.push(row(900006, `/bin/codex resume ${thread}`)); // the same thread inside a container (another PID namespace)
+  assert.equal(endOwnLeftoverTuiCodex(thread, rows, target => killed.push(target.pid), pid => pid !== 900006), 1);
   assert.deepEqual(killed, [900001]);
 });
 

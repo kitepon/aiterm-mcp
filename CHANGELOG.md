@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: `retire-stale` on a Linux host no longer ends processes inside containers. The sweep of servers outside every seat ends only `aiterm-mcp` in the caller's own PID namespace, and no longer ends a `claude-machine-host`. Before this, an update on the host ended Claude seats running in containers.
+- Fixed: ending a leftover TUI `codex` before a `codex-machine` resume is also limited to the caller's own PID namespace.
 - Fixed: every `grok-machine` turn after a seat's first was settled from an older turn when the Grok CLI kept its own `events.jsonl` for the session; a send now returns a cursor into the ACP stream.
 
 ## [0.70.204] - 2026-12-31

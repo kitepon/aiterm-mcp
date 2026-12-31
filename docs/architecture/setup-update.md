@@ -75,7 +75,44 @@ BellTeamの端末（macOS arm64/x86_64、Linux x64/arm64）には、利用者の
 - 対象の席: native sessionのpane以下に、`aiterm-mcp`（`dist/index.js`・binのリンク）か`claude-machine-host.js`のprocessで、`since`より前に始まった物がある席。呼び出し元自身を含む席は触らない。コマンド行の分け方は、POSIXは空白区切り、Windowsは引用符を解く`windowsCommandLineArgv`。席の物かどうかは親子の連なりで決まる（Windowsは親を付け替えないので、間のprocessが先に終わるとその下は席の外と読む。`cmd.exe /c`のshimは子を待つので切れない）。
 - 席ごとの結果: `hibernated`（`hibernateAgentSession`。idleで復帰記録があり、次の配送が新版のcodeで起こす）／`busy`（作業中。触らない。idle時計かもう一度の呼び出しで休止する）／`unavailable`（理由つき: 復帰記録が無い、状態が`unknown`など。触らない。BellTeamが`restart_session`で起こし直す）／`ended`（`--force`の時だけ。旧processを終わらせ、席は`exited`になって次の配送のwakeを待つ。作業中のturnは失われる）。
 - 席に属さない旧aiterm-mcp（15分以上前から動き、`since`より前に始まった物）はSIGTERM。warm sessionは10分で入れ替わるので、実作業を切らない。
+  - 止めるのはaiterm-mcpだけ。席の外にある`claude-machine-host.js`は止めない（この端末の一覧に無い席の本体かもしれず、止めるとturnが失われる）。
+  - Linuxでは、呼び出し元と同じPID namespaceのprocessだけが対象（`/proc/<pid>/ns/pid`が`/proc/self/ns/pid`と一致）。違う物と読めない物は残す。hostのprocess表には同じuidのcontainerの中も載り、そこの席はcontainerの中のAitermが受け持つ（2026-12-31、Rabbitで3つのcontainerの席13個を止めた）。macOSとWindowsの表にcontainerの中は載らないので、この確認は無い。
 - 席の状態・会話・復帰記録は書き換えない。休止は既存の休止の手順そのもの。
+
+### 掃除の機能
+
+席の整理の後に走る、席に属さないserverの掃除。
+
+```mermaid
+flowchart LR
+  U[更新した端末] --> R[retire-stale]
+  R --> H[自分の席を休止する]
+  R --> K[自分のPID namespaceの、席に属さない旧aiterm-mcpを終える]
+  R -.->|触らない| C[containerの中・読めないprocess・席の外のmachine host]
+```
+
+### 掃除のデータの流れ
+
+```mermaid
+flowchart LR
+  T[process表] --> S{席の外の旧aiterm-mcp?<br/>15分以上・呼び出し元でない}
+  P[席の一覧のpane] --> S
+  N["/proc/&lt;pid&gt;/ns/pid（Linuxだけ）"] --> M{呼び出し元と同じPID namespace?}
+  S -->|はい| M
+  M -->|はい| K[SIGTERM・ended_serversに数える]
+  S -->|いいえ| L[残す]
+  M -->|違う・読めない| L
+```
+
+### 掃除の状態遷移（processごと）
+
+```mermaid
+stateDiagram-v2
+  [*] --> 稼働中
+  稼働中 --> 稼働中: 対象外／別namespace／読めない／読めない席がある
+  稼働中 --> 終了: 同じnamespaceの席に属さない旧aiterm-mcp → SIGTERM
+  終了 --> [*]
+```
 
 データの流れ: provision（入れ替え）→ `ACTIVATED`書込 → 新runtime（POSIXは`active`、Windowsは`current`）の`aiterm-remote-terminal retire-stale --since T` → 標準出力の1行JSON → provisionの結果行`AITERM_PROVISION_RETIRE <json>`（失敗は`AITERM_PROVISION_RETIRE_ERROR`で、PROVISIONEDは取り消さない）→ `aiterm.remote-provision.v1.retire`。`ALREADY_CURRENT`でも走る（busyだった席を、provisionをもう一度流して整理できる）。`aiterm-update`（`updated`の時）は導入前の時刻を`since`にして同じ入口を呼ぶ。
 

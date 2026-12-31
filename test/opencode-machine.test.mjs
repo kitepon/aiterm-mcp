@@ -20,7 +20,7 @@ import {
   sendAgentMessage,
   streamSend,
 } from "../dist/core.js";
-import { classifyOpenCodeError } from "../dist/harnesses/opencode-machine.js";
+import { classifyOpenCodeError, projectInstructionFiles } from "../dist/harnesses/opencode-machine.js";
 
 const KEY = "GEMINI_API_KEY";
 
@@ -254,6 +254,17 @@ test("agent_models lists what OpenCode offers for the providers and deletes its 
     assert.deepEqual(catalog.models[0].efforts, ["low", "high", "default"]);
     assert.ok(events().some(e => e.method === "session/delete"));
   }));
+
+test("instruction files on Windows: another drive than home, and a path in another letter case", () => {
+  const read = (cwd, present) => {
+    const known = new Set(present.map(file => file.toLowerCase()));
+    return projectInstructionFiles(cwd, "C:\\Users\\a", path.win32, file => known.has(file.toLowerCase()));
+  };
+  assert.deepEqual(read("D:\\proj\\sub", ["D:\\proj\\.git", "D:\\proj\\sub\\CLAUDE.md", "D:\\proj\\AGENTS.md", "D:\\AGENTS.md"]),
+    ["D:\\proj\\sub\\CLAUDE.md", "D:\\proj\\AGENTS.md"]);
+  assert.deepEqual(read("c:\\users\\a\\x", ["C:\\Users\\a\\x\\AGENTS.md", "C:\\Users\\a\\AGENTS.md", "C:\\Users\\AGENTS.md"]),
+    ["c:\\users\\a\\x\\AGENTS.md", "c:\\users\\a\\AGENTS.md"]);
+});
 
 test("sign-in shows the address and masks the pasted redirect address", () =>
   withFake("auth", async ({ dir, events }) => {

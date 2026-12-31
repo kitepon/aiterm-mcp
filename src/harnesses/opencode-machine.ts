@@ -46,16 +46,19 @@ export function checkOpenCodeProviders(providers: readonly string[]): string[] {
 }
 
 /** The project instruction files a seat without project settings would miss: up to home when under it, else up to the project root. */
-function projectInstructionFiles(cwd: string): string[] {
-  const repository = (dir: string): string | null => fs.existsSync(path.join(dir, ".git")) ? dir
-    : path.dirname(dir) === dir ? null : repository(path.dirname(dir));
-  const start = path.resolve(cwd), home = os.homedir(), underHome = !path.relative(home, start).startsWith("..");
+export function projectInstructionFiles(cwd: string, home = os.homedir(), paths: typeof path.posix = path,
+  exists: (file: string) => boolean = fs.existsSync): string[] {
+  const repository = (dir: string): string | null => exists(paths.join(dir, ".git")) ? dir
+    : paths.dirname(dir) === dir ? null : repository(paths.dirname(dir));
+  const start = paths.resolve(cwd), fromHome = paths.relative(home, start);
+  // On Windows another drive comes back absolute, and paths that differ only in letter case are the same folder.
+  const underHome = !paths.isAbsolute(fromHome) && fromHome.split(paths.sep)[0] !== "..";
   const stop = underHome ? home : repository(start) ?? start;
   const files: string[] = [];
-  for (let dir = start; ; dir = path.dirname(dir)) {
-    const found = ["AGENTS.md", "CLAUDE.md"].map(name => path.join(dir, name)).find(file => fs.existsSync(file));
+  for (let dir = start; ; dir = paths.dirname(dir)) {
+    const found = ["AGENTS.md", "CLAUDE.md"].map(name => paths.join(dir, name)).find(file => exists(file));
     if (found) files.push(found);
-    if (dir === stop) return files;
+    if (paths.relative(stop, dir) === "" || paths.dirname(dir) === dir) return files;
   }
 }
 

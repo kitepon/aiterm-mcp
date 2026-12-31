@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.205] - 2026-12-31
+
 - Fixed: `retire-stale` on a Linux host no longer ends processes inside containers. The sweep of servers outside every seat ends only `aiterm-mcp` in the caller's own PID namespace, and no longer ends a `claude-machine-host`. Before this, an update on the host ended Claude seats running in containers.
 - Fixed: ending a leftover TUI `codex` before a `codex-machine` resume is also limited to the caller's own PID namespace.
 - Fixed: every `grok-machine` turn after a seat's first was settled from an older turn when the Grok CLI kept its own `events.jsonl` for the session; a send now returns a cursor into the ACP stream.
@@ -4164,7 +4166,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.204...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.205...HEAD
+[0.70.205]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.204...v0.70.205
 [0.70.204]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.203...v0.70.204
 [0.70.203]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.202...v0.70.203
 [0.70.202]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.201...v0.70.202

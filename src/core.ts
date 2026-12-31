@@ -7629,7 +7629,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (dead === "1") {
       // tmux can close the PTY before waitpid publishes either status or signal.
       if (!exit && !signal && performance.now() < exitDeadline) { pendingExit = true; await sleep(100); continue; }
-      if (signal) return res("failed", session, `The official authentication process exited on a signal (signal=${/^[A-Z0-9]+$/.test(signal) ? signal : "unknown"}).`);
+      // psmux reports signal 0 for an ordinary exit; tmux leaves the field empty.
+      if (signal && signal !== "0") return res("failed", session, `The official authentication process exited on a signal (signal=${/^[A-Z0-9]+$/.test(signal) ? signal : "unknown"}).`);
       if (exit !== "0") return res("failed", session, `The official authentication process failed (exit=${/^\d+$/.test(exit ?? "") ? exit : "unknown"}).`);
       if (meta.antigravity_relogin) return res("failed", session, "Could not start Antigravity re-authentication.");
       if (meta.login) return meta.token_written && claudeOauthTokenPresent(meta.token_file!) ? res("authenticated", session, null)

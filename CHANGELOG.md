@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.204] - 2026-12-31
+
 - Fixed: a `grok-machine` turn cut by the free-usage limit is reported with `quota_exhaustion` when the CLI writes the status with its reason phrase (`API error (status 429 Too Many Requests): …`).
 
 ## [0.70.203] - 2026-12-31
@@ -4158,7 +4160,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.203...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.204...HEAD
+[0.70.204]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.203...v0.70.204
 [0.70.203]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.202...v0.70.203
 [0.70.202]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.201...v0.70.202
 [0.70.201]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.200...v0.70.201

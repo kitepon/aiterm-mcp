@@ -64,6 +64,55 @@ A Codex stdio definition over a user http server is dropped here too. The `env_v
 | S5 入力できる | 入力欄が空き、native harnessが生きていて idle | promptを送る、またはpromptなしの起動を `startup.ready` で返す |
 | S6 断る | S3 のまま待ち時間が切れた、S4、または答えの無い・blockedでない画面 | `startupBlockedRefusal`：自分で作った席を閉じ、`AGENT_STARTUP_BLOCKED reason=<観察の理由>`（席は残らない） |
 
+### 機能図：起動の途中の画面
+
+```mermaid
+flowchart LR
+  prepare["prepareAgentInput"] --> wait["waitAgentTuiReady\n画面の見本"]
+  wait --> observe["agentPaneObservation\nstate / reason"]
+  prepare --> action["harness の *StartupAction\n画面の認識と答えの鍵"]
+  action --> send["鍵を送る"]
+  prepare --> refuse["startupBlockedRefusal"]
+```
+
+### データの流れ：起動の途中の画面
+
+```mermaid
+flowchart LR
+  pane[(pane の画面)] --> wait["waitAgentTuiReady"]
+  wait --> action["*StartupAction(screen, trust_project)"]
+  action -->|鍵| pane
+  wait -->|reason| result["startup.ready または AGENT_STARTUP_BLOCKED"]
+  result --> caller["agent_launch の呼び手"]
+```
+
+### 状態の図：起動の途中の画面
+
+```mermaid
+stateDiagram-v2
+  [*] --> S0
+  S0: S0 見本待ち
+  S1: S1 答えのある画面
+  S2: S2 答えた直後
+  S3: S3 待ち切る画面
+  S4: S4 持ち主が進める画面
+  S5: S5 入力できる
+  S6: S6 断る
+  S0 --> S5
+  S0 --> S1
+  S0 --> S3
+  S0 --> S4
+  S0 --> S6
+  S1 --> S2
+  S2 --> S0
+  S3 --> S0
+  S3 --> S1
+  S3 --> S6
+  S4 --> S6
+  S5 --> [*]
+  S6 --> [*]
+```
+
 断る（S6）が守る物：呼び手のpromptを、CLIの確かめ・選ぶ画面へ打たないこと（打てば、その画面の選択として読まれる）。S6 へは待ち時間の分だけ待ってから入り、その間に画面が自分で消えれば S3 → S0 → S5 と自分で抜ける。0.70.55 までは S2 の直後の古い画面（答え済み）で S6 へ直行していた（キロ氏 rabbit-linux：agyの自己更新後の最初の起動のお知らせ、Esc 1回、0.84秒後に閉じた）。
 
 

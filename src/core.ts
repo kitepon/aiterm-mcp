@@ -474,7 +474,8 @@ const AGENT_COMMAND_PATTERNS: Record<AgentKind, RegExp> = {
   codex: /(^|[\s/])codex([\s]|$)/,
   claude: /(^|[\s/])claude([\s]|$)/,
   grok: /(^|[\s/])grok(-[^\s/]+)?([\s]|$)/,
-  cursor: /(^|[\s/])(cursor-agent|agent)([\s]|$)/,
+  // The second form is Cursor's own node: a space in the Windows profile path keeps the cmd.exe row from matching.
+  cursor: /(^|[\s/])(cursor-agent|agent)([\s]|$)|\/cursor-agent\/versions\/[^/\s]+\/node([\s]|$)/,
 };
 
 // The shell each harness starts to run a model's command (ADR 0141; fixtures in test/own-exec-processes.test.mjs).
@@ -2398,7 +2399,7 @@ function observeSessionNative(name: string, tableUnknown = false, table?: Proces
   const agent = candidates.length === 1 ? candidates[0] : null;
   if (meta) {
     result.harness_process = agent ? processIdentity(agent) : null;
-    // Cursorにはlaunch固有argvがない。Windowsの切れた親子関係だけで死亡を断定しない。
+    // Cursorにはlaunch固有argvがない。Windowsでは切れた親子関係だけで死亡を断定せず、起動した側の終了記録で決める。
     result.harness_alive = candidates.length ? true : absentHarnessAlive(meta);
     if (result.harness_alive === false) { result.state = "dead"; result.reason = "harness_exited"; }
     else if (result.harness_alive === null) result.reason = isWin && meta.windows_launch_exit_tracked
@@ -11533,7 +11534,7 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
               meta.antigravity_harness = "antigravity-machine";
             }
             if (opts.auto_approve === true && isAcpMachineSeat(meta)) meta.auto_approve = true;
-            if (isWin && (["claude", "codex", "grok", "antigravity"].includes(kind) || isAcpMachineSeat(meta))) meta.windows_launch_exit_tracked = true;
+            if (isWin) meta.windows_launch_exit_tracked = true;
             if (kind === "claude" || kind === "codex" || isAcpMachineSeat(meta)) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
             // 席は通常の速度で始まる（Claude Code・Codexは起動の引数で明示する）。fast版のmodel IDで起こした時だけtrue。
             meta.fast = opts.fast_state === true;

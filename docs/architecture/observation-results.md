@@ -56,7 +56,7 @@ hibernatedはlifecycle/recipe、native不在、metadata不変を再確認した�
 
 ## Windows: the CLI has exited
 
-Port: `pty_observe` (`pane_alive`, `harness_alive`, `state`, `reason`). Owner: `core.observeSessionNative`. The launcher is the pane's own PowerShell; its `finally` writes the launch ID to `<metadata>.launch-exited` once the CLI command returns. Every Windows launch and resume of Claude Code, Codex, Grok, Antigravity, Cursor and ACP machine seats writes it, with the same rule for each. Cursor's launcher (`cursor-agent.cmd` → PowerShell → `node.exe`) waits for the CLI.
+Port: `pty_observe` (`pane_alive`, `harness_alive`, `state`, `reason`). Owner: `core.observeSessionNative`. The launcher is the pane's own PowerShell; its `finally` writes the launch ID to `<metadata>.launch-exited` once the CLI command returns. Every Windows launch and resume writes it, with the same rule for each harness. Cursor's launcher (`cursor-agent.cmd` → PowerShell → `node.exe`) waits for the CLI. "CLI found" means found below the pane process: after `cmd.exe` is gone, a surviving `node.exe` is no longer below the pane, so the answer is `dead` / `harness_exited` (the pane is back at its shell). Cursor is found by its launcher path or by its own `cursor-agent\versions\<ver>\node.exe`.
 
 ### Function diagram: CLI exit
 
@@ -109,7 +109,9 @@ stateDiagram-v2
   PaneDead --> [*]: close (record removed)
 ```
 
-The record is a file, so a restart of the Aiterm process reads the same state. A resume is a new launch ID with its own record. A seat launched without the record keeps its earlier answer: Cursor `unknown` / `harness_process_unresolved`, the others `dead` / `harness_exited`. The OpenCode TUI is launched without the record and belongs to the latter.
+The record is a file, so a restart of the Aiterm process reads the same state. A resume is a new launch ID with its own record. A seat launched without the record keeps its earlier answer: Cursor `unknown` / `harness_process_unresolved`, the others `dead` / `harness_exited`.
+
+Other answers of `pty_observe`: more than one candidate is `harness_process_ambiguous` with `harness_alive:true`. A readable process table without the pane process is `unknown` / `native_pane_process_unresolved`. An unreadable process table is an error; only send admission turns it into that unknown answer.
 
 ## 完了を待つ流れ
 

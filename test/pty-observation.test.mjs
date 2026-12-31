@@ -44,6 +44,19 @@ test("Cursor公式Windows installerのcmd→ps1→node中継を一つの起動�
   assert.deepEqual(core.selectHarnessProcesses(meta, rows, rows).map(row => row.pid), [10]);
 });
 
+test("Windowsの利用者名に空白があるCursorは、Cursor同梱のnodeを一つ選ぶ", () => {
+  const base = 'C:\\Users\\John Doe\\AppData\\Local\\cursor-agent';
+  const meta = { kind: 'cursor', launch_id: 'launch-cursor', agent_executable: `${base}\\cursor-agent.cmd` };
+  const rows = [
+    { pid: 5, parent_pid: 1, command: '"C:\\Program Files\\PowerShell\\7\\pwsh.exe"' },
+    { pid: 10, parent_pid: 5, command: `C:\\WINDOWS\\system32\\cmd.exe /c ""${base}\\cursor-agent.cmd" --force"` },
+    { pid: 11, parent_pid: 10, command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${base}\\cursor-agent.ps1" --force` },
+    { pid: 12, parent_pid: 11, command: `"${base}\\versions\\2026.12.23-045d656\\node.exe" "${base}\\versions\\2026.12.23-045d656\\index.js" --force` },
+    { pid: 13, parent_pid: 12, command: '"C:\\Program Files\\nodejs\\node.exe" C:\\tools\\mcp-server.mjs' },
+  ];
+  assert.deepEqual(core.selectHarnessProcesses(meta, rows, rows).map(row => row.pid), [12]);
+});
+
 // 実機（fox、2026-09-26）: psmux serverを起動した親PIDが、後からCursorの子（MCP server）へ再利用され、
 // 親PIDを辿るとCursor自身へ戻る循環ができていた。子より後に始まったprocessは親として辿らない。
 test("再利用された親PIDの循環があってもCursor起動を一つに識別する", () => {

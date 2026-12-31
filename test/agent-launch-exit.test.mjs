@@ -33,7 +33,8 @@ test('Windows native absence stays unknown until the same launcher returns', () 
     fs.writeFileSync(file, meta.launch_id);
     assert.equal(core.absentHarnessAlive(meta, 'win32'), false);
     assert.equal(core.absentHarnessAlive({...meta, windows_launch_exit_tracked: undefined}, 'win32'), false, 'legacy Claude/Codex behavior is preserved');
-    assert.equal(core.absentHarnessAlive({...meta, kind: 'cursor', windows_launch_exit_tracked: undefined}, 'win32'), null);
+    assert.equal(core.absentHarnessAlive({...meta, kind: 'cursor', windows_launch_exit_tracked: undefined}, 'win32'), null,
+      'a Cursor seat launched before the exit record existed stays unknown');
     assert.equal(core.absentHarnessAlive(meta, 'linux'), false, 'POSIX liveness does not require a Windows witness');
   } finally { fs.rmSync(file, {force:true}); }
 });
@@ -88,5 +89,39 @@ setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)}))process.exit(0)},2
   } finally {
     core.closeSession(session);
     assert.equal(fs.existsSync(file),false,'close removes only its launch exit evidence');
+  }
+});
+
+test('a new Windows Cursor launch is alive while the CLI runs and dead once it has exited', {skip:process.platform !== 'win32'}, async (t) => {
+  const session = 'launch_exit_cursor';
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-exit-cursor-'));
+  const script = path.join(temporary, 'fake.mjs');
+  const bin = path.join(temporary, 'cursor-agent.cmd');
+  const release = path.join(temporary, 'release');
+  fs.writeFileSync(script, `import fs from 'node:fs';
+setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)}))process.exit(1)},25);
+`);
+  fs.writeFileSync(bin, `@"${process.execPath}" "${script}" %*\r\n`);
+  const previous = process.env.CURSOR_AGENT_BIN;
+  process.env.CURSOR_AGENT_BIN = bin;
+  const observe = () => { const o = core.observeSession(session); return [o.harness_alive, o.state, o.reason]; };
+  const until = async (alive) => {
+    for (const deadline = Date.now() + 15000; core.observeSession(session).harness_alive !== alive && Date.now() < deadline;) await delay(100);
+  };
+  try {
+    await core.openAgentWithInitialPrompt('cursor', { session_name: session, cwd: temporary, agent_done: true });
+    await until(true);
+    assert.equal(observe()[0], true, 'the running CLI wins over the missing exit record');
+    fs.writeFileSync(release, 'exit');
+    await until(false);
+    assert.deepEqual(observe(), [false, 'dead', 'harness_exited']);
+  } catch (error) {
+    t.diagnostic(JSON.stringify(await capturePtyFailure(core, session, { boundary: 'cursor launch exit' })));
+    throw error;
+  } finally {
+    try { core.closeSession(session); } finally {
+      if (previous === undefined) delete process.env.CURSOR_AGENT_BIN; else process.env.CURSOR_AGENT_BIN = previous;
+      fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
   }
 });

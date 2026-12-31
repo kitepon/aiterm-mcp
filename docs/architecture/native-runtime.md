@@ -66,12 +66,48 @@ issuance (one send-level record per send, held by withAgentResumeTarget whether 
 a frame-less runTmux input command also marks it before it runs; typedNativeIdentity ORs the construction-time value with the send record, so an error built outside any frame still types from the record. NativeIdentityError captures issuance at construction (errors.ts probe → send record) and every frame stamp may only raise it to true:
   a refusal raised after input is possible is "unknown" however it propagates (nested frames, standalone key, no receipt, withAgentNativeOperation's own verify, a non-Promise thenable)
 withAgentResumeTarget / withAgentNativeOperation: ─> AgentResumeError{input: inputIssued ? "unknown" : "not_sent", reason}
-assertAgentSendHarness: PaneReadFailure (pane liveness read rc!=0 or unrecognised reply) ─> NativeIdentityError(identity_unknown), same Japanese text; reads outside input admission stay plain AitermError
+assertAgentSendHarness: PaneReadFailure (pane liveness read rc!=0 or unrecognised reply) ─> NativeIdentityError(identity_unknown; native_replaced when the reply is unrecognised and a complete listing no longer has the session), same Japanese text; reads outside input admission stay plain AitermError
 ```
 
 No receipt: with no `.resume-native.json` and no `resumed_from`, `withVerifiedAgentResumeTarget` runs the body with no native frame (first verification does not exist, so a refusal before any input stays `not_sent`); the record alone separates `not_sent` (A–C) from `unknown` (D, E, machine append).
 
 Regression matrix (`test/pane-input-outcome.test.mjs`, `pane-input-outcome-machine.test.mjs`, plus no-receipt variants of both and `pane-input-outcome-mcp.test.mjs`: a real validating MCP client calls pty_send and sees `aiterm/resume_error` input unknown, no message contents, one typed body): malformed / rc!=0 / vanished at A before ready wait, B ready wait, C before paste = not_sent; at D after paste before Enter and E Enter = unknown; reasons identity_unknown (malformed, rc!=0) and native_replaced (vanish). A machine seat makes no native/tmux probe once `waitInputConsumed` returns true, so the send or steer returns its receipt. Each case asserts the effect (composer draft / host-consumed prompt) and that the body was typed at most once (no replay).
+
+### 消えた端末の空の読み（機能図・データフロー・状態）
+
+tmuxは、sessionが消えた直後でserverがまだ答える間、そのsessionを指す `display-message` に rc=0 と空の欄を返す。空の欄だけでは消滅を証明しないので、完全な一覧で確かめる。
+
+#### 消えた端末の機能
+
+```
+入力経路の確認
+  ├ observeSessionNative（pane生死の読み）
+  │    └ 欄が読めない ─> nativeSessionPresence（一覧） ─> PaneReadFailure{sessionGone}
+  │                                                        └ assertAgentSendHarness ─> NativeIdentityError(reason)
+  └ verifyCreatedNative（5つのidの読み）
+       └ 欄が欠けたまま ─> 一覧の再読 ─> NativeIdentityError(reason)
+```
+
+#### 消えた端末のデータの流れ
+
+| 読み手 | 入力 | 出力 | 状態の持ち主 |
+|---|---|---|---|
+| `observeSessionNative` | `#{pane_pid}` `#{pane_dead}`、欠けた時だけ `list-sessions` | `sessionGone`（一覧が読めて名前が無い時だけ true） | tmux/psmux server |
+| `assertAgentSendHarness` | `PaneReadFailure.sessionGone` | `reason`: true=`native_replaced`、false=`identity_unknown`。`input` の規則は変えない | 送信の受付記録 |
+| `verifyCreatedNative` | `NATIVE_PANE_FORMAT`、欠けたままの時だけ一覧 | 一覧に無い=`native_replaced`、ある=`display_message_incomplete`、読めない=`sessions_list_unreadable` | tmux/psmux server |
+
+#### 消えた端末の状態遷移（1回の読み）
+
+| 状態 | 事象 | 次 |
+|---|---|---|
+| 読む | 欄がそろう | 既存の判定へ |
+| 読む | rc=0で欄が欠ける | 一覧で確かめる |
+| 読む | rc!=0 | 既存の判定へ（変えない） |
+| 一覧で確かめる | 一覧が読めて対象が無い | 断る `native_replaced` |
+| 一覧で確かめる | 対象がある | 断る `identity_unknown` |
+| 一覧で確かめる | 一覧が読めない | 断る `identity_unknown` |
+
+どの断りも終端で、再送はしない。保存する状態は無く、再起動後は次の呼び出しが読み直す。
 
 ## 環境・GUI・起動とcleanup
 

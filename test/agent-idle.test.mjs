@@ -17,6 +17,13 @@ test('idle threshold is based on native completion, including exact cutoff and l
  assert.equal(decideIdleSeat(legacy,now).outcome,'ready');
  legacy.activity.tracked=true;assert.equal(decideIdleSeat(legacy,now).reason,'turn_end_time_unavailable');
 });
+test('a resumed launch without input counts from its creation; a seat without that fact keeps the old answers',()=>{
+ const untouched={...seat(),activity:{tracked:true,last_input_at:null,last_turn_end_at:null},turn_settled:false,untouched_resume:true};
+ assert.equal(decideIdleSeat(untouched,now-1).outcome,'not_due');
+ const due=decideIdleSeat(untouched,now);assert.equal(due.outcome,'ready');assert.equal(due.anchor,ended);
+ assert.equal(decideIdleSeat({...untouched,untouched_resume:false},now).reason,'turn_end_unconfirmed');
+ assert.equal(decideIdleSeat({...untouched,untouched_resume:false,turn_settled:true},now).reason,'turn_end_time_unavailable');
+});
 test('E8: the idle clock leaves a seat whose resume needs launch values; an explicit hibernate still stops it',()=>{
  const secret={...seat(),resume_needs_launch_values:true};
  assert.equal(decideIdleSeat(secret,now).reason,'resume_needs_launch_values');

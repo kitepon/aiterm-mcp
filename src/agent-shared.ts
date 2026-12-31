@@ -268,6 +268,8 @@ export class LineFollower {
     }
     return lines;
   }
+  /** Bytes read after the last newline. */
+  get pending(): number { return this.carry.length; }
   /** The text after the last newline read so far. */
   tail(): string { return this.carry.toString("utf8"); }
   /** まだ読んでいない分が在るか。 */

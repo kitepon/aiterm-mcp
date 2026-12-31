@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {captureCodexRecoveryProof,captureCodexResumeProof,readCodexResumeProof,codexResumeProofDigest,codexRootTranscript,codexBoundTranscript,
+import {captureCodexRecoveryProof,captureCodexResumeProof,codexUntouchedSinceResume,readCodexResumeProof,codexResumeProofDigest,codexRootTranscript,codexBoundTranscript,
  latestCodexCompletion,codexCompletedTurnId,codexRunningTurn,codexInterruptionRecord,observeCodexDone,bindCodexTranscriptSession,
  codexTranscriptText} from '../dist/harnesses/codex.js';
 import {writeAgentMetadata,agentMetadataPath} from '../dist/agent-shared.js';
@@ -60,6 +60,13 @@ test('resumed readers exclude historical completions and a delayed old turn, the
  assert.equal((await observeCodexDone(f.next,0,0)).turn_id,'resumed');
  const proof=captureCodexResumeProof(f.next);assert.equal(proof.launch_id,f.next.launch_id);assert.equal(proof.last_turn_id,'resumed');
 });
+test('a resumed launch without a turn keeps the inherited last turn; an unfinished turn is refused',()=>{
+ const f=resumed();assert.equal(codexUntouchedSinceResume(f.next),true);
+ assert.equal(captureCodexResumeProof(f.next).last_turn_id,'original');
+ f.append([f.event('task_started','unfinished')]);assert.equal(codexUntouchedSinceResume(f.next),false);
+ assert.throws(()=>captureCodexResumeProof(f.next),/AGENT_RESUME_UNCONFIRMED/);
+});
+
 test('a second resume carries the immediate predecessor proof without treating the original marker as its own',()=>{
  const f=resumed();f.append([f.event('task_started','second'),f.event('task_complete','second')]);
  const proof=captureCodexResumeProof(f.next),recipe={...f.recipe,launch_id:f.next.launch_id};

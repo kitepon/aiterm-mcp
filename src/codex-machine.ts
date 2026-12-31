@@ -2,7 +2,7 @@
 // `codex app-server` (JSON-RPC over stdio) process: the app-server's lines are data in files, never a screen.
 // Contract: docs/architecture/codex-machine-stream.md. Fact table: docs/cm-spike-facts-20261129.md (bot docs).
 import { CLAUDE_MACHINE_PREFIX, claudeMachineMarker, claudeMachineMarkerLine } from "./claude-machine.js";
-import type { ClaudeMachineMarker } from "./claude-machine.js";
+import type { ClaudeMachineMarker, MachineAppliedSettings } from "./claude-machine.js";
 
 export type CodexMachineState = "starting" | "idle" | "busy" | "blocked" | "exited";
 export type CodexMachineReason = "tool_approval" | "unknown_dialog";
@@ -26,6 +26,8 @@ export interface CodexMachineStateFile {
   started?: { model: string; effort: string | null };
   /** Live effective overrides and thread defaults (model, effort, service_tier, mode, approval_policy). */
   current?: { model: string | null; effort: string | null; service_tier: string | null; mode: "default" | "plan"; approval_policy: string | null };
+  /** What the next turn runs: overrides over the thread reply, with the service tier read as fast (priority) or standard (default), else null. */
+  applied?: MachineAppliedSettings | null;
   /** Set by hooks/list after the thread is ready; absent until asked. */
   untrusted_hooks?: CodexMachineUntrustedHook[];
   /** Authoritative rollout path reported by thread/start|resume|fork (updated on thread/revert). */

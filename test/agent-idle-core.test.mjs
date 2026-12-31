@@ -479,6 +479,37 @@ test('a damaged dormant record cannot become an ordinary PTY or a missing seat',
  assert.equal(readAgentLifecycle(f.meta).state,'hibernated');
 });
 
+// A resumed launch that got no input has no turn end of its own (lifecycle-state-ownership "Resumed seats without input").
+const resumeWithoutInput=async f=>{
+ assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ await core.openAgentWithInitialPrompt('codex',{session_name:f.name,require_existing_resume:true,ready_timeout:3000});
+ const launch_id=core.observeSession(f.name).launch_id;assert.notEqual(launch_id,f.meta.launch_id);
+ const next=JSON.parse(fs.readFileSync(agentMetadataPath(f.name,launch_id),'utf8'));
+ next.created_at=new Date(Date.now()-3600000).toISOString();writeAgentMetadata(next);
+ return {next,expected:{session_id:f.name,launch_id}};
+};
+for(const [label,stop] of [
+ ['the idle clock',async(f,r)=>assert.equal((await core.checkAgentIdle(r.expected)).outcome,'hibernated')],
+ ['an explicit hibernate',async f=>assert.equal((await core.hibernateAgentSession(f.name)).outcome,'hibernated')],
+])test(`${label} hibernates a resumed Codex seat that got no input, and it resumes the same conversation`,{skip,timeout:60000},async t=>{
+ const f=await fixture(t);core.openSession('resumed-bridge');const r=await resumeWithoutInput(f);
+ await stop(f,r);
+ assert.equal(readAgentLifecycle(r.next).state,'hibernated');assert.equal(readAgentLifecycle(r.next).anchor,r.next.created_at);
+ await core.sendAgentMessage(f.name,'wake');
+ assert.equal(metaOf(f).resumed_from,r.next.launch_id);assert.equal(metaOf(f).vendor_session_id,f.meta.vendor_session_id);
+});
+
+test('a resumed seat with an input, or with an unfinished turn, stays running',{skip,timeout:60000},async t=>{
+ const f=await fixture(t);core.openSession('resumed-bridge');const r=await resumeWithoutInput(f);
+ fs.appendFileSync(f.rollout,JSON.stringify({timestamp:new Date().toISOString(),type:'event_msg',payload:{type:'task_started',turn_id:'typed-by-hand'}})+'\n');
+ assert.equal((await core.checkAgentIdle(r.expected)).reason,'turn_end_unconfirmed');
+ await assert.rejects(core.hibernateAgentSession(f.name),/AGENT_BUSY: turn_end_unconfirmed/);
+ fs.writeFileSync(f.rollout,fs.readFileSync(f.rollout,'utf8').replace(/.*typed-by-hand.*\n/,''));
+ await core.sendAgentMessage(f.name,'work');
+ assert.equal((await core.checkAgentIdle(r.expected)).reason,'turn_end_unconfirmed');
+ assert.equal(core.observeSession(f.name).launch_id,r.next.launch_id);assert.equal(core.observeSession(f.name).state,'idle');
+});
+
 // A power cut leaves a renamed record empty (lifecycle-state-ownership "Records damaged by a power cut"; the main server's was 0 bytes).
 const agentStateDir=f=>dirname(agentMetadataPath(f.name,f.meta.launch_id));
 const launches=f=>fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').map(line=>JSON.parse(line).argv);

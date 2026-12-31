@@ -67,6 +67,7 @@ export class CodexMachineHost {
   private queue: Json[] = []; // user lines that arrived while the thread was not ready or a turn/start was out
   private started: CodexMachineStateFile["started"] | undefined;
   private startedApprovalPolicy: string | null = null;
+  private startedServiceTier: string | null = null;
   private untrusted: CodexMachineUntrustedHook[] | undefined;
   private rolloutPath: string | null = null;
   private revertedRollout: CodexMachineStateFile["reverted_rollout"] | undefined;
@@ -87,7 +88,7 @@ export class CodexMachineHost {
     this.ports.writeState({ schema: "aiterm.codex-machine-state.v1", state: this.state, reason: this.reason,
       pending: this.pending.map(({ rpcId: _rpcId, ...rest }) => rest), input_bytes_consumed: this.inputBytes, thread_id: this.threadId,
       turn_id: this.turnId, last_result: this.lastResult, exited: this.exited, at: this.now(),
-      ...(this.started ? { started: this.started } : {}),
+      ...(this.started ? { started: this.started } : {}), applied: this.applied(),
       ...(hasCurrent ? { current: {
         model: this.overrides.model ?? this.started?.model ?? this.options.model ?? null,
         effort: this.overrides.effort ?? this.started?.effort ?? null,
@@ -98,6 +99,13 @@ export class CodexMachineHost {
       ...(this.untrusted ? { untrusted_hooks: this.untrusted } : {}),
       ...(this.rolloutPath ? { rollout_path: this.rolloutPath } : {}),
       ...(this.revertedRollout ? { reverted_rollout: this.revertedRollout } : {}) });
+  }
+
+  private applied(): CodexMachineStateFile["applied"] {
+    if (!this.started) return null;
+    const tier = this.overrides.serviceTier !== undefined ? this.overrides.serviceTier : this.startedServiceTier;
+    return { model: this.overrides.model ?? this.started.model, effort: this.overrides.effort ?? this.started.effort,
+      fast: tier === "priority" ? true : tier === "default" ? false : null };
   }
 
   private set(state: CodexMachineState, reason: CodexMachineReason | null = null): void {
@@ -145,6 +153,7 @@ export class CodexMachineHost {
       this.threadId = thread.id;
       if (typeof thread.path === "string" && thread.path.length > 0) this.rolloutPath = thread.path;
       this.started = typeof reply.result.model === "string" ? { model: reply.result.model, effort: typeof reply.result.reasoningEffort === "string" ? reply.result.reasoningEffort : null } : undefined;
+      if (typeof reply.result.serviceTier === "string") this.startedServiceTier = reply.result.serviceTier;
       if (typeof reply.result.approvalPolicy === "string") this.startedApprovalPolicy = reply.result.approvalPolicy;
       this.ready = true;
       // idle is published with the hook list, so the launch receipt always has it (ruling c: listed, never a refusal).

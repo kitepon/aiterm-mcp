@@ -1810,23 +1810,38 @@ export function readCodexResumeProof(meta: AgentMetadata): CodexResumeProof {
     return proof;
   } catch { throw resumeProofUnavailable(); }
 }
-/** Pin a unique, completed native root before stopping; a cached vendor ID alone is insufficient. */
+/** True when this launch resumed a conversation whose root record is readable and has no turn boundary since. */
+export function codexUntouchedSinceResume(meta: AgentMetadata): boolean {
+  const value = codexNativeRootRecord(meta, false);
+  return !!value && value.session_id === meta.vendor_session_id && !value.boundary && !!value.inherited_last_turn_id;
+}
+
+/** Write the proof from one root observation; a root that changed since is refused. */
+function pinCodexRoot(meta: AgentMetadata, value: NonNullable<ReturnType<typeof codexNativeRootRecord>>, turn: string): CodexResumeProof {
+  if (value.session_id !== meta.vendor_session_id || value.end < 1
+    || readFileRange(value.path, value.end - 1, value.end).toString() !== "\n") throw resumeProofUnavailable();
+  const before = fs.statSync(value.path, { bigint: true }), bytes = Math.min(value.end, 1024 * 1024);
+  if (Number(before.dev) !== value.file.device || Number(before.ino) !== value.file.inode || before.size !== BigInt(value.end)) throw resumeProofUnavailable();
+  const digest = createHash("sha256").update(readFileRange(value.path, 0, bytes)).digest("hex"), after = fs.statSync(value.path, { bigint: true });
+  if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw resumeProofUnavailable();
+  const proof = codexResumeProofSchema.parse({ schema: "aiterm.codex-resume-proof.v1", launch_id: meta.launch_id,
+    session_id: value.session_id, file: value.path, device: before.dev.toString(), inode: before.ino.toString(), cursor: value.end,
+    prefix_bytes: bytes, prefix_sha256: digest, last_turn_id: turn });
+  writeJson0600(codexResumeProofPath(meta), proof);
+  return readCodexResumeProof(meta);
+}
+
+/**
+ * Pin a unique, completed native root before stopping; a cached vendor ID alone is insufficient.
+ * A resumed launch without a turn of its own keeps the inherited completed turn.
+ */
 export function captureCodexResumeProof(meta: AgentMetadata): CodexResumeProof {
   try {
-    const evidence = codexInterruptionRecord(meta), file = codexRootTranscript(meta);
-    if (!evidence || !file || evidence.boundary.type !== "task_complete" || evidence.session_id !== meta.vendor_session_id)
-      throw resumeProofUnavailable();
-    const before = fs.statSync(file, { bigint: true }), bytes = Math.min(Number(before.size), 1024 * 1024);
-    if (before.size > BigInt(Number.MAX_SAFE_INTEGER) || Number(before.dev) !== evidence.file.device || Number(before.ino) !== evidence.file.inode)
-      throw resumeProofUnavailable();
-    const digest = createHash("sha256").update(readFileRange(file, 0, bytes)).digest("hex"), after = fs.statSync(file, { bigint: true });
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs
-      || before.ctimeNs !== after.ctimeNs) throw resumeProofUnavailable();
-    const proof = codexResumeProofSchema.parse({ schema: "aiterm.codex-resume-proof.v1", launch_id: meta.launch_id,
-      session_id: evidence.session_id, file, device: before.dev.toString(), inode: before.ino.toString(), cursor: Number(before.size),
-      prefix_bytes: bytes, prefix_sha256: digest, last_turn_id: evidence.boundary.turn_id });
-    writeJson0600(codexResumeProofPath(meta), proof);
-    return readCodexResumeProof(meta);
+    const value = codexNativeRootRecord(meta, false);
+    const turn = !value?.boundary ? value?.inherited_last_turn_id
+      : value.boundary.type === "task_complete" ? value.boundary.turn_id : null;
+    if (!value || !turn) throw resumeProofUnavailable();
+    return pinCodexRoot(meta, value, turn);
   } catch { throw resumeProofUnavailable(); }
 }
 
@@ -1835,16 +1850,7 @@ export function captureCodexRecoveryProof(meta: AgentMetadata): CodexResumeProof
   try {
     const value = codexNativeRootRecord(meta, false);
     const turn = value?.boundary?.turn_id ?? value?.inherited_last_turn_id;
-    if (!value || value.session_id !== meta.vendor_session_id || !turn || value.end < 1
-      || readFileRange(value.path, value.end - 1, value.end).toString() !== "\n") throw resumeProofUnavailable();
-    const before = fs.statSync(value.path, { bigint: true }), bytes = Math.min(value.end, 1024 * 1024);
-    if (Number(before.dev) !== value.file.device || Number(before.ino) !== value.file.inode || before.size !== BigInt(value.end)) throw resumeProofUnavailable();
-    const digest = createHash("sha256").update(readFileRange(value.path, 0, bytes)).digest("hex"), after = fs.statSync(value.path, { bigint: true });
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw resumeProofUnavailable();
-    const proof = codexResumeProofSchema.parse({ schema: "aiterm.codex-resume-proof.v1", launch_id: meta.launch_id,
-      session_id: value.session_id, file: value.path, device: before.dev.toString(), inode: before.ino.toString(), cursor: value.end,
-      prefix_bytes: bytes, prefix_sha256: digest, last_turn_id: turn });
-    writeJson0600(codexResumeProofPath(meta), proof);
-    return readCodexResumeProof(meta);
+    if (!value || !turn) throw resumeProofUnavailable();
+    return pinCodexRoot(meta, value, turn);
   } catch { throw resumeProofUnavailable(); }
 }

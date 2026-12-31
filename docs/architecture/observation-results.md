@@ -12,7 +12,7 @@ Claudeは初手/dispatchの入力前、既operation marker v3へ生成したinpu
 
 Stop hookはv3 markerのinput_idをagent_doneへ保持し、bound waiterは成功eventも同じIDだけを読む。markerが次の入力へ変われば拒否する。hookが記録したIDはその時のAiterm予約との対応で、native turn取消/非波及/将来作用fenceへは使わない。旧v1/v2 markerは互換読取し、旧StopにIDを後付けしない。
 
-`claude-machine` 席では、番の終わりを印の入力の物と数えるのは、印の uuid を host がその番で見た時だけ（[対応](claude-machine-stream.md)）。違う番の Stop は `input_id`・`operation_id` の無い `agent_done` を書き、印を残す。APIエラー・中断の記録と、Stop無しの確定も同じ条件で判定する。束縛した待ちは、自分の印が残る間は違う番の完了を飛ばして待ち続ける。cursorだけの待ちは、同じ `event_cursor` の印から `input_id` を取る。印が消えた・解放された（`input_released`）入力に自分の完了が無い時だけ、`AGENT_WAIT_INPUT_CHANGED` で終わる。
+`claude-machine` 席では、番の終わりを印の入力の物と数えるのは、印の uuid を host がその番で見た時だけ（[対応](claude-machine-stream.md)）。違う番の Stop は `input_id`・`operation_id` の無い `agent_done` を書き、印を残す。APIエラー・中断の記録と、Stop無しの確定も同じ条件で判定する。束縛した待ちは、自分の印が残る間は違う番の完了を飛ばして待ち続ける。cursorだけの待ちは、同じ `event_cursor` の印から `input_id` を取る。印が消えた・置き換わった・解放された（`input_released`）入力は、自分の `input_reserved` の行が示す会話記録の範囲を読み、自分の完了もその範囲のAPIエラーも無い時だけ `AGENT_WAIT_INPUT_CHANGED` で終わる（[lifecycle-state-ownership](lifecycle-state-ownership.md)「The boundary of a Claude input」）。
 
 限界: `claude-code`（TUI）席は印だけで数えるので、claude が自分で始めた番の Stop が、待っている入力の完了になり得る。新しい呼出元は返りのwait_processをそのまま実行する。remoteも同じinput IDを転送し、親watch/beforeChange/再構築は保存した元IDを保持する。
 
@@ -43,7 +43,7 @@ Data flow: `aiterm-wait argv` → parseArgs → observeAgentDone → outcome JSO
 | `metadata` | AgentMetadataError (loadAgentMetadata) | all null |
 | `stale_generation` | ExecutionError EXECUTION_STALE_GENERATION | all null |
 | `input_invalid` | AgentWaitInputError or bad CLI arguments | all null |
-| `input_changed` | AgentWaitInputChangedError: the bound input's marker is gone or released and it has no completion of its own | all null |
+| `input_changed` | AgentWaitInputChangedError: the bound input's marker is gone, replaced or released, it has no completion of its own and no API error in its own part of the transcript ([boundary](lifecycle-state-ownership.md)) | all null |
 | `other` | anything else | code = the error's own string `code` when it is `E[A-Z0-9_]{2,63}` or `UNKNOWN` (e.g. ENOENT, ERR_STRING_TOO_LONG, EXECUTION_BUSY), else null; never message text |
 
 ## metadataと本人性

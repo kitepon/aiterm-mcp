@@ -2,6 +2,7 @@ import './seat-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {codexSettingsPreview,codexPreviewMatchesSettings,inspectIdleSettings} from '../dist/harnesses/idle-settings.js';
+import {claudeModelPicker,claudeModelPickerRow} from '../dist/harnesses/claude.js';
 const expected={model:'gpt-6.1-sol',reasoning_effort:'high',fast:false};
 function codexUi(settings=expected){
  let menu=false,query='',selected;const keys=[],commands=[];
@@ -61,6 +62,79 @@ test('Claude reads the current checked model and effort and explicit unavailable
 for(const options of [{model:'Opus 5.5'},{effort:'low'},{cursor:false},{fastUnknown:true}])test('Claude refuses mismatched or unconfirmed native menus '+JSON.stringify(options),async()=>{
  const ui=claudeUi(options);assert.equal(await inspectIdleSettings('claude',claude,ui),false);assert.equal(await ui.ready(),true);
 });
+// Captured from Claude Code 2.1.354 on Linux (80 and 160 columns): lower-case footers, wrapped descriptions.
+const picker354 = {
+ 80: [
+ "  Select model",
+ "  Your pick is the default for new sessions. For other models, use --model.",
+ "",
+ "    1. Default (recommended)  Use the default model (currently Opus 5.6) ·",
+ "                              $4/$20 per Mtok",
+ "    2. Opus                   Opus 5.6 · For complex work and everyday tasks ·",
+ "                              $4/$20 per Mtok",
+ "    3. Fable                  Fable 5.2 · For your toughest challenges ·",
+ "                              $8/$40 per Mtok",
+ "  ❯ 4. Sonnet ✔               Sonnet 5.6 · Most efficient for simpler tasks ·",
+ "                              $2/$10 per Mtok",
+ "    5. Haiku                  Haiku 5.5 · Fastest for quick answers ·",
+ "                              $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts",
+ "                              over 100k)",
+ "",
+ "  ○ Low effort ←/→ to adjust",
+ "",
+ "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+].join('\n'),
+ 160: [
+ "  Select model",
+ "  Your pick is the default for new sessions. For other models, use --model.",
+ "",
+ "    1. Default (recommended)  Use the default model (currently Opus 5.6) · $4/$20 per Mtok",
+ "    2. Opus                   Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok",
+ "    3. Fable                  Fable 5.2 · For your toughest challenges · $8/$40 per Mtok",
+ "  ❯ 4. Sonnet ✔               Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok",
+ "    5. Haiku                  Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)",
+ "",
+ "  ○ Low effort ←/→ to adjust",
+ "",
+ "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+].join('\n'),
+};
+const fast354 = [
+ "  ↯ Fast mode",
+ "  High-speed mode for Opus 5.5. Draws from usage credits at a higher rate.",
+ "  Separate rate limits apply.",
+ "",
+ "  ℹ Fast mode has been disabled by your organization",
+ "",
+ "  Learn more: https://code.claude.com/docs/en/fast-mode",
+ "",
+ "  esc to cancel"
+].join('\n');
+function menuUi(menus){
+ let view=null;const keys=[];
+ return {keys,
+  screen(){return view===null?'Claude Code\n────────\n❯ \n────────\n  ⏵⏵ auto mode on (shift+tab to cycle)':menus[view];},
+  async command(text){view=text;},
+  text(){throw new Error('no text input inside Claude menus');},
+  key(key){keys.push(key);assert.equal(key,'Escape');view=null;},
+  async ready(){return view===null;},
+ };
+}
+for(const width of [80,160])test('Claude 2.1.354 menus at '+width+' columns are read and closed',async()=>{
+ const menu=claudeModelPicker(picker354[width]);
+ assert.equal(menu.effort,'low');assert.equal(menu.session_only,true);assert.equal(menu.rows.length,5);
+ assert.equal(claudeModelPickerRow(menu.rows,'claude-sonnet-5-6'),menu.rows.find(row=>row.current&&row.cursor));
+ const ui=menuUi({'/model':picker354[width],'/fast':fast354});
+ // The model and effort match, so /fast opens too; its "disabled by your organization" body stays unconfirmed.
+ assert.equal(await inspectIdleSettings('claude',{model:'claude-sonnet-5-6',reasoning_effort:'low',fast:false},ui),false);
+ assert.deepEqual(ui.keys,['Escape','Escape']);assert.equal(await ui.ready(),true);
+});
+test('a menu in a layout the check cannot read is closed with one Escape',async()=>{
+ const ui=menuUi({'/model':'  Some new picker\n\n  press q to leave'});
+ assert.equal(await inspectIdleSettings('claude',claude,ui),false);
+ assert.deepEqual(ui.keys,['Escape']);assert.equal(await ui.ready(),true);
+});
+
 test('unconfirmed recipe or harness does not open any native menu',async()=>{
  const ui=codexUi();assert.equal(await inspectIdleSettings('codex',{...expected,model:null},ui),false);
  assert.equal(await inspectIdleSettings('grok',expected,ui),false);assert.deepEqual(ui.commands,[]);

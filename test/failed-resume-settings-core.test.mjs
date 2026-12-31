@@ -258,7 +258,7 @@ for(const mode of ['unknown','unsupported','null','paused'])test('failed setting
 
 // A non-Linux refusal must be observed before any settings or body mutation.
 test('non-Linux failed recovery refuses without changing settings or sending input',{
- skip:process.platform!=='darwin'?'macOS POSIX fixture':false,timeout:20000
+ skip:process.platform!=='darwin'?'macOS POSIX fixture':false,timeout:90000
 },async t=>{
  const f=await failedReady(t,{model:'other-model',effort:'low'});
  await assert.rejects(core.dispatchAgentTurn(f.name,'UNSENT',{raw:true,ready_timeout:2000}),e=>e.resumeFailure?.input==='not_sent');

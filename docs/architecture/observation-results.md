@@ -54,6 +54,65 @@ pointer欠測でmetadataが複数なら拒否、壊れたpointerを最新file選
 
 hibernatedはlifecycle/recipe、native不在、metadata不変を再確認した場合だけ返す。stopping/resuming/failed/unknownとnative衝突はunknownのまま。古いpaneのactivity cursorを休止後の差分へ使わない。
 
+## Windows: the CLI has exited
+
+Port: `pty_observe` (`pane_alive`, `harness_alive`, `state`, `reason`). Owner: `core.observeSessionNative`. The launcher is the pane's own PowerShell; its `finally` writes the launch ID to `<metadata>.launch-exited` once the CLI command returns. Every Windows launch and resume writes it, with the same rule for each harness. Cursor's launcher (`cursor-agent.cmd` → PowerShell → `node.exe`) waits for the CLI. "CLI found" means found below the pane process: after `cmd.exe` is gone, a surviving `node.exe` is no longer below the pane, so the answer is `dead` / `harness_exited` (the pane is back at its shell). Cursor is found by its launcher path or by its own `cursor-agent\versions\<ver>\node.exe`.
+
+### Function diagram: CLI exit
+
+```mermaid
+flowchart LR
+  launch["agent_launch / resume\nsets windows_launch_exit_tracked"] --> line["windowsAgentLaunchLine\ntry: CLI / finally: write exit record"]
+  observe["pty_observe\nobserveSessionNative"] --> select["selectHarnessProcesses"]
+  select -- none found --> absent["absentHarnessAlive"]
+  select -- found --> alive["harness_alive true"]
+  absent --> answer["false: dead / harness_exited\nnull: unknown"]
+  close["pty_close / killAll"] --> remove["remove exit record"]
+```
+
+### Data flow: CLI exit
+
+```mermaid
+flowchart LR
+  L[launch] -->|flag| M[(per-launch metadata)]
+  L -->|command| P[pane PowerShell]
+  P -->|launch ID after CLI returns| E[(metadata.launch-exited)]
+  M --> O[pty_observe]
+  E --> O
+  T[(process table)] --> O
+  O -->|harness_alive, state, reason| C[caller, e.g. BellTeam]
+```
+
+### Seat states: CLI exit
+
+```mermaid
+stateDiagram-v2
+  [*] --> Unconfirmed: launch or resume (new launch ID, no record)
+  Unconfirmed: unknown / harness_start_unconfirmed (null)
+  Running: screen state (true)
+  Exited: dead / harness_exited (false)
+  PaneDead: dead / pane_dead
+  Unconfirmed --> Running: CLI found
+  Unconfirmed --> Exited: CLI not found, record holds this launch ID
+  Unconfirmed --> Unconfirmed: CLI not found, record missing or different
+  Running --> Exited: CLI not found, record holds this launch ID
+  Running --> Unconfirmed: CLI not found, record missing or different
+  Running --> Running: CLI found (wins over the record)
+  Exited --> Running: CLI found
+  Exited --> Unconfirmed: record missing or different
+  Unconfirmed --> PaneDead: pane dead
+  Running --> PaneDead: pane dead
+  Exited --> PaneDead: pane dead
+  Unconfirmed --> [*]: close (record removed)
+  Running --> [*]: close (record removed)
+  Exited --> [*]: close (record removed)
+  PaneDead --> [*]: close (record removed)
+```
+
+The record is a file, so a restart of the Aiterm process reads the same state. A resume is a new launch ID with its own record. A seat launched without the record keeps its earlier answer: Cursor `unknown` / `harness_process_unresolved`, the others `dead` / `harness_exited`.
+
+Other answers of `pty_observe`: more than one candidate is `harness_process_ambiguous` with `harness_alive:true`. A readable process table without the pane process is `unknown` / `native_pane_process_unresolved`. An unreadable process table is an error; only send admission turns it into that unknown answer.
+
 ## 完了を待つ流れ
 
 cursorはdispatch receiptの境界を優先し、Claudeのoperationがあれば0、両方なければwait開始時EOFを使う。Codex/Cursor/Grokは既定routeのvendor transcript、Claude/Antigravity等のevent routeは改行完結イベントを増分走査する。イベントのvendor/session/launch/operationと必要digestを検査し、曖昧vendor IDや容量超過を拒否する。rate limitは過去logでなく現画面またはvendor turn記録で読む。

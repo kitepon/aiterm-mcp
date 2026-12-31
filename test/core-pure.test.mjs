@@ -875,6 +875,12 @@ test("classifyPaneTtyProcesses: 停止(T)した agent は stopped、agent 不在
   });
   assert.equal(core.classifyPaneTtyProcesses("").agentPresent, false);
 });
+test("classifyPaneTtyProcesses: a Cursor worker-server left on a POSIX pane is not the CLI", () => {
+  const node = "/home/u/.local/share/cursor-agent/versions/2026.12.29-c9d2c23/node";
+  const ps = `Ss+  bash\nS    ${node} /home/u/.local/share/cursor-agent/versions/2026.12.29-c9d2c23/index.js worker-server`;
+  assert.equal(core.classifyPaneTtyProcesses(ps, core.AGENT_COMMAND_PATTERNS.cursor).agentPresent, false);
+});
+
 test("termiosIsCooked: icanon/echo が有効なら cooked、-icanon -echo なら raw", () => {
   const cooked = "speed 9600 baud; 24 rows; 80 columns;\nlflags: icanon isig iexten echo echoe -echok echoke -echonl echoctl\n\t-echoprt -altwerase -noflsh -tostop -flusho -pendin -nokerninfo";
   const raw = "speed 9600 baud; 24 rows; 80 columns;\nlflags: -icanon -isig -iexten -echo -echoe -echok -echoke -echonl -echoctl\n\t-echoprt -altwerase -noflsh -tostop -flusho -pendin -nokerninfo";

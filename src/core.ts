@@ -468,14 +468,15 @@ export interface PaneTtyProcessState {
 }
 
 // harness の実プロセスを command 行から見分ける。agent が起動した子（bash -lc、ssh、git 等）は agent ではない。
-const AGENT_COMMAND_PATTERNS: Record<AgentKind, RegExp> = {
+export const AGENT_COMMAND_PATTERNS: Record<AgentKind, RegExp> = {
   antigravity: /(^|[\s/])agy(?:\.exe)?([\s]|$)/,
   opencode: /(^|[\s/])opencode(?:\.exe)?([\s]|$)/,
   codex: /(^|[\s/])codex([\s]|$)/,
   claude: /(^|[\s/])claude([\s]|$)/,
   grok: /(^|[\s/])grok(-[^\s/]+)?([\s]|$)/,
-  // The second form is Cursor's own node: a space in the Windows profile path keeps the cmd.exe row from matching.
-  cursor: /(^|[\s/])(cursor-agent|agent)([\s]|$)|\/cursor-agent\/versions\/[^/\s]+\/node([\s]|$)/,
+  // The second form is Cursor's own node on Windows (drive letter): a space in the profile path keeps the cmd.exe row from
+  // matching. On POSIX it would also take Cursor's worker-server for the CLI.
+  cursor: /(^|[\s/])(cursor-agent|agent)([\s]|$)|^[A-Za-z]:\/.*\/cursor-agent\/versions\/[^/\s]+\/node([\s]|$)/,
 };
 
 // The shell each harness starts to run a model's command (ADR 0141; fixtures in test/own-exec-processes.test.mjs).

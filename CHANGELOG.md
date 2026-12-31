@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Fixed: on Windows, `pty_observe` answers `dead` / `harness_exited` for a Cursor (or OpenCode TUI) seat whose CLI has exited. Cursor stayed `unknown` / `harness_process_unresolved`. Applies to seats launched or resumed with this version.
+- Fixed: on Windows, `pty_observe` answers `dead` / `harness_exited` for a Cursor seat whose CLI has exited. Cursor stayed `unknown` / `harness_process_unresolved`. Applies to seats launched or resumed with this version.
 - Fixed: on Windows with a space in the user profile path, a running Cursor seat is found by Cursor's own `node.exe`.
 
 ## [0.70.208] - 2026-12-31

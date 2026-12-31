@@ -507,9 +507,12 @@ async function relaySend(target: RemoteTarget, args: any, extra: any, gate: core
   const result = await inRemoteSeatOrder(target, args.session_id, () => {
     // A send that expired or was cancelled while it waited its turn has sent nothing.
     gate.check();
-    markNativeInputIssued();
-    return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal,
-      () => ({ "aiterm/send_limit_ms": gate.write() }));
+    // Issued only as tools/call is written: a failed shell probe or SSH connect before it has sent nothing.
+    return callRemoteTool(target, "pty_send", args, undefined, undefined, extra?._meta, undefined, undefined, extra?.signal, () => {
+      const left = gate.write();
+      markNativeInputIssued();
+      return { "aiterm/send_limit_ms": left };
+    });
   });
   const structured = result.structuredContent as any;
   if (structured?.wait_process && (structured.mode === "agent_steer" || result.isError)) return relaySteerWait(target, args.session_id, result);

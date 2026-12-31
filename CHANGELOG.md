@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: a send to a terminal that has just closed is refused as `native_replaced`, not `identity_unknown`, when tmux answers the pane read with blank fields. A pinned frame judges by the native id, so a recreated name does not hide it; a blank read of a terminal that is still there stays `identity_unknown`.
+- Fixed: a relayed `pty_send` whose shell probe or SSH connection failed is reported as `not_started`, not `possible`. It counts as issued only from the moment `tools/call` is written.
 
 ## [0.70.205] - 2026-12-31
 

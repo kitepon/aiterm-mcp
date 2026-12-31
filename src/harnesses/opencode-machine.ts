@@ -208,8 +208,17 @@ export function openCodeAuthPane(screen: string): AgentAuthPane {
   // The terms notice also carries a link; the sign-in address is the OAuth authorization request.
   const link = [...screen.matchAll(url)].map(match => match[0]).find(value => /[?&]redirect_uri=/.test(value)) ?? null;
   const input = /paste the URL it was redirected to|Paste the authorization code|Enter your .*API key/i.test(screen);
-  return { url: link, user_code: null, input_required: input,
-    message: input ? "Open the sign-in address. If the browser cannot reach this computer, send the address it was redirected to with action:\"input\"." : null };
+  const redirect = [...screen.matchAll(/paste the URL it was redirected to/gi)].at(-1);
+  // OpenCode asks again under its own "■" line when it rejects an address; the count tells one asking from the next.
+  const rejected = [...screen.matchAll(/^■\s+(.+)$/gm)].map(match => match[1]!.trim());
+  const message = redirect ? `${rejected.length ? `OpenCode: ${rejected.at(-1)}. ` : ""}Open the sign-in address. If the browser then stops at an address it cannot open, paste that whole address here.`
+    : input ? "Open the sign-in address. Then send what the official CLI asks for with action:\"input\"." : null;
+  const base: AgentAuthPane = { url: link, user_code: null, input_required: input, message };
+  if (!redirect) return base;
+  // Only an untouched field takes `respond`: once something is typed, the same prompt stays on screen.
+  const empty = screen.slice(redirect.index).split("\n").slice(1).every(line => /^[\s│└—_]*$/.test(line));
+  return { ...base, native_input: { kind: "authorization_code", empty },
+    ...(empty ? { ui: { stage: "paste_code" as const, title: rejected.length ? `OpenCode sign-in address (try ${rejected.length + 1})` : "OpenCode sign-in address", message: message!, input: "authorization_code" as const, choices: [] } } : {}) };
 }
 
 // ---- Model list and the check before a fuel replacement: one disposable ACP session, deleted afterwards. No prompt is sent.

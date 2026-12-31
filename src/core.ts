@@ -7180,7 +7180,9 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
       const result = await authenticateAgent(kind, { action: "status", session_id: name });
       checkReadbackGeneration(result);
       if (workspaceTrust && result.auth_ui?.prompt_digest === options.expected_prompt_digest) continue;
-      if (result.auth_ui?.input !== "authorization_code" || response.data.kind !== "authorization_code") return result;
+      // A different digest is a new asking (the CLI rejected the value), not the same field still waiting.
+      if (result.auth_ui?.input !== "authorization_code" || response.data.kind !== "authorization_code"
+        || result.auth_ui.prompt_digest !== options.expected_prompt_digest) return result;
       // Native input and its redraw are asynchronous; observe without submitting again.
     } while (performance.now() < deadline);
     throw new Error("native input consumption unconfirmed");

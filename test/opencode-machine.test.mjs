@@ -44,11 +44,14 @@ if (args[0] === "auth" && args[1] === "list") {
 if (args[0] === "auth" && args[1] === "login") {
   console.log("https://ai.google.dev/terms");
   console.log("https://accounts.example/auth?client_id=x&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcb&response_type=code&state=s1");
-  readline.createInterface({ input: process.stdin, output: process.stdout }).question("paste the URL it was redirected to\\n", line => {
+  const io = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const ask = () => io.question("◇  Waiting for authorization...\\n◆  If the browser can't reach this machine, paste the URL it was redirected to\\n│  ", line => {
+    if (line.includes("state=old")) { console.log("│\\n■  This URL belongs to a different sign-in\\n│"); return ask(); }
     log({ pasted: line.length });
     fs.writeFileSync(${JSON.stringify(authFile)}, "1");
     setTimeout(() => process.exit(0), 300);
   });
+  ask();
 } else if (args[0] === "acp") acp();
 else process.exit(2);
 
@@ -266,14 +269,15 @@ test("instruction files on Windows: another drive than home, and a path in anoth
     ["c:\\users\\a\\x\\AGENTS.md", "c:\\users\\a\\AGENTS.md"]);
 });
 
-test("sign-in shows the address and masks the pasted redirect address", () =>
-  withFake("auth", async ({ dir, events }) => {
+for (const via of ["respond", "input"]) test(`sign-in shows a paste field and takes the redirect address by ${via}, masked`, () =>
+  withFake(`auth-${via}`, async ({ dir, events }) => {
     await assert.rejects(() => authenticateAgent("opencode", { action: "start", cwd: dir }), /exactly one provider/);
     const options = { cwd: dir, allowed_providers: ["google-ai-plan"] };
     let state = await authenticateAgent("opencode", { action: "start", ...options });
     const session = state.session_id;
     try {
       // `status` does not wait for output, so the wait is by time: a loaded Windows runner starts the fake late.
+      const screens = [state];
       const until = async done => {
         for (const end = Date.now() + 60_000; !done() && state.status !== "failed" && Date.now() < end; ) {
           await new Promise(resolve => setTimeout(resolve, 100));
@@ -281,11 +285,21 @@ test("sign-in shows the address and masks the pasted redirect address", () =>
           screens.push(state);
         }
       };
-      const screens = [state];
-      await until(() => state.input_required && state.url);
+      await until(() => state.auth_ui.stage === "paste_code" && state.url);
       assert.match(state.url ?? "", /^https:\/\/accounts\.example\/auth\?/, state.message + "\n" + state.terminal?.screen);
+      assert.deepEqual([state.auth_ui.stage, state.auth_ui.input, state.auth_ui.url], ["paste_code", "authorization_code", state.url],
+        state.terminal?.screen);
       const redirected = "http://127.0.0.1:4000/cb?state=s1&code=one-time-secret";
-      state = await authenticateAgent("opencode", { action: "input", session_id: session, text: redirected, submit: true });
+      const send = text => authenticateAgent("opencode", via === "input"
+        ? { action: "input", session_id: session, text, submit: true }
+        : { action: "respond", session_id: session, expected_binding: state.auth_ui.binding,
+          expected_prompt_digest: state.auth_ui.prompt_digest, response: { kind: "authorization_code", value: text } });
+      // A rejected address brings the paste field back with OpenCode's reason.
+      state = await send(redirected.replace("state=s1", "state=old"));
+      screens.push(state);
+      await until(() => state.auth_ui.stage === "paste_code" && /different sign-in/.test(state.auth_ui.message));
+      assert.match(state.auth_ui.message, /different sign-in/, state.terminal?.screen);
+      state = await send(redirected);
       screens.push(state);
       await until(() => state.status === "authenticated");
       assert.equal(state.status, "authenticated", state.message + "\n" + state.terminal?.screen);

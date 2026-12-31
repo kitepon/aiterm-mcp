@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.208] - 2026-12-31
+
 - Fixed: a Claude Code seat starts again in a folder Claude Code has not trusted yet. Claude Code 2.1.358 changed the folder trust screen ("Trust this folder?"), so the launch ended `AGENT_STARTUP_BLOCKED` / `unrecognized_screen`. Both the new and the older screen are answered.
 
 ## [0.70.207] - 2026-12-31
@@ -4178,7 +4180,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.207...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.208...HEAD
+[0.70.208]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.207...v0.70.208
 [0.70.207]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.206...v0.70.207
 [0.70.206]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.205...v0.70.206
 [0.70.205]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.204...v0.70.205

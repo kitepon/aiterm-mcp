@@ -1,7 +1,7 @@
 import { createConnection } from "node:net";
 import WebSocket from "ws";
 import { CodexDeliveryError } from "./codex-delivery-error.js";
-import { verifyRelaySocket } from "./codex-relay-config.js";
+import { resolveRelaySocket } from "./codex-relay-config.js";
 import { windowsSocketConnection } from "./windows-codex-connection.js";
 
 export type RelayRequest = (method: string, params: unknown) => Promise<any>;
@@ -13,8 +13,8 @@ export async function withCodexRelay<T>(socketPath: string, action: (request: Re
   try {
     if (process.platform === "win32") connection = windowsSocketConnection(socketPath);
     else {
-      verifyRelaySocket(socketPath);
-      connection = { url: "ws://localhost/rpc", options: { createConnection: () => createConnection(socketPath) } };
+      const socket = resolveRelaySocket(socketPath);
+      connection = { url: "ws://localhost/rpc", options: { createConnection: () => createConnection(socket) } };
     }
   }
   catch (error) {

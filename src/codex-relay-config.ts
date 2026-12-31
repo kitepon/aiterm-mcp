@@ -37,12 +37,30 @@ export function prepareRelayDirectory(directory: string): void {
   }
 }
 
-export function verifyRelaySocket(socket: string): void {
-  const directory = fs.lstatSync(path.dirname(socket));
-  const stat = fs.lstatSync(socket);
-  if (!directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o777) !== 0o700
-    || !stat.isSocket() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600) {
-    throw new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "Cannot confirm an official socket owned by the current user");
+/** The real socket behind an advertised path (Codex advertises a link), with both ends checked: an answer never goes to
+ * another user's socket. Connect to the returned path in the same synchronous step. */
+export function resolveRelaySocket(advertised: string): string {
+  const uid = process.getuid?.();
+  const refused = () => new CodexDeliveryError("CODEX_RELAY_PATH_INVALID", "Cannot confirm an official socket owned by the current user");
+  const checkDirectory = (directory: string) => {
+    const stat = fs.lstatSync(directory);
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o022) !== 0) throw refused();
+  };
+  try {
+    checkDirectory(path.dirname(advertised));
+    const entry = fs.lstatSync(advertised);
+    if (entry.uid !== uid || !(entry.isSocket() || entry.isSymbolicLink())) throw refused();
+    const socket = fs.realpathSync(advertised);
+    checkDirectory(path.dirname(socket));
+    const stat = fs.lstatSync(socket);
+    if (!stat.isSocket() || stat.uid !== uid || (stat.mode & 0o777) !== 0o600) throw refused();
+    return socket;
+  } catch (error) {
+    if (error instanceof CodexDeliveryError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new CodexDeliveryError("CODEX_RELAY_UNAVAILABLE", "The official App Server socket does not exist. Restart Codex");
+    }
+    throw refused();
   }
 }
 
@@ -56,7 +74,8 @@ export function parentRelaySocket(config: RelayConfig, processes?: RuntimeProces
   while (current && !seen.has(current)) {
     seen.add(current);
     const socket = path.join(config.socket_root, `${current}.sock`);
-    if (fs.existsSync(socket)) { verifyRelaySocket(socket); return socket; }
+    try { return resolveRelaySocket(socket); }
+    catch (error) { if (!(error instanceof CodexDeliveryError) || error.delivery_code !== "CODEX_RELAY_UNAVAILABLE") throw error; }
     current = rows.get(current)?.parent_pid;
   }
   throw new CodexDeliveryError("CODEX_STEER_RESTART_REQUIRED", "There is no parent connection from a Steer-enabled Codex Desktop. Check the aiterm-setup result and restart Codex");

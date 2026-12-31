@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.203] - 2026-12-31
+
 - Security: update `ws` from 8.23.1 to 8.23.4, which fixes CVE-2026-162250, CVE-2026-162251, CVE-2026-162252 and CVE-2026-162253 (denial of service by a WebSocket peer). Aiterm uses `ws` only as a client of the local Codex app-server.
+- Fixed: the old Codex relay (macOS setups that still have `codex-relay` enabled) connects again with a current Codex, which advertises its socket as a symbolic link. It answered `CODEX_RELAY_PATH_INVALID`. The real socket and both folders are still checked to belong to the current user.
 
 ## [0.70.202] - 2026-12-30
 
@@ -4153,7 +4156,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.202...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.203...HEAD
+[0.70.203]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.202...v0.70.203
 [0.70.202]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.201...v0.70.202
 [0.70.201]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.200...v0.70.201
 [0.70.200]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.199...v0.70.200

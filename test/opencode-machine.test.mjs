@@ -262,12 +262,21 @@ test("sign-in shows the address and masks the pasted redirect address", () =>
     let state = await authenticateAgent("opencode", { action: "start", ...options });
     const session = state.session_id;
     try {
-      for (let i = 0; i < 50 && !state.input_required; i++) state = await authenticateAgent("opencode", { action: "status", session_id: session });
-      assert.match(state.url, /^https:\/\/accounts\.example\/auth\?/);
+      // `status` does not wait for output, so the wait is by time: a loaded Windows runner starts the fake late.
+      const until = async done => {
+        for (const end = Date.now() + 60_000; !done() && state.status !== "failed" && Date.now() < end; ) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          state = await authenticateAgent("opencode", { action: "status", session_id: session });
+          screens.push(state);
+        }
+      };
+      const screens = [state];
+      await until(() => state.input_required && state.url);
+      assert.match(state.url ?? "", /^https:\/\/accounts\.example\/auth\?/, state.message + "\n" + state.terminal?.screen);
       const redirected = "http://127.0.0.1:4000/cb?state=s1&code=one-time-secret";
       state = await authenticateAgent("opencode", { action: "input", session_id: session, text: redirected, submit: true });
-      const screens = [state];
-      for (let i = 0; i < 50 && state.status !== "authenticated"; i++) screens.push(state = await authenticateAgent("opencode", { action: "status", session_id: session }));
+      screens.push(state);
+      await until(() => state.status === "authenticated");
       assert.equal(state.status, "authenticated", state.message + "\n" + state.terminal?.screen);
       assert.ok(!JSON.stringify(screens).includes("one-time-secret"));
       assert.equal(events().find(e => e.pasted !== undefined).pasted, redirected.length);

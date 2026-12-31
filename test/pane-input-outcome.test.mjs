@@ -161,7 +161,13 @@ const armSite=(t,mode,target,f,state)=>{
     state.fired=true;
     if(mode==='malformed'&&obs)return {status:0,stdout:'\t\n',stderr:'',signal:null,pid:0,output:[null,'\t\n','']};
     if(mode==='rcfail'&&obs)return {status:1,stdout:'',stderr:'fixture: server busy\n',signal:null,pid:0,output:[null,'','fixture: server busy\n']};
-    if(mode==='vanish'){spawn(binary,[...args.slice(0,args.findIndex(a=>a==='display-message'||a==='if-shell'||a==='send-keys')),'kill-session','-t',f.name],options);return spawn(binary,args,options);}
+    if(mode==='vanish'||mode==='recreated'){
+     // A second session keeps the server answering: tmux then reads the gone target as rc=0 blank fields.
+     const run=(...command)=>spawn(binary,[...args.slice(0,args.findIndex(a=>a==='display-message'||a==='if-shell'||a==='send-keys')),...command],options);
+     run('new-session','-d','-s','other','sleep','60');run('kill-session','-t',f.name);
+     if(mode==='recreated')run('new-session','-d','-s',f.name,'sleep','60');
+     return spawn(binary,args,options);
+    }
    }
   }
   return spawn(binary,args,options);
@@ -169,23 +175,23 @@ const armSite=(t,mode,target,f,state)=>{
  syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
 };
 const EXPECT={A_before_ready_wait:'not_sent',B_ready_wait:'not_sent',C_before_paste:'not_sent',D_after_paste_before_enter:'unknown',E_enter_key:'unknown'};
-const REASON={malformed:'identity_unknown',rcfail:'identity_unknown',vanish:'native_replaced'};
+const REASON={malformed:'identity_unknown',rcfail:'identity_unknown',vanish:'native_replaced',recreated:'native_replaced'};
 const cases=[];
-for(const site of ['A_before_ready_wait','B_ready_wait','C_before_paste','D_after_paste_before_enter'])for(const mode of ['malformed','rcfail','vanish'])cases.push([mode,site]);
+for(const site of ['A_before_ready_wait','B_ready_wait','C_before_paste','D_after_paste_before_enter'])for(const mode of ['malformed','rcfail','vanish','recreated'])cases.push([mode,site]);
 cases.push(['vanish','E_enter_key']);
 for(const [mode,site] of cases){
  test('matrix '+mode+' @ '+site,{skip,timeout:90000},async t=>{
   const f=await fixture(t);const state={fired:false};armSite(t,mode,site,f,state);
   let out;
   try{await core.sendAgentMessage(f.name,BODY,{raw:true});out={threw:false};}
-  catch(error){out={threw:true,cls:error.constructor.name,code:String(error.message).split(':')[0].slice(0,40),input:error.resumeFailure?.input??null,reason:error.resumeFailure?.reason??null};}
+  catch(error){out={threw:true,cls:error.constructor.name,code:String(error.message).split(':')[0].slice(0,40),input:error.resumeFailure?.input??null,reason:error.resumeFailure?.reason??null,message:error.message};}
   const draft=drafted(f),submitted=fs.existsSync(f.keys)&&fs.readFileSync(f.keys,'utf8').includes(BODY);
   const row={mode,site,fired:state.fired,...out,body_in_composer:draft,body_submitted:submitted,expected_input:EXPECT[site]};
   assert.equal(state.fired,true,'the marker was reached');
   assert.equal(out.threw,true);
   assert.equal(out.cls,'AgentResumeError','typed');
   assert.equal(out.input,EXPECT[site],'input');
-  assert.equal(out.reason,REASON[mode],'reason');
+  assert.equal(out.reason,REASON[mode],JSON.stringify(row));
   const before=site!=='D_after_paste_before_enter'&&site!=='E_enter_key';
   assert.equal(draft,!before,'effect precondition: body typed '+(before?'not yet':'already'));
   assert.equal(submitted,false,'nothing was submitted');
@@ -194,21 +200,40 @@ for(const [mode,site] of cases){
  });
 }
 
+// The session goes between verifyCreatedNative's listing and its pane read.
+test('a session closed after the listing of verifyCreatedNative is native_replaced',{skip,timeout:90000},async t=>{
+ const f=await fixture(t),spawn=childProcess.spawnSync;let fired=false;
+ t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+  const at=Array.isArray(args)?args.indexOf('display-message'):-1;
+  if(!fired&&at>=0&&args.some(a=>String(a).startsWith('#{session_id}\t#{session_name}\t#{pid}'))){
+   fired=true;const run=(...command)=>spawn(binary,[...args.slice(0,at),...command],options);
+   run('new-session','-d','-s','other','sleep','60');run('kill-session','-t',f.name);
+  }
+  return spawn(binary,args,options);
+ });
+ syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+ await assert.rejects(core.sendAgentMessage(f.name,BODY,{raw:true}),error=>{
+  assert.equal(error.resumeFailure?.reason,'native_replaced',error.message);
+  return error.resumeFailure.input==='not_sent';
+ });
+ assert.equal(fired,true,'the pane read was reached');
+});
+
 // No receipt (no .resume-native.json, not resumed): the send runs without a native frame. The send-level record still decides input.
-for(const mode of ['malformed','rcfail'])for(const site of ['A_before_ready_wait','B_ready_wait','C_before_paste','D_after_paste_before_enter']){
+for(const mode of ['malformed','rcfail','vanish'])for(const site of ['A_before_ready_wait','B_ready_wait','C_before_paste','D_after_paste_before_enter']){
  test('no receipt: '+mode+' @ '+site,{skip,timeout:90000},async t=>{
   const f=await fixture(t);
   fs.rmSync(agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-native.json'),{force:true});
   const state={fired:false};armSite(t,mode,site,f,state);
   let out;
   try{await core.sendAgentMessage(f.name,BODY,{raw:true});out={threw:false};}
-  catch(error){out={threw:true,cls:error.constructor.name,input:error.resumeFailure?.input??null,reason:error.resumeFailure?.reason??null};}
+  catch(error){out={threw:true,cls:error.constructor.name,input:error.resumeFailure?.input??null,reason:error.resumeFailure?.reason??null,message:error.message};}
   const draft=drafted(f),submitted=fs.existsSync(f.keys)&&fs.readFileSync(f.keys,'utf8').includes(BODY);
   assert.equal(state.fired,true,'the marker was reached');
   assert.equal(out.threw,true);
   assert.equal(out.cls,'AgentResumeError','typed');
   assert.equal(out.input,EXPECT[site],'input');
-  assert.equal(out.reason,'identity_unknown','reason');
+  assert.equal(out.reason,REASON[mode],JSON.stringify(out));
   assert.equal(draft,site==='D_after_paste_before_enter','effect precondition');
   assert.equal(submitted,false,'nothing was submitted');
   const sent=fs.existsSync(f.keys+'-draft')?fs.readFileSync(f.keys+'-draft','utf8').split(BODY).length-1:0;

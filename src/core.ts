@@ -2361,8 +2361,12 @@ function observeSessionNative(name: string, tableUnknown = false, table?: Proces
   if (pane.code !== 0) throw new PaneReadFailure("Cannot get pane liveness information", 2);
   const [pidText, dead] = pane.stdout.trim().split("\t");
   const panePid = Number(pidText);
-  if (!Number.isSafeInteger(panePid) || panePid < 1 || !["0", "1"].includes(dead))
-    throw new PaneReadFailure("Unrecognized format of pane liveness information", 2);
+  if (!Number.isSafeInteger(panePid) || panePid < 1 || !["0", "1"].includes(dead)) {
+    const failure = new PaneReadFailure("Unrecognized format of pane liveness information", 2);
+    // A gone target reads as rc=0 blank fields. A pinned frame's verify refuses it by native id; without one only the name is known.
+    if (!hasVerifiedNativeSessionTarget(name)) failure.sessionGone = nativeSessionPresence(name) === false;
+    throw failure;
+  }
   const meta = tryLoadAgentMetadata(name);
   result.harness = meta ? agentHarness(meta) : null;
   result.launch_id = meta?.launch_id ?? null;
@@ -9426,9 +9430,12 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   // native_replaced only when proven; an unreadable listing, display-message failure or identity read is identity_unknown (BugHub 7681ba25).
   const unavailable = () => new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: The created native terminal has been replaced.", "native_replaced");
   const unreadable = (nativeReason: string) => new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native terminal. native_reason=${nativeReason}`, "identity_unknown");
-  const sessions = observeExecutionNativeSessions(native.session_id);
-  if (sessions.state !== "known") throw unreadable("sessions_list_unreadable");
-  if (!sessions.sessions.some(row => row.session_id === native.session_id && row.native_id === native.native_id)) throw unavailable();
+  const listed = () => {
+    const sessions = observeExecutionNativeSessions(native.session_id);
+    if (sessions.state !== "known") throw unreadable("sessions_list_unreadable");
+    if (!sessions.sessions.some(row => row.session_id === native.session_id && row.native_id === native.native_id)) throw unavailable();
+  };
+  listed();
   const read = () => tmux("display-message", "-p", "-t", nativePaneTarget(native), NATIVE_PANE_FORMAT);
   // tmux 3.7+ blanks a format past its 100 ms budget: an incomplete read is unknown, not a replaced native.
   const incomplete = (r: { code: number; stdout: string }) => {
@@ -9437,6 +9444,8 @@ function verifyCreatedNative(native: Omit<AgentResumeNative, "schema" | "launch_
   };
   let pane = read();
   for (let attempt = 1; incomplete(pane) && attempt < 4; attempt++) { pauseSync(50); pane = read(); }
+  // A session closed after the listing also reads blank: list again before calling it unknown.
+  if (incomplete(pane)) listed();
   if (incomplete(pane)) throw new NativeIdentityError("AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=display_message_incomplete", "identity_unknown");
   const fields = pane.stdout.trim().split("\t");
   const exited = allowExitedPane && fields[5] === "1";
@@ -10594,7 +10603,7 @@ function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted 
   let current;
   // An unreadable pane is unknown identity, never proof of absence: typed so the caller sees input not_sent/unknown instead of a plain error.
   try { current = observeSessionNative(name, true, table).result; }
-  catch (error) { throw error instanceof PaneReadFailure ? new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: ${error.message}`, "identity_unknown") : error; }
+  catch (error) { throw error instanceof PaneReadFailure ? new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: ${error.message}`, error.sessionGone ? "native_replaced" : "identity_unknown") : error; }
   if (current.exists && current.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const starting = current.reason === "harness_start_unconfirmed";
   if (!current.exists || current.harness_alive === false || (starting && !waiting)) {

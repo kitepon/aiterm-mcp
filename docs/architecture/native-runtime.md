@@ -35,8 +35,8 @@ POSIXはtmuxを明示AITERM_TMUX→PATH→Homebrew既定pathで解決し、明�
 
 | token | 場所 | 返り方 |
 |---|---|---|
-| `sessions_list_unreadable` | `verifyCreatedNative`: session一覧が読めない | `identity_unknown` |
-| `display_message_incomplete` | 同: `display-message`の欄が再読しても欠ける | `identity_unknown` |
+| `sessions_list_unreadable` | `verifyCreatedNative`: session一覧が読めない（欠けた後の再読を含む） | `identity_unknown` |
+| `display_message_incomplete` | 同: `display-message`の欄が再読しても欠け、一覧にはpinned native idがまだある（無ければ `native_replaced`） | `identity_unknown` |
 | `display_message_failed(status=N)` | 同: `display-message`が失敗し、消滅を証明できない | `identity_unknown` |
 | `process_start_unreadable(<detail>)` | 同: serverかpaneの出生が読めないと出生の読み手が答えた（`missing_pid`・失敗終了・解析不能） | `identity_unknown` |
 | `creation_process_start_unreadable(<detail>)` | 新規起動の作成callback | `AGENT_LAUNCH_NOT_STARTED`／`UNCONFIRMED`の文言の中（`resume_error`は無い） |
@@ -66,12 +66,74 @@ issuance (one send-level record per send, held by withAgentResumeTarget whether 
 a frame-less runTmux input command also marks it before it runs; typedNativeIdentity ORs the construction-time value with the send record, so an error built outside any frame still types from the record. NativeIdentityError captures issuance at construction (errors.ts probe → send record) and every frame stamp may only raise it to true:
   a refusal raised after input is possible is "unknown" however it propagates (nested frames, standalone key, no receipt, withAgentNativeOperation's own verify, a non-Promise thenable)
 withAgentResumeTarget / withAgentNativeOperation: ─> AgentResumeError{input: inputIssued ? "unknown" : "not_sent", reason}
-assertAgentSendHarness: PaneReadFailure (pane liveness read rc!=0 or unrecognised reply) ─> NativeIdentityError(identity_unknown), same Japanese text; reads outside input admission stay plain AitermError
+assertAgentSendHarness: PaneReadFailure (pane liveness read rc!=0 or unrecognised reply) ─> NativeIdentityError(identity_unknown; on an unrecognised rc=0 reply a pinned frame first runs its own verify, which refuses native_replaced when the pinned native id is gone, and a send without a receipt answers native_replaced when a complete listing no longer has the name), same Japanese text; reads outside input admission stay plain AitermError
 ```
 
 No receipt: with no `.resume-native.json` and no `resumed_from`, `withVerifiedAgentResumeTarget` runs the body with no native frame (first verification does not exist, so a refusal before any input stays `not_sent`); the record alone separates `not_sent` (A–C) from `unknown` (D, E, machine append).
 
 Regression matrix (`test/pane-input-outcome.test.mjs`, `pane-input-outcome-machine.test.mjs`, plus no-receipt variants of both and `pane-input-outcome-mcp.test.mjs`: a real validating MCP client calls pty_send and sees `aiterm/resume_error` input unknown, no message contents, one typed body): malformed / rc!=0 / vanished at A before ready wait, B ready wait, C before paste = not_sent; at D after paste before Enter and E Enter = unknown; reasons identity_unknown (malformed, rc!=0) and native_replaced (vanish). A machine seat makes no native/tmux probe once `waitInputConsumed` returns true, so the send or steer returns its receipt. Each case asserts the effect (composer draft / host-consumed prompt) and that the body was typed at most once (no replay).
+
+### 消えた端末の空の読み（機能図・データフロー・状態）
+
+tmuxは、sessionが消えた直後でserverがまだ答える間、そのsessionを指す `display-message` に rc=0 と空の欄を返す。空の欄だけでは消滅を証明しないので、完全な一覧で確かめる。pinned frame（受領あり）は名前でなくpinned native idで判定する。同じ名前が作り直されると、名前は一覧にあるが古いpaneは空で読めるため。受領の無い送信はidを持たないので、名前の一覧で判定する。
+
+#### 消えた端末の機能
+
+```mermaid
+flowchart LR
+  A[入力経路の確認] --> O[observeSessionNative: pane生死の読み]
+  A --> V[verifyCreatedNative: 5つのidの読み]
+  O -->|rc!=0| F["PaneReadFailure{sessionGone}"]
+  O -->|rc=0で欄が読めない・pinned frame| G[frame自身のverify]
+  G -->|native idが消えた| E
+  G -->|通る| F
+  O -->|rc=0で欄が読めない・受領なし| P[nativeSessionPresence: 名前の一覧]
+  P --> F
+  F --> H[assertAgentSendHarness]
+  H --> E[NativeIdentityError: reason]
+  V -->|欄が欠けたまま| L[一覧の再読]
+  L --> E
+```
+
+#### 消えた端末のデータの流れ
+
+```mermaid
+flowchart LR
+  S[tmux/psmux server] -->|pane_pid・pane_dead| O[observeSessionNative]
+  S -->|受領なしで欠けた時だけ list-sessions| O
+  S -->|pinned frameで欠けた時: native idの一覧と NATIVE_PANE_FORMAT| G[frame自身のverify]
+  G -->|native_replaced| R
+  O -->|sessionGone| H[assertAgentSendHarness]
+  H -->|true: native_replaced<br/>false: identity_unknown| R[AgentResumeError]
+  S -->|NATIVE_PANE_FORMAT と list-sessions| V[verifyCreatedNative]
+  V --> R
+```
+
+| 読み手 | 入力 | 出力 | 状態の持ち主 |
+|---|---|---|---|
+| `observeSessionNative` | `#{pane_pid}` `#{pane_dead}`、欠けた時だけ、pinned frameはframeのverify、受領なしは `list-sessions` | frameのverifyが `native_replaced` を投げる。`sessionGone`（受領なしで、一覧が読めて名前が無い時だけ true） | tmux/psmux server |
+| `assertAgentSendHarness` | `PaneReadFailure.sessionGone` | `reason`: true=`native_replaced`、false=`identity_unknown`。`input` の規則は変えない | 送信の受付記録 |
+| `verifyCreatedNative` | `NATIVE_PANE_FORMAT`、欠けたままの時だけ一覧 | 一覧に無い=`native_replaced`、ある=`display_message_incomplete`、読めない=`sessions_list_unreadable` | tmux/psmux server |
+
+#### 消えた端末の状態遷移（1回の読み）
+
+```mermaid
+stateDiagram-v2
+  [*] --> 読む
+  読む --> 既存の判定: 欄がそろう／rc!=0
+  読む --> 読み直す: verifyCreatedNativeで欄が欠ける
+  読み直す --> 読み直す: まだ欠ける（4回まで、50 ms間隔）
+  読み直す --> 既存の判定: 欄がそろう
+  読み直す --> 一覧で確かめる: 欠けたまま
+  読む --> 一覧で確かめる: observeSessionNativeでrc=0の欄が欠ける
+  一覧で確かめる --> native_replaced: 一覧が読めて対象（pinned native id、受領なしは名前）が無い
+  一覧で確かめる --> identity_unknown: 対象がある／一覧が読めない
+  既存の判定 --> [*]
+  native_replaced --> [*]
+  identity_unknown --> [*]
+```
+
+どの断りも終端で、再送はしない。保存する状態は無く、再起動後は次の呼び出しが読み直す。
 
 ## 環境・GUI・起動とcleanup
 
@@ -231,7 +293,7 @@ Function/data flow: `runTmux` conditional command → marker → `has-session` o
 | creation marker `0` | `native_creation_marker_changed` | throw |
 | all match, or the read itself blank/partial | unevaluated | re-issue the same conditional command, at most 4 tries 50 ms apart; then `native_condition_unevaluated` (not an identity refusal) |
 
-The refusal branch ran, so the effect did not: re-issuing is not a second effect. `allowRefusal` callers (setup rollback close) keep their result after the same bounded re-issue. Blank or partial rows in `list-sessions` reads (`nativeSessionRows`, `parseExecutionNativeSessions`, `listNativeSessionRows`) are an unavailable listing, never absence; `verifyCreatedNative` reads a blank pane row as "identity unreadable", not "replaced". The Mac GUI LaunchAgent sets `ProcessType=Interactive` so a newly started server and its seats run at normal priority; a server already running keeps its priority until it restarts.
+The refusal branch ran, so the effect did not: re-issuing is not a second effect. `allowRefusal` callers (setup rollback close) keep their result after the same bounded re-issue. Blank or partial rows in `list-sessions` reads (`nativeSessionRows`, `parseExecutionNativeSessions`, `listNativeSessionRows`) are an unavailable listing, never absence; `verifyCreatedNative` reads a blank pane row as "identity unreadable", not "replaced", unless a second listing no longer has the pinned native id. The Mac GUI LaunchAgent sets `ProcessType=Interactive` so a newly started server and its seats run at normal priority; a server already running keeps its priority until it restarts.
 
 ### Session creation on a stalled server (POSIX)
 

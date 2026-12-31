@@ -23,11 +23,14 @@ function stuckSpawn(t,script){
 
 test('the deadline settles a child that cannot be killed, once, while another read is answered',{skip,timeout:10000},async t=>{
  const children=stuckSpawn(t,'sleep 1; echo late');
+ // The deadline fires only when the test says so: on a busy runner the other command took longer than 200 ms itself.
+ t.mock.timers.enable({apis:['setTimeout']});
  let settled=0;
  const stuck=spawnCollect('/bin/ps',[],{timeout:200,maxBuffer:1024}).then(result=>{settled++;return result;});
  const other=await spawnCollect('/bin/sh',['-c','echo answered'],{timeout:5000,maxBuffer:1024});
  assert.equal(other.stdout,'answered\n');
  assert.equal(settled,0,'the other request was answered first');
+ t.mock.timers.tick(200);
  const result=await stuck;
  assert.equal(result.error?.code,'ETIMEDOUT');
  assert.equal(children[0].child.exitCode,null,'settled while the child still ran');

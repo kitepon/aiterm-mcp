@@ -10,6 +10,24 @@ POSIX launcherはexecを使い公式CLIをDesktopの直接の子に保ち、stdi
 
 引数変換はapp-serverのstdio起動だけを対象とし、help/version/管理subcommandはそのまま、既listenやws認証指定は拒否する。受信JSONLは共通relayCodexStdioが中継し、stdout backpressureをsocket pause/resumeへ繋ぐ。接続前のENOENT/ECONNREFUSEDだけを15秒内で待ち、送信済みRPCを再送しない。binary応答・接続断・stdout障害・EOFは終了とstop callbackへ収束する。
 
+## POSIXの接続先の確かめ
+
+`resolveRelaySocket`（src/codex-relay-config.ts）が、知らされたpath（Codexはsocketへのlinkを置く）から実体のsocket pathを返す。守るものは「別の利用者のsocketへ回答を送らない」。呼び出し側は返ったpathへ、同じ同期処理の中で接続する。保存する状態は持たない。
+
+| 順 | 確かめるもの | 条件 |
+| --- | --- | --- |
+| 1 | 知らされたpathのdirectory（lstat） | 本人の実directory。group/otherが書けない |
+| 2 | そこのentry（lstat） | 本人のsocketまたはsymlink。linkのmodeは見ない |
+| 3 | realpathの先 | directoryは1と同じ条件。entryは本人のsocketでmode 0600 |
+
+| 結果 | error code | 呼び出し側 |
+| --- | --- | --- |
+| 全て合格 | なし | 実体pathへ接続 |
+| どの段でもENOENT（無い、link切れ） | `CODEX_RELAY_UNAVAILABLE` | `parentRelaySocket`は次の祖先へ進み、尽きれば`CODEX_STEER_RESTART_REQUIRED` |
+| それ以外のfile errorと不合格 | `CODEX_RELAY_PATH_INVALID` | そこで失敗 |
+
+使う側は`withCodexRelay`、`parentRelaySocket`、`nativeCodexGoalSocket`（Windowsと相対homeの答えは自分で持つ）。Aitermが自分で作るsocket directoryは、`prepareRelayDirectory`が今までどおり0700で作り、0700を要求する。
+
 POSIX停止adapterは親PID一致を要しSIGTERMを既定2回、Windowsはlauncherが保持するprocess handle/jobに依存する。これはrelay自身のlifetime契約で、通常入力やターン中断へ2回送信を流用しない。接続前のinitialize/EOF順序、接続後の一回 connected callback、finally cleanupを維持する。
 
 Windowsは一時session directory・token・loopback WebSocket endpoint・connection recordを所有する。port予約解除後の競合は公式server起動失敗として扱う。読取時にroot/file/tokenのowner/ACL、server出生・binary・command内endpoint/token参照を照合し、資格はAuthorization headerだけに使う。読取検証はACL修理を行わず、setup時のprivate化と分離する。parent process経路とDesktopの直接親を確認し、任意の同名CLIへ接続しない。

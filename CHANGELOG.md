@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: the old Codex relay (macOS setups that still have `codex-relay` enabled) connects again with a current Codex, which advertises its socket as a symbolic link. It answered `CODEX_RELAY_PATH_INVALID`. The real socket and both folders are still checked to belong to the current user.
+
 ## [0.70.202] - 2026-12-30
 
 - Fixed: a wait for a Claude input that ended with a usage limit or an API error, started after the next input was sent, returns that end (`rate_limited` or `error`) instead of failing with `AGENT_WAIT_INPUT_CHANGED`. Each input now keeps its own boundary in the launch's event log, and an error of a later input is never returned for an earlier one. Inputs sent by an older version keep the old rule.

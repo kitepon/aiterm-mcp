@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.209] - 2026-12-31
+
 - Fixed: on Windows, `pty_observe` answers `dead` / `harness_exited` for a Cursor seat whose CLI has exited. Cursor stayed `unknown` / `harness_process_unresolved`. Applies to seats launched or resumed with this version.
 - Fixed: on Windows with a space in the user profile path, a running Cursor seat is found by Cursor's own `node.exe`.
 
@@ -4183,7 +4185,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.208...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.209...HEAD
+[0.70.209]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.208...v0.70.209
 [0.70.208]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.207...v0.70.208
 [0.70.207]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.206...v0.70.207
 [0.70.206]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.205...v0.70.206

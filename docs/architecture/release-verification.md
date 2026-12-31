@@ -4,6 +4,16 @@
 
 基準Aiterm ce575ce8 / Steer6734ee86。[現在図](release-verification.svg) / [PNG](release-verification.png)。これは既存の供給経路と基準調査の記録。候補の限定検証はverification.mdにまとめ、公開・稼働操作は0。
 
+## Releaseの機能
+
+```mermaid
+flowchart TB
+  Script["scripts/release.mjs"] --> Check["前提: main・clean・origin一致・tag未作成"]
+  Script --> Prepare["未準備の版: version同期と検査、release枝、PR作成"]
+  Script --> Publish["準備済みの版: 検査、tag push、MCPB、GitHub Release"]
+  Verify["scripts/verify-release-commit.mjs"] --> Ancestor["npm publish: mainの祖先とcleanを照合"]
+```
+
 ## Releaseの流れ
 
 ```mermaid

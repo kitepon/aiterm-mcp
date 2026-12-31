@@ -79,16 +79,29 @@ tmuxは、sessionが消えた直後でserverがまだ答える間、そのsessio
 
 #### 消えた端末の機能
 
-```
-入力経路の確認
-  ├ observeSessionNative（pane生死の読み）
-  │    └ 欄が読めない ─> nativeSessionPresence（一覧） ─> PaneReadFailure{sessionGone}
-  │                                                        └ assertAgentSendHarness ─> NativeIdentityError(reason)
-  └ verifyCreatedNative（5つのidの読み）
-       └ 欄が欠けたまま ─> 一覧の再読 ─> NativeIdentityError(reason)
+```mermaid
+flowchart LR
+  A[入力経路の確認] --> O[observeSessionNative: pane生死の読み]
+  A --> V[verifyCreatedNative: 5つのidの読み]
+  O -->|欄が読めない| P[nativeSessionPresence: 一覧]
+  P --> F["PaneReadFailure{sessionGone}"]
+  F --> H[assertAgentSendHarness]
+  H --> E[NativeIdentityError: reason]
+  V -->|欄が欠けたまま| L[一覧の再読]
+  L --> E
 ```
 
 #### 消えた端末のデータの流れ
+
+```mermaid
+flowchart LR
+  S[tmux/psmux server] -->|pane_pid・pane_dead| O[observeSessionNative]
+  S -->|欠けた時だけ list-sessions| O
+  O -->|sessionGone| H[assertAgentSendHarness]
+  H -->|true: native_replaced<br/>false: identity_unknown| R[AgentResumeError]
+  S -->|NATIVE_PANE_FORMAT と list-sessions| V[verifyCreatedNative]
+  V --> R
+```
 
 | 読み手 | 入力 | 出力 | 状態の持ち主 |
 |---|---|---|---|
@@ -98,14 +111,17 @@ tmuxは、sessionが消えた直後でserverがまだ答える間、そのsessio
 
 #### 消えた端末の状態遷移（1回の読み）
 
-| 状態 | 事象 | 次 |
-|---|---|---|
-| 読む | 欄がそろう | 既存の判定へ |
-| 読む | rc=0で欄が欠ける | 一覧で確かめる |
-| 読む | rc!=0 | 既存の判定へ（変えない） |
-| 一覧で確かめる | 一覧が読めて対象が無い | 断る `native_replaced` |
-| 一覧で確かめる | 対象がある | 断る `identity_unknown` |
-| 一覧で確かめる | 一覧が読めない | 断る `identity_unknown` |
+```mermaid
+stateDiagram-v2
+  [*] --> 読む
+  読む --> 既存の判定: 欄がそろう／rc!=0
+  読む --> 一覧で確かめる: rc=0で欄が欠ける
+  一覧で確かめる --> native_replaced: 一覧が読めて対象が無い
+  一覧で確かめる --> identity_unknown: 対象がある／一覧が読めない
+  既存の判定 --> [*]
+  native_replaced --> [*]
+  identity_unknown --> [*]
+```
 
 どの断りも終端で、再送はしない。保存する状態は無く、再起動後は次の呼び出しが読み直す。
 

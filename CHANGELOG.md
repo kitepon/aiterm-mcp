@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a send to a terminal that has just closed is refused as `native_replaced`, not `identity_unknown`, when tmux answers the pane read with blank fields. A pinned frame judges by the native id, so a recreated name does not hide it; a blank read of a terminal that is still there stays `identity_unknown`.
+
 ## [0.70.205] - 2026-12-31
 
 - Fixed: `retire-stale` on a Linux host no longer ends processes inside containers. The sweep of servers outside every seat ends only `aiterm-mcp` in the caller's own PID namespace, and no longer ends a `claude-machine-host`. Before this, an update on the host ended Claude seats running in containers.

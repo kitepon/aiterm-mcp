@@ -85,11 +85,29 @@ flowchart LR
 
 ### Seat states: CLI exit
 
-| State (answer) | CLI found | CLI not found, record holds this launch ID | CLI not found, record missing or different | pane dead | close |
-| --- | --- | --- | --- | --- | --- |
-| launched, start unconfirmed (`unknown` / `harness_start_unconfirmed`, `null`) | running | exited | unchanged | `pane_dead` | record removed |
-| running (screen state, `true`) | unchanged | exited | start unconfirmed | `pane_dead` | record removed |
-| exited (`dead` / `harness_exited`, `false`) | running | unchanged | start unconfirmed | `pane_dead` | record removed |
+```mermaid
+stateDiagram-v2
+  [*] --> Unconfirmed: launch or resume (new launch ID, no record)
+  Unconfirmed: unknown / harness_start_unconfirmed (null)
+  Running: screen state (true)
+  Exited: dead / harness_exited (false)
+  PaneDead: dead / pane_dead
+  Unconfirmed --> Running: CLI found
+  Unconfirmed --> Exited: CLI not found, record holds this launch ID
+  Unconfirmed --> Unconfirmed: CLI not found, record missing or different
+  Running --> Exited: CLI not found, record holds this launch ID
+  Running --> Unconfirmed: CLI not found, record missing or different
+  Running --> Running: CLI found (wins over the record)
+  Exited --> Running: CLI found
+  Exited --> Unconfirmed: record missing or different
+  Unconfirmed --> PaneDead: pane dead
+  Running --> PaneDead: pane dead
+  Exited --> PaneDead: pane dead
+  Unconfirmed --> [*]: close (record removed)
+  Running --> [*]: close (record removed)
+  Exited --> [*]: close (record removed)
+  PaneDead --> [*]: close (record removed)
+```
 
 The record is a file, so a restart of the Aiterm process reads the same state. A resume is a new launch ID with its own record. A seat launched without the record keeps its earlier answer: Cursor `unknown` / `harness_process_unresolved`, the others `dead` / `harness_exited`. The OpenCode TUI is launched without the record and belongs to the latter.
 

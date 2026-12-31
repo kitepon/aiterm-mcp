@@ -79,6 +79,27 @@ BellTeamの端末（macOS arm64/x86_64、Linux x64/arm64）には、利用者の
   - Linuxでは、呼び出し元と同じPID namespaceのprocessだけが対象（`/proc/<pid>/ns/pid`が`/proc/self/ns/pid`と一致）。違う物と読めない物は残す。hostのprocess表には同じuidのcontainerの中も載り、そこの席はcontainerの中のAitermが受け持つ（2026-12-31、Rabbitで3つのcontainerの席13個を止めた）。macOSとWindowsの表にcontainerの中は載らないので、この確認は無い。
 - 席の状態・会話・復帰記録は書き換えない。休止は既存の休止の手順そのもの。
 
+機能・データの流れ・状態（席の整理の後に走る、席に属さないserverの掃除）:
+
+```mermaid
+flowchart LR
+  T[process表] --> S{席の外の旧aiterm-mcp?<br/>15分以上・呼び出し元でない}
+  P[席の一覧のpane] --> S
+  N["/proc/&lt;pid&gt;/ns/pid（Linuxだけ）"] --> M{呼び出し元と同じPID namespace?}
+  S -->|はい| M
+  M -->|はい| K[SIGTERM・ended_serversに数える]
+  S -->|いいえ| L[残す]
+  M -->|違う・読めない| L
+```
+
+```mermaid
+stateDiagram-v2
+  [*] --> 稼働中
+  稼働中 --> 稼働中: 対象外／別namespace／読めない／読めない席がある
+  稼働中 --> 終了: 同じnamespaceの席に属さない旧aiterm-mcp → SIGTERM
+  終了 --> [*]
+```
+
 データの流れ: provision（入れ替え）→ `ACTIVATED`書込 → 新runtime（POSIXは`active`、Windowsは`current`）の`aiterm-remote-terminal retire-stale --since T` → 標準出力の1行JSON → provisionの結果行`AITERM_PROVISION_RETIRE <json>`（失敗は`AITERM_PROVISION_RETIRE_ERROR`で、PROVISIONEDは取り消さない）→ `aiterm.remote-provision.v1.retire`。`ALREADY_CURRENT`でも走る（busyだった席を、provisionをもう一度流して整理できる）。`aiterm-update`（`updated`の時）は導入前の時刻を`since`にして同じ入口を呼ぶ。
 
 失敗の出口: retireの失敗は入れ替え・更新の成否を変えない。残った席は結果に名前と理由が載り、席が休止するか`--force`で整理される。

@@ -4,13 +4,50 @@
 
 基準Aiterm ce575ce8 / Steer6734ee86。[現在図](release-verification.svg) / [PNG](release-verification.png)。これは既存の供給経路と基準調査の記録。候補の限定検証はverification.mdにまとめ、公開・稼働操作は0。
 
+## Releaseの機能
+
+```mermaid
+flowchart TB
+  Script["scripts/release.mjs"] --> Check["前提: main・clean・origin一致・tag未作成"]
+  Script --> Prepare["未準備の版: version同期と検査、release枝、PR作成"]
+  Script --> Publish["準備済みの版: 検査、tag push、MCPB、GitHub Release"]
+  Verify["scripts/verify-release-commit.mjs"] --> Ancestor["npm publish: mainの祖先とcleanを照合"]
+```
+
+## Releaseの流れ
+
+```mermaid
+flowchart LR
+  Main["clean main = origin/main\ntag未作成"] --> Script["npm run release -- version\nscripts/release.mjs"]
+  Script -->|"版が未準備: version同期・build・metadata検査"| Branch["release/version 枝へcommitしてpush\nmainはpushしない"]
+  Branch --> PR["gh pr create --base main"]
+  PR -->|"merge（人・統括）"| Main
+  Script -->|"版が準備済み: build・metadata検査"| Tag["v version tagをpush"]
+  Tag --> Npm["CI: npm publish"]
+  Tag --> Release["MCPB build → GitHub Release"]
+  Release --> Registry["registry.yml: Official MCP Registry"]
+```
+
+## Releaseの状態遷移
+
+```mermaid
+stateDiagram-v2
+  [*] --> unprepared: mainの版が指定と違う
+  unprepared --> pr_open: 1回目の実行（release枝とPR、mainへ戻る）
+  unprepared --> unprepared: 検査失敗（commitもpushもしない）
+  pr_open --> prepared: PRをmergeしてmainをpull
+  prepared --> tagged: 2回目の実行
+  prepared --> prepared: 検査失敗
+  tagged --> [*]: 同じ版のtagは作り直さない
+```
+
 ## 配布物とexportの保持
 
 | 所有者 | 入口 | 維持するもの |
 | --- | --- | --- |
 | Aiterm package | `package.json` / tsconfig / `scripts/clean-build.mjs` | Node>=18、ES2022/NodeNext strict、13bin、root dist/*.js＋harnesses/*.js、現行公開文書。clean-buildはdist直下JSを削除する実挙動 |
 | Aiterm MCPB | `scripts/build-mcpb.mjs` / manifest | package version一致後、既buildのruntime JSを再帰copy、stage自己参照を除外。runtime依存をinstallしvalidator/packする。archive構造の妥当性だけでimport完全性を代用しない |
-| Aiterm release | `scripts/release.mjs` / `verify-release-commit.mjs` | main/clean/origin一致、tag未作成、metadata/README/CHANGELOG同期。準備済み同versionは重複commitを省く。npm lifecycleはdefault branch祖先とcleanを照合 |
+| Aiterm release | `scripts/release.mjs` / `verify-release-commit.mjs` | main/clean/origin一致、tag未作成、metadata/README/CHANGELOG同期。未準備の版は`release/<version>`枝とPRを作るだけでmainをpushしない。mergeしたmainでの再実行（準備済み同version）がtag・MCPB・GitHub Releaseを行う。npm lifecycleはdefault branch祖先とcleanを照合 |
 | npm / Registry | `ci.yml` tag / `registry.yml` release | tag/version/main祖先、npm provenance。Registryはnpm可視化を待ってからOIDC取得、特定duplicateだけ既存成功扱い。script終了≠npm/Registry完了 |
 | Steer package | `package.json` / tsconfig / `src/index.ts` | root export＋package.json、型宣言、dist再帰JS/d.ts、1CLI。public field/例外とstorage読取依存は[接点表](external-contracts.md)へ接続 |
 | Steer CI | `.github/workflows/ci.yml` | 3OS test、tag/version/main祖先、tag job内test/pack、provenance。今回実行しない |

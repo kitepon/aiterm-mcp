@@ -38,20 +38,20 @@ Steerの未公開release sourceは` scripts/fixtures/steer-release-source.json `
 
 1. 変更に直結するfocused testを手元で通す。`native/write-ban/`または`native/process-start/`のCソースを変えた時は`pip install ziglang==0.15.2`の上で`node scripts/build-write-ban.mjs`で組み直し、`--check`で同じbytesになることを確かめてから組んだ物をcommitする。full regressionは手元で回さず、CIに任せる。
    個別試験も`node scripts/run-seat-tests.mjs --test ...`で起動する。稼働中の席の保存場所を試験へ継承しない。
-2. `CHANGELOG.md`の`## [Unreleased]`へ内容を書き、mainへcommitしてpushする。
-   3環境の全テストを先に通しておく時は、枝をpushして手動実行（`gh workflow run ci.yml --ref <枝> -f environment=all -f comparison_base=<前の公開commit>`）を
-   1回流し、通ったcommitをそのままmainへ早送りする。Windowsの全テストは1回で済む。
-3. 一回で公開する。
+2. `CHANGELOG.md`の`## [Unreleased]`へ内容を書き、PRでmainへ入れる。mainへ直接pushしない。
+   3環境の全テストを先に通しておく時は、枝をpushして手動実行（`gh workflow run ci.yml --ref <枝> -f environment=all -f comparison_base=<前の公開commit>`）を1回流す。
+3. 公開する。同じcommandを2回実行する。
 
    ```bash
    npm run release -- <version>
    ```
 
-   scriptはversion同期（`package.json`、`package-lock.json`、`server.json`、`mcpb/manifest.json`、`README.md`と`README.ja.md`の現行公開版）、
-   CHANGELOG見出しと比較link、metadata検査、release commit、main push、`v<version>` tag push、
-   MCPB build、GitHub Release作成までを行う。tag pushがnpm publish、Release作成がOfficial MCP Registry登録を起動する。
-   scriptはその完了を待たない。レビュー済みの準備枝で既に同versionへ同期済みなら、metadata検査を行って
-   同期・release commitの重複を省く。main/clean/origin一致とtag未作成の条件は同じ。
+   1回目（mainが前の版）: version同期（`package.json`、`package-lock.json`、`server.json`、`mcpb/manifest.json`、`README.md`と`README.ja.md`の現行公開版）、
+   CHANGELOG見出しと比較link、metadata検査を行い、`release/<version>`枝へrelease commitをpushしてPRを作り、mainへ戻る。このPRをmergeする。
+
+   2回目（mergeしたmainをpullした後）: 版は同期済みなので、metadata検査、`v<version>` tag push、MCPB build、GitHub Release作成を行う。
+   tag pushがnpm publish、Release作成がOfficial MCP Registry登録を起動する。scriptはその完了を待たない。
+   どちらの回も、main/clean/origin一致とtag未作成が条件。
 
 4. 後で確認する: `npm view aiterm-mcp dist-tags.latest` が `<version>` と一致すること（publish CIの完了から数分遅れる）、Official Registryの`io.github.kitepon/aiterm-mcp`。下流（3台の更新、BellTeamのimage）へ版を渡すのは、`dist-tags.latest` の一致を読んでから。
 

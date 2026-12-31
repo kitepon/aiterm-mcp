@@ -233,3 +233,46 @@ State owner: the `ControlPath` socket (`t-<ref>-%C` for a binding, `t-p<hash>-%C
 | `callRemoteTool` warm session | a terminal binding or a pinned ssh (`runtimeFirst`), without private values and with `controlMaster` not `false`, uses one warm MCP session per (binding ref, whole ssh argv, lane `main` / `list` / `wait`); an unpinned `remote`, private values and `controlMaster: false` connect per call and close | a connect failure retires the session |
 | caller's abort (`extra.signal`, every relayed tool) | before the request is sent nothing is sent (a `pty_send` still queued for its seat is `not_started`); while connecting, only this caller stops waiting (the shared probe and warm connect go on; a per-call connection is closed); after `tools/call`, `notifications/cancelled` goes to the terminal and the send stays "possible", never replayed; the terminal's `pty_send` stops at its next gate when no text is written yet ([send limit](native-runtime.md)) | nothing is evicted |
 | `remoteShell` / `remotePlatform` probe | 30 s limit; on expiry the probe ssh is killed, the ControlMaster evicted and the cache cleared, and the failure is classified like ssh exit 255 (timed out) | the next call probes again |
+
+
+### 中継する pty_send の送信効果（機能図・データフロー・状態）
+
+契約は [external-contracts.md](external-contracts.md) の `aiterm/send_effect` と [native-runtime.md](native-runtime.md) の `open (relay)` の行のまま。印は `tools/call` を書く同期の1歩で付ける。
+
+#### 中継送信の機能
+
+```mermaid
+flowchart LR
+  C[呼び手の pty_send] --> R[relaySend: 別端末の席の順番]
+  R --> S[callRemoteTool: shellの判定とSSH接続]
+  S --> G[beforeIssue: 門を通す・送信済みの印]
+  G --> T[tools/call を書く]
+  T --> A[端末の Aiterm]
+  R --> F[finalizePtySendError: send_effect]
+```
+
+#### 中継送信のデータの流れ
+
+```mermaid
+flowchart LR
+  G[SendGate] -->|残り時間 send_limit_ms| T[tools/call の _meta]
+  G -->|同じ同期の1歩| M[送信済みの印: この呼び出しのメモリ]
+  M -->|有り: possible / 無し: not_started| F[finalizePtySendError]
+  A[端末の返り] -->|型のある send_effect| F
+```
+
+#### 中継送信の状態遷移
+
+```mermaid
+stateDiagram-v2
+  [*] --> 未送信
+  未送信 --> not_started: shellの判定か接続の失敗／期限切れ／取消
+  未送信 --> 送信済み: 門を通り tools/call を書く
+  送信済み --> possible: 接続が切れた／返事が無い
+  送信済み --> 端末の返り: 返事が来た
+  not_started --> [*]
+  possible --> [*]
+  端末の返り --> [*]
+```
+
+印は保存しない。再起動後に引き継ぐ状態は無く、再送はしない。

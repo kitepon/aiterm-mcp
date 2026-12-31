@@ -860,7 +860,7 @@ npm link           # ローカルで `aiterm-mcp` を PATH に
 開発中は変更に直結する試験を先に実行する。GitHub Actionsは共通実装・CI自身・未分類の変更をMac・Linux・Windowsで検証し、
 Windows固有だけの変更はLinuxとWindowsを選ぶ。版番号だけの変更はLinuxの配布情報・pack確認、文書だけなら文書検査を行う。
 試験内容とOSの選択、週次・手動実行の範囲は[公開手順](docs/RELEASE.md)に従う。
-`npm run release -- <version>`がversion同期・commit・tag・GitHub Releaseを一回で行い、tag起点のnpm公開は
+`npm run release -- <version>`は2回実行する。1回目がversion同期とrelease PRの作成、PRのmerge後の2回目がtagとGitHub Releaseを行う。tag起点のnpm公開は
 tagged commitが`origin/main`の祖先であることだけを確認して、他のCI結果を待ちません。
 
 公開はtag起点CIのnpm provenance（OIDC Trusted Publishing）で行い、GitHub ReleaseがOfficial MCP Registryを再登録します。

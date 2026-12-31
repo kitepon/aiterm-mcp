@@ -884,8 +884,8 @@ npm link           # put `aiterm-mcp` on PATH locally
 During development, run the tests directly tied to the change first. GitHub Actions verifies shared implementation, the CI itself and unclassified changes on Mac, Linux and Windows,
 selects Linux and Windows for Windows-only changes, runs the Linux distribution information and pack checks for version-number-only changes, and runs the documentation check for documentation-only changes.
 For the test contents, the choice of OS, and the scope of the weekly and manual runs, follow the [release procedure](docs/RELEASE.md).
-`npm run release -- <version>` syncs the version, commits, tags, and publishes the GitHub Release in
-one command; tag-triggered npm publishing checks only that the tagged commit is on `origin/main` and does not
+`npm run release -- <version>` is run twice: the first run syncs the version and opens a release PR, and after
+that PR is merged the second run tags and publishes the GitHub Release. Tag-triggered npm publishing checks only that the tagged commit is on `origin/main` and does not
 wait for another CI run. The native
 Windows runner needs psmux ≥ 3.3.8 and Git for Windows on its PATH, and must run as an
 interactive Windows user; `NETWORK SERVICE` lacks the per-user environment the pane shell and

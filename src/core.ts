@@ -5082,13 +5082,14 @@ function recoverAgentHarnessSession(meta: AgentMetadata): void {
 }
 
 function agentCompletionCursor(meta: AgentMetadata): number {
-  if (meta.kind === "grok" && meta.completion_route === "grok_transcript") {
-    const transcript = grokEventsTranscript(meta);
-    return transcript ? safeStatSize(transcript) : 0;
-  }
+  // ACP first: a grok-machine seat also carries completion_route "grok_transcript", but its waiter reads the launch stream.
   if (isAcpMachineSeat(meta)) {
     bindAcpMachineSession(meta);
     return acpTurnBoundary(meta);
+  }
+  if (meta.kind === "grok" && meta.completion_route === "grok_transcript") {
+    const transcript = grokEventsTranscript(meta);
+    return transcript ? safeStatSize(transcript) : 0;
   }
   if (meta.kind === "cursor" && meta.completion_route === "cursor_transcript") {
     bindCursorTranscriptSession(meta);

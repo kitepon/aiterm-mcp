@@ -4,10 +4,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentMetadata } from "../agent-shared.js";
+import { resolveAgentBin } from "../agent-resolver.js";
 import { AitermError } from "../errors.js";
-import type { AcpAdapter } from "./acp-seat.js";
+import { FastModeError } from "../fast-mode.js";
+import { acpConfigValue, type AcpAdapter } from "./acp-seat.js";
 import { readCallerText } from "./caller-mcp.js";
-import { realGrokHome } from "./grok.js";
+import { assertGrokModelAvailable, grokCatalogForFast, grokModelIsFastVariant, realGrokHome } from "./grok.js";
 
 /**
  * Convert Aiterm's stored Grok caller MCP definition (`grok_caller_mcp_file`) into ACP v1
@@ -217,4 +219,43 @@ export const grokAcp: AcpAdapter = {
     mcpServers: grokMachineMcpServers(meta),
     prompt: grokFirstPrompt(meta, prompt),
   }),
+  async configure({ model, effort, fast }, seat) {
+    const { meta } = seat;
+    const bin = meta.agent_executable ?? resolveAgentBin("grok"), cwd = meta.cwd ?? process.cwd();
+    const fastIdsFor = async (base: string): Promise<Record<string, string>> => (await grokCatalogForFast(bin!, cwd, base)).fast_ids ?? {};
+    let next = model;
+    if (model && bin) {
+      await assertGrokModelAvailable(bin, cwd, model);
+      if ((fast ?? meta.fast === true) && !grokModelIsFastVariant(model)) {
+        const fastIds = await fastIdsFor(model);
+        if (fastIds[model]) next = fastIds[model];
+        else if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
+          `Grok ${model} has no fast-version model (models with a fast version: ${Object.keys(fastIds).join(", ") || "none"}). Settings were not changed.`);
+      }
+    }
+    const state = seat.idle();
+    if (!state) return null;
+    const current = meta.model ?? state.current?.model ?? state.started?.model ?? null;
+    if (!model && fast !== null && bin && current) {
+      const fastIds = await fastIdsFor(current);
+      if (!fast) next = Object.entries(fastIds).find(([, fastId]) => fastId === current)?.[0] ?? null;
+      else if (grokModelIsFastVariant(current)) next = current;
+      else if (fastIds[current]) next = fastIds[current];
+      else throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Grok ${current} has no fast-version model. Settings were not changed.`);
+    }
+    let offered = state.started?.config_option_ids ?? [];
+    let observedModel = next, observedEffort = effort;
+    if (next) {
+      const options = await seat.call(offered.includes("model") ? { subtype: "set_config_option", configId: "model", value: next } : { subtype: "set_model", modelId: next });
+      if (options) offered = options.flatMap(option => typeof option?.id === "string" ? [option.id] : []);
+      observedModel = acpConfigValue(options, "model") ?? next;
+    }
+    if (effort) {
+      if (offered.length > 0 && !offered.includes("reasoning_effort"))
+        throw new AitermError("GROK_ACP_CONFIG_UNSUPPORTED: reasoning_effort is not among this model's settings.", 2);
+      observedEffort = acpConfigValue(await seat.call({ subtype: "set_config_option", configId: "reasoning_effort", value: effort }), "reasoning_effort") ?? effort;
+    }
+    return { model, fast: fast ?? (model ? next !== model || grokModelIsFastVariant(model) : null),
+      ...(observedModel ? { readback: { model: observedModel, reasoning_effort: observedEffort } } : {}) };
+  },
 };

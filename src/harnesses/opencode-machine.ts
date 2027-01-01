@@ -15,7 +15,7 @@ import { AitermError } from "../errors.js";
 import { catalogUnavailable, checkedCatalog, type AgentModelCatalog } from "../model-catalog.js";
 import { runAgentControlCommand } from "../agent-resolver.js";
 import { launchEnvValue } from "../private-env.js";
-import type { AcpAdapter } from "./acp-seat.js";
+import { acpConfigValue, type AcpAdapter, type AcpConfigOption } from "./acp-seat.js";
 import { assertCallerEnv, checkCallerInput, readCallerText, stdioEnvRefs, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 
 /** The names OpenCode reads a Google API key from. A seat gets one only when its env_vars name it. */
@@ -136,6 +136,18 @@ export const openCodeAcp: AcpAdapter = {
       mcpServers: callerServers(meta),
       prompt: caller ? `${caller}\n\n${prompt}` : prompt,
     };
+  },
+  async configure({ model, effort }, seat) {
+    if (!seat.idle()) return null;
+    let options: AcpConfigOption[] | null = null;
+    for (const [configId, value] of [["model", model], ["effort", effort]] as const) {
+      if (value === null) continue;
+      options = await seat.call({ subtype: "set_config_option", configId, value });
+      if (acpConfigValue(options, configId) !== value)
+        throw new AitermError(`OPENCODE_ACP_CONFIG_UNCONFIRMED: Could not confirm ${configId}=${value} from OpenCode.`, 2);
+    }
+    const observed = acpConfigValue(options, "model");
+    return { model: observed, ...(observed ? { readback: { model: observed, reasoning_effort: acpConfigValue(options, "effort") } } : {}) };
   },
 };
 

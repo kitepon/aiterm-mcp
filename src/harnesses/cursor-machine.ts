@@ -2,9 +2,11 @@
 // under the shared acp-machine-host. Shares with cursor.ts only the binary, Cursor subscription login (`cursor_login`),
 // and caller plugin MCP wiring; launch, stream, wait, transcript, and resume run through ACP v1 data contracts.
 // Contract: docs/architecture/cursor-machine-adapter.md and docs/architecture/acp-machine-stream.md.
-import { cursorOwnBin } from "../agent-resolver.js";
+import { cursorOwnBin, resolveAgentBin } from "../agent-resolver.js";
+import { AitermError } from "../errors.js";
+import { FastModeError } from "../fast-mode.js";
 import type { AcpAdapter } from "./acp-seat.js";
-import { cursorModelArgument, cursorPromptWithLineage, validateCursorModelEffort } from "./cursor.js";
+import { assertCursorModelAvailable, cursorModelArgument, cursorModelChoices, cursorModelIsFastVariant, cursorPromptWithLineage, validateCursorModelEffort } from "./cursor.js";
 
 export const cursorAcp: AcpAdapter = {
   harness: "cursor-machine",
@@ -21,5 +23,25 @@ export const cursorAcp: AcpAdapter = {
       steerCall: "session/prompt",
       prompt: prompt ? cursorPromptWithLineage(meta, prompt) : null,
     };
+  },
+  async configure({ model, effort, fast }, seat) {
+    const { meta } = seat;
+    validateCursorModelEffort(model, effort);
+    if (!model && effort) throw new AitermError("To change Cursor reasoning_effort, specify model as well", 2);
+    const bin = meta.agent_executable ?? resolveAgentBin("cursor"), cwd = meta.cwd ?? process.cwd();
+    if (model && bin) {
+      await assertCursorModelAvailable(bin, cwd, model, effort);
+      if (fast === true && !cursorModelIsFastVariant(model)) {
+        const fastIds = Object.keys((await cursorModelChoices(bin, cwd)).fast_ids ?? {});
+        if (!fastIds.some(key => key === model || key.startsWith(`${model}-`)))
+          throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor ${model} has no fast version. Settings were not changed.`);
+      }
+    }
+    const state = seat.idle();
+    if (!state) return null;
+    const base = (model ?? meta.model ?? state.current?.model ?? state.started?.model)?.replace(/-fast$/, "");
+    if (base) await seat.call({ subtype: "set_model", modelId: cursorModelArgument(base, effort, fast ?? meta.fast === true)! });
+    else if (fast === true) throw new FastModeError("FAST_MODE_UNCONFIRMED", "Could not confirm the current model of the Cursor machine seat.");
+    return { model, fast };
   },
 };

@@ -216,6 +216,21 @@ export function grokFastBase(catalog: AgentModelCatalog, model: string): string 
   return Object.keys(catalog.fast_ids ?? {}).find((base) => catalog.fast_ids?.[base] === model) ?? null;
 }
 
+export const GROK_FAST_CATALOG_RETRY_MS = 1_500;
+/**
+ * Grokの一覧（fast版の対を読むため）。Grokは、しばらく聞かれていないと最初の答えにfast版が入っていない事がある
+ * （Windowsの1.0.50で見た。直後の聞き直しには入っている）。そのmodelのfast版が見えない時は、少し置いて1度だけ聞き直す。
+ */
+export async function grokCatalogForFast(bin: string, cwd: string, base: string): Promise<AgentModelCatalog> {
+  const first = await grokModelChoices(bin, cwd);
+  if (first.fast_ids?.[base]) return first;
+  await sleep(GROK_FAST_CATALOG_RETRY_MS);
+  return grokModelChoices(bin, cwd);
+}
+
+/** Grokのfast版は一覧の表示名で対にする（grokFastVariants）。一覧を引かずに済むよう、IDの末尾で見る。 */
+export const grokModelIsFastVariant = (model: string): boolean => /-fast$/.test(model);
+
 export async function assertGrokModelAvailable(bin: string, cwd: string, model: string): Promise<void> {
   const models = await grokModelCatalog(bin, cwd);
   if (!models.includes(model)) {

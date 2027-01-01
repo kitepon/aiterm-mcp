@@ -21,7 +21,7 @@ import {
   type HarnessPaneObservation,
 } from "../agent-shared.js";
 import { fileChanges } from "../machine-stream-wait.js";
-import { acpMachineMarker } from "../acp-machine.js";
+import { acpMachineMarker, type AcpMachineStateFile } from "../acp-machine.js";
 import { acpMachineObserverScreen, agentAcpMachineFilePath, appendAcpInput, readAcpMachineState, readAcpStream, waitAcpInputConsumed } from "../acp-machine-stream.js";
 import { resolveWinPaneShell, windowsAgentArgv } from "../agent-resolver.js";
 import { hookNodeExecutable } from "./claude.js";
@@ -641,11 +641,42 @@ export interface AcpHostContext {
   readOnly: boolean;
 }
 
+export interface AcpConfigOption { id?: unknown; currentValue?: unknown }
+
+/** The value the agent reports for one of its settings; null = it named none. */
+export function acpConfigValue(options: readonly AcpConfigOption[] | null | undefined, id: string): string | null {
+  const value = options?.find(option => option?.id === id)?.currentValue;
+  return typeof value === "string" ? value : null;
+}
+
+/** A change of settings; null = keep. */
+export interface AcpSettings { model: string | null; effort: string | null; fast: boolean | null }
+
+/** The running seat an adapter changes. */
+export interface AcpConfigurableSeat {
+  meta: AgentMetadata;
+  /** Its state when it takes a change now; null = a turn runs. */
+  idle(): AcpMachineStateFile | null;
+  /** Sends one setting and returns the settings its answer reports (null = none); throws when the agent refuses it. */
+  call(request: { subtype: "set_model"; modelId: string } | { subtype: "set_config_option"; configId: string; value: string }): Promise<AcpConfigOption[] | null>;
+}
+
+export interface AcpSettingsResult {
+  /** The model the seat record takes; null = it keeps its own. */
+  model: string | null;
+  /** The fast state the seat record takes; null = it keeps its own. */
+  fast?: boolean | null;
+  /** What the agent reports it runs on, for the resume recipe. */
+  readback?: { model: string; reasoning_effort: string | null };
+}
+
 /** What one ACP harness says and expects. Everything else of its seat is in `acpDriver`. */
 export interface AcpAdapter {
   harness: AcpHarness;
   /** The child and what the host applies to the session it opens. */
   host(ctx: AcpHostContext): Omit<AcpHostLaunchOptions, "meta" | "mode" | "autoApprove">;
+  /** Change a running seat; null = a turn runs and nothing was sent. */
+  configure(want: AcpSettings, seat: AcpConfigurableSeat): Promise<AcpSettingsResult | null>;
 }
 
 export function acpDriver(adapter: AcpAdapter): MachineSeatDriver {

@@ -1,12 +1,12 @@
-import { readRuntimeProcesses, signalRuntimeProcesses, processSubtree, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { readSessionTableShared, signalRuntimeProcesses, processSubtree, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 
 type Signal = "SIGTERM" | "SIGHUP" | "SIGKILL";
 export interface ProcessTreeStopRuntime {
-  read(): RuntimeProcess[];
+  /** A table that began after the call. The native one does not hold the main thread. */
+  read(): RuntimeProcess[] | Promise<RuntimeProcess[]>;
   signal(target: NativeProcessIdentity, signal: Signal, group: boolean): void;
   /** All targets of one pass in a single call (Windows: one pwsh run). Without it, `signal` is called per target. */
   signalMany?(items: { target: NativeProcessIdentity; group: boolean }[], signal: Signal): void;
-  prepare?(body: () => void): void;
   pause(ms: number): Promise<void>;
   now(): number;
 }
@@ -14,17 +14,17 @@ const same = (a: NativeProcessIdentity, b: NativeProcessIdentity) => a.pid === b
   && a.started_identity === b.started_identity && a.argv_digest === b.argv_digest && a.process_group_id === b.process_group_id;
 
 const nativeRuntime: ProcessTreeStopRuntime = {
-  read: () => readRuntimeProcesses(true), signal: (target, signal, group) => signalRuntimeProcesses([{ target, group }], signal), signalMany: signalRuntimeProcesses,
+  read: () => readSessionTableShared(), signal: (target, signal, group) => signalRuntimeProcesses([{ target, group }], signal), signalMany: signalRuntimeProcesses,
   pause: ms => new Promise(resolve => setTimeout(resolve, ms)), now: () => performance.now(),
 };
 
 /** TERM, a five-second grace, then KILL; only the original pane tree and verified groups are selected.
  * An interactive shell ignores TERM, so once its children are gone and only the pane root is left it is hung up,
  * as a closing terminal would. A root that started alone keeps the full grace. */
-export async function stopProcessTree(root: NativeProcessIdentity, verify: () => void,
+export async function stopProcessTree(root: NativeProcessIdentity, verify: (rows: RuntimeProcess[]) => void,
   runtime: ProcessTreeStopRuntime = nativeRuntime): Promise<boolean> {
   if (!Number.isSafeInteger(root.pid) || root.pid <= 1 || root.pid === process.pid) throw new Error("invalid_process_tree_root");
-  const initial = runtime.read();
+  const initial = await runtime.read();
   const liveRoot = initial.find(row => row.pid === root.pid && !row.zombie);
   if (!liveRoot || !same(root, liveRoot)) throw new Error("process_tree_root_changed");
   if (liveRoot.session_identity === null) throw new Error("process_tree_session_unconfirmed");
@@ -46,8 +46,8 @@ export async function stopProcessTree(root: NativeProcessIdentity, verify: () =>
     };
     return [...rows].sort((a, b) => depth(b) - depth(a));
   };
-  const refresh = (): RuntimeProcess[] => {
-    const rows = runtime.read();
+  const refresh = async (): Promise<RuntimeProcess[]> => {
+    const rows = await runtime.read();
     const still = rows.filter(row => !row.zombie && selected.has(row.pid) && same(selected.get(row.pid)!, row));
     for (const parent of still) for (const row of processSubtree(rows, parent.pid)) {
       if (inSession(row) && !selected.has(row.pid)) selected.set(row.pid, row);
@@ -58,11 +58,12 @@ export async function stopProcessTree(root: NativeProcessIdentity, verify: () =>
     if (selected.has(process.pid)) throw new Error("process_tree_contains_checker");
     return rows.filter(row => !row.zombie && selected.has(row.pid) && same(selected.get(row.pid)!, row));
   };
-  // One verify and one process-table read per pass, not per target: on Windows each is a pwsh run, so a 30-process seat took 68 s
-  // (fox, 2026-11-18) and a remote hibernate outlived the caller's 60 s wait. Each target is still compared with that fresh table.
-  const pass = (rows: RuntimeProcess[], wanted: Signal) => (runtime.prepare ?? (body => body()))(() => {
-    verify();
-    const current = runtime.read();
+  // One process-table read per pass, shared with verify, not one per target: on Windows each is a pwsh run, so a 30-process seat took
+  // 68 s (fox, 2026-11-18) and a remote hibernate outlived the caller's 60 s wait. Each target is still compared with that fresh table,
+  // and nothing is awaited between verify and the signal.
+  const pass = async (rows: RuntimeProcess[], wanted: Signal) => {
+    const current = await runtime.read();
+    verify(current);
     const items: { target: RuntimeProcess; group: boolean }[] = [];
     for (const row of rows) {
       if (wanted === "SIGTERM" && terminated.has(key(row))) continue;
@@ -78,23 +79,23 @@ export async function stopProcessTree(root: NativeProcessIdentity, verify: () =>
     }
     if (runtime.signalMany) { if (items.length) runtime.signalMany(items, wanted); }
     else for (const { target, group } of items) runtime.signal(target, wanted, group);
-  });
+  };
   let until: number | null = null, hungUp = false;
   for (;;) {
-    const alive = refresh();
+    const alive = await refresh();
     if (alive.length === 0) return true;
     if (until !== null && runtime.now() >= until) break;
     // An empty pass still costs a verify and a process-table read.
     const unterminated = childrenFirst(alive).filter(row => !terminated.has(key(row)));
-    if (unterminated.length) pass(unterminated, "SIGTERM");
-    if (until !== null && !hungUp && tree.length > 1 && alive.length === 1 && alive[0].pid === root.pid) { pass(alive, "SIGHUP"); hungUp = true; }
+    if (unterminated.length) await pass(unterminated, "SIGTERM");
+    if (until !== null && !hungUp && tree.length > 1 && alive.length === 1 && alive[0].pid === root.pid) { await pass(alive, "SIGHUP"); hungUp = true; }
     until ??= runtime.now() + 5000;
     await runtime.pause(Math.min(100, Math.max(0, until - runtime.now())));
   }
-  pass(childrenFirst(refresh()), "SIGKILL");
+  await pass(childrenFirst(await refresh()), "SIGKILL");
   for (const deadline = runtime.now() + 2000; runtime.now() < deadline;) {
-    if (refresh().length === 0) return true;
+    if ((await refresh()).length === 0) return true;
     await runtime.pause(100);
   }
-  return refresh().length === 0;
+  return (await refresh()).length === 0;
 }

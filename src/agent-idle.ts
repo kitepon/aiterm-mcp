@@ -1,4 +1,5 @@
 import type { AgentActivity } from "./agent-activity.js";
+import type { ProcessTable } from "./process-runtime.js";
 
 export interface IdleSeatSnapshot {
   launch_id: string;
@@ -74,10 +75,13 @@ export function decideIdleSeat(seat: IdleSeatSnapshot, now: number, minutes = 30
 export interface IdleCheckRuntime {
   exclusive<T>(body: () => Promise<T>): Promise<T>;
   now(): number;
-  snapshot(): IdleSeatSnapshot;
+  /** The process table for the next snapshot, read without holding the main thread; without it the snapshot reads its own. */
+  table?(): Promise<ProcessTable>;
+  snapshot(table?: ProcessTable): IdleSeatSnapshot;
   /** Synchronous compare-and-record under the serving runtime's existing admission. */
   begin(seat: IdleSeatSnapshot, anchor: string): void;
-  stop(verify: () => void, didIssue: () => void): Promise<boolean>;
+  /** `verify` compares the seat against the given table, without awaiting, so a signal can follow it at once. */
+  stop(verify: (table?: ProcessTable) => void, didIssue: () => void): Promise<boolean>;
   cancel(seat: IdleSeatSnapshot, anchor: string): void;
   finish(seat: IdleSeatSnapshot, anchor: string): void;
   record(result: IdleCheckResult): void;
@@ -93,28 +97,29 @@ export async function checkIdleSeat(runtime: IdleCheckRuntime, expectedLaunch: s
     let preparation: { seat: IdleSeatSnapshot; anchor: string } | null = null;
     let result: IdleCheckResult;
     try {
-      const before = runtime.snapshot();
+      const first = await runtime.table?.();
+      const before = runtime.snapshot(first);
       const lastInputAt = before.activity.last_input_at;
       result = before.launch_id !== expectedLaunch
         ? { outcome: "skipped", reason: "generation_replaced", anchor: null, due_at: null, stalled: false }
         : decideIdleSeat(before, runtime.now(), minutes, expectedAnchor, immediate);
       if (result.outcome === "ready") {
         const anchor = result.anchor!;
-        const verify = () => {
-          const current = runtime.snapshot();
+        const verify = (table?: ProcessTable) => {
+          const current = runtime.snapshot(table);
           const decision = decideIdleSeat(current, runtime.now(), minutes, anchor, immediate);
           // After the stop signal, an explicit hibernate only requires that no new input arrived (the stopping CLI may redraw anything).
           if (current.launch_id !== expectedLaunch || current.activity.last_input_at !== lastInputAt
             || (effectIssued ? !immediate && (current.attached === true || ["busy", "blocked"].includes(current.state)) : decision.outcome !== "ready"))
             throw new Error("idle_precondition_changed");
         };
-        verify();
+        verify(first);
         preparation = { seat: before, anchor };
         issued = true;
         runtime.begin(before, anchor);
         const stopped = await runtime.stop(verify, () => { effectIssued = true; });
         if (!stopped) throw new Error("process_tree_exit_unconfirmed");
-        verify();
+        verify(await runtime.table?.());
         runtime.finish(before, anchor);
         result = { ...result, outcome: "hibernated" };
       }

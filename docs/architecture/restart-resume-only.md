@@ -52,6 +52,38 @@ One changed-contact case covers killed unbound working/default effort -> same UU
 Retained-root configuration reads use the existing16MiB transcript increment bound; larger or changing roots refuse rather than allocating unbounded data. Explicit later configuration clears the vendor-default marker. The existing readiness/template and recipe outputs retain that marker across generation changes.
 
 
+The effort is taken as Codex wrote it in the same turn's `turn_context`: no key (Codex 0.180.0 writes none when the effort is left at the default) means the vendor default, like `null`, and any non-empty name passes (the list of names protected nothing; the name goes back to the same Codex, shell-quoted).
+
+### Default effort: functions
+
+```mermaid
+flowchart LR
+  P[prepareWorkingAgentResume] --> C[codexWorkingResumeConfiguration]
+  S[recordStartedSettings] --> C
+  C --> R[codexNativeRootRecord]
+  P --> T[writeAgentResumeTemplate]
+```
+
+### Default effort: data flow
+
+```mermaid
+flowchart LR
+  L[launch-bound rollout] --> X[turn_context of the last turn]
+  X -->|model, effort or none| T[resume template]
+  T -->|effort null = vendor_default| A[codex resume without an effort override]
+```
+
+### Default effort: states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Named: turn_context has an effort name
+  [*] --> VendorDefault: no effort key, or null
+  [*] --> Refused: no model, another cwd, an unreadable record
+  Named --> Resumable
+  VendorDefault --> Resumable
+```
+
 ## Ordinary input after native loss (2026-11-08 incident)
 
 A container restart can empty the tmux server while `<session>.<launch>.agent.json` and `.resume-native.json` survive with no lifecycle. Before this change the ordinary send pinned the saved native proof first, so `verifyCreatedNative` refused with `AGENT_RESUME_UNCONFIRMED` and every later send repeated it: the seat stayed unreachable while observe reported exists=false. Codex seats that were already idle-hibernated were unaffected.

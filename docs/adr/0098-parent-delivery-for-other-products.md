@@ -35,8 +35,7 @@ Aitermが、ほかの製品から回答を受け取って親へ届ける入口�
    - `state`は届き方の事実。`hook:"emitted"`と`turn_id`は、Aitermのhookがその番へ本文を入れた事。`queued`は、今も公式キューに残っているか
      （確かめられなければnullと`queue_error`）。`state`（`sending`・`unknown`・null）は今までの形。
    - 設定が整っている事を、届いた事として返さない。
-3. **同じ配送idの2回目は、送らずに断る**（`PARENT_DELIVERY_DUPLICATE`）。所有記録（送る途中・hookが取り出した後）がAitermのhookの置き場に
-   ある時。hookを入れていない環境には記録が無いので、配送idを本文ごとに新しくするのは製品の務め。
+3. **配送idを本文ごとに新しくするのは製品の務め。** Aitermは同じidの2回目を断らない。
 4. **命令の場所の記録**（`src/delivery-provider.ts`）。`aiterm-setup`が`~/.config/aiterm-mcp/delivery-provider.json`
    （`aiterm.delivery-provider.v1`: `version`・`node`・`cli`）を残す。製品のprocessは、PATHにnpmの置き場が無い環境（macOSのアプリ配下など）で
    起きる事がある。MCPの本体の起動時には書かない（試験用に別の場所から起こした本体が、導入済みの記録を書き換えるため）。

@@ -514,7 +514,7 @@ processの数は0.48.0以前が起動したagentも）。別端末が旧版の�
 起きている。`disabled`＝公式キューだけで、ターンが終わってから届く）。`codex submit --thread <uuid> --delivery <uuid> --text-file <file|->`は
 本文を一度だけ渡し、公式キューの受付IDを返す。`codex state --thread <uuid> --delivery <uuid>`は届き方の事実を返す（`hook:"emitted"`と
 `turn_id`＝hookがそのターンへ本文を入れた。`queued`＝今も公式キューにあるか）。結果は1行のJSONで、失敗は
-`{ok:false, code, message, outcome_unknown}`とexit 1。同じ配送IDの2回目は`PARENT_DELIVERY_DUPLICATE`で断る。対象はCodexの親だけ。
+`{ok:false, code, message, outcome_unknown}`とexit 1。配送IDは本文ごとに新しくする。対象はCodexの親だけ。
 命令の場所は`aiterm-setup`が`~/.config/aiterm-mcp/delivery-provider.json`へ残す。Nodeの製品は`aiterm-steer-delivery`（0.3.0以上）の
 `submitCodexParentAnswerViaAiterm`などから呼べる。
 

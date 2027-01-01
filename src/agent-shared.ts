@@ -80,10 +80,6 @@ export interface AgentMetadata {
   initial_prompt_cursor?: number | null;
   agent_executable?: string;
   windows_launch_exit_tracked?: true;
-  // Private guarded-launch provenance. Missing on legacy launches; never
-  // infer it from a same-name native observation or a later PID snapshot.
-  execution_native?: { schema: "aiterm.execution-native.v1"; native_id: string;
-    server: { pid: number; started_identity: string } };
   launch_operation_id?: string | null;
   launch_request_digest?: string | null;
   hook_route: "shared_claude_settings" | "shared_codex_home" | "shared_grok_home" | "shared_cursor_home" | "shared_antigravity_home" | "opencode_acp_stream";
@@ -594,12 +590,6 @@ export function selectAgentMetadataFile(name: string, files: string[]): string {
   }
   if (files.length !== 1) throw new AitermError(`session '${name}' has multiple agent metadata files. Close it and launch again.`, 2);
   return files[0];
-}
-
-export function agentWaitLockPath(name: string, launchId: string): string {
-  assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
-  return path.join(agentsDir(), `${name}.${launchId}.wait.lock`);
 }
 
 export interface AgentDoneEvent {

@@ -41,7 +41,6 @@ export async function manageGrokAgentGoal(input:AgentGoalInput,runtime:{
     if(input.action!=='inspect'&&origin!=='user')return {...result,outcome:'rejected',reason:'user_authorization_required'};
     if(input.action==='clear'&&(input.objective!==undefined||input.token_budget!==undefined))return {...result,outcome:'unsupported',reason:'native_goal_field_unsupported'};
     const observed=await runtime.read(target);
-    if(!sameGoalTarget(await runtime.resolve(),target))return {...result,reason:'generation_replaced_after_status',readback:'failed'};
     const clearStatus=observed.current?.current_status;
     // inspect reads the saved state only, so clear there is a candidate; the clear action itself requires the fresh UI status.
     const freshPaused=clearStatus?.source==='/goal status'&&clearStatus.status==='UserPaused'&&clearStatus.phase==='Idle'&&runtime.canClear?.(target)===true;
@@ -56,15 +55,12 @@ export async function manageGrokAgentGoal(input:AgentGoalInput,runtime:{
       if(!(error instanceof AgentGoalNotIssuedError))throw error;
       issued=false;unavailable();
       try{
-        if(!sameGoalTarget(await runtime.resolve(),target))throw Error('generation_replaced');
         const fresh=await runtime.read(target);
-        if(!sameGoalTarget(await runtime.resolve(),target))throw Error('generation_replaced');
         return {...result,goal:fresh.current,binding:{session_id:target.session_id,launch_id:target.launch_id,thread_id:target.vendor_session_id},availability:'available',capabilities:{...result.capabilities,inspect:true},outcome:error.outcome,mutation:'not_issued',readback:'confirmed',reason:error.reason};
       }catch{return {...result,outcome:error.outcome,mutation:'not_issued',readback:'failed',reason:error.reason};}
     }
-    if(!sameGoalTarget(await runtime.resolve(),target))throw Error('generation_replaced_after_mutation');
     const after=await runtime.read(target);
-    if(!sameGoalTarget(await runtime.resolve(),target)||after.current!==null)throw Error('native_goal_clear_readback_unconfirmed');
+    if(after.current!==null)throw Error('native_goal_clear_readback_unconfirmed');
     return agentGoalNativeResultSchema.parse({...result,goal:null,capabilities:{...result.capabilities,clear:false},outcome:'applied',mutation:'acknowledged',readback:'confirmed',reason:'native_goal_readback_confirmed',observed_at:new Date().toISOString()});
   }catch(error){
     unavailable();
@@ -92,7 +88,6 @@ export async function manageClaudeAgentGoal(input: AgentGoalInput, runtime: {
     if(input.action!=="inspect" && !(input.action==="clear"&&runtime.clear) && !(["create","edit"].includes(input.action)&&runtime.setObjective))return {...result,availability:"unsupported",outcome:"unsupported",reason:"native_goal_operation_unsupported"};
     if(input.action!=="inspect"&&origin!=="user")return {...result,outcome:"rejected",reason:"user_authorization_required"};
     const observed=await runtime.read(target);
-    if(!sameGoalTarget(await runtime.resolve(),target))return {...result,reason:"generation_replaced_after_status",readback:"failed"};
     const snapshot = (value: Pick<ClaudeGoalObservation,"current"|"history">) => ({goal:value.current,...(value.history?{native_history:value.history}:{})});
     Object.assign(result,{availability:"available",capabilities:{...result.capabilities,inspect:true,clear:!!runtime.clear,create:!!runtime.setObjective,edit:!!runtime.setObjective},
       field_capabilities:{create:{objective:!!runtime.setObjective,token_budget:false},edit:{objective:!!runtime.setObjective,token_budget:false,combined:false}},
@@ -109,17 +104,14 @@ export async function manageClaudeAgentGoal(input: AgentGoalInput, runtime: {
       issued=false;
       try{
         const fresh=await runtime.read(target);
-        if(!sameGoalTarget(await runtime.resolve(),target))throw new Error("generation_replaced");
         return {...result,...snapshot(fresh),outcome:error.outcome,mutation:"not_issued",readback:"confirmed",reason:error.reason};
       }catch{return {...result,outcome:error.outcome,mutation:"not_issued",readback:"failed",reason:error.reason};}
     }
-    if(!sameGoalTarget(await runtime.resolve(),target))throw new Error("generation_replaced_after_mutation");
     const matched=(after:Pick<ClaudeGoalObservation,"current"|"history">)=>input.action==="clear" ? after.current===null && (observed.current===null || (after.history?.terminal==="cleared"&&after.history.native.condition===observed.current.native.condition)) : after.current?.phase==="active" && after.current.native.condition===input.objective;
     // Claude appends the new goal_status row shortly after it takes the command.
     const pause=runtime.pause??((ms:number)=>new Promise<void>(done=>setTimeout(done,ms)));
     let after=await runtime.read(target);
     for(let polls=0;polls<40&&!matched(after);polls++){await pause(50);after=await runtime.read(target);}
-    if(!sameGoalTarget(await runtime.resolve(),target))throw new Error("generation_replaced_after_readback");
     const matches=matched(after);
     return agentGoalNativeResultSchema.parse({...result,...snapshot(after),mutation:matches?"acknowledged":"outcome_unknown",outcome:matches?"applied":"outcome_unknown",readback:matches?"confirmed":"mismatch",reason:matches?"native_goal_readback_confirmed":"native_goal_changed_before_readback",observed_at:new Date().toISOString()});
 

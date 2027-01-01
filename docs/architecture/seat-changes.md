@@ -12,7 +12,7 @@ BellTeam reads every seat with `pty_list {include: ["turn", "own_work"]}` every 
 
 | Argument | Meaning |
 |---|---|
-| `wait_ms` (0-30000) | asks for a `cursor` in the answer. With a valid `cursor`, waits until an agent seat's row changes, at most this long |
+| `wait_ms` (0-30000) | asks for a `cursor` in the answer. With a valid `cursor`, waits until something in an agent seat's row, or `unreadable_sessions`, changes, at most this long |
 | `cursor` | the `cursor` of the previous answer |
 
 | Answer field (only with `wait_ms`) | Meaning |
@@ -25,7 +25,8 @@ BellTeam reads every seat with `pty_list {include: ["turn", "own_work"]}` every 
 - No `cursor`, or one this Aiterm process does not know (restart, reconnect, other `include`, other exclusion list, failed file watch): the whole list at once, `full: true`. That is the one full read.
 - Nothing changed until `wait_ms`: `sessions: []`, `gone: []`, `full: false`. It states that the held list is right at `observed_at`.
 - The cursor names a state, not a queue. An answer that never arrived is given again, because the caller repeats its old cursor. Changes between two calls arrive merged, latest row only: turn A ended and B began = one row with B's `turn_id`, and the caller ends A. Order cannot be wrong.
-- `unreadable_sessions` is always complete. Such a seat is neither changed nor gone.
+- `unreadable_sessions` is complete in every answer, and a seat entering or leaving it ends the wait. Such a seat is neither changed nor gone.
+- There is no `_meta["aiterm/seat_turns"]`, with or without `wait_ms`: it was removed in 0.70.119. Rows carry no `route_since`; that comes from `forward_status` / `ensure_forward` (`ready_at`). Seats on a terminal are in the list of that terminal's Aiterm, read with `remote`.
 - Changes of plain terminals (no harness) are not reported.
 - Without `wait_ms` nothing changes, for any caller.
 
@@ -93,7 +94,7 @@ sequenceDiagram
 | reading | read done | held | waiting calls answer `full: true` |
 | reading | read failed | none | the call fails as `pty_list` does today |
 | held | reason for a seat | held | read that seat; row differs: new sequence, waiting calls answer |
-| held | seat not readable just now | held | row kept, read again in 5 s |
+| held | turn not readable just now | held | row kept, read again in 5 s; still not readable: the row changes to `turn: null` |
 | held | call, cursor older than held | held | answers at once with the rows changed since |
 | held | call, cursor current | held | waits for a change, `wait_ms` or cancel |
 | held | file watch fails | none | waiting calls answer with a fresh full list |
@@ -103,10 +104,11 @@ Nothing is stored on disk. A restart begins at none, and the caller's cursor is 
 
 ## What the caller does
 
-One call open at a time per machine; on each answer, apply it and call again. On an error, call again after a pause with the same cursor. Two points for BellTeam:
+One call open at a time per machine; on each answer, apply it and call again. On an error, call again after a pause with the same cursor.
 
-1. The rows are as of the answer's `observed_at`, not of the moment the call was sent. `CurrentWork` today dates a read by its start and drops one that began before a completion; with a call open for 30 s it would drop real changes, and they are not sent again.
-2. An empty answer confirms every held row, so it renews the 15 s freshness.
+1. **Keep a table of the rows.** A row is sent only when it changes in Aiterm. What the caller drops on its own events (in BellTeam: configuration, close or launch, new session, new member) it fills again from its table, so it evaluates the whole table on every answer and on its own timer. In BellTeam the lost-route retries, the stream readers and the `exitedLaunches` override run from that table too.
+2. **Date a row by the arrival of the answer that carried it**, in the caller's own order, never by the start of the call: a call is open for up to 30 s, and a read dated by its start would be dropped although it is never sent again. A held row keeps its date. `observed_at` is information only; a terminal's clock is another machine's.
+3. An empty answer confirms the whole table, so it renews the freshness (15 s in BellTeam).
 
 ## Rejected
 

@@ -26,6 +26,8 @@ fs.writeFileSync(${JSON.stringify(pidFile)}, String(serve.pid));
 createInterface({ input: process.stdin }).on("line", line => {
   const { id, method } = JSON.parse(line);
   if (${JSON.stringify(mode)} === "hang" && method === "session/new") return fs.writeFileSync(2, "stuck with key test-secret-value\\n");
+  // 2000 characters from the end falls inside the key.
+  if (${JSON.stringify(mode)} === "edge" && method === "session/new") { fs.writeFileSync(2, "test-secret-value" + ".".repeat(1992)); process.exit(1); }
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: method === "session/new" ? { sessionId: "s1", configOptions: [] } : {} }) + "\\n");
 });
 setInterval(() => {}, 1000);
@@ -57,6 +59,17 @@ test("a model read stopped at its limit leaves no child and says where it stoppe
   t.mock.timers.tick(60_000);
   await read;
   await until(() => !alive(f.serve()), "opencode serve stayed");
+});
+
+test("a key across the edge of the kept error output is not shown", { timeout: 60_000 }, async t => {
+  const f = fake(t, "edge");
+  process.env.GEMINI_API_KEY = "test-secret-value";
+  t.after(() => delete process.env.GEMINI_API_KEY);
+  await assert.rejects(openCodeModelChoices(f.bin, f.dir, undefined, ["GEMINI_API_KEY"]), error => {
+    assert.match(error.message, /its error output: .*dacted\]\.{1992}/);
+    assert.doesNotMatch(error.message, /value/);
+    return true;
+  });
 });
 
 test("a model read whose caller is killed leaves no child", { timeout: 60_000 }, async t => {

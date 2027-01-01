@@ -240,9 +240,10 @@ async function probeOpenCode<T>(bin: string, cwd: string, providers: readonly st
   const child = spawn(process.execPath, [reaper, target.command, ...target.args], { cwd, env, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   let errorOutput = "";
-  child.stderr.on("data", (chunk: Buffer) => { errorOutput = (errorOutput + chunk.toString("utf8")).slice(-2000); });
-  const shownError = () => [...OPENCODE_GOOGLE_KEY_ENV, ...envNames].map(name => env[name])
-    .reduce<string>((text, secret) => secret ? text.replaceAll(secret, "[redacted]") : text, errorOutput).trim();
+  const redact = (output: string) => [...OPENCODE_GOOGLE_KEY_ENV, ...envNames].map(name => env[name])
+    .reduce<string>((text, secret) => secret ? text.replaceAll(secret, "[redacted]") : text, output);
+  // Redacted before the cut: a key cut in half no longer matches.
+  child.stderr.on("data", (chunk: Buffer) => { errorOutput = redact(errorOutput + chunk.toString("utf8")).slice(-2000); });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const replies = lines[Symbol.asyncIterator]();
   child.on("error", () => lines.close());
@@ -256,7 +257,7 @@ async function probeOpenCode<T>(bin: string, cwd: string, providers: readonly st
     for (;;) {
       const line = await replies.next();
       if (line.done) {
-        const shown = shownError();
+        const shown = errorOutput.trim();
         throw catalogUnavailable("OpenCode", `opencode acp stopped answering at ${method}${shown ? `; its error output: ${shown}` : ""}`);
       }
       const reply = JSON.parse(line.value) as Reply;

@@ -181,7 +181,7 @@ class SeatWatch<R extends WatchRow> {
         continue;
       }
       let nullOnce = false;
-      if (row.turn === null && held?.row.turn && !held.nullOnce) { row = { ...row, turn: held.row.turn }; nullOnce = true; }
+      if (row.turn === null && held?.row.turn && held.row.launch_id === row.launch_id && !held.nullOnce) { row = { ...row, turn: held.row.turn }; nullOnce = true; }
       const seen = before.get(name) ?? this.lookUp(name);
       const key = rowKey(row), differs = held?.key !== key;
       if (differs) changed = true;

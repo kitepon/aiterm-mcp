@@ -126,6 +126,14 @@ test("a turn unreadable once keeps its row; unreadable again 5 s later it is nul
   assert.equal(c.held.get("a").turn, null);
 });
 
+test("a turn not readable on a new launch of the same name is not filled from the old launch", { timeout: 20_000 }, async t => {
+  const w = world(t); w.add("a", { turn: running("A") });
+  const c = w.caller(); await c.call();
+  w.remove("a"); w.add("a", { launch_id: "l2", turn: null });
+  await c.call();
+  assert.deepEqual([c.held.get("a").launch_id, c.held.get("a").turn], ["l2", null]);
+});
+
 test("own work that changes without a file is found, and a process that ends is a reason once", { timeout: 30_000 }, async t => {
   const w = world(t); w.add("a", { turn: running("A"), own_work: { processes: 0, child_results: 0, tasks: 0 } });
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);

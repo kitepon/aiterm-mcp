@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: reading the OpenCode model list leaves no `opencode` process behind, also when the read reaches its limit or the Aiterm process that asked is ended. A read that stops answering now names the step and shows OpenCode's error output, without keys.
 - Changed: a `pty_list` pass over unchanged saved seats reads no record file and lists the agents directory no more than once, also right after another seat wrote. With 330 saved seats and 12,800 files one pass went from about 50 ms to 14 ms, and right after a write from 86 ms to 31 ms.
 
 ## [0.70.212] - 2027-01-01

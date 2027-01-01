@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { agentEventPath, agentLineageFields, agentsDir, assertSessionName, createEmpty0600, writeAgentMetadata, writeText0600,
   type AgentLineageContext, type AgentMetadata, type InitialPromptState } from "../agent-shared.js";
 import { createInterface } from "node:readline";
@@ -230,20 +231,29 @@ async function probeOpenCode<T>(bin: string, cwd: string, providers: readonly st
   read: (session: NonNullable<Reply["result"]>, set: (configId: string, value: string) => Promise<Reply>, version: string | null) => Promise<T>): Promise<T> {
   const env = openCodeControlEnv(providers, envNames);
   const target = resolveAcpChildSpawn(bin, ["acp"]);
-  const child = spawn(target.command, target.args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  // Detached, so that it outlives a caller that is killed and still ends what it started.
+  const reaper = fileURLToPath(new URL("./opencode-probe-reaper.js", import.meta.url));
+  const child = spawn(process.execPath, [reaper, target.command, ...target.args], { cwd, env, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  let errorOutput = "";
+  child.stderr.on("data", (chunk: Buffer) => { errorOutput = (errorOutput + chunk.toString("utf8")).slice(-2000); });
+  const shownError = () => [...OPENCODE_GOOGLE_KEY_ENV, ...envNames].map(name => env[name])
+    .reduce<string>((text, secret) => secret ? text.replaceAll(secret, "[redacted]") : text, errorOutput).trim();
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const replies = lines[Symbol.asyncIterator]();
   child.on("error", () => lines.close());
   child.stdin.on("error", () => lines.close());
-  const stop = () => { child.stdin.destroy(); child.kill("SIGKILL"); };
+  const stop = () => { child.stdin.destroy(); lines.close(); };
   const timer = setTimeout(stop, 60_000);
   let id = 0;
   const call = async (method: string, params: object): Promise<Reply> => {
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
     for (;;) {
       const line = await replies.next();
-      if (line.done) throw catalogUnavailable("OpenCode", "opencode acp stopped answering");
+      if (line.done) {
+        const shown = shownError();
+        throw catalogUnavailable("OpenCode", `opencode acp stopped answering at ${method}${shown ? `; its error output: ${shown}` : ""}`);
+      }
       const reply = JSON.parse(line.value) as Reply;
       if (reply.id === id && (reply.result !== undefined || reply.error !== undefined)) return reply;
     }
@@ -269,9 +279,7 @@ async function probeOpenCode<T>(bin: string, cwd: string, providers: readonly st
     }
   } finally {
     child.stdin.end();
-    const kill = setTimeout(stop, 3_000);
     await closed;
-    clearTimeout(kill);
     clearTimeout(timer);
     lines.close();
   }

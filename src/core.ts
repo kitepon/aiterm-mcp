@@ -6406,6 +6406,8 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   beforePaste?: () => void;
   inputMeta?: AgentMetadata;
   checkInput?: (inputStarted: boolean, table?: ProcessTable) => void;
+  /** Written without the seat lock: a seat that does not take it answers DirectSendMissed. */
+  direct?: boolean;
   /** 検証済みの構造化画像添付。 */
   images?: readonly string[];
   /** 予約・記録の前に読み込み済みとした claude-machine の user.message.content。 */
@@ -6438,9 +6440,12 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
       if (o.inputMeta) recordAgentInput(o.inputMeta);
       markNativeInputIssued();
       if (machine.kind === "opencode") streamOffset = acpStreamSize(machine);
-      return driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor;
+      try { return driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor; }
+      catch (error) { throw o.direct && /^STREAM_SEAT_NOT_RUNNING:/.test((error as Error).message) ? new DirectSendMissed() : error; }
     });
-    if (!(await driver.waitInputConsumed(machine, end)))
+    const taken = await driver.waitInputConsumed(machine, end);
+    if (!taken && o.direct) throw new DirectSendMissed();
+    if (!taken)
       throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
     if (machine.kind === "opencode" && acpSendRefused(machine, streamOffset, promptUuid!)) throw openCodeBusy(name);
     return;
@@ -10435,12 +10440,12 @@ export function firstDispatchText(meta: AgentMetadata, body: string): string {
 
 function dispatchAgentTurnInLock(name: string, text: string, o: AgentDispatchOpts): Promise<AgentDispatchReceipt>;
 function dispatchAgentTurnInLock(name: string, text: string, o: AgentDispatchOpts,
-  pendingSend: { follow?: boolean }): Promise<AgentSendReceipt>;
+  pendingSend: { follow?: boolean; direct?: boolean }): Promise<AgentSendReceipt>;
 async function dispatchAgentTurnInLock(
   name: string,
   text: string,
   o: AgentDispatchOpts,
-  pendingSend?: { follow?: boolean },
+  pendingSend?: { follow?: boolean; direct?: boolean },
 ): Promise<AgentSendReceipt> {
   const meta = loadAgentMetadata(name);
   const operationId = o.operation_id == null ? null : validateOperationId(o.operation_id);
@@ -10493,7 +10498,7 @@ async function dispatchAgentTurnInLock(
     // 上限のpanelを閉じた直後（Grok）は、画面が落ち着くのを11回の確かめで待つ。
     const recovery = await waitAgentTuiReadyAfterCodexRateLimitRecovery(
       name, meta, o.ready_timeout ?? AGENT_TUI_READY_TIMEOUT_MS, { settledTurn: !limitDialog,
-        ...(pendingSend ? { checkInput: (table?: ProcessTable) => assertAgentSendHarness(name, meta, false, true, table),
+        ...(pendingSend ? { checkInput: pendingSend.direct ? undefined : (table?: ProcessTable) => assertAgentSendHarness(name, meta, false, true, table),
           // A Claude pane that shows its own running-turn marker is the turn, even with no operation marker yet: a resumed
           // seat continues its interrupted turn by itself (2026-12-19 refusal). A fresh seat has no marker before its composer.
           selectSteer: (screen: string) => agentPaneObservation(meta.kind, screen).state === "busy"
@@ -10503,7 +10508,7 @@ async function dispatchAgentTurnInLock(
     const { ready } = recovery;
     if (ready.steer && pendingSend) return steerRunningTurn(name, meta, text, {
       raw: o.raw, pane_input_recovery: paneInputRecovery, preface: o.preface, follow: pendingSend.follow,
-      before_send: o.before_send, images: o.images,
+      before_send: o.before_send, images: o.images, direct: pendingSend.direct,
     });
     if (!ready.ready) {
       if (codexRateLimitModelSwitch) {
@@ -10552,8 +10557,10 @@ async function dispatchAgentTurnInLock(
     promptUuid: inputId ? claudeInputUuid(inputId) : undefined,
     images: o.images,
     preparedClaudeContent,
-    ...(pendingSend ? { checkInput: (started: boolean, table?: ProcessTable) => assertAgentSendHarness(name, meta, started, false, table) } : {}),
+    direct: pendingSend?.direct,
+    ...(pendingSend && !pendingSend.direct ? { checkInput: (started: boolean, table?: ProcessTable) => assertAgentSendHarness(name, meta, started, false, table) } : {}),
     beforePaste: () => {
+      if (pendingSend?.direct && meta.kind === "claude" && readClaudeOperationMarker(meta)) throw new DirectSendMissed(true);
       captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
         event_cursor: startOffset, operation_id: operationId, turn_id: null, steer_id: null } });
       recordInterimBoundary(meta, startOffset, operationId);
@@ -10699,11 +10706,15 @@ async function clearClaudeSelectMenuBeforeInput(name: string): Promise<string[]>
       "Check the screen with pty_read(screen:true).");
 }
 
+/** A machine seat did not take a direct send: its host is gone or has not read its input file in time, or (`turnStarted`, nothing written) another send started the turn first. */
+class DirectSendMissed extends Error { constructor(readonly turnStarted = false) { super("direct send missed"); } }
+
 /**
  * agent sessionへの唯一の送信口。呼び出し側は子の状態を知らないまま呼び、Aitermがこの時点の画面で振り分ける。
  * 実行中なら現在のturnへ差し込み（steer）、そうでなければ新しいturnとしてdispatchする。
  * 振り分けを呼び出し側へ任せると、状態を見てから呼ぶまでの間に子のturnが変わり、選んだ入口が外れる。
- * 同じsessionへの送信は1本ずつ通し、重なった後の1通は前の1通が終わってから振り分け直す（ADR 0088）。
+ * machine席へは、順番待ちも席の点検もせずに書く。席が受け取らなかった時だけ、席を確かめて送り直す（二重に届いてよい。オーナー裁定 2027-01-01）。
+ * それ以外のsessionへの送信は1本ずつ通し、重なった後の1通は前の1通が終わってから振り分け直す（ADR 0088）。
  */
 export async function sendAgentMessage(
   name: string,
@@ -10728,7 +10739,26 @@ export async function sendAgentMessage(
     registered = true;
     await sendGate.exit(() => o.before_send!(boundary));
   });
-  const work = withAgentSendLock(name, () => sendGate.run(gate, async () => {
+  const direct = async (steer = false): Promise<AgentSendReceipt | null> => {
+    const meta = loadAgentMetadata(name);
+    // opencode refuses a send during a turn, so it keeps the ordered path. A sleeping seat has to be woken first.
+    // The queue holds a launch's first prompt, a wake, a stop or a settings change (direct sends never enter it): this send goes after it.
+    if (!isMachineSeat(meta) || meta.kind === "opencode" || agentSendQueues.has(name) || agentDormantState(meta) !== null) return null;
+    try { return await sendGate.run(gate, () => sendAgentMessageInLock(name, text, { ...o, before_send, images, direct: true, steer })); }
+    catch (error) {
+      // A seat that refused before any text was written (a gone ACP seat reads as not ready) is looked at too.
+      const missed = error instanceof DirectSendMissed || (!gate.written && (error as AitermError).sendEffect === "not_started");
+      if (!missed) {
+        if (registered && !gate.written) o.unsent?.(error);
+        throw error;
+      }
+      // The seat did not take it. Only now look at the seat: wake it if it is gone, and send again (a duplicate is accepted).
+      if (registered) o.unsent?.(error);
+      registered = false;
+      return error instanceof DirectSendMissed && error.turnStarted ? direct(true) : null; // the other send's turn is running now, so this one is injected into it
+    }
+  };
+  const ordered = () => withAgentSendLock(name, () => sendGate.run(gate, async () => {
     try {
       gate.check();
       // A resume is finished, never abandoned half way: it runs outside the gate, and the gate after it stops the send.
@@ -10740,6 +10770,7 @@ export async function sendAgentMessage(
       throw error;
     }
   }));
+  const work = direct().then(receipt => receipt ?? ordered());
   o.behind?.(work);
   return gate.answer(work);
 }
@@ -10747,27 +10778,28 @@ export async function sendAgentMessage(
 async function sendAgentMessageInLock(
   name: string,
   text: string,
-  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[] },
+  o: { raw?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; preface?: string | null; follow?: boolean; images?: readonly string[]; direct?: boolean; steer?: boolean },
 ): Promise<AgentSendReceipt> {
   const meta = loadAgentMetadata(name);
-  assertAgentSendHarness(name, meta, false, true, await sendProcessTable());
+  if (!o.direct) assertAgentSendHarness(name, meta, false, true, await sendProcessTable());
   const machineImages = isMachineSeat(meta) ? o.images : undefined;
   const effectiveText = machineImages
     ? normalizeImagePrompt(text, machineImages.length > 0) ?? text
     : attachImages(text, o.images);
   // 前面回復は busy 判定より先（bash 前面のままだと画面の実行中マーカーを読んでも打鍵が届かない）。
-  const paneInputRecovery = await ensureAgentOwnsPaneInput(name, meta.kind);
-  if (meta.kind === "claude") paneInputRecovery.push(...await clearClaudeSelectMenuBeforeInput(name));
+  const paneInputRecovery = o.direct ? [] : await ensureAgentOwnsPaneInput(name, meta.kind);
+  if (meta.kind === "claude" && !o.direct) paneInputRecovery.push(...await clearClaudeSelectMenuBeforeInput(name));
   const screen = captureScreen(name, AGENT_TUI_READY_LINES);
   // The host's state speaks for the earlier sends only once it has taken their input.
-  if (isClaudeMachine(meta)) await waitClaudeInputConsumed(meta, safeStatSize(agentClaudeMachineFilePath(meta.aiterm_session, meta.launch_id, "input")));
-  let running = agentSendTurnRunning(meta, screen);
+  if (isClaudeMachine(meta) && !(await waitClaudeInputConsumed(meta, safeStatSize(agentClaudeMachineFilePath(meta.aiterm_session, meta.launch_id, "input"))))
+    && o.direct) throw new DirectSendMissed();
+  let running = o.steer || agentSendTurnRunning(meta, screen);
   // Codexは回答を流している間、画面に動作中の行を出さない。その間に届いた文を、Codexは動いているturnへ取り込む（ADR 0101）。
-  if (!running && meta.kind === "codex" && await codexTurnRunningBehindIdleScreen(name, meta, screen)) running = true;
+  if (!running && !o.direct && meta.kind === "codex" && await codexTurnRunningBehindIdleScreen(name, meta, screen)) running = true;
   if (running) {
-    return steerRunningTurn(name, meta, effectiveText, { raw: o.raw, pane_input_recovery: paneInputRecovery, preface: o.preface, follow: o.follow, before_send: o.before_send, images: machineImages });
+    return steerRunningTurn(name, meta, effectiveText, { raw: o.raw, pane_input_recovery: paneInputRecovery, preface: o.preface, follow: o.follow, before_send: o.before_send, images: machineImages, direct: o.direct });
   }
-  return dispatchAgentTurnInLock(name, effectiveText, { raw: o.raw, before_send: o.before_send, pane_input_recovery: paneInputRecovery, preface: o.preface, images: machineImages }, { follow: o.follow });
+  return dispatchAgentTurnInLock(name, effectiveText, { raw: o.raw, before_send: o.before_send, pane_input_recovery: paneInputRecovery, preface: o.preface, images: machineImages }, { follow: o.follow, direct: o.direct });
 }
 
 // The same generation and existing process must still own this pending input.
@@ -10849,7 +10881,7 @@ async function steerRunningTurn(
   name: string,
   meta: AgentMetadata,
   text: string,
-  o: { raw?: boolean; pane_input_recovery: string[]; preface?: string | null; follow?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; images?: readonly string[] },
+  o: { raw?: boolean; pane_input_recovery: string[]; preface?: string | null; follow?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; images?: readonly string[]; direct?: boolean },
 ): Promise<AgentSendReceipt> {
   if (meta.kind === "opencode") throw openCodeBusy(name);
   const prefaced = splitAgentPreface(meta.kind, o.preface, text, { defaultForWrapped: !o.raw });
@@ -10879,7 +10911,8 @@ async function steerRunningTurn(
     images: o.images,
     preparedClaudeContent,
     promptUuid: acpPromptId,
-    checkInput: (started, table) => assertAgentSendHarness(name, meta, started, false, table),
+    direct: o.direct,
+    checkInput: o.direct ? undefined : (started, table) => assertAgentSendHarness(name, meta, started, false, table),
   });
   // GrokとCursorは実行中の送信を待ち行列へ入れる。そのままだと現在turnの完了後に別turnとして動き、
   // 完了通知が差し込み前の回答で届いてしまう。待ち行列へ入ったことを確かめ、標準の「今すぐ送る」で現在turnへ移す。

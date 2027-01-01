@@ -187,6 +187,15 @@ Decision: a limit over the whole send, plus a short wait for the table inside it
 
 Reads that succeed do not use up the 10 s: the ready wait reads the table once per sample, and a healthy Mac must keep the dead-harness check before the paste.
 
+Machine seats other than `opencode-machine` do not use the lock or the table reads below (`sendAgentMessage`, `direct`; Owner decision 2027-01-01, a duplicate is accepted):
+
+| Seat | Event | Effect |
+|---|---|---|
+| awake, no launch / wake / stop / settings change in the queue | send | one line is appended to the input file; no external program runs |
+| the same, another send starts the turn first | send | nothing written yet: injected into that turn |
+| the host has exited, refuses before any text is written, or does not take the line within 5 s | send | the ordered path below: check, wake if gone, send again |
+| asleep, or one of those operations is in the queue | send | the ordered path below |
+
 Table reads inside a send. A read that needs a real table keeps the 60 s run deadline (up to 120 s behind another run), outside the 10 s; the caller is still answered at `SEND_LIMIT_MS`.
 
 | Read | Wait | Unknown table |

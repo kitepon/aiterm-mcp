@@ -126,6 +126,7 @@ import {
   paneCommandArgs,
   rememberPaneShell,
   sessionPaneAsync,
+  sessionPaneReader,
   NATIVE_PANE_FORMAT,
   hasPsmuxRegistry,
   nativeSessionPresence,
@@ -2026,8 +2027,8 @@ export interface ListedSession {
 }
 
 /** The usage limit that ended the turn after this launch's last input, or null. Transcript and activity only, no screen. */
-function claudeSeatLimitEnd(meta: AgentMetadata): ClaudeLimitEnd | null {
-  const input = Date.parse(readAgentActivity(meta).last_input_at ?? "");
+function claudeSeatLimitEnd(meta: AgentMetadata, lastInputAt = readAgentActivity(meta).last_input_at): ClaudeLimitEnd | null {
+  const input = Date.parse(lastInputAt ?? "");
   return Number.isFinite(input) ? claudeLimitEnd(meta, input) : null;
 }
 
@@ -2035,8 +2036,9 @@ function claudeSeatLimitEnd(meta: AgentMetadata): ClaudeLimitEnd | null {
 function claudeListedFields(meta: AgentMetadata | null): Pick<ListedSession, "last_input_at" | "limit_end"> {
   if (meta?.kind !== "claude") return {};
   try {
-    const end = claudeSeatLimitEnd(meta);
-    return { last_input_at: readAgentActivity(meta).last_input_at,
+    const { last_input_at } = readAgentActivity(meta);
+    const end = claudeSeatLimitEnd(meta, last_input_at);
+    return { last_input_at,
       limit_end: end && { at: end.at, reset_at: end.reset_at, continued: end.continued, hold: end.hold } };
   } catch { return { last_input_at: null, limit_end: null }; }
 }
@@ -2106,7 +2108,8 @@ export function selectHarnessProcesses(meta: AgentMetadata, rows: RuntimeProcess
     return launchedProcess || (!SHELLS.has(executable) && executable !== "pwsh" && AGENT_COMMAND_PATTERNS[meta.kind].test(command));
   };
   // WindowsのMSYS execでnative親子関係が切れる場合も、launch固有引数で相関する。
-  const correlated = rows.filter(row => matches(row) && row.command.includes(meta.launch_id));
+  // launch_idの部分一致は正規表現の照合より安いので先に絞る（席の数×processの数だけ呼ばれる）。
+  const correlated = rows.filter(row => row.command.includes(meta.launch_id) && matches(row));
   const candidates = correlated.length ? correlated : subtree.filter(matches);
   const byPid = new Map(rows.map(row => [row.pid, row]));
   const candidatePids = new Set(candidates.map(row => row.pid));
@@ -2223,6 +2226,7 @@ export async function seatOwnWork(names: string[], requested: unknown): Promise<
   const result = new Map<string, OwnWork>();
   let rows: RuntimeProcess[] | null = null;
   try { rows = await readRuntimeProcessesWithin(OBSERVE_TABLE_WAIT_MS); } catch { /* table unreadable: processes null */ }
+  const paneOf = sessionPaneReader();
   for (const name of names) {
     const meta = tryLoadAgentMetadata(name);
     if (!meta) continue;
@@ -2235,7 +2239,7 @@ export async function seatOwnWork(names: string[], requested: unknown): Promise<
       const state = agentDormantState(meta);
       if (state === "hibernated") { work.processes = 0; work.child_results = 0; work.tasks = 0; continue; }
       if (state !== null || !rows) continue;
-      const pane = await sessionPaneAsync(name);
+      const pane = await paneOf(name);
       const [pidText, dead] = pane.code === 0 ? pane.stdout.trim().split("\t") : [];
       const root = dead === "0" ? rows.find(row => row.pid === Number(pidText)) : undefined;
       if (!root) continue;
@@ -3130,7 +3134,7 @@ function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vani
       if (!state && (!(o.vanished || o.all) || row || (meta.kind !== "claude" && !o.all))) continue;
       const environment: Record<string, string | null> = Object.fromEntries(envKeys.map(key => [key, null]));
       let command: string = state ?? "vanished";
-      const recipe = readAgentResumeRecipe(meta);
+      const recipe = envKeys.length ? readAgentResumeRecipe(meta) : null;
       if (recipe?.kind === meta.kind && recipe.vendor_session_id === meta.vendor_session_id)
         for (const key of envKeys) environment[key] = isSecretEnvName(key) ? null : recipe.environment[key] ?? null;
       if (state === "hibernated") {
@@ -10580,7 +10584,10 @@ async function dispatchAgentTurnInLock(
     direct: pendingSend?.direct,
     ...(pendingSend && !pendingSend.direct ? { checkInput: (started: boolean, table?: ProcessTable) => assertAgentSendHarness(name, meta, started, false, table) } : {}),
     beforePaste: () => {
-      if (pendingSend?.direct && meta.kind === "claude" && readClaudeOperationMarker(meta)) throw new DirectSendMissed(true);
+      // A marker on an idle host is an ended turn's leftover: the ordered path looks at the seat, then releases it.
+      if (pendingSend?.direct && meta.kind === "claude" && readClaudeOperationMarker(meta)) {
+        throw new DirectSendMissed(readClaudeMachineState(meta)?.state !== "idle");
+      }
       captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
         event_cursor: startOffset, operation_id: operationId, turn_id: null, steer_id: null } });
       recordInterimBoundary(meta, startOffset, operationId);

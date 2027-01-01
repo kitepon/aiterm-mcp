@@ -757,9 +757,20 @@ const listPanesShared = freshShared(() => tmuxReadAsync("list-panes", "-a", "-F"
  * A native target frame routes the session to its pinned pane, and psmux is not measured for `list-panes -a`: both keep the per-session read.
  */
 export async function sessionPaneAsync(name: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  if (isWin || nativeTargets.getStore()) return tmuxReadAsync("display-message", "-p", "-t", `=${name}:`, "#{pane_pid}\t#{pane_dead}");
-  guardTmuxExecution(["list-panes", "-a"]);
-  const all = await listPanesShared();
+  return sessionPaneReader()(name);
+}
+
+/** sessionPaneAsync for one pass over many seats: one `list-panes -a` read, made at the first seat asked, answers them all. */
+export function sessionPaneReader(): (name: string) => Promise<{ code: number; stdout: string; stderr: string }> {
+  let read: ReturnType<typeof listPanesShared> | undefined;
+  return async name => {
+    if (isWin || nativeTargets.getStore()) return tmuxReadAsync("display-message", "-p", "-t", `=${name}:`, "#{pane_pid}\t#{pane_dead}");
+    guardTmuxExecution(["list-panes", "-a"]);
+    return paneOf(await (read ??= listPanesShared()), name);
+  };
+}
+
+function paneOf(all: { code: number; stdout: string; stderr: string }, name: string): { code: number; stdout: string; stderr: string } {
   if (all.code !== 0) return all;
   const row = all.stdout.split("\n").map(line => line.split("\t")).find(fields => fields[0] === name && fields[1] === "1" && fields[2] === "1");
   return row ? { code: 0, stdout: `${row[3]}\t${row[4]}\n`, stderr: "" } : { code: 1, stdout: "", stderr: `can't find session: ${name}` };

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changed: `pty_send` to a machine seat (`claude-machine`, `codex-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`) writes the message at once. It no longer waits for other sends to the same seat and no longer reads the process list or the terminal first. Aiterm looks at the seat only when the seat did not take the message, wakes it if it is gone, and sends again, so a message can arrive twice. `opencode-machine` and screen seats are unchanged.
+
 ## [0.70.210] - 2027-01-01
 
 - Fixed: Aiterm answers other calls while an external command runs. Sign-in checks, model lists and logouts run off the main thread, one at a time per AI CLI; `pty_observe` reads on its own worker thread and is read again when the seat was closed or relaunched meanwhile; the process list behind sends, resumes and configuration is read without blocking. Before this, one slow sign-in check held every answer, `pty_list` included. Design: `docs/architecture/main-thread-waits.md`.

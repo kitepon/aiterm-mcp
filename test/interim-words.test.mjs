@@ -131,6 +131,16 @@ test("合間の言葉: pty_observeは_metaのBellTeamの印がある時だけ、
       { agentRole: "subagent", parentSessionId: "host-root", delegationDepth: 1, lineage: "host-root>claude:${session}", delegationAllowed: true }, null, null);
     const file = claudeSessionTranscriptPath(meta);
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    // A machine seat with the same record, for stream_read.
+    const machine = { ...createClaudeAgentMetadata(${JSON.stringify(session + "_machine")}, ${JSON.stringify(cwd)}, "none", null, null,
+      { agentRole: "subagent", parentSessionId: "host-root", delegationDepth: 1, lineage: "host-root>claude:machine", delegationAllowed: true }, null, null), claude_harness: "claude-machine" };
+    const { writeAgentMetadata } = await import(${moduleUrl("agent-shared.js")});
+    writeAgentMetadata(machine);
+    const machineFile = claudeSessionTranscriptPath(machine);
+    fs.mkdirSync(path.dirname(machineFile), { recursive: true });
+    fs.writeFileSync(machineFile, "");
+    recordInterimBoundary(machine, 7, null);
+    fs.appendFileSync(machineFile, JSON.stringify({ type: "assistant", message: { stop_reason: "tool_use", content: [{ type: "text", text: "machine の言葉" }] } }) + "\\n");
     const line = (text, stop) => JSON.stringify({ type: "assistant", timestamp: "2026-09-28T03:00:00.000Z",
       message: { stop_reason: stop, content: [{ type: "text", text }] } }) + "\\n";
     fs.writeFileSync(file, line("前のturnの言葉", "tool_use") + line("前の回答", "end_turn"));
@@ -143,9 +153,18 @@ test("合間の言葉: pty_observeは_metaのBellTeamの印がある時だけ、
   assert.equal(prepared.status, 0, prepared.stderr);
   const from = prepared.stdout.trim();
 
+  // Every program the server starts is written down.
+  const spawnLog = path.join(root, "spawns");
+  const preload = path.join(root, "spawns.mjs");
+  fs.writeFileSync(preload, `import cp from "node:child_process"; import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"]) {
+  const real = cp[name];
+  cp[name] = function (...args) { fs.appendFileSync(${JSON.stringify(spawnLog)}, String(args[0]) + "\\n"); return real.apply(this, args); };
+}
+syncBuiltinESMExports();`);
   const client = new Client({ name: "interim-test", version: "1" });
   try {
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.resolve("dist/index.js")], env, stderr: "pipe" }));
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["--import", pathToFileURL(preload).href, path.resolve("dist/index.js")], env, stderr: "pipe" }));
     const tools = await client.listTools();
     // No steer word is published: pty_read's argument is input_ref since 0.70.107 (steer_id, Kiro's a445a contract, is gone).
     const readSchema = tools.tools.find(tool => tool.name === "pty_read").inputSchema.properties;
@@ -192,6 +211,21 @@ test("合間の言葉: pty_observeは_metaのBellTeamの印がある時だけ、
     assert.equal(broken._meta["aiterm/interim_words"].words, undefined, "読めない位置の時に、最後のdispatchの言葉を返さない");
     const unmarked = await client.callTool({ name: "pty_observe", arguments: { session_id: session }, _meta: { "aiterm/interim_from": from } });
     assert.equal(unmarked._meta, undefined);
+
+    // A machine seat gets the same words on stream_read, which observes nothing.
+    const machine = session + "_machine";
+    const observed = await client.callTool({ name: "pty_observe", arguments: { session_id: machine }, _meta: { "aiterm/caller": "BellTeam" } });
+    const spawned = () => fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8") : "";
+    const before = spawned();
+    const bare = await client.callTool({ name: "stream_read", arguments: { session_id: machine, max_lines: 1 } });
+    const marked = await client.callTool({ name: "stream_read", arguments: { session_id: machine, max_lines: 1 }, _meta: { "aiterm/caller": "BellTeam" } });
+    assert.equal(spawned(), before, "stream_read starts no program");
+    assert.equal(bare._meta, undefined);
+    assert.deepEqual(marked.structuredContent, bare.structuredContent);
+    assert.deepEqual(marked._meta["aiterm/interim_words"], observed._meta["aiterm/interim_words"]);
+    assert.deepEqual(marked._meta["aiterm/interim_words"].words.map((word) => word.text), ["machine の言葉"]);
+    const screen = await client.callTool({ name: "stream_read", arguments: { session_id: session }, _meta: { "aiterm/caller": "BellTeam" } });
+    assert.match(screen.content[0].text, /STREAM_UNSUPPORTED/);
 
     // 席の今の番は、pty_listの結果の_metaに、BellTeamの印がある時だけ載る。この試験の置き場に端末の席は無い。
     if ((process.platform === "win32" ? spawnSync("psmux", ["-V"]) : spawnSync("tmux", ["-V"])).status === 0) {

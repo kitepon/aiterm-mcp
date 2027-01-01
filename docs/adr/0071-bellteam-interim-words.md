@@ -24,6 +24,10 @@ Aitermは、`pty_observe`の要求の`params._meta`に`"aiterm/caller": "BellTea
   Grokは`content`が空でなく`tool_calls`を持つassistant、Cursorはあとに`tool_use`が続く`text`。
   Cursorは道具が終わってから行を書くので、道具の実行時間だけ遅れて届く（BellTeamのオーナーがこのままでよいと判断）。
 
+## `stream_read` にも載せる（2027-01-01）
+
+machine席は、同じ要求 `_meta` を付けた `stream_read` の結果にも `_meta["aiterm/interim_words"]` を載せる。`pty_observe` は毎回の観測が重く、3秒ごとの読みで観測の列が詰まるためである。値は `pty_observe` と同じ読み手（`interimWordsMeta`）が作り、`cursor` が前の起動を指していても、言葉は今の起動のものになる。画面の席は `stream_read` が `STREAM_UNSUPPORTED` で、`pty_observe` を使う。
+
 ## 説明と引数に出さない理由
 
 合間の言葉が要るのはBellTeamだけで、Aitermは他の場面でも多く使われる。ツールの一覧を読むAIが要らないのに指定しないよう、

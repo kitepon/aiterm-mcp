@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Changed: guards that protected nothing are removed. `pty_close` and killAll no longer refuse because another caller is sending or waiting; pty approval and agent auth answers no longer take the send lock; a second input operation in the same process is no longer refused; an interrupted parent delivery is sent again (it can arrive twice: a Codex parent can get a second copy when the hook record was already claimed, through the relay, or through codex-machine input; a resend that the steer library refuses as a duplicate is recorded as unknown); `PARENT_DELIVERY_DUPLICATE` is gone; one unreadable delivery record no longer stops the others; Grok auth status over SSH is asked once. The dormant execution layer is deleted.
+- Changed: `stream_read` returns the words of the running turn to BellTeam (same request `_meta` as `pty_observe`), so reading them no longer observes the seat. With `max_lines: 1` it reads at most 64 KiB first instead of up to 8 MiB.
 
 ## [0.70.213] - 2027-01-01
 

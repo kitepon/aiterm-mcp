@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: on Windows, `agent_auth` starts the official sign-in command as the pane's process instead of typing it into a shell that is still starting. The first character could be lost, so the command failed (`bash: d: command not found`) and the sign-in never began.
+- Fixed: on Windows, an `agent_auth` session started with `env_vars` could stop with `AGENT_AUTH_ENV_INVALID`, depending on the order in which psmux listed the session environment.
 
 ## [0.70.211] - 2027-01-01
 

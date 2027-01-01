@@ -75,8 +75,10 @@ exit 3`;
 test("sign-in start: not typed, args and env_vars intact, screen size kept, input reaches the CLI", windows, async () => {
   cli("CURSOR_AGENT_BIN", cursor, { cmd: true });
   process.env.AWS_TEST_MARK = 'a b&"c"';
+  // Two names: psmux lists its whole table, so at most one of them can be the first line.
+  process.env.AWS_TEST_MORE = "more";
   const start = async () => {
-    const out = await auth("cursor", "start", { cwd: root, env_vars: ["AWS_TEST_MARK"] });
+    const out = await auth("cursor", "start", { cwd: root, env_vars: ["AWS_TEST_MARK", "AWS_TEST_MORE"] });
     return until("cursor", out.session_id, shown(/Paste the code:/));
   };
   const input = (session_id, text) => auth("cursor", "input", { session_id, text, submit: true });

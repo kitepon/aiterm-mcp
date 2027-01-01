@@ -6990,8 +6990,10 @@ function authSessionEnvironment(name: string, keys: string[]): NodeJS.ProcessEnv
   for (const key of keys) {
     const value = tmux("show-environment", "-t", name, key);
     if (value.code !== 0) throw new AitermError("AGENT_AUTH_ENV_UNAVAILABLE: Cannot read the authentication session environment.", 2);
+    // psmux ignores the name and lists the whole table in no fixed order; tmux answers with the one value, which may span lines.
+    const line = isWin ? value.stdout.split(/\r?\n/).find(entry => entry.startsWith(`${key}=`)) : value.stdout.replace(/\r?\n$/, "");
     if (value.stdout.trim() === `-${key}`) delete env[key];
-    else if (value.stdout.startsWith(`${key}=`)) env[key] = value.stdout.slice(key.length + 1).replace(/\r?\n$/, "");
+    else if (line?.startsWith(`${key}=`)) env[key] = line.slice(key.length + 1);
     else throw new AitermError("AGENT_AUTH_ENV_INVALID: Invalid format of the authentication session environment.", 2);
   }
   return env;

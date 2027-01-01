@@ -81,6 +81,41 @@ Status: design, not released.
 
 **Data flow.** `agent_launch.mcp_config` → `parseCallerMcp` (reads and checks the key) → `<session>.codex-caller-mcp.json` (0600) → `codexMcpOverrides` → `-c` of the TUI argv, which `codexMachineAgentArgv` reuses for the app-server. No new state and no new file: the key lives in the saved entry. An Aiterm below this release refuses a saved file that has the key (no downgrade, as for stdio servers).
 
+### Approve key: function diagram
+
+```mermaid
+flowchart LR
+  AL["index.ts agent_launch"] --> LR["index.ts launchRemoteAgent"]
+  AL --> RC["core.ts refuseCallerInput"]
+  LR --> CK["caller-mcp.ts checkCallerApprove"]
+  RC --> CK
+  RS["core.ts resume of a hibernated seat"] --> CK
+  RC --> CX["codex.ts codexMcpOverrides"]
+  CX --> PM["caller-mcp.ts parseCallerMcp"]
+```
+
+### Approve key: data flow
+
+```mermaid
+flowchart LR
+  MC["mcp_config entry approve"] --> CK["checkCallerApprove"]
+  CK -->|remote| VR["version requirement, then the terminal's agent_launch"]
+  CK -->|local| SF["session.codex-caller-mcp.json 0600"]
+  SF --> OV["codexMcpOverrides: default_tools_approval_mode"]
+  OV --> TUI["codex TUI argv and app-server argv"]
+```
+
+### Approve key: states
+
+```mermaid
+stateDiagram-v2
+  [*] --> checked: arguments read
+  checked --> refused: other harness, not boolean, read-only, terminal too old
+  checked --> saved: entry kept in the caller file
+  saved --> saved: resume with the entry replaced or unchanged
+  saved --> [*]: seat closed
+```
+
 ## 起動の途中の画面の状態遷移（`prepareAgentInput`、0.70.55・0.70.56）
 
 起動からpromptの1文字目までに、席の画面が取りうる状態と移り方。読むのは `waitAgentTuiReady`（画面の見本を取る）と `agentPaneObservation`（`state`・`reason`）、答えるのは各CLIの `*StartupAction`（`codex`・`claude`・`grok`・`antigravity`）。見本の間隔は `AGENT_TUI_READY_POLL_MS`（500 ms）、待ち時間は `ready_timeout`（既定30秒、`deadline`）。

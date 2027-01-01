@@ -126,6 +126,7 @@ import {
   paneCommandArgs,
   rememberPaneShell,
   sessionPaneAsync,
+  sessionPaneReader,
   NATIVE_PANE_FORMAT,
   hasPsmuxRegistry,
   nativeSessionPresence,
@@ -2105,7 +2106,8 @@ export function selectHarnessProcesses(meta: AgentMetadata, rows: RuntimeProcess
     return launchedProcess || (!SHELLS.has(executable) && executable !== "pwsh" && AGENT_COMMAND_PATTERNS[meta.kind].test(command));
   };
   // WindowsのMSYS execでnative親子関係が切れる場合も、launch固有引数で相関する。
-  const correlated = rows.filter(row => matches(row) && row.command.includes(meta.launch_id));
+  // launch_idの部分一致は正規表現の照合より安いので先に絞る（席の数×processの数だけ呼ばれる）。
+  const correlated = rows.filter(row => row.command.includes(meta.launch_id) && matches(row));
   const candidates = correlated.length ? correlated : subtree.filter(matches);
   const byPid = new Map(rows.map(row => [row.pid, row]));
   const candidatePids = new Set(candidates.map(row => row.pid));
@@ -2222,6 +2224,7 @@ export async function seatOwnWork(names: string[], requested: unknown): Promise<
   const result = new Map<string, OwnWork>();
   let rows: RuntimeProcess[] | null = null;
   try { rows = await readRuntimeProcessesWithin(OBSERVE_TABLE_WAIT_MS); } catch { /* table unreadable: processes null */ }
+  const paneOf = sessionPaneReader();
   for (const name of names) {
     const meta = tryLoadAgentMetadata(name);
     if (!meta) continue;
@@ -2234,7 +2237,7 @@ export async function seatOwnWork(names: string[], requested: unknown): Promise<
       const state = agentDormantState(meta);
       if (state === "hibernated") { work.processes = 0; work.child_results = 0; work.tasks = 0; continue; }
       if (state !== null || !rows) continue;
-      const pane = await sessionPaneAsync(name);
+      const pane = await paneOf(name);
       const [pidText, dead] = pane.code === 0 ? pane.stdout.trim().split("\t") : [];
       const root = dead === "0" ? rows.find(row => row.pid === Number(pidText)) : undefined;
       if (!root) continue;

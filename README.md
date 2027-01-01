@@ -227,7 +227,7 @@ Aiterm and is not a runtime dependency.
 
 28 tools: seven **PTY tools** (`pty_open` / `pty_send` / `pty_read` / `pty_key` / `pty_close` / `pty_list` / `pty_observe`) to open, drive, read and observe one persistent terminal; one canonical **agent launcher**, `agent_launch`, which selects the execution harness separately from the model: Claude Code, Codex CLI, Grok CLI, Cursor Agent CLI or Antigravity CLI, each as an interactive TUI (`claude-code`, `codex-cli`, `grok-cli`, `cursor-cli`, `antigravity-cli`) or as a machine seat whose protocol lines are passed through as data (`claude-machine`, `codex-machine`, `grok-machine`, `cursor-machine`, `antigravity-machine`, and `opencode-machine` for OpenCode, which has no TUI harness here); three deprecated launcher aliases kept for migration; `agent_models`, `agent_configure`, `agent_goal`, `agent_auth` and `agent_approval`; `claude_turn` and `claude_approval`; `agent_wait` (wait for one seat's turn to end); `agent_stop` (send the normal stop key to a session and to what it called, leaf first; terminal seats over their SSH; `pause_goals` only with the user's goal origin); `stream_read` / `stream_send` (the data path of machine seats: raw protocol lines, and launch-bound answers when `expected_launch_id` is supplied); `image_read` / `image_put` (read an image from a seat's terminal, and the Aiterm-to-Aiterm image relay); `ensure_forward` / `release_forward` / `forward_status` (keep a reverse SSH forward alive in a detached process and return its port); and `diagnostics`. The backend is **tmux on POSIX and psmux on native Windows**, so sessions survive even if the MCP server or the AI client restarts.
 
-**Status:** actively maintained · current public release **v0.70.213** · runs on Linux · WSL2 · macOS · native Windows (tmux on POSIX, the tmux-CLI-compatible [psmux](https://github.com/psmux/psmux) on native Windows — no WSL required) · MIT · see the [CHANGELOG](CHANGELOG.md).
+**Status:** actively maintained · current public release **v0.70.214** · runs on Linux · WSL2 · macOS · native Windows (tmux on POSIX, the tmux-CLI-compatible [psmux](https://github.com/psmux/psmux) on native Windows — no WSL required) · MIT · see the [CHANGELOG](CHANGELOG.md).
 
 ### Update and rollback
 
@@ -531,8 +531,8 @@ Aiterm's registered hooks and the official queue deliver it. `codex verify --thr
 (`enabled`: the hooks are registered and trusted and the parent started after they were installed; `disabled`: official queue only, so the text arrives
 after the turn ends). `codex submit --thread <uuid> --delivery <uuid> --text-file <file|->` hands the text over once and returns the queue's acceptance id.
 `codex state --thread <uuid> --delivery <uuid>` reports how it arrived (`hook:"emitted"` with `turn_id`: the hook put the text into that turn; `queued`:
-whether it is still in the official queue). Each result is one JSON line; failures are `{ok:false, code, message, outcome_unknown}` with exit 1, and a
-reused delivery id is refused with `PARENT_DELIVERY_DUPLICATE`. Only Codex parents are supported. `aiterm-setup` records the command's location in
+whether it is still in the official queue). Each result is one JSON line; failures are `{ok:false, code, message, outcome_unknown}` with exit 1. Use a
+new delivery id for every body. Only Codex parents are supported. `aiterm-setup` records the command's location in
 `~/.config/aiterm-mcp/delivery-provider.json`. Node products can call it through `aiterm-steer-delivery` (0.3.0 or later), for example
 `submitCodexParentAnswerViaAiterm`.
 

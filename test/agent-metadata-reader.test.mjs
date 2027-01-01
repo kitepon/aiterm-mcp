@@ -40,7 +40,6 @@ for(const kind of ['claude','codex','grok','cursor','antigravity']) {
       [{lineage:'bad lineage'},/lineage/],
       [{delegation_allowed:false},/lineage/],
       [{initial_prompt_delivery:{status:'invalid'}},/initial delivery metadata/],
-      [{execution_native:{}},/native binding/],
       [{windows_launch_exit_tracked:false},/Windows launch exit/],
       [{hook_route:'invalid'},/metadata/],
     ]) {

@@ -29,10 +29,8 @@ const privateEnv = process.argv.includes("--private-env-stdin") ? await readPriv
 const s = new Server({ name: "aiterm-mcp", version: "0.70.29" }, { capabilities: { tools: {} } });
 s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
 s.setRequestHandler(CallToolRequestSchema, async request => {
-  const slow = request.params.arguments.launch_id === "b".repeat(32), start = Date.now();
-  if (slow) await new Promise(done => setTimeout(done, 400));
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: request.params.name, args: request.params.arguments,
-    meta: request.params._meta ?? null, client: s.getClientVersion()?.name, privateEnv, start, end: Date.now() }) + "\\n");
+    meta: request.params._meta ?? null, client: s.getClientVersion()?.name, privateEnv }) + "\\n");
   if (request.params.name === "agent_stop" && request.params.arguments.session_id !== "old_seat") {
     const stopped = { session_id: request.params.arguments.session_id, status: "idle", targets: [{ session_id: request.params.arguments.session_id, status: "idle", goal_pause: "already_inactive" }] };
     return { content: [{ type: "text", text: JSON.stringify(stopped) }], structuredContent: stopped };
@@ -126,24 +124,4 @@ test("the terminal takes the relayed user origin only from the Aiterm client on 
   setPrivateEnv({ AITERM_GOAL_ORIGIN: "user" });
   assert.equal((await call("aiterm-remote")).structuredContent.targets[0].goal_pause, "already_inactive");
   assert.equal((await call("someone-else")).isError, true);
-});
-
-test("goal writes forwarded from one process to one terminal seat run one at a time; reads and other seats are not queued", { skip }, async t => {
-  const savedPath = process.env.PATH;
-  process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
-  t.after(() => { process.env.PATH = savedPath; });
-  bind("10.9.0.2", ["order_seat", "other_seat"]);
-  fs.rmSync(log, { force: true });
-  const client = await connect({ goalOrigin: () => "user" });
-  const call = (session, action) => client.callTool({ name: "agent_goal", arguments: { session_id: session, launch_id: "b".repeat(32), action } });
-  try {
-    await Promise.all([call("order_seat", "clear"), call("order_seat", "clear"), call("other_seat", "clear"), call("order_seat", "inspect")]);
-  } finally { await client.close(); }
-  const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
-  const span = (session, action) => calls.filter(c => c.args.session_id === session && c.args.action === action).sort((a, b) => a.start - b.start);
-  const [first, second] = span("order_seat", "clear");
-  assert.ok(second.start >= first.end, "the second write to the same seat starts after the first returned");
-  const [other] = span("other_seat", "clear"), [read] = span("order_seat", "inspect");
-  assert.ok(other.start < first.end || other.start < second.end, "another seat is not queued behind this seat");
-  assert.ok(read.start < second.end, "a read is not queued behind writes");
 });

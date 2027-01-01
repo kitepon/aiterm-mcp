@@ -62,6 +62,43 @@ This is the only case in which a returned line differs from the stdout line. The
 
 A seat on a terminal with an older Aiterm has no limit at the source. Its oversized answer fails with `REMOTE_ANSWER_TOO_LARGE` ([remote-terminal](remote-terminal.md)), and a caller that asks again from the same cursor gets the same failure. Exit: the terminal's Aiterm reaches 0.70.198.
 
+#### Interim words on `stream_read` (ADR 0071)
+
+BellTeam reads the words of a running turn without an observation. A request that carries the `_meta` keys `pty_observe` accepts (`aiterm/caller`, `aiterm/interim_after`, `aiterm/interim_from`) gets `_meta["aiterm/interim_words"]` on the result, from the same reader (`interimWordsMeta`). Any other request is answered as before; schemas, `structuredContent` and the description are unchanged. The words belong to the seat's current launch and carry their own `launch_id` and `event_cursor`, also when `cursor` names the previous launch. No observation, process table or `parent_deliveries` is read on this path.
+
+With `max_lines: 1` the first read window is 64 KiB (otherwise up to 8 MiB); it doubles until the line is whole.
+
+##### Interim words parts
+
+```mermaid
+flowchart LR
+  B[BellTeam followInterim] -->|_meta| S[stream_read]
+  B -.->|screen seat, older Aiterm| O[pty_observe]
+  S --> W[interimWordsMeta]
+  O --> W
+  W --> T[seat transcript]
+```
+
+##### Interim words data flow
+
+```mermaid
+flowchart LR
+  T[transcript + boundary record] --> W[interimWordsMeta] --> R[result _meta]
+  F[stream file, first 64 KiB window] --> S[lines] --> R
+```
+
+No state is added in Aiterm: the words are read from the transcript and the boundary record on every call. The caller keeps one choice per follower:
+
+##### Interim words port states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Stream: follow starts
+  Stream --> Stream: answer has the words key
+  Stream --> Observe: no words key, STREAM_UNSUPPORTED or REMOTE_AITERM_TOO_OLD
+  Observe --> Observe: every later read
+```
+
 #### Waiting (all machine harnesses)
 
 A `stream_read` with `wait_ms` reads the stream and the state file when one of them changed, not on a clock. One function (`readWhenChanged` in `machine-stream-wait.ts`) serves the Claude, Codex and ACP streams.

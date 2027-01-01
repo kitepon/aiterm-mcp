@@ -547,13 +547,6 @@ test("killAll: 同じstateを使う別socketのagent登録を残す", { skip: sk
     assert.equal(fs.existsSync(foreignMeta.event_file), true);
     const observed = runForeign(`if (!core.listSessionsResult().sessions.some(session => session.session_id === ${JSON.stringify(foreignSession)}) || !core.isAgentSession(${JSON.stringify(foreignSession)})) process.exit(2);`);
     assert.equal(observed.status, 0, observed.stderr);
-    // 別socketの生きた待機者も、このsocketの終了を妨げない。
-    const lock = path.join(agentStateDir(), `${foreignSession}.${foreignMeta.launch_id}.wait.lock`);
-    fs.writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: new Date().toISOString() }));
-    core.openSession("local_socket_only");
-    assert.doesNotThrow(() => core.killAll());
-    assert.equal(fs.existsSync(lock), true);
-    fs.unlinkSync(lock);
   } finally {
     runForeign(`core.closeSession(${JSON.stringify(foreignSession)});`);
     if (localSession) core.closeSession(localSession);

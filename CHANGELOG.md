@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: `agent_stop` with `pause_goals` now reaches the goal of a terminal seat: that terminal's Aiterm pauses it by the same rules. A terminal that cannot answer still gets the stop key and stays unconfirmed (`goal_pause: "unavailable"`).
 - Fixed: a Codex seat launched with the default model and effort, stopped in the middle of a turn, resumes its conversation after a restart. The effort the session really used is kept for the next resume; a different chosen effort is still refused.
 
+## [0.70.214] - 2027-01-01
+
+- Changed: guards that protected nothing are removed. `pty_close` and killAll no longer refuse because another caller is sending or waiting; pty approval and agent auth answers no longer take the send lock; a second input operation in the same process is no longer refused; an interrupted parent delivery is sent again (it can arrive twice: a Codex parent can get a second copy when the hook record was already claimed, through the relay, or through codex-machine input; a resend that the steer library refuses as a duplicate is recorded as unknown); `PARENT_DELIVERY_DUPLICATE` is gone; one unreadable delivery record no longer stops the others; Grok auth status over SSH is asked once. The dormant execution layer is deleted.
+- Changed: `stream_read` returns the words of the running turn to BellTeam (same request `_meta` as `pty_observe`), so reading them no longer observes the seat. With `max_lines: 1` it reads at most 64 KiB first instead of up to 8 MiB.
+
 ## [0.70.213] - 2027-01-01
 
 - Changed: `agent_wait`, the parent-delivery watch and the wait on a steered text read a seat's records when they change, not every 100 ms. The usage-limit screen is still looked at every 2 seconds.
@@ -4217,7 +4222,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.213...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.214...HEAD
+[0.70.214]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.213...v0.70.214
 [0.70.213]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.212...v0.70.213
 [0.70.212]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.211...v0.70.212
 [0.70.211]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.210...v0.70.211

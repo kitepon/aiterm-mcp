@@ -77,11 +77,9 @@ import { agentLifecycleSchema, abandonAgentResumeAttempt, readAgentResumeRecover
 import { claudeBannerSettings } from "./started-settings.js";
 import { checkSettingsEnv, wantsCodeMode } from "./settings-env.js";
 import { createCodexGoalObjective, editCodexGoalObjective, submitCodexGoalCommand, type CodexGoalUi } from "./harnesses/codex-goal-editor.js";
-import { closeExpectedExecution, parseExecutionNativeSessions, executionNativeBindingSchema, type ExecutionNativeSessions } from "./execution-close.js";
-import { executionLaunchSchema, executionPointSchema, type ExecutionLaunch, type ExecutionPoint } from "./execution-contract.js";
-import { withExecutionInterruptEffectScope, bindExecutionNativeTarget, beforeExecutionEffect, bindExecutionCreatedLaunch, executionCreatedNativeBinding, hasExecutionCreationScope, assertExecutionContext, assertExecutionResumeSupported, withExecutionPreparation, captureExecutionSendBoundary, readExecutionSendBoundary, executionManagementCloseTarget, withExecutionNativeAdmission } from "./execution-effect.js";
+import { executionLaunchSchema, type ExecutionLaunch } from "./execution-contract.js";
+import { beforeConfigurationEffect } from "./configuration-effect.js";
 import { ExecutionError } from "./execution-wire.js";
-import { readExecutionParentProcess } from "./execution-parent-process.js";
 import { isCursorMcpClient } from "aiterm-steer-delivery";
 import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
@@ -164,7 +162,6 @@ import {
   readAgentGeneration, selectAgentMetadataFile, publishAgentGeneration,
   agentEventPath,
   agentMetadataPath,
-  agentWaitLockPath,
   writeAgentMetadata,
   AGENT_EVENT_TAIL_BYTES,
   agentLabel,
@@ -240,7 +237,6 @@ import {
   codexWorkingResumeConfiguration, captureCodexRecoveryProof, codexUntouchedSinceResume, captureCodexResumeProof, readCodexResumeProof, codexResumeProofDigest, codexRootTranscript, codexRolloutSessionId,
   codexCursorAt,
   codexRunningTurn,
-  codexInterruptionRecord,
   observeCodexDone,
   buildCodexAgentCmd,
   codexAgentArgv,
@@ -595,10 +591,6 @@ function paneTtyOf(name: string): string | null {
  * agent が tty 上に実在しない時は触らない（ready gate が入力受付不能として止める）。
  */
 export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): Promise<string[]> {
-  // Startup resumes after native creation/readiness awaits. A short metadata
-  // writer is not a reason to abandon that already created launch. Wait for
-  // admission, then run the unchanged source/target/generation checks.
-  await withExecutionNativeAdmission(name, () => assertExecutionContext(name));
   if (isWin) return [];
   const tty = paneTtyOf(name);
   if (!tty) return [];
@@ -615,11 +607,9 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
   if (state.toolForeground) return [];
   if (state.agentPresent && !state.agentForeground) {
     const wasStopped = state.agentStopped;
-    await withExecutionNativeAdmission(name, () => {
-      tmux("send-keys", "-t", name, "C-u");
-      tmux("send-keys", "-l", "-t", name, "fg");
-      tmux("send-keys", "-t", name, "Enter");
-    });
+    tmux("send-keys", "-t", name, "C-u");
+    tmux("send-keys", "-l", "-t", name, "fg");
+    tmux("send-keys", "-t", name, "Enter");
     const deadline = performance.now() + AGENT_FOREGROUND_RECOVERY_TIMEOUT_MS;
     for (;;) {
       await sleep(AGENT_FOREGROUND_RECOVERY_POLL_MS);
@@ -641,15 +631,8 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
     const ttyFlag = process.platform === "linux" ? "-F" : "-f";
     const stty = spawnSync("/bin/stty", [ttyFlag, tty, "-a"], { encoding: "utf8", timeout: 5000, env: psEnv });
     if (stty.status === 0 && termiosIsCooked(stty.stdout ?? "")) {
-      // stty is a native mutation outside tmux's command gate. Recheck the
-      // captured device and the shared request generation/fence immediately
-      // before dispatch; a replaced pane must not inherit the old tty repair.
-      const set = await withExecutionNativeAdmission(name, () => {
-        beforeExecutionEffect(name, () => {
-          if (paneTtyOf(name) !== tty) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-        });
-        return spawnSync("/bin/stty", [ttyFlag, tty, "raw", "-echo"], { encoding: "utf8", timeout: 5000, env: psEnv });
-      });
+      beforeConfigurationEffect();
+      const set = spawnSync("/bin/stty", [ttyFlag, tty, "raw", "-echo"], { encoding: "utf8", timeout: 5000, env: psEnv });
       if (set.status !== 0) {
         throw Object.assign(new AitermError(
           `AGENT_TTY_COOKED session=${name}\n` +
@@ -1140,13 +1123,11 @@ function assertNoDormantSession(name: string | null | undefined): void {
 }
 
 export function openSession(name?: string | null, shell = "bash", envVars: string[] = []): [string, string] {
-  assertExecutionContext(name);
   assertNoDormantSession(name);
   return openSessionInternal(name, shell, envVars, false);
 }
 
 function openSessionInternal(name: string | null | undefined, shell: string, envVars: string[], preserveAgentState: boolean): [string, string] {
-  assertExecutionContext(name);
   shell = resolveWinPaneShell(shell);
   return withNativeSessionSetupRollback(shell, () => {
   for (const key of envVars) {
@@ -1347,7 +1328,6 @@ function prepareSendText(text: string, o: Pick<SendOpts, "raw">): string {
 }
 
 export function send(name: string, text: string, o: SendOpts = {}): string {
-  assertExecutionContext(name);
   assertSessionName(name);
   const enter = o.enter ?? true;
   if (!sessionExists(name)) throw new AitermError(`session '${name}' does not exist (open it first)`, 2);
@@ -1516,7 +1496,6 @@ function isMachineSeatByName(name: string): boolean {
   return isMachineSeat(tryLoadAgentMetadata(name));
 }
 export function sendKeyResult(name: string, key: string, o: { preserveAgentOperation?: boolean } = {}): PtyKeyResult {
-  assertExecutionContext(name);
   assertSessionName(name);
   const k = KEYMAP[key.toLowerCase()] ?? key;
   // Protects a pending operation: another key (Enter, history, a menu choice) could submit other input whose Stop the hook would
@@ -1531,7 +1510,6 @@ export function sendKeyResult(name: string, key: string, o: { preserveAgentOpera
   return withAgentNativeOperation(name, true, () => sendKeyResultInNative(name, key, o));
 }
 function sendKeyResultInNative(name: string, key: string, o: { preserveAgentOperation?: boolean }): PtyKeyResult {
-  assertExecutionContext(name);
   assertSessionName(name);
   if (!sessionExists(name)) throw new AitermError(`session '${name}' does not exist`, 2);
   const k = KEYMAP[key.toLowerCase()] ?? key;
@@ -1612,233 +1590,25 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
     if (state === "idle") return { session_id: name, outcome: "idle" };
     if (state !== "busy") throw new ExecutionError("EXECUTION_UNCONFIRMED");
   }
-  return withExecutionInterruptEffectScope(name, native.native_id, () => {
-    if (expectedLaunchId && readInterruptionTarget(name)?.launch_id !== expectedLaunchId)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-  }, () => {
-    bindExecutionNativeTarget(name, native.native_id);
-    beforeExecutionEffect(name);
-    if (isMachineSeatByName(name)) interruptMachineSeat(name);
-    else {
-      const result = tmux("send-keys", "-t", native.native_id, key);
-      if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
-    }
-    return { schema: "aiterm.pty-key-result.v1", session_id: name, key, outcome: "accepted",
-      interruption: "unconfirmed", session_preserved: "unconfirmed" };
-  }, key);
+  if (expectedLaunchId && readInterruptionTarget(name)?.launch_id !== expectedLaunchId)
+    throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  beforeConfigurationEffect();
+  if (isMachineSeatByName(name)) interruptMachineSeat(name);
+  else {
+    const result = tmux("send-keys", "-t", native.native_id, key);
+    if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
+  }
+  return { schema: "aiterm.pty-key-result.v1", session_id: name, key, outcome: "accepted",
+    interruption: "unconfirmed", session_preserved: "unconfirmed" };
 }
 export function interruptionLaunchId(name: string): string | null {
   assertSessionName(name);
   return readInterruptionTarget(name)?.launch_id ?? null;
 }
 
-/** Private minimal harness primitive. The caller already owns the current
- * run's native admission frame. No public pty_key guard bypass is exposed to
- * Bridge/model args, and agent_stop remains disconnected until preservation
- * and interruption/fence evidence are implemented. Never close or retry.
- */
-export function interruptExpectedAgentRun(input: ExecutionPoint): PtyKeyResult {
-  const point = executionPointSchema.parse(input), name = point.launch.session_id;
-  assertExecutionContext(name);
-  if (!point.boundary) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-  const verifyRun = (meta: AgentMetadata) => {
-    if (meta.kind === "codex") {
-      if (!point.boundary!.turn_id) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-      const record = codexInterruptionRecord(meta);
-      if (!record) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-      if (record.boundary.type !== "task_started" || record.boundary.turn_id !== point.boundary!.turn_id)
-        throw new ExecutionError("EXECUTION_CONFLICT");
-      return record;
-    } else if (meta.kind === "claude") {
-      const marker = readClaudeOperationMarker(meta);
-      if (!matchesClaudeInterruptionMarker(marker, point)) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-      // Anonymous identity is the v2 marker's original reservation, not a
-      // native turn. Keep its file identity stable through the physical gate.
-      return marker!.operationId === null ? observeManagedClaudeInterruption(point) : marker;
-    } else throw new ExecutionError("EXECUTION_UNSUPPORTED"); // no guessed C-c/Esc for Cursor/Grok
-  };
-  const current = () => {
-    const observed = observeExecutionSessionGeneration(name);
-    if (!observed.exists || !observed.launch_id) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    if (observed.launch_id !== point.launch.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const meta = loadAgentMetadata(name);
-    if (meta.launch_id !== point.launch.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const run = verifyRun(meta);
-    const process = observeExecutionParentProcess(name) as { schema?: string; source?: ExecutionPoint;
-      harness?: string; harness_process?: { pid: number; started_identity: string } } | null;
-    const actor = process?.harness_process;
-    if (process?.schema !== "aiterm.execution-parent-process.v1" || !isDeepStrictEqual(process.source?.launch, point.launch)
-      || process.harness !== agentHarness(meta.kind) || !actor || !Number.isSafeInteger(actor.pid) || actor.pid < 1
-      || !Number.isFinite(Date.parse(actor.started_identity)) || !meta.execution_native)
-      throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    const after = observeExecutionSessionGeneration(name), last = loadAgentMetadata(name);
-    if (!after.exists || after.launch_id !== point.launch.launch_id || last.kind !== meta.kind
-      || !isDeepStrictEqual(last.execution_native, meta.execution_native)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    if (!isDeepStrictEqual(verifyRun(last), run)) throw new ExecutionError("EXECUTION_CONFLICT");
-    return { actor, native: meta.execution_native, kind: meta.kind, run };
-  };
-  const before = current();
-  bindExecutionNativeTarget(name, before.native.native_id);
-  beforeExecutionEffect(name, () => {
-    if (!isDeepStrictEqual(current(), before)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-  });
-  // This address came from the same expected-generation native stamp, rather
-  // than a reusable name. Claude's operation marker is read, never cleared.
-  if (isMachineSeatByName(name)) interruptMachineSeat(name);
-  else {
-    const result = tmux("send-keys", "-t", before.native.native_id, "Escape");
-    if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
-  }
-  return { schema: "aiterm.pty-key-result.v1", session_id: name, key: "Escape", outcome: "accepted",
-    interruption: "unconfirmed", session_preserved: "unconfirmed" };
-}
 
-/** Private, read-only native record/identity evidence. This is deliberately not
- * an agent_stop result or finish proof. Even an exact native abort plus stable
- * observed identities does not establish the old invocation/parent-return
- * fence, or prevent a concurrent endpoint switch after these observations.
- */
-export function observeExpectedAgentRunInterruption(input: ExecutionPoint) {
-  const point = executionPointSchema.parse(input), name = point.launch.session_id;
-  if (point.boundary && !point.boundary.turn_id && !point.boundary.steer_id
-    && loadAgentMetadata(name).kind === "claude") return observeManagedClaudeInterruption(point);
-  if (!point.boundary?.turn_id) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-  const snapshot = () => {
-    const generation = observeExecutionSessionGeneration(name), meta = loadAgentMetadata(name);
-    if (!generation.exists || !generation.launch_id || !meta.execution_native) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    if (generation.launch_id !== point.launch.launch_id || meta.launch_id !== point.launch.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    if (meta.kind !== "codex") throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    const process = observeExecutionParentProcess(name) as { schema?: string; source?: ExecutionPoint; harness?: string;
-      harness_process?: { pid: number; started_identity: string } } | null;
-    const actor = process?.harness_process, record = codexInterruptionRecord(meta);
-    if (process?.schema !== "aiterm.execution-parent-process.v1" || !isDeepStrictEqual(process.source?.launch, point.launch)
-      || process.harness !== "codex-cli" || !actor || !Number.isSafeInteger(actor.pid) || actor.pid < 1
-      || !Number.isFinite(Date.parse(actor.started_identity)) || !record) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    const after = observeExecutionSessionGeneration(name), last = loadAgentMetadata(name);
-    if (!after.exists || after.launch_id !== point.launch.launch_id || last.kind !== meta.kind
-      || !isDeepStrictEqual(last.execution_native, meta.execution_native)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    return { native: meta.execution_native, actor, record };
-  };
-  const before = snapshot(), after = snapshot();
-  if (!isDeepStrictEqual(before, after)) throw new ExecutionError("EXECUTION_CONFLICT");
-  const boundary = after.record.boundary;
-  const state = boundary.turn_id !== point.boundary.turn_id ? "other_run"
-    : boundary.type === "turn_aborted" && boundary.reason === "interrupted" ? "interrupted"
-    : boundary.type === "task_started" ? "running" : boundary.type === "task_complete" ? "completed" : "unconfirmed";
-  return { schema: "aiterm.native-interruption-observation.v1" as const, run: point,
-    native: after.native, harness: "codex-cli" as const, harness_process: after.actor,
-    endpoint: { session_id: after.record.session_id, record_file: after.record.file },
-    recorded_state: state, native_boundary: boundary,
-    invocation_fence: "unknown" as const, session_preserved: "unconfirmed" as const };
-}
 
-/** Existing Aiterm managed-operation provenance, not a native processing-start
- * or interruption proof. Reservation/receipt creation precedes input sending;
- * neither a marker nor its removal proves the CLI accepted or aborted it.
- * Keep the caller's original Point/cursor, never the current event-file size,
- * cached vendor conversation ID, latest job or another managed operation.
- */
-function matchesClaudeInterruptionMarker(marker: ClaudeOperationMarker | null, point: ExecutionPoint): boolean {
-  const boundary = point.boundary;
-  return !!marker && !!boundary && boundary.turn_id === null && boundary.steer_id === null
-    && marker.operationId === boundary.operation_id
-    && (marker.operationId !== null || marker.eventCursor !== null)
-    && (marker.eventCursor === null || marker.eventCursor === boundary.event_cursor);
-}
-function observeManagedClaudeInterruption(point: ExecutionPoint) {
-  const name = point.launch.session_id, operation = point.boundary?.operation_id;
-  if (!point.boundary || point.boundary.turn_id !== null || point.boundary.steer_id !== null)
-    throw new ExecutionError("EXECUTION_UNSUPPORTED");
-  const files = (meta: AgentMetadata) => {
-    const marker = agentClaudeOperationPath(name, point.launch.launch_id);
-    const receipt = operation ? agentClaudeDispatchReceiptPath(name, point.launch.launch_id, operation) : null;
-    const identity = (file: string, empty: boolean) => {
-      const stat = fs.lstatSync(file, { bigint: true });
-      if (!stat.isFile() || (empty && stat.size !== 0n) || !Number.isSafeInteger(Number(stat.dev)) || !Number.isSafeInteger(Number(stat.ino)))
-        throw new ExecutionError("EXECUTION_UNSUPPORTED");
-      return { device: Number(stat.dev), inode: Number(stat.ino), size: stat.size, mtime: stat.mtimeNs, ctime: stat.ctimeNs };
-    };
-    try {
-      const before = { marker: identity(marker, false), receipt: receipt ? identity(receipt, true) : null };
-      const parsed = readClaudeOperationMarker(meta);
-      if (!matchesClaudeInterruptionMarker(parsed, point)) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-      const after = { marker: identity(marker, false), receipt: receipt ? identity(receipt, true) : null };
-      if (!isDeepStrictEqual(before, after)) throw new ExecutionError("EXECUTION_CONFLICT");
-      return { ...after, protocol: parsed?.inputId ? "aiterm.claude-operation-marker.v3" as const : "aiterm.claude-operation-marker.v2" as const };
-    } catch (error) {
-      if (error instanceof ExecutionError) throw error;
-      throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    }
-  };
-  const snapshot = () => {
-    const generation = observeExecutionSessionGeneration(name), meta = loadAgentMetadata(name);
-    if (!generation.exists || !generation.launch_id || meta.kind !== "claude" || !meta.execution_native)
-      throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    if (generation.launch_id !== point.launch.launch_id || meta.launch_id !== point.launch.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const beforeFiles = files(meta);
-    const process = observeExecutionParentProcess(name) as { schema?: string; source?: ExecutionPoint; harness?: string;
-      harness_process?: { pid: number; started_identity: string } } | null;
-    const actor = process?.harness_process;
-    if (process?.schema !== "aiterm.execution-parent-process.v1" || !isDeepStrictEqual(process.source?.launch, point.launch)
-      || process.harness !== "claude-code" || !actor || !Number.isSafeInteger(actor.pid) || actor.pid < 1
-      || !Number.isFinite(Date.parse(actor.started_identity))) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    const after = observeExecutionSessionGeneration(name), last = loadAgentMetadata(name);
-    if (!after.exists || after.launch_id !== point.launch.launch_id || last.kind !== meta.kind
-      || !isDeepStrictEqual(last.execution_native, meta.execution_native)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const afterFiles = files(last);
-    if (!isDeepStrictEqual(beforeFiles, afterFiles)) throw new ExecutionError("EXECUTION_CONFLICT");
-    return { native: meta.execution_native, actor, files: afterFiles };
-  };
-  const before = snapshot(), after = snapshot();
-  if (!isDeepStrictEqual(before, after)) throw new ExecutionError("EXECUTION_CONFLICT");
-  const reference = (file: { device: number; inode: number }) => ({ device: file.device, inode: file.inode });
-  const common = { run: point, native: after.native, harness: "claude-code" as const, harness_process: after.actor,
-    recorded_state: "unconfirmed" as const, invocation_fence: "unknown" as const, session_preserved: "unconfirmed" as const };
-  if (!operation) return { ...common, schema: "aiterm.claude-anonymous-interruption-observation.v1" as const,
-    endpoint: { session_id: null, operation_marker: reference(after.files.marker), dispatch_receipt: null },
-    native_boundary: { type: "anonymous_turn_reserved" as const, event_cursor: point.boundary.event_cursor },
-    marker_protocol: after.files.protocol, loaded_hook: "unconfirmed" as const };
-  return { ...common, schema: "aiterm.claude-managed-interruption-observation.v1" as const,
-    endpoint: { session_id: null, operation_marker: reference(after.files.marker), dispatch_receipt: reference(after.files.receipt!) },
-    native_boundary: { type: "managed_operation_reserved" as const, operation_id: operation } };
-}
 
-/** Select the current native run for an explicit expected launch. The cursor
- * is the existing native rollout's task_started byte boundary, NOT an alias for a
- * dispatch/before_send receipt. Callers must retain that distinction; the
- * cascade controller reports missing canonical aliases rather than rekeying.
- * No metadata update, native key, latest-job lookup or cached vendor fallback.
- */
-export function selectExpectedAgentRunInterruption(input: ExecutionLaunch, candidates?: ExecutionPoint | readonly ExecutionPoint[] | null) {
-  const launch = executionPointSchema.shape.launch.parse(input), name = launch.session_id;
-  const generation = observeExecutionSessionGeneration(name), meta = loadAgentMetadata(name);
-  if (!generation.exists || !generation.launch_id) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-  if (generation.launch_id !== launch.launch_id || meta.launch_id !== launch.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-  if (meta.kind === "claude") {
-    const marker = readClaudeOperationMarker(meta);
-    if (!marker) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    const references = executionPointSchema.array().parse(candidates ? Array.isArray(candidates) ? candidates : [candidates] : []);
-    const point = references.find(value => isDeepStrictEqual(value.launch, launch) && matchesClaudeInterruptionMarker(marker, value));
-    if (!point) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-    // An existing operation receipt can supply its own canonical boundary.
-    // Pick a matching recorded reference, not a latest job or inferred native
-    // alias. Other work/Points do not veto Esc; unresolved aliases stay open.
-    // This managed reservation is still unconfirmed, never native running.
-    return observeManagedClaudeInterruption(point);
-  }
-  if (meta.kind !== "codex") throw new ExecutionError("EXECUTION_UNSUPPORTED");
-  const record = codexInterruptionRecord(meta);
-  if (!record || record.boundary.type !== "task_started") throw new ExecutionError("EXECUTION_UNSUPPORTED");
-  const point: ExecutionPoint = { launch, boundary: { event_cursor: record.event_cursor,
-    turn_id: record.boundary.turn_id, operation_id: null, steer_id: null } };
-  const observation = observeExpectedAgentRunInterruption(point);
-  const last = codexInterruptionRecord(loadAgentMetadata(name));
-  if (!isDeepStrictEqual(last, record) || observation.recorded_state !== "running")
-    throw new ExecutionError("EXECUTION_CONFLICT");
-  return observation;
-}
 
 export interface ReadOpts {
   wait?: boolean;
@@ -2366,8 +2136,6 @@ function observeDormantSeat(name: string, meta: AgentMetadata, state: NonNullabl
   try { confirmedAgentResumeRecipe(meta, lifecycle); }
   catch { result.reason = "resume_unconfirmed"; return result; }
   // Discard the old pane's cursor; hibernation proves absence, not an activity delta.
-  if (!isDeepStrictEqual(loadAgentMetadata(name), meta) || agentDormantState(meta) !== "hibernated"
-    || nativeExists()) return result;
   // A seat whose native vanished (container replaced) and was adopted at send/launch is not an idle seat (Kiro, 2026-11-13).
   result.state = "hibernated"; result.reason = "origin" in lifecycle && lifecycle.origin === "restart" ? "native_vanished" : "idle_timeout";
   result.pane_alive = false; result.harness_alive = false; result.pending_child_deliveries = 0;
@@ -2514,11 +2282,9 @@ export function observeSessionGeneration(name: string): Pick<SessionObservation,
     launch_id: exists ? tryLoadAgentMetadata(name)?.launch_id ?? null : null };
 }
 
-/** Internal lifecycle worker; not an MCP input route and never creates an effect scope. */
+/** Internal lifecycle worker; not an MCP input route. */
 export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnchor?: string, immediate = false): Promise<IdleCheckResult> {
   const expected = executionLaunchSchema.parse(expectedInput), name = expected.session_id;
-  assertExecutionContext(name);
-  assertExecutionResumeSupported();
   const minutes = idleMinutes();
   let captured: AgentMetadata | null = null;
   let pinned: { native_id: string; pane_pid: number } | null = null;
@@ -2530,10 +2296,9 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
   let preparation: AgentLifecycle | null = null;
   let effectIssued = false;
   const metadata = () => {
-    assertExecutionContext(name);
     const meta = loadAgentMetadata(name);
     if (meta.launch_id !== expected.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    if (captured && (!isDeepStrictEqual(meta.execution_native, captured.execution_native) || meta.kind !== captured.kind
+    if (captured && (meta.kind !== captured.kind
       || meta.vendor_session_id !== captured.vendor_session_id || meta.agent_executable !== captured.agent_executable
       || meta.cwd !== captured.cwd || meta.model !== captured.model || meta.fast !== captured.fast))
       throw new ExecutionError("EXECUTION_STALE_GENERATION");
@@ -2581,8 +2346,6 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
       pinned ??= { native_id: slot.native_id, pane_pid: slot.pane_pid };
       root ??= live.pane_process;
     }
-    if (!effectIssued && meta.execution_native && observeExecutionSessionGeneration(name).launch_id !== expected.launch_id)
-      throw new Error("native_creator_unconfirmed");
     const done = isAcpMachineSeat(meta) ? latestAcpCompletion(meta, true) : latestAgentDoneEvent(meta);
     if (!effectIssued && done) recordAgentTurnEnd(meta, {
       ...done, at: Number.isFinite(Date.parse(done.at)) ? done.at : new Date().toISOString(),
@@ -2620,7 +2383,7 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
       } catch { configurationScreen = null; }
       return body();
     }, AGENT_SEND_UNSENT, false), now: Date.now, snapshot,
-    begin: (_seat, anchor) => withExecutionPreparation(name, () => {
+    begin: (_seat, anchor) => {
       const meta = metadata();
       if (!pinned || !root || !recipeDigest || readAgentLifecycle(meta)) throw new Error("idle_preparation_unconfirmed");
       const proof = meta.kind === "codex" ? captureCodexResumeProof(meta) : null;
@@ -2628,47 +2391,44 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
         at: new Date().toISOString(), anchor, native_id: pinned.native_id, pane: root, recipe_digest: recipeDigest,
         ...(proof ? { resume_proof_digest: codexResumeProofDigest(proof) } : {}) };
       writeAgentLifecycle(meta, preparation);
-    }),
+    },
     stop: async (verify, didIssue) => {
       if (!root) throw new Error("pane_identity_unavailable");
       const stopped = await stopProcessTree(root, verify, {
         read: () => readRuntimeProcesses(true), now: () => performance.now(), pause: sleep,
-        prepare: body => withExecutionPreparation(name, body),
+        prepare: body => body(),
         signal: (target, signal, group) => {
-          beforeExecutionEffect(name);
+          beforeConfigurationEffect();
           didIssue(); effectIssued = true;
           signalRuntimeProcess(target, signal, group);
         },
         signalMany: (items, signal) => {
-          beforeExecutionEffect(name);
+          beforeConfigurationEffect();
           didIssue(); effectIssued = true;
           signalRuntimeProcesses(items, signal);
         },
       });
       if (!stopped) return false;
-      return withExecutionPreparation(name, () => {
-        metadata(); verify();
-        const remaining = native();
-        if (remaining) {
-          if (!initialNative) throw new Error("native_creation_unconfirmed");
-          const proof = initialNative;
-          withNativeSessionTarget(proof, () => verifyAgentResumeNative(metadata(), proof, expected.launch_id, true), () => {
-            bindExecutionNativeTarget(name, remaining.native_id);
-            beforeExecutionEffect(name);
-            didIssue(); effectIssued = true;
-            if (tmux("kill-session", "-t", remaining.native_id).code !== 0) throw new Error("native_close_unconfirmed");
-          }, true);
-        }
-        return native() === null;
-      });
+      metadata(); verify();
+      const remaining = native();
+      if (remaining) {
+        if (!initialNative) throw new Error("native_creation_unconfirmed");
+        const proof = initialNative;
+        withNativeSessionTarget(proof, () => verifyAgentResumeNative(metadata(), proof, expected.launch_id, true), () => {
+          beforeConfigurationEffect();
+          didIssue(); effectIssued = true;
+          if (tmux("kill-session", "-t", remaining.native_id).code !== 0) throw new Error("native_close_unconfirmed");
+        }, true);
+      }
+      return native() === null;
     },
-    finish: (_seat, anchor) => withExecutionPreparation(name, () => {
+    finish: (_seat, anchor) => {
       const meta = metadata(), current = readAgentLifecycle(meta);
       if (native() !== null || !current || !["stopping", "hibernated"].includes(current.state) || current.anchor !== anchor
         || current.recipe_digest !== recipeDigest || !preparation) throw new Error("idle_finish_unconfirmed");
       if (current.state === "stopping") writeAgentLifecycle(meta, { ...preparation, state: "hibernated", at: new Date().toISOString() });
-    }),
-    cancel: (_seat, anchor) => withExecutionPreparation(name, () => cancelAgentStopping(metadata(), anchor)),
+    },
+    cancel: (_seat, anchor) => cancelAgentStopping(metadata(), anchor),
     record: result => {
       if (tryLoadAgentMetadata(name)?.launch_id === expected.launch_id)
         writeJson0600(agentMetadataPath(name, expected.launch_id).replace(/\.agent\.json$/, ".idle-check.json"), result);
@@ -2707,7 +2467,6 @@ export async function hibernateAgentSession(name: string): Promise<{ schema: "ai
 /** One clock tick; native completion is refreshed even when no parent is waiting for the turn. */
 export async function serviceAgentIdleClock(expectedInput: ExecutionLaunch, token?: string): Promise<IdleCheckResult> {
   const expected = executionLaunchSchema.parse(expectedInput), name = expected.session_id;
-  assertExecutionContext(name);
   const clock = await withAgentSendLock(name, async () => {
     const meta = loadAgentMetadata(name);
     if (meta.launch_id !== expected.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
@@ -2756,89 +2515,9 @@ export async function maintainAgentIdleClocks(): Promise<void> {
   requestAgentIdleClocks(seats, { sweep: true });
 }
 
-/** Private guarded-runtime read. Legacy metadata without an original native
- * creator stamp remains a present but unverified generation, never enrolled
- * from a current same-name PID or cached vendor session.
- */
-export function observeExecutionSessionGeneration(name: string): Pick<SessionObservation, "schema" | "session_id" | "exists" | "launch_id"> {
-  assertSessionName(name);
-  const result = (exists: boolean, launch_id: string | null) => ({ schema: "aiterm.pty-observe-result.v1" as const,
-    session_id: name, exists, launch_id });
-  const before = observeExecutionNativeCreationScope();
-  if (before.state !== "known") throw new ExecutionError("EXECUTION_UNCONFIRMED");
-  const native = before.sessions.find(value => value.session_id === name);
-  if (!native) return result(false, null);
-  const meta = tryLoadAgentMetadata(name) ?? readExecutionAuthMetadata(name), proof = meta?.execution_native;
-  if (!meta || !proof || !before.server || proof.native_id !== native.native_id
-    || !isDeepStrictEqual(proof.server, before.server)) return result(true, null);
-  const after = observeExecutionNativeCreationScope(), last = tryLoadAgentMetadata(name) ?? readExecutionAuthMetadata(name);
-  if (after.state !== "known" || !isDeepStrictEqual(after.server, proof.server)
-    || after.sessions.find(value => value.session_id === name)?.native_id !== proof.native_id
-    || last?.launch_id !== meta.launch_id || !isDeepStrictEqual(last?.execution_native, proof)) return result(true, null);
-  return result(true, meta.launch_id);
-}
 
-/** Only native-stamped authentication PTYs qualify for host auth input. */
-export function observeExecutionAuthSessionGeneration(name: string): ReturnType<typeof observeExecutionSessionGeneration> {
-  const current = observeExecutionSessionGeneration(name), meta = readExecutionAuthMetadata(name);
-  return { ...current, launch_id: current.launch_id && current.launch_id === meta?.launch_id && !tryLoadAgentMetadata(name)
-    ? current.launch_id : null };
-}
-/** Allocate only a terminal name. The serving RPC then reserves it and the
- * actual native creation receipt supplies its identity; no existing seat is enrolled. */
-export function selectExecutionAuthSessionName(): string { return "auth-" + randomBytes(12).toString("hex"); }
 
-/** Read-only proof for reconciling a created, empty launch. Inspect raw prompt
- * state: legacy/default normalization must never prove that input was absent. */
-export function observeExecutionCreatedLaunch(target: ExecutionLaunch): unknown {
-  return observeEmptyCreatedLaunch(target, true);
-}
-/** Explicit management close only. No generation enrollment or acceptance of
- * the failed launch; an unknown/missing harness proof remains a refusal. */
-export function observeExecutionExitedCreatedLaunch(target: ExecutionLaunch): unknown {
-  return observeEmptyCreatedLaunch(target, false);
-}
-function observeEmptyCreatedLaunch(target: ExecutionLaunch, alive: boolean): unknown {
-  target = executionLaunchSchema.parse(target);
-  const unknown = () => { throw new ExecutionError("EXECUTION_UNCONFIRMED"); };
-  const generation = () => {
-    const value = observeExecutionSessionGeneration(target.session_id);
-    if (!value.exists || value.launch_id !== target.launch_id) unknown();
-  };
-  const read = () => {
-    let raw: Record<string, unknown>;
-    try { raw = JSON.parse(fs.readFileSync(agentMetadataPath(target.session_id, target.launch_id), "utf8")); }
-    catch { return unknown(); }
-    const proof = executionNativeBindingSchema.safeParse(raw.execution_native);
-    if (raw.aiterm_session !== target.session_id || raw.launch_id !== target.launch_id
-      || raw.initial_prompt !== "none" || raw.initial_prompt_delivery != null || !proof.success) return unknown();
-    return proof.data;
-  };
-  generation();
-  const native = read(), live = observeSession(target.session_id);
-  if (live.launch_id !== target.launch_id || live.harness_alive !== alive
-    || (alive ? live.harness_process === null || live.state !== "idle"
-      : live.harness_process !== null || live.state !== "dead" || live.reason !== "harness_exited")) unknown();
-  generation();
-  if (!isDeepStrictEqual(read(), native)) unknown();
-  return { target, native, initial_prompt: "none", initial_prompt_delivery: null, harness_alive: alive, ready: alive };
-}
 
-/** Private source-provenance snapshot. It deliberately omits screen, argv,
- * environment and cached vendor_session_id. No public tool is added. The
- * consumer proves its native serving MCP process descends from this unique
- * harness in this same process table, and separately verifies the endpoint.
- */
-export function observeExecutionParentProcess(name: string): unknown {
-  assertSessionName(name);
-  return readExecutionParentProcess(name, {
-    present: () => nativeSessionExists(name),
-    metadata: () => tryLoadAgentMetadata(name),
-    pane: () => tmux("display-message", "-p", "-t", name, "#{pane_pid}\t#{pane_dead}"),
-    processes: readRuntimeProcesses,
-    select: (meta, rows, pid) => ({ harness: agentHarness(meta.kind), processes: selectHarnessProcesses(meta, rows, processSubtree(rows, pid)) }),
-  });
-}
 
 // 最後の席を閉じた直後は、serverが自分の片付けを終える前に一覧を読むと「server exited unexpectedly」で返る
 // （macOS、2026-10-23の全体試験で2件。「no server running」になるのは片付けの後）。一覧は読むだけの観測なので、
@@ -3011,8 +2690,6 @@ export function pruneMachineGenerations(name: string, files?: readonly string[])
     const launch_id = file.slice(name.length + 1, name.length + 33);
     if (!LAUNCH_ID_RE.test(launch_id) || file[name.length + 33] !== "." || !isMachineSeatArtifact(file)) continue;
     if (launch_id === generation.launch_id || launch_id === generation.previous_launch_id) continue;
-    const lock = agentWaitLockPath(name, launch_id);
-    if (fs.existsSync(lock) && probeWaitLock(lock).live) continue; // probeWaitLock alone reads a missing lock as a fresh one
     fs.rmSync(path.join(dir, file), { force: true });
   }
 }
@@ -3243,31 +2920,6 @@ export function readOnlyPtyListDiagnostic(runTmux: typeof tmux = readOnlyTmuxLis
   return result("unverified", null, "native_failure");
 }
 
-/** 別processが待機中・送信中のsessionは閉じない。閉じる前の操作（下のClaude Codeへの終了の鍵）より先に確かめる。 */
-function assertSessionClosable(name: string): void {
-  {
-    // 別プロセスの待機は in-memory Set に映らない。生きた file lock があれば close で state を消さない
-    const foreign = liveWaitLocks(name);
-    if (foreign.length > 0) {
-      const d = foreign[0];
-      throw new AitermError(
-        `Cannot close agent session '${name}' because another process${d.pid != null ? ` (pid ${d.pid})` : ""} is waiting for agent_done`,
-        2,
-      );
-    }
-  }
-  {
-    const sending = liveSendLocks(name);
-    if (sending.length > 0) {
-      const d = sending[0];
-      throw new AitermError(
-        `Cannot close session '${name}' because another process${d.pid != null ? ` (pid ${d.pid})` : ""} is sending`,
-        2,
-      );
-    }
-  }
-}
-
 // Windowsのpsmuxは、sessionを止める時に画面のprocessへ切断の合図を送らない（POSIXのtmuxはSIGHUPを送り、Claude Codeは
 // 片付けて終わる）。合図なしで止められたClaude Codeは、会話終了のhook（SessionEnd）を走らせない。
 // 止める前に、Claude Codeへ自分で終わる機会を与える（ADR 0100）。
@@ -3361,15 +3013,9 @@ function removeSessionState(name: string): void {
 
 function closeSessionInternal(name: string, observeDependency = true, o: { letHarnessExit?: boolean } = {}): string {
   assertSessionName(name);
-  assertSessionClosable(name);
   const finish = (native: boolean): string => {
     if (native && o.letHarnessExit) letClaudeExitBeforeClose(name);
     const killed = native ? (observeDependency ? tmux : tmuxCleanup)("kill-session", "-t", name) : { code: 0, stderr: "" };
-    if (executionManagementCloseTarget(name) && killed.code !== 0) {
-      // Recovery must not erase the old launch metadata or report closed when
-      // its one pinned native close failed. Keep the original send uncertainty.
-      throw new AitermError(`Could not close the tmux session: ${killed.stderr.trim() || `code=${killed.code}`}`, 2);
-    }
     const proof = isWin && native && meta ? readAgentResumeNative(meta) : null;
     if (proof && killed.code === 0) {
       // psmux acknowledges shutdown before its children release their executable and cwd handles.
@@ -3402,7 +3048,6 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
     const token = lockForClose();
     try {
       assertNativeAbsent();
-      if (tryLoadAgentMetadata(name) || !isTornHibernatedRecord(name)) throw refused("torn_record_changed");
       return finish(false); // only the record is left: no native session to kill
     } finally { releaseOwnedLock(agentSendLockPath(name), token); }
   }
@@ -3411,7 +3056,6 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
   const native = meta && !lifecycle && readAgentResumeNative(meta) ? observeExecutionNativeSessions(meta.aiterm_session) : null;
   const absent = native?.state === "known" && !native.sessions.some(row => row.session_id === name);
   if (meta && (lifecycle || absent)) {
-    if (lifecycle) assertExecutionResumeSupported();
     // A logical close must never kill a new same-name native terminal.
     const attempt = readAgentResumeAttempt(meta);
     const token = lockForClose();
@@ -3420,9 +3064,6 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
       if (lifecycle && lifecycle.socket !== SOCK) throw refused("lifecycle_socket_mismatch");
       // A failed resume is over; only a running or published one still owns the seat.
       if (attempt && attempt.state !== "failed") throw refused(`resume_attempt:${attempt.state}`);
-      if (!isDeepStrictEqual(loadAgentMetadata(name), meta)) throw refused("metadata_changed");
-      if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw refused("lifecycle_changed");
-      if (!isDeepStrictEqual(readAgentResumeAttempt(meta), attempt)) throw refused("resume_attempt_changed");
       assertNativeAbsent();
       return finish(false);
     } finally { releaseOwnedLock(agentSendLockPath(name), token); }
@@ -3431,7 +3072,6 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
 }
 
 export function closeSession(name: string): string {
-  assertExecutionContext(name);
   return closeSessionInternal(name, true);
 }
 
@@ -3449,7 +3089,6 @@ export type PtyCloseResult = {
  * already_closedとなり、close完了を文字列解析なしで確定できる。
  */
 export function closeSessionResult(name: string): PtyCloseResult {
-  assertExecutionContext(name);
   assertSessionName(name);
   const meta = tryLoadAgentMetadata(name);
   const existed = sessionExists(name) || !!(meta && agentDormantState(meta)) || (!meta && isTornHibernatedRecord(name) && nativeKnownAbsent(name));
@@ -3485,6 +3124,24 @@ function readExecutionNativeSessionList(format: string): ReturnType<typeof tmux>
   return result;
 }
 
+export type ExecutionNativeSession = { session_id: string; native_id: string };
+/** `unread`: names psmux registers but did not print (Windows only). */
+export type ExecutionNativeSessions = { state: "known"; sessions: ExecutionNativeSession[]; server?: { pid: number; started_identity: string } | null; unread?: string[] } | { state: "unknown" };
+export function parseExecutionNativeSessions(text: string): ExecutionNativeSessions {
+  const sessions: ExecutionNativeSession[] = [];
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  // A blank row is a format tmux 3.7+ cut at its 100 ms budget, not an absent session.
+  for (const line of lines) {
+    const parts = line.split("\t");
+    if (parts.length !== 2 || !/^\$\d+$/.test(parts[0])
+      || !executionLaunchSchema.shape.session_id.safeParse(parts[1]).success
+      || sessions.some(value => value.session_id === parts[1] || value.native_id === parts[0])) return { state: "unknown" };
+    sessions.push({ native_id: parts[0], session_id: parts[1] });
+  }
+  return { state: "known", sessions };
+}
+
 /** Native listing only; does not grant mutation authority. Callers retain
  * their existing admission and generation checks across re-observation.
  * A caller looking for one seat passes `name`: unknown when that seat was not read. Without it, handle `unread`.
@@ -3513,55 +3170,9 @@ export function observeExecutionNativeSessions(name?: string): ExecutionNativeSe
   }
 }
 
-/** Existing POSIX server owner plus complete session listing. No screen,
- * cached generation, new process, server bootstrap or native mutation.
- */
-export function observeExecutionNativeCreationScope(): ExecutionNativeSessions {
-  if (isWin) return { state: "unknown" };
-  try {
-    const read = () => readExecutionNativeSessionList("#{pid}\t#{session_id}\t#{session_name}");
-    const first = read();
-    if (first.code !== 0) return absentExecutionServer(first)
-      ? { state: "known", sessions: [], server: null } : { state: "unknown" };
-    const rows = first.stdout.trim().split(/\r?\n/).filter(Boolean).map(line => line.split("\t"));
-    if (!rows.length) return { state: "known", sessions: [], server: null };
-    const pid = Number(rows[0][0]);
-    if (!Number.isSafeInteger(pid) || pid < 1 || rows.some(row => row.length !== 3 || row[0] !== String(pid))) return { state: "unknown" };
-    const parsed = parseExecutionNativeSessions(rows.map(row => `${row[1]}\t${row[2]}`).join("\n"));
-    if (parsed.state !== "known") return parsed;
-    const before = readProcessIdentities([pid]), afterListing = read(), after = readProcessIdentities([pid]);
-    if (before.length !== 1 || before[0].pid !== pid || !before[0].started_identity || after.length !== 1
-      || after[0].pid !== pid || after[0].started_identity !== before[0].started_identity
-      || afterListing.code !== 0 || afterListing.stdout !== first.stdout) return { state: "unknown" };
-    return { ...parsed, server: { pid, started_identity: before[0].started_identity } };
-  } catch { return { state: "unknown" }; }
-}
 
-/** Own the shared issued close slot before calling this primitive. */
-export function closeExpectedAgentSession(expected: ExecutionLaunch): void {
-  assertExecutionContext(expected.session_id);
-  const initial = observeExecutionSessionGeneration(expected.session_id);
-  if (initial.exists && initial.launch_id === null) throw new ExecutionError("EXECUTION_UNSUPPORTED");
-  if (initial.exists && initial.launch_id !== expected.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-  closeExpectedExecution(expected, {
-    sessions() {
-      const current = observeExecutionSessionGeneration(expected.session_id);
-      if (current.exists && current.launch_id !== expected.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-      return observeExecutionNativeCreationScope();
-    },
-    launch(name) {
-      const current = observeExecutionSessionGeneration(name);
-      return current.exists && current.launch_id ? { session_id: name, launch_id: current.launch_id } : null;
-    },
-    kill(nativeId) {
-      bindExecutionNativeTarget(expected.session_id, nativeId);
-      return tmux("kill-session", "-t", nativeId);
-    },
-  });
-}
 
 export function killAll(): string {
-  assertExecutionContext(null);
   // agentsはAITERM_STATE_BASEを共有する別socketの席も含み得る。終了対象はこのsocketから確定する。
   const sessions = new Set<string>();
   const listed = tmux("list-sessions", "-F", "#{session_name}");
@@ -3583,21 +3194,6 @@ export function killAll(): string {
   for (const file of socketFiles) {
     const name = file.replace(/\.(?:log|offset|lastcmd|mark|send\.lock|agent-send\.lock(?:\.reap)?)$/, "");
     if (name !== file && /^[A-Za-z0-9_-]{1,64}$/.test(name)) sessions.add(name);
-  }
-  {
-    // 別プロセスの待機（file lock が生きているもの）も巻き添えにしない
-    const foreign = liveWaitLocks(null).filter((lock) => sessions.has(lock.session));
-    if (foreign.length > 0) {
-      const list = foreign.map((d) => `${d.session}${d.pid != null ? `(pid ${d.pid})` : ""}`).join(",");
-      throw new AitermError(`Cannot killAll because some sessions are waiting for agent_done: ${list}`, 2);
-    }
-  }
-  {
-    const sending = liveSendLocks(null);
-    if (sending.length > 0) {
-      const list = sending.map((d) => `${d.session}${d.pid != null ? `(pid ${d.pid})` : ""}`).join(",");
-      throw new AitermError(`Cannot killAll because some sessions are sending: ${list}`, 2);
-    }
   }
   const killed = tmux("kill-server");
   if (killed.code !== 0 && !/no server running|No such file or directory|failed to connect/i.test(killed.stderr)) {
@@ -3707,7 +3303,6 @@ export interface AgentApprovalResult {
 }
 
 export function runAgentApproval(options: Parameters<typeof runAgentApprovalInNative>[0]): AgentApprovalResult {
-  if (options.action === "respond") assertExecutionContext(options.session_id);
   return withAgentNativeOperation(options.session_id, options.action === "respond", () => runAgentApprovalInNative(options));
 }
 function runAgentApprovalInNative(options: {
@@ -3717,55 +3312,51 @@ function runAgentApprovalInNative(options: {
   observed_prompt_digest?: string;
 }): AgentApprovalResult {
   const { action, session_id: name, approval_choice: selected, observed_prompt_digest: expected } = options;
-  if (action === "respond") assertExecutionContext(name);
   assertSessionName(name);
   if (action === "inspect" && (selected !== undefined || expected !== undefined))
     throw new AitermError("inspect does not accept an approval choice or digest", 2);
   if (action === "respond" && (selected === undefined || expected === undefined))
     throw new AitermError("respond requires approval_choice and observed_prompt_digest", 2);
-  const release = action === "respond" ? acquireSessionSendFileLock(name) : () => {};
-  try {
-    const meta = loadAgentMetadata(name);
-    const result: AgentApprovalResult = {
-      schema: "aiterm.agent-approval-result.v1", action, status: "blocked", session_id: name,
-      harness: agentHarness(meta), launch_id: meta.launch_id, reason: "harness_unsupported",
-      kind: null, prompt: null, prompt_digest: null, choices: [], selected_choice: null, at: new Date().toISOString(),
-    };
-    if (meta.kind !== "codex") return result;
-    const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
-    if (captured.code !== 0) throw new AitermError("Cannot get the current approval screen", 2);
-    const screen = captured.stdout;
-    const state = codexPaneObservation(screen);
-    const dialog = codexApprovalDialog(screen);
-    if (!dialog) {
-      result.status = state.state === "blocked" || state.state === "unknown" || action === "respond" ? "blocked" : "none";
-      result.reason = state.state === "blocked" ? state.reason : state.state === "unknown" ? "unrecognized_screen" : "no_current_dialog";
-      return result;
-    }
-    result.kind = dialog.kind;
-    result.prompt = dialog.prompt;
-    result.prompt_digest = `sha256:${createHash("sha256").update(`${meta.launch_id}\n${dialog.canonical}`).digest("hex")}`;
-    result.choices = dialog.choices.map(({ decision, label }) => ({ decision, label }));
-    result.reason = "approval_required";
-    result.status = "approval_required";
-    if (dialog.selected_index === null || dialog.choices.length === 0) {
-      result.status = "blocked"; result.reason = "unsupported_choices";
-      return result;
-    }
-    if (action === "inspect") return result;
-    if (expected !== result.prompt_digest) {
-      result.status = "blocked"; result.reason = "dialog_changed";
-      return result;
-    }
-    const choice = dialog.choices.find(entry => entry.decision === selected);
-    if (!choice) { result.status = "blocked"; result.reason = "choice_unavailable"; return result; }
-    const distance = choice.index - dialog.selected_index;
-    const keys = [...Array(Math.abs(distance)).fill(distance > 0 ? "Down" : "Up"), "Enter"];
-    const sent = tmux("send-keys", "-t", name, ...keys);
-    if (sent.code !== 0) throw new AitermError("Could not send the Codex approval input", 2);
-    result.status = "submitted"; result.reason = "choice_submitted"; result.selected_choice = selected ?? null;
+  const meta = loadAgentMetadata(name);
+  const result: AgentApprovalResult = {
+    schema: "aiterm.agent-approval-result.v1", action, status: "blocked", session_id: name,
+    harness: agentHarness(meta), launch_id: meta.launch_id, reason: "harness_unsupported",
+    kind: null, prompt: null, prompt_digest: null, choices: [], selected_choice: null, at: new Date().toISOString(),
+  };
+  if (meta.kind !== "codex") return result;
+  const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
+  if (captured.code !== 0) throw new AitermError("Cannot get the current approval screen", 2);
+  const screen = captured.stdout;
+  const state = codexPaneObservation(screen);
+  const dialog = codexApprovalDialog(screen);
+  if (!dialog) {
+    result.status = state.state === "blocked" || state.state === "unknown" || action === "respond" ? "blocked" : "none";
+    result.reason = state.state === "blocked" ? state.reason : state.state === "unknown" ? "unrecognized_screen" : "no_current_dialog";
     return result;
-  } finally { release(); }
+  }
+  result.kind = dialog.kind;
+  result.prompt = dialog.prompt;
+  result.prompt_digest = `sha256:${createHash("sha256").update(`${meta.launch_id}\n${dialog.canonical}`).digest("hex")}`;
+  result.choices = dialog.choices.map(({ decision, label }) => ({ decision, label }));
+  result.reason = "approval_required";
+  result.status = "approval_required";
+  if (dialog.selected_index === null || dialog.choices.length === 0) {
+    result.status = "blocked"; result.reason = "unsupported_choices";
+    return result;
+  }
+  if (action === "inspect") return result;
+  if (expected !== result.prompt_digest) {
+    result.status = "blocked"; result.reason = "dialog_changed";
+    return result;
+  }
+  const choice = dialog.choices.find(entry => entry.decision === selected);
+  if (!choice) { result.status = "blocked"; result.reason = "choice_unavailable"; return result; }
+  const distance = choice.index - dialog.selected_index;
+  const keys = [...Array(Math.abs(distance)).fill(distance > 0 ? "Down" : "Up"), "Enter"];
+  const sent = tmux("send-keys", "-t", name, ...keys);
+  if (sent.code !== 0) throw new AitermError("Could not send the Codex approval input", 2);
+  result.status = "submitted"; result.reason = "choice_submitted"; result.selected_choice = selected ?? null;
+  return result;
 }
 
 export interface ClaudeApprovalChoice {
@@ -3808,13 +3399,6 @@ const agentMetadataNegativeCache = new Map<string, number>();
 function writeClaudeOperationMarker(meta: AgentMetadata, operationId: string | null, eventCursor?: number, inputId?: string): void {
   if (meta.kind !== "claude") throw new AitermError("operation_id can be used only with a Claude agent session", 2);
   const operation = operationId === null ? null : validateOperationId(operationId);
-  // Private interruption retains its original request frame; v3 also captures
-  // the public dispatch observation, never native input acceptance.
-  const captured = operation === null ? readExecutionSendBoundary(meta.aiterm_session) : null;
-  if (captured && (!isDeepStrictEqual(captured.launch, { session_id: meta.aiterm_session, launch_id: meta.launch_id })
-    || !captured.boundary || captured.boundary.operation_id !== null || captured.boundary.turn_id !== null
-    || captured.boundary.steer_id !== null)) throw new ExecutionError("EXECUTION_CONFLICT");
-  if (captured && eventCursor !== undefined && captured.boundary!.event_cursor !== eventCursor) throw new ExecutionError("EXECUTION_CONFLICT");
   let transcript: ClaudeOperationMarker["transcript"] = null;
   const file = claudeSessionTranscriptPath(meta);
   if (eventCursor !== undefined && file && meta.vendor_session_id) {
@@ -3825,18 +3409,14 @@ function writeClaudeOperationMarker(meta: AgentMetadata, operationId: string | n
     if (stat && !Number.isSafeInteger(Number(stat.size))) throw new AitermError("CLAUDE_TRANSCRIPT_INVALID: input boundary is too large", 2);
     transcript = { session_id: meta.vendor_session_id, cursor: Number(stat?.size ?? 0), device: stat?.dev.toString() ?? null, inode: stat?.ino.toString() ?? null };
   }
-  withExecutionPreparation(meta.aiterm_session, () => {
-    // The marker names only the input that is open now. The reservation line keeps each input's boundary in the
-    // launch's append-only event log, written first so a reader that sees a new marker also sees its line.
-    if (eventCursor !== undefined && inputId) fs.appendFileSync(meta.event_file!, `${JSON.stringify({ type: "input_reserved", vendor: "claude",
-      aiterm_session: meta.aiterm_session, launch_id: meta.launch_id, input_id: inputId, operation_id: operation, event_cursor: eventCursor,
-      transcript, at: new Date().toISOString() })}\n`, { mode: 0o600 });
-    writeJson0600(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id), eventCursor !== undefined ? {
-      schema: "aiterm.claude-operation-marker.v3", operation_id: operation, event_cursor: eventCursor, input_id: inputId, transcript,
-    } : captured ? {
-      schema: "aiterm.claude-operation-marker.v2", operation_id: null, event_cursor: captured.boundary!.event_cursor,
-    } : { schema: "aiterm.claude-operation-marker.v1", operation_id: operation });
-  });
+  // The marker names only the input that is open now. The reservation line keeps each input's boundary in the
+  // launch's append-only event log, written first so a reader that sees a new marker also sees its line.
+  if (eventCursor !== undefined && inputId) fs.appendFileSync(meta.event_file!, `${JSON.stringify({ type: "input_reserved", vendor: "claude",
+    aiterm_session: meta.aiterm_session, launch_id: meta.launch_id, input_id: inputId, operation_id: operation, event_cursor: eventCursor,
+    transcript, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  writeJson0600(agentClaudeOperationPath(meta.aiterm_session, meta.launch_id), eventCursor !== undefined ? {
+    schema: "aiterm.claude-operation-marker.v3", operation_id: operation, event_cursor: eventCursor, input_id: inputId, transcript,
+  } : { schema: "aiterm.claude-operation-marker.v1", operation_id: operation });
 }
 
 function readClaudeOperationMarker(meta: AgentMetadata): ClaudeOperationMarker | null {
@@ -3850,11 +3430,6 @@ function readClaudeOperationMarker(meta: AgentMetadata): ClaudeOperationMarker |
     throw new AitermError(`Cannot check the Claude operation marker: ${(error as Error).message}`, 2);
   }
   try {
-    // parse する入力の上限だけ残す（owner・link 数・mode・O_NOFOLLOW の検査は撤去した）。
-    const st = fs.fstatSync(fd);
-    if (st.size > 1024) {
-      throw new AitermError("The Claude operation marker is too large", 2);
-    }
     let value: any;
     try {
       value = JSON.parse(fs.readFileSync(fd, "utf8"));
@@ -4247,7 +3822,6 @@ function claudeMachineApproval(meta: AgentMetadata, action: "inspect" | "respond
 }
 
 export function runClaudeApproval(options: Parameters<typeof runClaudeApprovalInNative>[0]): ClaudeApprovalResult {
-  if (options.action === "respond") assertExecutionContext(options.session_id);
   return withAgentNativeOperation(options.session_id, options.action === "respond", () => runClaudeApprovalInNative(options));
 }
 function runClaudeApprovalInNative({
@@ -4263,7 +3837,6 @@ function runClaudeApprovalInNative({
   approval_choice?: ClaudeApprovalDecision;
   observed_prompt_digest?: string;
 }): ClaudeApprovalResult {
-  if (action === "respond") assertExecutionContext(name);
   assertSessionName(name);
   if (!sessionExists(name)) throw new AitermError(`session '${name}' does not exist`, 2);
   const meta = loadAgentMetadata(name);
@@ -4299,38 +3872,33 @@ function runClaudeApprovalInNative({
   }
   if (isClaudeMachine(meta)) return claudeMachineApproval(meta, action, operationId, approvalChoice, observedPromptDigest);
 
-  const releaseSendLock = acquireSessionSendFileLock(name);
-  try {
-    // inspect後にoperationまたは画面が変わっていないことを、入力と同じsend lock内で再検証する。
-    assertExpectedClaudeOperation(meta, operationId);
-    const observed = parseClaudeApprovalScreen(captureScreen(name, CLAUDE_APPROVAL_SCREEN_LINES));
-    if (observed.promptDigest !== observedPromptDigest) {
-      throw new AitermError("The approval UI changed after inspect. Inspect again before deciding", 2);
-    }
-    const choice = observed.choices.find((entry) => entry.decision === approvalChoice);
-    if (!choice) throw new AitermError(`The approval UI has no safe ${approvalChoice} choice`, 2);
-    const sent = tmux("send-keys", "-t", name, String(choice.index), "Enter");
-    if (sent.code !== 0) {
-      throw new AitermError(`Could not send the Claude approval input: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
-    }
-    const at = new Date().toISOString();
-    const result: ClaudeApprovalResult = {
-      schema: "aiterm.claude-approval-result.v1",
-      action,
-      status: "submitted",
-      session_id: name,
-      operation_id: operationId,
-      prompt_digest: observed.promptDigest,
-      choices: observed.choices,
-      selected_choice: approvalChoice,
-      at,
-    };
-    // prompt本文は保存せず、相関ID・digest・選択だけをowner-only receiptへ残す。
-    writeJson0600(agentClaudeApprovalReceiptPath(name, meta.launch_id), result);
-    return result;
-  } finally {
-    releaseSendLock();
+  // inspect後にoperationまたは画面が変わっていないことを、入力の前に再検証する。
+  assertExpectedClaudeOperation(meta, operationId);
+  const observed = parseClaudeApprovalScreen(captureScreen(name, CLAUDE_APPROVAL_SCREEN_LINES));
+  if (observed.promptDigest !== observedPromptDigest) {
+    throw new AitermError("The approval UI changed after inspect. Inspect again before deciding", 2);
   }
+  const choice = observed.choices.find((entry) => entry.decision === approvalChoice);
+  if (!choice) throw new AitermError(`The approval UI has no safe ${approvalChoice} choice`, 2);
+  const sent = tmux("send-keys", "-t", name, String(choice.index), "Enter");
+  if (sent.code !== 0) {
+    throw new AitermError(`Could not send the Claude approval input: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
+  }
+  const at = new Date().toISOString();
+  const result: ClaudeApprovalResult = {
+    schema: "aiterm.claude-approval-result.v1",
+    action,
+    status: "submitted",
+    session_id: name,
+    operation_id: operationId,
+    prompt_digest: observed.promptDigest,
+    choices: observed.choices,
+    selected_choice: approvalChoice,
+    at,
+  };
+  // prompt本文は保存せず、相関ID・digest・選択だけをowner-only receiptへ残す。
+  writeJson0600(agentClaudeApprovalReceiptPath(name, meta.launch_id), result);
+  return result;
 }
 
 function hasClaudeDispatchReceipt(meta: AgentMetadata, operationId: string): boolean {
@@ -4396,37 +3964,6 @@ function probeWaitLock(p: string): WaitLockProbe {
   if (pid == null) return { pid: null, at, token, ageMs, live: ageMs < WAIT_LOCK_FRESH_MS };
   if (pid === process.pid) return { pid, at, token, ageMs, live: false };
   return { pid, at, token, ageMs, live: isPidAlive(pid) };
-}
-
-function unlinkStaleWaitLock(p: string): void {
-  try {
-    const st = fs.lstatSync(p);
-    const uid = typeof process.getuid === "function" ? process.getuid() : null;
-    if (st.isFile() && !st.isSymbolicLink() && (uid == null || st.uid === uid)) fs.unlinkSync(p);
-  } catch {
-    /* noop */
-  }
-}
-
-function liveSendLocks(name: string | null): Array<{ session: string; pid: number | null; at: string | null }> {
-  let files: string[];
-  try {
-    files = fs.readdirSync(SOCKDIR);
-  } catch {
-    return [];
-  }
-  const out: Array<{ session: string; pid: number | null; at: string | null }> = [];
-  for (const f of files) {
-    if (!f.endsWith(".send.lock")) continue;
-    const session = f.slice(0, -".send.lock".length);
-    if (name != null && session !== name) continue;
-    const p = path.join(SOCKDIR, f);
-    const probe = probeWaitLock(p);
-    if (probe.live) out.push({ session, pid: probe.pid, at: probe.at });
-    // dead send lockはここでunlinkしない。probe後に別processが同pathへ新しいlive lockを作る
-    // ABAが起きると、そのlive lockを消して二重owner化できる。close/killAllがsessionを止めた後に掃除する。
-  }
-  return out;
 }
 
 function acquireSessionSendFileLock(name: string): () => void {
@@ -4717,10 +4254,9 @@ function withAgentNativeOperation<T>(name: string, mutates: boolean, body: () =>
     if (readAgentLifecycle(meta) || agentDormantState(meta)) throw unavailable();
     return withAgentResumeTarget(meta, body);
   };
-  if (!mutates || owns) return execute();
-  // Another same-process input owner holds this seat (the file lock removed in 0.63.12 used to refuse this).
-  // A verified creation/resume frame is pinned to its own new native, so an older generation's owner does not block it.
-  if (owner !== undefined && !verified) throw unavailable();
+  // Another same-process input owner's entries stay its own: run without registering, so that the finally below cannot clear them.
+  // A verified creation/resume frame is pinned to its own new native, so it registers over an older generation's owner.
+  if (!mutates || owns || (owner !== undefined && !verified)) return execute();
   const mine = Symbol(name);
   agentSendHeld.add(name); activeAgentSendOwner.set(name, mine);
   try { return agentSendOwner.run(mine, execute); }
@@ -4815,30 +4351,6 @@ function cleanupAgentSendLock(name: string): void {
     /* 掃除の失敗で閉じる処理を止めない */
   }
 }
-
-// close/killAll 用: 生きた別プロセス待機の wait lock を列挙する（stale 残骸は数えない）。
-function liveWaitLocks(name: string | null): Array<{ session: string; pid: number | null; at: string | null }> {
-  const dir = existingAgentsDir();
-  if (!dir) return [];
-  let files: string[];
-  try {
-    files = fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const out: Array<{ session: string; pid: number | null; at: string | null }> = [];
-  for (const f of files) {
-    if (!f.endsWith(".wait.lock")) continue;
-    const session = f.slice(0, f.indexOf("."));
-    if (name != null && session !== name) continue;
-    const probe = probeWaitLock(path.join(dir, f));
-    if (probe.live) out.push({ session, pid: probe.pid, at: probe.at });
-  }
-  return out;
-}
-
-
-
 
 function parseAgentDoneEvent(line: string, meta: AgentMetadata): AgentDoneParseResult {
   let obj: unknown;
@@ -5099,31 +4611,6 @@ function latestAgentDoneEvent(meta: AgentMetadata, expectedOperationId: string |
   return latest;
 }
 
-function completedClaudeOperationEvent(meta: AgentMetadata, operationId: string): AgentDoneEvent | null {
-  const size = safeStatSize(meta.event_file);
-  if (size === 0) return null;
-  if (size > AGENT_EVENT_MAX_BYTES) {
-    throw new AitermError("Cannot safely retrieve the Claude operation because the agent event file is too large", 2);
-  }
-  const text = readFileRange(meta.event_file, 0, size).toString("utf8");
-  const lines = text.split("\n");
-  const tail = lines.pop() ?? "";
-  if (tail.length > 0) throw new AitermError("The Claude operation event file has an incomplete line", 2);
-  let match: AgentDoneEvent | null = null;
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    if (Buffer.byteLength(line, "utf8") > 64 * 1024) {
-      throw new AitermError("A Claude operation event line exceeds the limit", 2);
-    }
-    const parsed = parseAgentDoneEvent(line, meta);
-    if (parsed.malformed) throw new AitermError("Invalid Claude operation event", 2);
-    if (!parsed.event || parsed.event.operation_id !== operationId) continue;
-    if (match !== null) throw new AitermError("Duplicate Claude operation completion event", 2);
-    match = parsed.event;
-  }
-  return match;
-}
-
 function recoverAgentHarnessSession(meta: AgentMetadata): void {
   if (isAcpMachineSeat(meta)) {
     const sid = bindAcpMachineSession(meta);
@@ -5137,12 +4624,6 @@ function recoverAgentHarnessSession(meta: AgentMetadata): void {
     const transcript = bindCodexTranscriptSession(meta);
     if (!transcript) return;
     if (meta.initial_prompt === "pending" && latestCodexCompletion(meta, readTranscriptLines)) setInitialPromptState(meta, "done");
-    return;
-  }
-  if (isAcpMachineSeat(meta)) {
-    const sid = bindAcpMachineSession(meta);
-    if (!sid) return;
-    if (meta.initial_prompt === "pending" && latestAcpCompletion(meta)) setInitialPromptState(meta, "done");
     return;
   }
   if (meta.kind === "cursor") {
@@ -6182,15 +5663,13 @@ function recordStartedSettings(name: string, meta: AgentMetadata, screen: string
     if (!template || template.model !== null) return;
     const started = acpMachineStartedSettings(current);
     if (!started) return;
-    withExecutionPreparation(name, () => {
-      const latest = loadAgentMetadata(name);
-      if (latest.launch_id !== current.launch_id || latest.model !== null) return;
-      latest.model = started.model;
-      meta.model = started.model;
-      if (latest.vendor_session_id) meta.vendor_session_id = latest.vendor_session_id;
-      writeAgentMetadata(latest);
-      writeAgentResumeTemplate(latest, { ...template, model: started.model, reasoning_effort: null, state: "confirmed" });
-    });
+    const latest = loadAgentMetadata(name);
+    if (latest.launch_id !== current.launch_id || latest.model !== null) return;
+    latest.model = started.model;
+    meta.model = started.model;
+    if (latest.vendor_session_id) meta.vendor_session_id = latest.vendor_session_id;
+    writeAgentMetadata(latest);
+    writeAgentResumeTemplate(latest, { ...template, model: started.model, reasoning_effort: null, state: "confirmed" });
     return;
   }
   if ((meta.kind !== "claude" && meta.kind !== "codex") || meta.model !== null) return;
@@ -6206,27 +5685,12 @@ function recordStartedSettings(name: string, meta: AgentMetadata, screen: string
   }
   if (!started) return;
   const { model, effort } = started;
-  withExecutionPreparation(name, () => {
-    const latest = loadAgentMetadata(name);
-    if (latest.launch_id !== current.launch_id || latest.model !== null) return;
-    latest.model = model;
-    writeAgentMetadata(latest);
-    writeAgentResumeTemplate(latest, { ...template, model, reasoning_effort: effort, state: "confirmed",
-      ...(effort === null ? { reasoning_effort_source: "vendor_default" as const } : {}) });
-  });
-}
-
-async function waitAgentTuiReadyByKind(
-  name: string,
-  kind: AgentKind,
-  timeoutMs = AGENT_TUI_READY_TIMEOUT_MS,
-): Promise<AgentTuiReadyWaitResult> {
-  return waitAgentTuiReadyImpl(
-    kind,
-    () => captureScreen(name, AGENT_TUI_READY_LINES),
-    sleep,
-    { timeoutMs },
-  );
+  const latest = loadAgentMetadata(name);
+  if (latest.launch_id !== current.launch_id || latest.model !== null) return;
+  latest.model = model;
+  writeAgentMetadata(latest);
+  writeAgentResumeTemplate(latest, { ...template, model, reasoning_effort: effort, state: "confirmed",
+    ...(effort === null ? { reasoning_effort_source: "vendor_default" as const } : {}) });
 }
 
 async function detectAgentSubmitResidue(name: string, kind: AgentKind, text: string): Promise<AgentSubmitResidueResult> {
@@ -6444,10 +5908,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   raw?: boolean;
   typedPreface?: string;
   preserveAgentOperation: boolean;
-  // 貼付とEnterを包む枠。dispatchと差し込みはnative admissionの枠の中で打つ。起動時promptと設定の命令は、
-  // 起動の受付が返った後の打鍵なので枠に入れない（既存の受付とunknownの数え方を変えない）。
-  admission: "native" | "none";
-  // 貼付と同じ枠の中で、貼付の直前に行う控え（dispatchの送信境界の控えとClaudeの番の予約）。
+  // 貼付の直前に行う控え（dispatchの送信境界の控えとClaudeの番の予約）。
   beforePaste?: () => void;
   inputMeta?: AgentMetadata;
   checkInput?: (inputStarted: boolean, table?: ProcessTable) => void;
@@ -6462,8 +5923,6 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   // Cursorの入力欄へ本文が現れなかった時の文言の主語。
   subject: string;
 }): Promise<void> {
-  const admit = async <T>(effect: () => T): Promise<T> =>
-    o.admission === "native" ? withExecutionNativeAdmission(name, effect) : effect();
   // a471: a machine seat takes the text as one user message in its input file, not as typed keys.
   const machine = tryLoadAgentMetadata(name);
   const driver = machineSeatDriver(machine);
@@ -6478,16 +5937,15 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     // opencode-machine refuses a send during a turn instead of queueing it; the host answers by the prompt ID.
     const promptUuid = machine.kind === "opencode" ? o.promptUuid ?? randomUUID() : o.promptUuid;
     let streamOffset = 0;
-    const end = await admit(() => {
-      o.checkInput?.(false, table);
-      sendGate.getStore()?.write();
-      o.beforePaste?.();
-      if (o.inputMeta) recordAgentInput(o.inputMeta);
-      markNativeInputIssued();
-      if (machine.kind === "opencode") streamOffset = acpStreamSize(machine);
-      try { return driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor; }
-      catch (error) { throw o.direct && /^STREAM_SEAT_NOT_RUNNING:/.test((error as Error).message) ? new DirectSendMissed() : error; }
-    });
+    o.checkInput?.(false, table);
+    sendGate.getStore()?.write();
+    o.beforePaste?.();
+    if (o.inputMeta) recordAgentInput(o.inputMeta);
+    markNativeInputIssued();
+    if (machine.kind === "opencode") streamOffset = acpStreamSize(machine);
+    let end;
+    try { end = driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor; }
+    catch (error) { throw o.direct && /^STREAM_SEAT_NOT_RUNNING:/.test((error as Error).message) ? new DirectSendMissed() : error; }
     const taken = await driver.waitInputConsumed(machine, end);
     if (!taken && o.direct) throw new DirectSendMissed();
     if (!taken)
@@ -6496,21 +5954,19 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     return;
   }
   const beforePasteTable = o.checkInput ? await sendProcessTable() : undefined;
-  await admit(() => {
-    o.checkInput?.(false, beforePasteTable);
-    sendGate.getStore()?.write();
-    o.beforePaste?.();
-    send(name, body, {
-      enter: false,
-      force: o.force,
-      raw: o.raw,
-      mark: false,
-      rtk: false,
-      preserveAgentOperation: o.preserveAgentOperation,
-      bracketedPaste: true,
-      typedPreface: o.typedPreface,
-      ...(o.inputMeta ? { beforePtyWrite: () => recordAgentInput(o.inputMeta!) } : {}),
-    });
+  o.checkInput?.(false, beforePasteTable);
+  sendGate.getStore()?.write();
+  o.beforePaste?.();
+  send(name, body, {
+    enter: false,
+    force: o.force,
+    raw: o.raw,
+    mark: false,
+    rtk: false,
+    preserveAgentOperation: o.preserveAgentOperation,
+    bracketedPaste: true,
+    typedPreface: o.typedPreface,
+    ...(o.inputMeta ? { beforePtyWrite: () => recordAgentInput(o.inputMeta!) } : {}),
   });
   if (kind === "cursor") {
     const visible = await waitCursorPromptVisible(name, body);
@@ -6525,10 +5981,8 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     await sleep(AGENT_SUBMIT_DELAY_MS);
   }
   const beforeEnterTable = o.checkInput ? await sendProcessTable() : undefined;
-  await admit(() => {
-    o.checkInput?.(true, beforeEnterTable);
-    sendKey(name, "Enter", { preserveAgentOperation: o.preserveAgentOperation });
-  });
+  o.checkInput?.(true, beforeEnterTable);
+  sendKey(name, "Enter", { preserveAgentOperation: o.preserveAgentOperation });
 }
 
 async function sendAgentPromptText(
@@ -6544,7 +5998,7 @@ async function sendAgentPromptText(
   const prefaced = kind === undefined ? { body: text } : splitAgentPreface(kind, null, text, { defaultForWrapped: true });
   await submitAgentComposerText(name, kind, prefaced.body, {
     force: true, raw: false, typedPreface: prefaced.typedPreface, preserveAgentOperation: true,
-    admission: "none", subject: "prompt",
+    subject: "prompt",
     inputMeta,
     images,
     preparedClaudeContent,
@@ -6652,7 +6106,7 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     answeredAt.set(action.kind, performance.now());
     const keys = action.selected ? action.keys.slice(0, -1) : action.keys;
     for (const key of keys) {
-      await withExecutionNativeAdmission(name, () => sendKey(name, key, { preserveAgentOperation: true }));
+      await sendKey(name, key, { preserveAgentOperation: true });
       await sleep(AGENT_SUBMIT_DELAY_MS);
     }
     if (action.selected) {
@@ -6660,13 +6114,13 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
       let moved = await waitStartupSelection(name, action.selected);
       if (!moved && keys.length > 0) {
         for (const key of keys) {
-          await withExecutionNativeAdmission(name, () => sendKey(name, key, { preserveAgentOperation: true }));
+          await sendKey(name, key, { preserveAgentOperation: true });
           await sleep(AGENT_SUBMIT_DELAY_MS);
         }
         moved = await waitStartupSelection(name, action.selected);
       }
       if (!moved) break;
-      await withExecutionNativeAdmission(name, () => sendKey(name, action.keys.at(-1)!, { preserveAgentOperation: true }));
+      await sendKey(name, action.keys.at(-1)!, { preserveAgentOperation: true });
       await sleep(AGENT_SUBMIT_DELAY_MS);
     }
     ready = await wait();
@@ -6686,7 +6140,6 @@ export async function sendInitialAgentPrompt(
   text: string,
   o: InitialAgentPromptOpts = {},
 ): Promise<InitialAgentPromptResult> {
-  assertExecutionContext(name);
   assertSessionName(name);
   loadAgentMetadata(name);
   // 起動時promptの準備中に届いたpty_sendは、起動時promptを送り終えてから振り分ける（ADR 0088）。
@@ -6739,8 +6192,6 @@ async function sendInitialAgentPromptInLock(
       : undefined;
     await o.before_send?.({ session_id: name, launch_id: meta.launch_id, vendor: meta.kind,
       harness: agentHarness(meta), event_cursor: startOffset, operation_id: null, ...(inputId ? { input_id: inputId } : {}) });
-    captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
-      event_cursor: startOffset, operation_id: null, turn_id: null, steer_id: null } });
     if (meta.kind === "claude") {
       prepareSendText(text, { raw: false });
       reserveAnonymousClaudeTurn(meta, startOffset, inputId);
@@ -7014,15 +6465,6 @@ function loadAuthMetadata(name: string, kind: AgentKind): AgentAuthMetadata | nu
   return value;
 }
 
-function readExecutionAuthMetadata(name: string): (AgentAuthMetadata & { launch_id: string; execution_native: ReturnType<typeof executionCreatedNativeBinding> }) | null {
-  try {
-    const raw = JSON.parse(fs.readFileSync(authMetadataPath(name), "utf8"));
-    if (!["claude", "codex", "grok", "cursor", "antigravity", "opencode"].includes(raw?.kind)) return null;
-    const meta = loadAuthMetadata(name, raw.kind), launch = executionLaunchSchema.shape.launch_id.safeParse(meta?.launch_id);
-    const native = executionNativeBindingSchema.safeParse(meta?.execution_native);
-    return meta && launch.success && native.success ? { ...meta, launch_id: launch.data, execution_native: native.data } : null;
-  } catch { return null; }
-}
 
 /** 一覧の取得失敗を端末の消失へ丸めず、正規PTY一覧で存在を確認する。 */
 function authSessionExists(name: string): boolean {
@@ -7089,7 +6531,6 @@ async function inputAgentAuth(kind: AgentKind, options: { session_id?: string; t
     throw invalid("text must be 1 to 8192 characters and cannot contain control characters. Nothing was sent.");
   if (!loadAuthMetadata(name, kind) || !authSessionExists(name))
     throw new AuthResponseError("AGENT_AUTH_SESSION_NOT_FOUND", "not_issued", "Auth session not found. Nothing was sent.");
-  const release = acquireSessionSendFileLock(name);
   let issued = false;
   try {
     // A dead pane gets nothing: the status below shows its final screen.
@@ -7114,7 +6555,7 @@ async function inputAgentAuth(kind: AgentKind, options: { session_id?: string; t
     if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the result after input. Do not automatically resend.");
     if (error instanceof AuthResponseError) throw error;
     throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec((error as Error).message)?.[0] ?? "AGENT_AUTH_INPUT_UNAVAILABLE", "not_issued", error instanceof AitermError ? error.message : "Cannot send input.");
-  } finally { release(); }
+  }
   await sleep(150);
   return authenticateAgent(kind, { action: "status", session_id: name });
 }
@@ -7148,7 +6589,6 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
   const response = authResponseSchema.safeParse(options.response);
   if (!name || !expected.success || !response.success || expected.data.session_id !== name || !/^[a-f0-9]{64}$/.test(options.expected_prompt_digest ?? ""))
     throw new AuthResponseError("AGENT_AUTH_RESPONSE_INVALID", "not_issued", "Invalid input and target specification. The input was not sent.");
-  const release = acquireSessionSendFileLock(name);
   let issued = false;
   let logout = false;
   let workspaceTrust = false;
@@ -7181,7 +6621,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
         || authPromptDigest(current) !== options.expected_prompt_digest)
         throw new AitermError("AGENT_AUTH_STAGE_MISMATCH: The re-authentication screen has changed.", 2);
       // Commit before the terminal effect so an uncertain submission is never repeated.
-      withExecutionPreparation(name, () => writeJson0600(authMetadataPath(name), { ...meta, antigravity_relogin: "issued" }));
+      writeJson0600(authMetadataPath(name), { ...meta, antigravity_relogin: "issued" });
       check(true);
       issued = true;
       logout = true;
@@ -7227,7 +6667,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
     if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the result after input. Do not automatically resend.");
     if (error instanceof AitermError) throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec(error.message)?.[0] ?? "AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", error.message);
     throw new AuthResponseError("AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", "Cannot send input.");
-  } finally { release(); }
+  }
   if (logout) {
     try {
       if (loadAuthMetadata(name, kind)?.launch_id !== expected.data.launch_id) throw new Error("auth session changed");
@@ -7385,7 +6825,7 @@ function promoteCodexStage(meta: AgentAuthMetadata, session: string): string | n
   discardCodexStage(meta);
   delete meta.codex_stage_dir;
   delete meta.codex_real_home;
-  withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), meta));
+  writeJson0600(authMetadataPath(session), meta);
   return null;
 }
 
@@ -7456,7 +6896,6 @@ export async function authenticateAgent(kind: AgentKind, options: {
   expected_binding?: AuthBinding; expected_prompt_digest?: string; response?: AuthResponse; configuration_root?: string;
   login?: "oauth_token"; token_file?: string; allowed_providers?: string[];
 }): Promise<AgentAuthResult> {
-  if (options.action !== "status" || options.session_id !== undefined) assertExecutionContext(options.session_id);
   if (options.configuration_root !== undefined && kind !== "claude")
     throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_root can be used only with the claude-code harness.", 2);
   const claudeRoot = options.configuration_root === undefined ? undefined : resolveClaudeConfigurationRoot(options.configuration_root);
@@ -7590,7 +7029,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const meta = loadAuthMetadata(options.session_id, kind);
     if (!authSessionExists(options.session_id)) {
       if (meta) discardCodexStage(meta);
-      if (meta) withExecutionPreparation(options.session_id, () => fs.unlinkSync(authMetadataPath(options.session_id!)));
+      if (meta) fs.unlinkSync(authMetadataPath(options.session_id!));
       return result("blocked", null, "The authentication session has already ended or been canceled.");
     }
     if (!meta) throw new AitermError("AGENT_AUTH_SESSION_NOT_FOUND: The specified session is not an Aiterm authentication session.", 2);
@@ -7638,11 +7077,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
         if (fs.existsSync(config)) fs.copyFileSync(config, path.join(meta.codex_stage_dir, "config.toml"));
       }
       meta.launch_id = randomBytes(16).toString("hex");
-      if (hasExecutionCreationScope()) {
-        meta.execution_native = executionCreatedNativeBinding(name);
-      }
-      withExecutionPreparation(name, () => writeJson0600(authMetadataPath(name!), meta));
-      if (meta.launch_id && hasExecutionCreationScope()) bindExecutionCreatedLaunch({ session_id: name, launch_id: meta.launch_id });
+      writeJson0600(authMetadataPath(name!), meta);
       launchAuthProcess(name, meta);
     } catch (error) { closeSession(name); discardCodexStage(meta); throw error; }
   } else if (!name) {
@@ -7708,7 +7143,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       const tokenRefusal = pendingExitRefusal();
       if (tokenRefusal) return tokenRefusal;
       writeClaudeOauthToken(meta.token_file!, token);
-      withExecutionPreparation(session, () => { meta.token_written = true; writeJson0600(authMetadataPath(session), meta); });
+      meta.token_written = true; writeJson0600(authMetadataPath(session), meta);
       // The token was only on this pane: clear its history and screen, leaving a dead pane that exited 0.
       const wiped = tmux("clear-history", "-t", session).code === 0
         && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? ["--", helperExecutable("cmd.exe"), "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
@@ -7724,32 +7159,28 @@ export async function authenticateAgent(kind: AgentKind, options: {
       const before = loadAuthMetadata(session, kind);
       if (!before || before.launch_id !== meta.launch_id || before.antigravity_relogin !== meta.antigravity_relogin)
         return res("waiting", session, null);
-      // Read before the file lock: another call of this process that met the lock would be told that it is stale.
       const checked = await authStatus(kind, before.bin, before.cwd, sessionEnv(session, before));
       const moved = movedRefusal();
       if (moved) return moved;
-      const release = acquireSessionSendFileLock(session);
-      try {
-        const current = loadAuthMetadata(session, kind);
-        if (!current || !isDeepStrictEqual(current, before)) return res("waiting", session, null);
-        if (checked.status !== "unauthenticated") return res("failed", session,
-          "Could not confirm the Antigravity logout. Nothing was resent.");
-        const rechecked = observePane();
-        if (!isDeepStrictEqual(loadAuthMetadata(session, kind), current) || rechecked.code !== 0 || rechecked.stdout !== observed.stdout
-          || !/^%\d+$/.test(paneId ?? ""))
-          return res("failed", null, "The authentication session generation changed.");
-        delete current.antigravity_relogin;
-        current.phase = "login";
-        withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), current));
-        if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
-        const reauthFailed = "Could not start the official CLI for re-authentication.";
-        if (isWin) {
-          try { launchAuthProcess(session, current); }
-          catch { return res("failed", session, reauthFailed); }
-        } else if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
-          return res("failed", session, reauthFailed);
-        return res("waiting", session, null);
-      } finally { release(); }
+      const current = loadAuthMetadata(session, kind);
+      if (!current || !isDeepStrictEqual(current, before)) return res("waiting", session, null);
+      if (checked.status !== "unauthenticated") return res("failed", session,
+        "Could not confirm the Antigravity logout. Nothing was resent.");
+      const rechecked = observePane();
+      if (!isDeepStrictEqual(loadAuthMetadata(session, kind), current) || rechecked.code !== 0 || rechecked.stdout !== observed.stdout
+        || !/^%\d+$/.test(paneId ?? ""))
+        return res("failed", null, "The authentication session generation changed.");
+      delete current.antigravity_relogin;
+      current.phase = "login";
+      writeJson0600(authMetadataPath(session), current);
+      if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
+      const reauthFailed = "Could not start the official CLI for re-authentication.";
+      if (isWin) {
+        try { launchAuthProcess(session, current); }
+        catch { return res("failed", session, reauthFailed); }
+      } else if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
+        return res("failed", session, reauthFailed);
+      return res("waiting", session, null);
     }
     if (dead === "1") {
       // tmux can close the PTY before waitpid publishes either status or signal.
@@ -7767,10 +7198,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
       if (checked.status === "unauthenticated") return res("failed", session, "The official authentication process exited, but the official status is unauthenticated.");
       if (!checked.verify_onboarding) return res("authenticated", session, null, undefined, checked.account_label);
       if (meta.phase === "onboarding") return res("blocked", session, "Could not confirm that the official CLI's first-run onboarding completed.");
-      withExecutionPreparation(session, () => {
-        meta.phase = "onboarding";
-        writeJson0600(authMetadataPath(session), meta);
-      });
+      meta.phase = "onboarding";
+      writeJson0600(authMetadataPath(session), meta);
       // Windows needs no fresh shell first: launchAuthProcess itself replaces the pane's process.
       const restartFailed = "Could not start the official CLI's first-run onboarding.";
       if (!isWin && tmux("respawn-pane", "-k", "-t", session, ...paneCommandArgs(resolveWinPaneShell("bash"))).code !== 0)
@@ -8052,10 +7481,8 @@ const restoreCursorDefaults = (configPath: string) => (before: Buffer | null): v
 };
 
 function recordAgentFast(meta: AgentMetadata, fast: boolean): void {
-  withExecutionPreparation(meta.aiterm_session, () => {
-    meta.fast = fast;
-    writeAgentMetadata(meta);
-  });
+  meta.fast = fast;
+  writeAgentMetadata(meta);
 }
 
 /** 動いている席のfastを切り替える。返りは切り替えた後の状態。席は入力待ちである事（呼び手が確かめる）。 */
@@ -8527,7 +7954,6 @@ export async function streamRead(name: string, o: { cursor?: string; max_lines?:
 }
 
 export async function streamSend(name: string, lines: unknown[], expectedLaunchId?: string) {
-  assertExecutionContext(name);
   assertSessionName(name);
   const append = () => {
     const current = tryLoadAgentMetadata(name);
@@ -8550,7 +7976,7 @@ export async function streamSend(name: string, lines: unknown[], expectedLaunchI
     markNativeInputIssued();
     return { meta, driver, refusable, items: driver.appendInput(meta, sent) };
   };
-  const { meta, driver, refusable, items } = expectedLaunchId === undefined ? append() : await withExecutionNativeAdmission(name, append);
+  const { meta, driver, refusable, items } = expectedLaunchId === undefined ? append() : await append();
   const consumed = await driver.waitInputConsumed(meta, items[items.length - 1].input_cursor);
   if (refusable && acpSendRefused(meta, refusable.offset, refusable.id)) throw openCodeBusy(name);
   return { schema: "aiterm.stream-send.v1" as const, session_id: name, launch_id: meta.launch_id, accepted: items.length, consumed, items };
@@ -8566,7 +7992,6 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
   if (sendHeld && (!agentSendHeld.has(input.session_id) || agentSendOwner.getStore() !== activeAgentSendOwner.get(input.session_id)))
     throw new ExecutionError("EXECUTION_STALE_GENERATION");
   assertSessionName(input.session_id);
-  if (input.action !== "inspect") assertExecutionContext(input.session_id);
   // Goal binding needs a live native process, not screen/CPU/activity collection.
   const panePid = (pane: { code: number; stdout: string }): number | null => {
     if (pane.code !== 0) return null;
@@ -8655,9 +8080,9 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
     };
     return {
       read() { check(); const value = tmux("capture-pane", "-e", "-p", "-J", "-t", input.session_id); if (value.code !== 0) throw new Error("Goal input observation unavailable"); return value.stdout; },
-      async paste(text) { await withExecutionNativeAdmission(input.session_id, () => { check(); send(input.session_id, text, { enter: false, force: true, mark: false, rtk: false, bracketedPaste: true, preserveAgentOperation: true,
-        raw: true, beforePtyWrite: () => { check(); inputStarted = true; } }); }); },
-      async keys(keys, expectedRow, confirm) { await withExecutionNativeAdmission(input.session_id, () => {
+      async paste(text) { check(); send(input.session_id, text, { enter: false, force: true, mark: false, rtk: false, bracketedPaste: true, preserveAgentOperation: true,
+        raw: true, beforePtyWrite: () => { check(); inputStarted = true; } }); },
+      async keys(keys, expectedRow, confirm) {
         check();
         if (expectedRow) checkRow(expectedRow.row, expectedRow.text);
         if (confirm) {
@@ -8666,8 +8091,8 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
         }
         if (expectedRow || confirm) check();
         inputStarted = true; const sent = tmux("send-keys", "-t", input.session_id, ...keys); if (sent.code !== 0) throw new Error("Goal input key unconfirmed");
-      }); },
-      async click(column, row, confirm) { await withExecutionNativeAdmission(input.session_id, () => {
+      },
+      async click(column, row, confirm) {
         check();
         const size = tmux('display-message', '-p', '-t', input.session_id, '#{pane_width} #{pane_height}');
         if (size.code !== 0 || !/^\d+ \d+$/u.test(size.stdout.trim())) throw new AgentGoalNotIssuedError('native_goal_ui_changed');
@@ -8678,7 +8103,7 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
         check(); inputStarted = true;
         const sent = tmux('send-keys', '-t', input.session_id, '-H', ...Array.from(Buffer.from(bytes), byte => byte.toString(16).padStart(2, '0')));
         if (sent.code !== 0) throw new Error('Goal pointer input unconfirmed');
-      }); },
+      },
       pause: sleep,
     };
   };
@@ -8744,22 +8169,13 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
     ...(expectedGoal ? { beforeMutation: (current: import("./agent-goal.js").NativeGoal | null) => JSON.stringify(current) === JSON.stringify(expectedGoal) } : {}),
     connect: (target, callback) => target.harness === "codex-machine" ? withCodexMachineGoal(loadAgentMetadata(input.session_id), (request, supported, fields) => callback((method, params) => {
       if (method === "thread/goal/get") return request(method, params);
-      return withExecutionNativeAdmission(input.session_id, () => {
-        beforeExecutionEffect(input.session_id, () => { if (tryLoadAgentMetadata(input.session_id)?.launch_id !== target.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION"); });
-        return request(method, params);
-      });
+      beforeConfigurationEffect();
+      return request(method, params);
     }, supported, fields))
     : withCodexGoal(target, (request, supported, fields) => callback((method, params) => {
     if (method !== "thread/goal/set" && method !== "thread/goal/clear") return request(method, params);
-    return withExecutionNativeAdmission(input.session_id, () => {
-      beforeExecutionEffect(input.session_id, () => {
-        const current = resolve();
-        if (!current || current.vendor_session_id !== target.vendor_session_id || current.codex_home !== target.codex_home
-          || JSON.stringify(current.native_process) !== JSON.stringify(target.native_process))
-          throw new ExecutionError("EXECUTION_STALE_GENERATION");
-      });
-      return request(method, params);
-    });
+    beforeConfigurationEffect();
+    return request(method, params);
   }, supported, fields), command => submitCodexGoalCommand(goalUi(target), command),
   (before, objective) => editCodexGoalObjective(goalUi(target), before, objective),
   objective => createCodexGoalObjective(goalUi(target), objective)) }, origin);
@@ -8803,7 +8219,6 @@ export async function configureAgent(
   let mayHaveChanged = false;
   const beforeChange = () => { mayHaveChanged = true; };
   try {
-    assertExecutionContext(name);
     assertSessionName(name);
     const model = opts.model?.trim() || null;
     const effort = opts.reasoning_effort?.trim() || null;
@@ -8822,34 +8237,31 @@ export async function configureAgent(
     const meta = loadAgentMetadata(name);
     if (expectedLaunchId !== undefined && meta.launch_id !== expectedLaunchId) throw new ExecutionError("EXECUTION_STALE_GENERATION");
     const checkGeneration = () => {
-      assertExecutionContext(name);
       if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
         throw new ExecutionError("EXECUTION_STALE_GENERATION");
     };
     const configure = async () => {
-      checkGeneration();
       const result = await withAgentSendLock(name, async () => {
-        checkGeneration();
         const current = loadAgentMetadata(name), saved = readAgentResumeTemplate(current);
         if (readAgentLifecycle(current) || agentDormantState(current))
           throw new AitermError("AGENT_RESUME_REQUIRED: Resume the saved conversation seat with agent_launch before changing settings. Settings were not changed.", 2);
         let invalidated = false;
         const result = await configureAgentInLock(name, model, effort, fast, () => {
           if (saved && !invalidated) {
-            withExecutionPreparation(name, () => writeAgentResumeTemplate(current, { ...saved, state: "unconfirmed" }));
+            writeAgentResumeTemplate(current, { ...saved, state: "unconfirmed" });
             invalidated = true;
           }
           beforeChange();
         });
         if (!result) return null;
         const { acp_readback, ...receipt } = result;
-        if (saved) withExecutionPreparation(name, () => {
-          const configured = loadAgentMetadata(name);
-          if (acp_readback) {
-            if (configured.launch_id !== current.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-            writeAgentResumeTemplate(configured, { ...saved, ...acp_readback, state: "confirmed" });
-          } else finishAgentResumeConfiguration(configured, saved, model, effort);
-        });
+        if (saved) {
+        const configured = loadAgentMetadata(name);
+        if (acp_readback) {
+          if (configured.launch_id !== current.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+          writeAgentResumeTemplate(configured, { ...saved, ...acp_readback, state: "confirmed" });
+        } else finishAgentResumeConfiguration(configured, saved, model, effort);
+      }
         return receipt;
       }, AGENT_CONFIGURE_UNCHANGED);
       if (!result) throw agentConfigureNotReady(name);
@@ -8950,7 +8362,7 @@ async function configureCodexMachineSeat(name: string, meta: AgentMetadata, mode
       ...(fast !== null ? { serviceTier: fast ? "priority" : "default" } : {}) });
     if (answer.ok !== true) throw new AitermError(`CODEX_MODEL_SWITCH_REFUSED vendor=codex session=${name}\nThe host did not accept the setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
   }
-  if (model) withExecutionPreparation(name, () => { meta.model = model; writeAgentMetadata(meta); });
+  if (model) { meta.model = model; writeAgentMetadata(meta); }
   if (fast !== null) recordAgentFast(meta, fast);
   return { schema: "aiterm.agent-configure-result.v1", session_id: name, provider: meta.kind, harness: agentHarness(meta), model, reasoning_effort: effort,
     fast: typeof meta.fast === "boolean" ? meta.fast : null, applies_from: "next_turn" };
@@ -8964,14 +8376,8 @@ type ConfigureReceiptWithReadback = AgentConfigureResult & {
 async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
   beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
   if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no fast switch. Settings were not changed.");
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && state.session_id === meta.vendor_session_id ? state : null;
-  };
-  const initial = idle();
-  if (!initial) return null;
+  const initial = readAcpMachineState(meta);
+  if (!(initial?.ready && initial.state === "idle" && initial.session_id === meta.vendor_session_id)) return null;
   let options = initial.started?.config_option_ids ?? [];
   let values: { id?: unknown; currentValue?: unknown }[] | undefined;
   let confirmedFamily: string | null = null;
@@ -8980,14 +8386,11 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
     if (value === null) continue;
     if (!options.includes(configId))
       throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_UNSUPPORTED: ${configId} is not among this seat's settings.`, 2);
-    const issued = await withExecutionNativeAdmission(name, () => {
-      if (!idle()) throw agentConfigureNotReady(name);
-      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
-      beforeChange();
-      beforeExecutionEffect(name);
-      const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId, value } }]);
-      return { requestId: item.request_id!, offset };
-    });
+    const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+    beforeChange();
+    beforeConfigurationEffect();
+    const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId, value } }]);
+    const issued = { requestId: item.request_id!, offset };
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true) throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_REFUSED: The official ACP did not accept the setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
     const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
@@ -9009,11 +8412,11 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
   if (model !== null && observedModel !== confirmedFamily)
     throw new AitermError("ANTIGRAVITY_ACP_CONFIG_UNCONFIRMED: The official ACP's model does not match the request.", 2);
   // The resume recipe needs meta.model and the template to agree, so both hold the observed family, not the requested ID.
-  if (readbackModel) withExecutionPreparation(name, () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    meta.model = readbackModel;
-    writeAgentMetadata(meta);
-  });
+  if (readbackModel) {
+  if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  meta.model = readbackModel;
+  writeAgentMetadata(meta);
+}
   return { schema: "aiterm.agent-configure-result.v1", session_id: name, provider: "antigravity", harness: "antigravity-machine",
     model, reasoning_effort: effort, fast: typeof meta.fast === "boolean" ? meta.fast : null, applies_from: "next_turn",
     ...(readbackModel && values ? { acp_readback: { model: readbackModel,
@@ -9023,13 +8426,8 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
 async function configureOpenCodeSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
   beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
   if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "OpenCode has no fast switch. Settings were not changed.");
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && state.session_id === meta.vendor_session_id ? state : null;
-  };
-  if (!idle()) return null;
+  const state = readAcpMachineState(meta);
+  if (!(state?.ready && state.state === "idle" && state.session_id === meta.vendor_session_id)) return null;
   let values: { id?: unknown; currentValue?: unknown }[] = [];
   const current = (id: string): string | null => {
     const value = values.find(option => option?.id === id)?.currentValue;
@@ -9037,14 +8435,11 @@ async function configureOpenCodeSeat(name: string, meta: AgentMetadata, model: s
   };
   for (const [configId, value] of [["model", model], ["effort", effort]] as const) {
     if (value === null) continue;
-    const issued = await withExecutionNativeAdmission(name, () => {
-      if (!idle()) throw agentConfigureNotReady(name);
-      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
-      beforeChange();
-      beforeExecutionEffect(name);
-      const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId, value } }]);
-      return { requestId: item.request_id!, offset };
-    });
+    const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+    beforeChange();
+    beforeConfigurationEffect();
+    const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId, value } }]);
+    const issued = { requestId: item.request_id!, offset };
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true) throw new AitermError(`OPENCODE_ACP_CONFIG_REFUSED: OpenCode did not accept ${configId}=${value} (${JSON.stringify(answer).slice(0, 200)}).`, 2);
     const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
@@ -9052,11 +8447,11 @@ async function configureOpenCodeSeat(name: string, meta: AgentMetadata, model: s
     if (current(configId) !== value) throw new AitermError(`OPENCODE_ACP_CONFIG_UNCONFIRMED: Could not confirm ${configId}=${value} from OpenCode.`, 2);
   }
   const readbackModel = current("model");
-  if (readbackModel) withExecutionPreparation(name, () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    meta.model = readbackModel;
-    writeAgentMetadata(meta);
-  });
+  if (readbackModel) {
+  if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  meta.model = readbackModel;
+  writeAgentMetadata(meta);
+}
   return { schema: "aiterm.agent-configure-result.v1", session_id: name, provider: "opencode", harness: "opencode-machine",
     model, reasoning_effort: effort, fast: typeof meta.fast === "boolean" ? meta.fast : null, applies_from: "next_turn",
     ...(readbackModel ? { acp_readback: { model: readbackModel, reasoning_effort: current("effort") } } : {}) };
@@ -9076,36 +8471,27 @@ async function configureCursorMachineSeat(name: string, meta: AgentMetadata, mod
       }
     }
   }
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && (!meta.vendor_session_id || state.session_id === meta.vendor_session_id) ? state : null;
-  };
-  const initial = idle();
-  if (!initial) return null;
+  const initial = readAcpMachineState(meta);
+  if (!(initial?.ready && initial.state === "idle" && (!meta.vendor_session_id || initial.session_id === meta.vendor_session_id))) return null;
   const rawEffectiveModel = model ?? meta.model ?? initial.current?.model ?? initial.started?.model ?? null;
   const baseModel = rawEffectiveModel ? rawEffectiveModel.replace(/-fast$/, "") : null;
   const effectiveFast = fast ?? (meta.fast === true);
   const modelArg = baseModel ? cursorModelArgument(baseModel, effort, effectiveFast) : null;
   if (modelArg) {
-    const issued = await withExecutionNativeAdmission(name, () => {
-      if (!idle()) throw agentConfigureNotReady(name);
-      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
-      beforeChange();
-      beforeExecutionEffect(name);
-      const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_model", modelId: modelArg } }]);
-      return { requestId: item.request_id!, offset };
-    });
+    const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+    beforeChange();
+    beforeConfigurationEffect();
+    const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_model", modelId: modelArg } }]);
+    const issued = { requestId: item.request_id!, offset };
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true)
       throw new AitermError(`CURSOR_ACP_CONFIG_REFUSED: The official ACP did not accept the model setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
   }
-  if (model) withExecutionPreparation(name, () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    meta.model = model;
-    writeAgentMetadata(meta);
-  });
+  if (model) {
+  if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  meta.model = model;
+  writeAgentMetadata(meta);
+}
   if (fast !== null) recordAgentFast(meta, fast);
   return {
     schema: "aiterm.agent-configure-result.v1",
@@ -9134,14 +8520,8 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
       }
     }
   }
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && (!meta.vendor_session_id || state.session_id === meta.vendor_session_id) ? state : null;
-  };
-  const initial = idle();
-  if (!initial) return null;
+  const initial = readAcpMachineState(meta);
+  if (!(initial?.ready && initial.state === "idle" && (!meta.vendor_session_id || initial.session_id === meta.vendor_session_id))) return null;
   if (!model && fast !== null && bin) {
     const currentModel = meta.model ?? initial.current?.model ?? initial.started?.model ?? null;
     if (currentModel) {
@@ -9163,14 +8543,11 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
     const request: Record<string, unknown> = configIds.includes("model")
       ? { subtype: "set_config_option", configId: "model", value: nextModel }
       : { subtype: "set_model", modelId: nextModel };
-    const issued = await withExecutionNativeAdmission(name, () => {
-      if (!idle()) throw agentConfigureNotReady(name);
-      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
-      beforeChange();
-      beforeExecutionEffect(name);
-      const [item] = appendAcpInput(meta, [{ type: "control", request }]);
-      return { requestId: item.request_id!, offset };
-    });
+    const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+    beforeChange();
+    beforeConfigurationEffect();
+    const [item] = appendAcpInput(meta, [{ type: "control", request }]);
+    const issued = { requestId: item.request_id!, offset };
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true)
       throw new AitermError(`GROK_ACP_CONFIG_REFUSED: The official ACP did not accept the model setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
@@ -9184,14 +8561,11 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
   if (effort) {
     if (configIds.length > 0 && !configIds.includes("reasoning_effort"))
       throw new AitermError("GROK_ACP_CONFIG_UNSUPPORTED: reasoning_effort is not among this model's settings.", 2);
-    const issued = await withExecutionNativeAdmission(name, () => {
-      if (!idle()) throw agentConfigureNotReady(name);
-      const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
-      beforeChange();
-      beforeExecutionEffect(name);
-      const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId: "reasoning_effort", value: effort } }]);
-      return { requestId: item.request_id!, offset };
-    });
+    const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
+    beforeChange();
+    beforeConfigurationEffect();
+    const [item] = appendAcpInput(meta, [{ type: "control", request: { subtype: "set_config_option", configId: "reasoning_effort", value: effort } }]);
+    const issued = { requestId: item.request_id!, offset };
     const answer = await waitAcpControlReply(meta, issued.requestId, issued.offset);
     if (answer.ok !== true)
       throw new AitermError(`GROK_ACP_CONFIG_REFUSED: The official ACP did not accept the reasoning_effort setting (${JSON.stringify(answer).slice(0, 200)}).`, 2);
@@ -9201,11 +8575,11 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
       if (typeof found === "string") confirmedEffort = found;
     }
   }
-  if (model) withExecutionPreparation(name, () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    meta.model = model;
-    writeAgentMetadata(meta);
-  });
+  if (model) {
+  if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  meta.model = model;
+  writeAgentMetadata(meta);
+}
   if (fast !== null) recordAgentFast(meta, fast);
   else if (model) recordAgentFast(meta, nextModel !== model || modelIsFastVariant("grok", model));
   return {
@@ -9240,10 +8614,6 @@ async function configureAgentInLock(
   if (meta.kind === "opencode") return configureOpenCodeSeat(name, meta, model, effort, fast, beforeChange);
   let seatEnv: NodeJS.ProcessEnv | null | undefined;
   const claudeSeatEnv = async () => seatEnv === undefined ? (seatEnv = await claudeSeatCatalogEnv(name, meta)) : seatEnv;
-  // A close or relaunch can come during an awaited vendor check: nothing is changed on another launch.
-  const sameLaunch = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-  };
   // Codexは回答を流している間、動作中の行を出さない（ADR 0101）。送信と同じく記録の番の開始を見て、動いている席へ命令を打たない。
   // A running Claude turn is changed in place only for model/effort(low-max), with no goal running (model-configuration.md, b8).
   let inTurn = false;
@@ -9274,10 +8644,8 @@ async function configureAgentInLock(
   });
   const rememberModel = (): void => {
     if (!model) return;
-    withExecutionPreparation(name, () => {
-      meta.model = model;
-      writeAgentMetadata(meta);
-    });
+    meta.model = model;
+    writeAgentMetadata(meta);
   };
   if (meta.kind === "antigravity") {
     if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no low-latency fast switch. Settings were not changed.");
@@ -9288,7 +8656,6 @@ async function configureAgentInLock(
     const current = antigravityCurrentModel(captureScreen(name, AGENT_TUI_READY_LINES), catalog);
     if (!current) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: Could not confirm the seat's current model", 2);
     const requested = await resolveAntigravityModel(catalog, model, effort, current, () => antigravityModelChoices(bin, cwd));
-    sameLaunch();
     const target = catalog.models.find(item => item.id === requested)!;
     if (target.id !== current) {
       const config = path.join(meta.antigravity_home!, "settings.json");
@@ -9305,7 +8672,7 @@ async function configureAgentInLock(
         } finally { restoreJsonSetting(config, before, ["model"]); }
       });
     }
-    withExecutionPreparation(name, () => { meta.model = target.id; meta.fast = false; writeAgentMetadata(meta); });
+    meta.model = target.id; meta.fast = false; writeAgentMetadata(meta);
     return { ...configured(), model: target.id, reasoning_effort: target.default_effort };
   }
   // fast: true は、modelやeffortを替える前に対応を確かめる（断る時は何も変えない）。
@@ -9392,7 +8759,6 @@ async function configureAgentInLock(
         }
       }
     }
-    sameLaunch();
     // Cursor TUIの `/model <base model>` はmodelを直接切り替える一方、flatten済みcatalog ID
     // （例: gpt-5.6-luna-high）を渡すとno matchesのfilter画面へ入る。effortは標準model pickerの
     // parameter editorで選び、同じsessionと会話contextを保つ。
@@ -9455,7 +8821,6 @@ async function configureAgentInLock(
         }
       }
     }
-    sameLaunch();
     if (model || effort) {
       // `/model` はGrokが利用者の既定（[models].default）へも書くので、切り替えの直前の値へ戻す。
       beforeChange();
@@ -9849,7 +9214,6 @@ async function prepareColdCodexRecovery(meta: AgentMetadata): Promise<AgentResum
   assertFailedCodexNativeAbsent(meta, await readProcessTableAhead());
   const attempt = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: meta.resumed_from })!;
   const proof = captureCodexRecoveryProof(meta);
-  assertFailedCodexNativeAbsent(meta, await readProcessTableAhead());
   if (!isDeepStrictEqual(loadAgentMetadata(meta.aiterm_session), meta) || !isDeepStrictEqual(failedCodexResumeRecipe(meta), recipe))
     throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const value: AgentResumeRecoveryOrigin = { schema: "aiterm.agent-resume-recovery-origin.v1", launch_id: meta.launch_id,
@@ -9857,7 +9221,6 @@ async function prepareColdCodexRecovery(meta: AgentMetadata): Promise<AgentResum
     recipe_digest: agentResumeRecipeDigest(readAgentResumeRecipe(meta)!), resume_proof_digest: codexResumeProofDigest(proof),
     previous_native_digest: agentResumeRecordDigest(native) };
   writeAgentResumeRecoveryOrigin(meta, value);
-  if (!isDeepStrictEqual(confirmedAgentResumeRecoveryOrigin(meta), value)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   return value;
 }
 
@@ -9905,20 +9268,16 @@ async function completeFailedCodexResume(meta: AgentMetadata, readyTimeout: numb
     const ui = {
       screen: () => captureScreen(name, AGENT_TUI_READY_LINES),
       command: async (command: string) => {
-        await withExecutionNativeAdmission(name, () => {
-          verify();
-          const draft = codexRecoveryComposer(captureScreen(name, AGENT_TUI_READY_LINES));
-          // shortcut: only the accepted native empty composer/placeholder layout; other layouts remain unknown.
-          if (draft !== "" && draft !== "Ask Codex to do anything") throw unavailable();
-          send(name, command, { enter: false, force: true, raw: true, mark: false, rtk: false, preserveAgentOperation: true });
-        });
+        verify();
+        const draft = codexRecoveryComposer(captureScreen(name, AGENT_TUI_READY_LINES));
+        // shortcut: only the accepted native empty composer/placeholder layout; other layouts remain unknown.
+        if (draft !== "" && draft !== "Ask Codex to do anything") throw unavailable();
+        send(name, command, { enter: false, force: true, raw: true, mark: false, rtk: false, preserveAgentOperation: true });
         await sleep(AGENT_SUBMIT_DELAY_MS);
-        await withExecutionNativeAdmission(name, () => {
-          verify();
-          // Never submit a slash command concatenated with an existing draft.
-          if (codexRecoveryComposer(captureScreen(name, AGENT_TUI_READY_LINES)) !== command) throw unavailable();
-          sendKey(name, "Enter", { preserveAgentOperation: true });
-        });
+        verify();
+        // Never submit a slash command concatenated with an existing draft.
+        if (codexRecoveryComposer(captureScreen(name, AGENT_TUI_READY_LINES)) !== command) throw unavailable();
+        sendKey(name, "Enter", { preserveAgentOperation: true });
       },
       text: (text: string) => { verify(); send(name, text, { enter: false, force: true, raw: true, mark: false, rtk: false, preserveAgentOperation: true }); },
       key: (...keys: string[]) => { verify(); sendMenuChoice(name, ...keys); },
@@ -9976,7 +9335,6 @@ async function completeFailedCodexResume(meta: AgentMetadata, readyTimeout: numb
 
 /** Prepare only a retained conversation whose native session is confirmed absent. */
 function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
-  assertExecutionResumeSupported();
   const unavailable = () => new AgentResumeUnavailableError(meta.aiterm_session);
   const absent = () => {
     const native = observeExecutionNativeSessions(meta.aiterm_session);
@@ -9993,14 +9351,12 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
       || (meta.model && meta.model !== retained.model) || (template.model && template.model !== retained.model)
       || (template.reasoning_effort && template.reasoning_effort !== retained.effort) || template.cwd !== meta.cwd || template.executable !== meta.agent_executable
       || template.configuration_root !== meta.codex_home) throw unavailable();
-    withExecutionPreparation(meta.aiterm_session, () => {
-      bindCodexTranscriptSession(meta);
-      if (meta.vendor_session_id !== retained.session_id) throw unavailable();
-      meta.model = retained.model;
-      writeAgentMetadata(meta);
-      writeAgentResumeTemplate(meta, { ...template, model: retained.model, reasoning_effort: retained.effort,
-        reasoning_effort_source: retained.effort === null ? "vendor_default" as const : undefined });
-    });
+    bindCodexTranscriptSession(meta);
+    if (meta.vendor_session_id !== retained.session_id) throw unavailable();
+    meta.model = retained.model;
+    writeAgentMetadata(meta);
+    writeAgentResumeTemplate(meta, { ...template, model: retained.model, reasoning_effort: retained.effort,
+      reasoning_effort_source: retained.effort === null ? "vendor_default" as const : undefined });
   }
   if (!meta.vendor_session_id) throw unavailable();
   const recipe = refreshAgentResumeRecipe(meta);
@@ -10010,8 +9366,6 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
     launch_id: meta.launch_id, socket: SOCK, at: new Date().toISOString(), anchor: `restart:${meta.launch_id}`,
     recipe_digest: agentResumeRecipeDigest(recipe), ...(proof ? { resume_proof_digest: codexResumeProofDigest(proof) } : {}) };
   confirmedAgentResumeRecipe(meta, lifecycle);
-  absent();
-  if (!isDeepStrictEqual(loadAgentMetadata(meta.aiterm_session), meta)) throw unavailable();
   return lifecycle;
 }
 
@@ -10021,7 +9375,7 @@ function commitWorkingAgentResume(previous: AgentMetadata, lifecycle: AgentLifec
   if (native.state !== "known" || native.sessions.some(row => row.session_id === name)
     || !isDeepStrictEqual(loadAgentMetadata(name), previous) || readAgentLifecycle(previous))
     throw new AgentResumeUnavailableError(name);
-  withExecutionPreparation(name, () => writeAgentLifecycle(previous, lifecycle));
+  writeAgentLifecycle(previous, lifecycle);
 }
 
 // Far beyond a live stop (TERM grace 5 s, KILL wait 2 s, then the native close), also under a heavily loaded host.
@@ -10040,14 +9394,11 @@ function closeOrphanedStopPane(meta: AgentMetadata, lifecycle: AgentLifecycle, n
   const rows = tableRows(table), root = rows.find(row => row.pid === lifecycle.pane.pid && !row.zombie);
   if (!root || root.started_identity !== lifecycle.pane.started_identity || processSubtree(rows, root.pid).length !== 1) return false;
   try {
-    withExecutionPreparation(meta.aiterm_session, () => {
-      if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw new AgentResumeUnavailableError(meta.aiterm_session);
-      withNativeSessionTarget(proof, () => verifyAgentResumeNative(loadAgentMetadata(meta.aiterm_session), proof, meta.launch_id, true), () => {
-        bindExecutionNativeTarget(meta.aiterm_session, nativeId);
-        beforeExecutionEffect(meta.aiterm_session);
-        if (tmux("kill-session", "-t", nativeId).code !== 0) throw new AgentResumeUnavailableError(meta.aiterm_session);
-      }, true);
-    });
+    if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw new AgentResumeUnavailableError(meta.aiterm_session);
+    withNativeSessionTarget(proof, () => verifyAgentResumeNative(loadAgentMetadata(meta.aiterm_session), proof, meta.launch_id, true), () => {
+      beforeConfigurationEffect();
+      if (tmux("kill-session", "-t", nativeId).code !== 0) throw new AgentResumeUnavailableError(meta.aiterm_session);
+    }, true);
   } catch { return false; } // not proven: the seat stays refused, never guessed
   const after = observeExecutionNativeSessions(meta.aiterm_session);
   return after.state === "known" && !after.sessions.some(row => row.session_id === meta.aiterm_session);
@@ -10068,10 +9419,8 @@ function settleInterruptedStop(meta: AgentMetadata, table?: ProcessTable): Agent
   if (current && !closeOrphanedStopPane(meta, lifecycle, current.native_id, table)) return null;
   if (!current && tableRows(table).some(row => row.pid === pane.pid && row.started_identity === pane.started_identity)) return null;
   const settled: AgentLifecycle = { ...lifecycle, state: "hibernated", at: new Date().toISOString() };
-  withExecutionPreparation(meta.aiterm_session, () => {
-    if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw new AgentResumeUnavailableError(meta.aiterm_session);
-    writeAgentLifecycle(meta, settled);
-  });
+  if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw new AgentResumeUnavailableError(meta.aiterm_session);
+  writeAgentLifecycle(meta, settled);
   return settled;
 }
 
@@ -10100,8 +9449,8 @@ export function settleInterruptedResume(meta: AgentMetadata, pinnedBirth?: Proce
       const read = pinnedBirth ?? readProcessStarts([pinned.pane_pid], process.platform)[0];
       if (read.detail !== "missing_pid" && (read.start === null || read.start === pinned.pane_started_identity)) return false;
     }
-    withExecutionPreparation(meta.aiterm_session, () => abandonAgentResumeAttempt(meta, attempt,
-      { generation: generation?.launch_id ?? null, native_sessions_known: true, next_pane: pinned ? `pid ${pinned.pane_pid} not running` : "never created" }));
+    abandonAgentResumeAttempt(meta, attempt,
+      { generation: generation?.launch_id ?? null, native_sessions_known: true, next_pane: pinned ? `pid ${pinned.pane_pid} not running` : "never created" });
     return true;
   } catch { return false; } // a record that cannot be read or proven stays as it is: the seat stays refused, never guessed
 }
@@ -10276,7 +9625,6 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       attempted_at: attemptedAt, attempt_record: attemptRecord, vendor_reason: vendorReason }, error);
   };
   try {
-  assertExecutionResumeSupported();
   const saveOnFailure = confirmedAgentResumeRecipe(previous, lifecycle);
   const replacement = antigravity?.replacement;
   const confirmed: AgentResumeRecipe = replacement
@@ -10344,88 +9692,84 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     phase = "generation_preparation";
     const coldTable = cold ? await readProcessTableAhead() : undefined;
     const leftoverTable = recipe.harness === "codex-machine" ? await readProcessTableAhead() : undefined;
-    await withExecutionNativeAdmission(name, () => {
-      if (!isDeepStrictEqual(loadAgentMetadata(name), previous) || sessionExists(name)) throw uncertain();
-      if (!isDeepStrictEqual(resumeSourceRecord(previous), lifecycle)
-        || agentResumeRecipeDigest(readAgentResumeRecipe(previous)!) !== lifecycle.recipe_digest) throw uncertain();
-      if (cold) assertFailedCodexNativeAbsent(previous, coldTable);
-      if (previous.kind === "codex" && codexResumeProofDigest(readCodexResumeProof(previous)) !== lifecycle.resume_proof_digest) throw uncertain();
-      publishAgentGeneration(previous);
-      next = previous.kind === "claude"
-        ? createClaudeAgentMetadata(name, recipe.cwd, "none", null, null, lineage, recipe.model, recipe.reasoning_effort, undefined, recipe.settings_env ?? null)
-        : previous.kind === "cursor"
-          ? createCursorAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
-          : previous.kind === "grok"
-            ? createGrokAgentMetadata("grok", name, recipe.cwd, "none", previous.grok_auth_path ?? null, previous.write_scope, lineage)
-            : previous.kind === "antigravity"
-              ? createAntigravityAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
-              : previous.kind === "opencode"
-              ? createOpenCodeAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
-              : createCodexAgentMetadata(name, recipe.cwd, "none", { model: recipe.model, effort: recipe.reasoning_effort }, previous.write_scope, lineage);
-      next.vendor_session_id = previous.vendor_session_id; next.resumed_from = previous.launch_id;
-      next.launch_operation_id = previous.launch_operation_id; next.launch_request_digest = previous.launch_request_digest;
-      next.model = recipe.model; next.fast = false; next.agent_executable = recipe.executable;
-      if (previous.seat_role === "resident" || (seatRole === "resident" && previous.parent_session_id === "host-root" && previous.delegation_depth === 1)) {
-        next.seat_role = "resident";
-      }
-      if (recipe.harness === "claude-machine") next.claude_harness = "claude-machine";
-      if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
-      if (recipe.harness === "cursor-machine") next.cursor_harness = "cursor-machine";
-      if (recipe.harness === "grok-machine") next.grok_harness = "grok-machine";
-      if (recipe.harness === "antigravity-machine") next.antigravity_harness = "antigravity-machine";
-      const callerMcp = caller?.precedence ?? antigravity?.caller_mcp ?? previous.caller_mcp;
-      if (callerMcp) next.caller_mcp = callerMcp;
-      if (isAcpMachineSeat(next) && (antigravity?.auto_approve ?? previous.auto_approve) === true && previous.write_scope !== "read-only") next.auto_approve = true;
-      if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
-      if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
-      if (previous.codex_caller_prompt_file) next.codex_caller_prompt_file = previous.codex_caller_prompt_file;
-      if (previous.codex_caller_mcp_file) next.codex_caller_mcp_file = previous.codex_caller_mcp_file;
-      if (previous.cursor_caller_prompt_file) next.cursor_caller_prompt_file = previous.cursor_caller_prompt_file;
-      if (previous.cursor_caller_mcp_dir) next.cursor_caller_mcp_dir = previous.cursor_caller_mcp_dir;
-      if (previous.grok_caller_prompt_file) next.grok_caller_prompt_file = previous.grok_caller_prompt_file;
-      if (previous.grok_caller_mcp_file) next.grok_caller_mcp_file = previous.grok_caller_mcp_file;
-      if (previous.antigravity_caller_mcp_dir) next.antigravity_caller_mcp_dir = previous.antigravity_caller_mcp_dir;
-      if (isWin) next.windows_launch_exit_tracked = true;
-      if (next.kind === "claude") next.claude_home = recipe.configuration_root;
-      else if (next.kind === "cursor") next.cursor_home = recipe.configuration_root;
-      else if (next.kind === "grok") next.grok_home = recipe.configuration_root;
-      else if (next.kind === "antigravity") next.antigravity_home = recipe.configuration_root;
-      else if (next.kind === "codex") next.codex_home = recipe.configuration_root;
-      if (next.kind === "opencode") {
-        if (recipe.allowed_providers) next.opencode_providers = recipe.allowed_providers;
-        next.opencode_env_vars = Object.keys(recipe.environment);
-        if (previous.opencode_caller_prompt_file) next.opencode_caller_prompt_file = previous.opencode_caller_prompt_file;
-        if (previous.opencode_caller_mcp_file) next.opencode_caller_mcp_file = previous.opencode_caller_mcp_file;
-      }
-      if (previous.write_scope !== undefined) next.write_scope = previous.write_scope;
-      // A resumed fork stays read-only (ADR 0140): argv and env derive from fork_of.
-      if (previous.fork_of) next.fork_of = previous.fork_of;
-      writeAgentMetadata(next); initializeAgentActivity(next);
-      // A replaced fuel is saved only when the session is open with the new model (saveResumeReady).
-      writeAgentResumeRecipe(next, { ...(replacement ? saveOnFailure : saved), launch_id: next.launch_id });
-      attempt = { schema: "aiterm.agent-resume-attempt.v1", launch_id: previous.launch_id, next_launch_id: next.launch_id,
-        state: "resuming", at: new Date().toISOString(), recipe_digest: lifecycle.recipe_digest };
-      phase = "attempt_save"; attemptRecord = "unknown";
-      writeAgentResumeAttempt(previous, attempt);
-      const shell = isWin ? "pwsh" : "bash";
-      phase = "native_create"; attemptedAt = new Date().toISOString();
-      openSessionInternal(name, shell, [], true);
-      if (!held) typeLaunch(next, shell);
-    });
+    if (!isDeepStrictEqual(loadAgentMetadata(name), previous) || sessionExists(name)) throw uncertain();
+    if (!isDeepStrictEqual(resumeSourceRecord(previous), lifecycle)
+      || agentResumeRecipeDigest(readAgentResumeRecipe(previous)!) !== lifecycle.recipe_digest) throw uncertain();
+    if (cold) assertFailedCodexNativeAbsent(previous, coldTable);
+    if (previous.kind === "codex" && codexResumeProofDigest(readCodexResumeProof(previous)) !== lifecycle.resume_proof_digest) throw uncertain();
+    publishAgentGeneration(previous);
+    next = previous.kind === "claude"
+      ? createClaudeAgentMetadata(name, recipe.cwd, "none", null, null, lineage, recipe.model, recipe.reasoning_effort, undefined, recipe.settings_env ?? null)
+      : previous.kind === "cursor"
+        ? createCursorAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
+        : previous.kind === "grok"
+          ? createGrokAgentMetadata("grok", name, recipe.cwd, "none", previous.grok_auth_path ?? null, previous.write_scope, lineage)
+          : previous.kind === "antigravity"
+            ? createAntigravityAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
+            : previous.kind === "opencode"
+            ? createOpenCodeAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
+            : createCodexAgentMetadata(name, recipe.cwd, "none", { model: recipe.model, effort: recipe.reasoning_effort }, previous.write_scope, lineage);
+    next.vendor_session_id = previous.vendor_session_id; next.resumed_from = previous.launch_id;
+    next.launch_operation_id = previous.launch_operation_id; next.launch_request_digest = previous.launch_request_digest;
+    next.model = recipe.model; next.fast = false; next.agent_executable = recipe.executable;
+    if (previous.seat_role === "resident" || (seatRole === "resident" && previous.parent_session_id === "host-root" && previous.delegation_depth === 1)) {
+      next.seat_role = "resident";
+    }
+    if (recipe.harness === "claude-machine") next.claude_harness = "claude-machine";
+    if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
+    if (recipe.harness === "cursor-machine") next.cursor_harness = "cursor-machine";
+    if (recipe.harness === "grok-machine") next.grok_harness = "grok-machine";
+    if (recipe.harness === "antigravity-machine") next.antigravity_harness = "antigravity-machine";
+    const callerMcp = caller?.precedence ?? antigravity?.caller_mcp ?? previous.caller_mcp;
+    if (callerMcp) next.caller_mcp = callerMcp;
+    if (isAcpMachineSeat(next) && (antigravity?.auto_approve ?? previous.auto_approve) === true && previous.write_scope !== "read-only") next.auto_approve = true;
+    if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
+    if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
+    if (previous.codex_caller_prompt_file) next.codex_caller_prompt_file = previous.codex_caller_prompt_file;
+    if (previous.codex_caller_mcp_file) next.codex_caller_mcp_file = previous.codex_caller_mcp_file;
+    if (previous.cursor_caller_prompt_file) next.cursor_caller_prompt_file = previous.cursor_caller_prompt_file;
+    if (previous.cursor_caller_mcp_dir) next.cursor_caller_mcp_dir = previous.cursor_caller_mcp_dir;
+    if (previous.grok_caller_prompt_file) next.grok_caller_prompt_file = previous.grok_caller_prompt_file;
+    if (previous.grok_caller_mcp_file) next.grok_caller_mcp_file = previous.grok_caller_mcp_file;
+    if (previous.antigravity_caller_mcp_dir) next.antigravity_caller_mcp_dir = previous.antigravity_caller_mcp_dir;
+    if (isWin) next.windows_launch_exit_tracked = true;
+    if (next.kind === "claude") next.claude_home = recipe.configuration_root;
+    else if (next.kind === "cursor") next.cursor_home = recipe.configuration_root;
+    else if (next.kind === "grok") next.grok_home = recipe.configuration_root;
+    else if (next.kind === "antigravity") next.antigravity_home = recipe.configuration_root;
+    else if (next.kind === "codex") next.codex_home = recipe.configuration_root;
+    if (next.kind === "opencode") {
+      if (recipe.allowed_providers) next.opencode_providers = recipe.allowed_providers;
+      next.opencode_env_vars = Object.keys(recipe.environment);
+      if (previous.opencode_caller_prompt_file) next.opencode_caller_prompt_file = previous.opencode_caller_prompt_file;
+      if (previous.opencode_caller_mcp_file) next.opencode_caller_mcp_file = previous.opencode_caller_mcp_file;
+    }
+    if (previous.write_scope !== undefined) next.write_scope = previous.write_scope;
+    // A resumed fork stays read-only (ADR 0140): argv and env derive from fork_of.
+    if (previous.fork_of) next.fork_of = previous.fork_of;
+    writeAgentMetadata(next); initializeAgentActivity(next);
+    // A replaced fuel is saved only when the session is open with the new model (saveResumeReady).
+    writeAgentResumeRecipe(next, { ...(replacement ? saveOnFailure : saved), launch_id: next.launch_id });
+    attempt = { schema: "aiterm.agent-resume-attempt.v1", launch_id: previous.launch_id, next_launch_id: next.launch_id,
+      state: "resuming", at: new Date().toISOString(), recipe_digest: lifecycle.recipe_digest };
+    phase = "attempt_save"; attemptRecord = "unknown";
+    writeAgentResumeAttempt(previous, attempt);
+    const shell = isWin ? "pwsh" : "bash";
+    phase = "native_create"; attemptedAt = new Date().toISOString();
+    openSessionInternal(name, shell, [], true);
+    if (!held) typeLaunch(next, shell);
     if (held) {
       const receipt = held as NativeSessionReceipt;
       phase = "native_identity";
       const births = await readProcessStartsAsync([receipt.server_pid, receipt.pane_pid], process.platform);
-      await withExecutionNativeAdmission(name, () => {
-        try {
-          verifyCreatedNative(unbornNative(receipt));
-          record(receipt, births);
-        } catch (error) {
-          createdNativeRollback()?.();
-          throw error;
-        }
-        typeLaunch(next!, isWin ? "pwsh" : "bash");
-      });
+      try {
+        verifyCreatedNative(unbornNative(receipt));
+        record(receipt, births);
+      } catch (error) {
+        createdNativeRollback()?.();
+        throw error;
+      }
+      typeLaunch(next!, isWin ? "pwsh" : "bash");
     }
     function typeLaunch(next: AgentMetadata, shell: "pwsh" | "bash"): void {
       phase = "environment_setup";
@@ -10475,7 +9819,6 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       const failed = await applyLaunchFast(name, resumed);
       if (failed || resumed.fast !== true) throw uncertain();
     }
-    if (loadAgentMetadata(name).launch_id !== resumed.launch_id) throw uncertain();
     phase = "ready_save";
     saveResumeReady(previous, resumed, { ...saved, launch_id: resumed.launch_id }, attempt!);
     return resumed;
@@ -10518,7 +9861,6 @@ export async function dispatchAgentTurn(
   text: string,
   o: AgentDispatchOpts = {},
 ): Promise<AgentDispatchReceipt> {
-  assertExecutionContext(name);
   assertSessionName(name);
   loadAgentMetadataForSend(name);
   return withAgentSendLock(name, async () => {
@@ -10652,7 +9994,7 @@ async function dispatchAgentTurnInLock(
   await submitAgentComposerText(name, meta.kind, dispatchText, {
     inputMeta: meta,
     force: o.force, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
-    admission: "native", subject: "prompt",
+    subject: "prompt",
     promptUuid: inputId ? claudeInputUuid(inputId) : undefined,
     images: o.images,
     preparedClaudeContent,
@@ -10663,8 +10005,6 @@ async function dispatchAgentTurnInLock(
       if (pendingSend?.direct && meta.kind === "claude" && readClaudeOperationMarker(meta)) {
         throw new DirectSendMissed(readClaudeMachineState(meta)?.state !== "idle");
       }
-      captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
-        event_cursor: startOffset, operation_id: operationId, turn_id: null, steer_id: null } });
       recordInterimBoundary(meta, startOffset, operationId);
       if (meta.kind === "claude") {
         // durable／anonymousを分岐する前に同じsend preflightを通す。拒否されるpromptの
@@ -10828,7 +10168,6 @@ export async function sendAgentMessage(
     /** The work itself, which outlives an early answer: shutdown waits for it, not for this call's result. */
     behind?: (work: Promise<unknown>) => void } = {},
 ): Promise<AgentSendReceipt> {
-  assertExecutionContext(name);
   assertSessionName(name);
   loadAgentMetadataForSend(name);
   const images = validateAttachedImages(o.images);
@@ -11008,7 +10347,7 @@ async function steerRunningTurn(
   // Claudeのoperation相関は変えない。差し込みは実行中turnの一部であり、新しいturnを予約しない。
   await submitAgentComposerText(name, meta.kind, text, {
     force: true, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
-    admission: "native", subject: "injected text",
+    subject: "injected text",
     inputMeta: meta,
     images: o.images,
     preparedClaudeContent,
@@ -11061,10 +10400,8 @@ async function steerRunningTurn(
       throw error;
     }
     const queuedTable = await sendProcessTable();
-    await withExecutionNativeAdmission(name, () => {
-      assertAgentSendHarness(name, meta, true, false, queuedTable);
-      if (queued(captureScreen(name, AGENT_TUI_READY_LINES))) sendKey(name, "Enter");
-    });
+    assertAgentSendHarness(name, meta, true, false, queuedTable);
+    if (queued(captureScreen(name, AGENT_TUI_READY_LINES))) sendKey(name, "Enter");
     if (!await waitSteerScreen(name, screen => !queued(screen), stillRunning)) {
       const error = new AitermError(
         `STEER_STILL_QUEUED vendor=${meta.kind} session=${name}\n` +
@@ -11110,7 +10447,6 @@ export async function runClaudeOperation({
   text?: string | null;
   before_send?: import("./agent-shared.js").BeforeAgentSend;
 }): Promise<ClaudeOperationResult> {
-  if (action === "issue") assertExecutionContext(name);
   assertSessionName(name);
   if (action !== "issue" && action !== "recover") {
     throw new AitermError("Specify \"issue\" or \"recover\" for action", 2);
@@ -11164,7 +10500,7 @@ function inspectClaudeOperation(
   if (!hasClaudeDispatchReceipt(meta, operationId)) {
     return { ...base, status: "unknown", raw_output: null, reason: "operation_not_found" };
   }
-  const done = completedClaudeOperationEvent(meta, operationId);
+  const done = latestAgentDoneEvent(meta, operationId);
   if (!done) return { ...base, status: "unknown", raw_output: null, reason: "result_unknown" };
   if (!meta.vendor_session_id && done.vendor_session_id) {
     bindAgentHarnessSession(meta, done);
@@ -11418,7 +10754,6 @@ export async function openAgent(
     fork_of?: AgentForkOf;
   } = {},
 ): Promise<[string, string]> {
-  assertExecutionContext(opts.session_name);
   return (await prepareAgentLaunch(kind, opts))() as [string, string];
 }
 
@@ -11615,8 +10950,6 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
     const unreadableBirths = (births: ProcessStart[]) =>
       `AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=creation_process_start_unreadable(${births.find(birth => !birth.start)?.detail})`;
     const create = (): [string, string] | Promise<[string, string]> => {
-      // The name can have been taken or gone dormant while the vendor check was awaited.
-      assertNoDormantSession(opts.session_name);
       if (launchOperationId !== null && sessionExists(opts.session_name as string)) {
         requireMatchingClaudeLaunch(opts.session_name as string, launchOperationId, launchRequestDigest as string);
         return existingAgentLaunchResult("claude", opts.session_name as string, model, effort);
@@ -11650,106 +10983,98 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
           held = null;
         }
         const lineageContext = createAgentLineageContext(kind, sid, lineageSeed);
-        if (hasExecutionCreationScope()) beforeExecutionEffect(sid);
-        const meta = withExecutionPreparation(sid, () => {
-          const meta = agentDone
-            ? kind === "claude"
-              ? createClaudeAgentMetadata(
-                  sid,
-                  cwd,
-                  opts.prompt ? "pending" : "none",
-                  launchOperationId,
-                  launchRequestDigest,
-                  lineageContext,
-                  model,
-                  effort,
-                  claudeRoot?.root,
-                  opts.settings_env ?? null,
-                )
-              : kind === "codex"
-              ? createCodexAgentMetadata(sid, cwd, opts.prompt ? "pending" : "none", { model, effort }, writeScope, lineageContext)
-              : kind === "opencode"
-                ? createOpenCodeAgentMetadata(sid, cwd ?? process.cwd(), opts.prompt ? "pending" : "none", writeScope, lineageContext)
-              : kind === "antigravity"
-                ? createAntigravityAgentMetadata(sid, cwd ?? process.cwd(), opts.prompt ? "pending" : "none", writeScope, lineageContext)
-              : kind === "cursor"
-                ? createCursorAgentMetadata(sid, cwd, opts.prompt ? "pending" : "none", writeScope, lineageContext)
-                : createGrokAgentMetadata(kind, sid, cwd, opts.prompt ? "pending" : "none", grokAuthPath, writeScope, lineageContext)
-            : null;
-          if (meta) {
-            // Metadata constructors publish their internally generated launch ID.
-            // Stamp its exact native creator before binding and any later input.
-            if (hasExecutionCreationScope()) meta.execution_native = executionCreatedNativeBinding(sid);
-            meta.agent_executable = bin;
-            // Caller name precedence: a server the seat's own config defines stays its own unless the entry says replace.
-            let callerMcp = opts.mcp_config ?? null;
-            if (callerMcp !== null) {
-              const applied = applyCallerPrecedence(callerMcp, ownMcpNames(meta, claudeEnv), ownHttpOnlyNames(meta));
-              callerMcp = applied.config;
-              meta.caller_mcp = applied.precedence;
-            }
-            if (meta.kind === "claude") writeClaudeCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
-            if (meta.kind === "codex") {
-              const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
-              assertCodexStdioEnv(callerMcp, name => seatEnv.get(name));
-              writeCodexCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
-            }
-            if (meta.kind === "grok" || meta.kind === "cursor" || meta.kind === "antigravity") {
-              // The seat's own environment: what ${NAME} in a header resolves to (and what a harness reads at run time).
-              const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
-              const write = meta.kind === "grok" ? writeGrokCallerFiles : meta.kind === "cursor" ? writeCursorCallerFiles : writeAntigravityCallerFiles;
-              write(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
-            }
-            if (meta.kind === "opencode") {
-              if (allowedProviders) meta.opencode_providers = allowedProviders;
-              meta.opencode_env_vars = envVars;
-              const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
-              writeOpenCodeCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
-            }
-            if (opts.fork_of) meta.fork_of = opts.fork_of;
-            if (opts.seat_role === "resident" && lineageContext.parentSessionId === "host-root" && lineageContext.delegationDepth === 1) {
-              meta.seat_role = "resident";
-            }
-            if (opts.claude_harness === "claude-machine" && meta.kind === "claude") meta.claude_harness = "claude-machine";
-            if (opts.codex_harness === "codex-machine" && meta.kind === "codex") meta.codex_harness = "codex-machine";
-            if (opts.cursor_harness === "cursor-machine" && meta.kind === "cursor") meta.cursor_harness = "cursor-machine";
-            if (opts.grok_harness === "grok-machine" && meta.kind === "grok") {
-              meta.grok_harness = "grok-machine";
-              // grok agent stdio assigns its own sessionId in session/new (unlike TUI --session-id).
-              meta.vendor_session_id = null;
-            }
-            if (opts.antigravity_harness === "antigravity-machine" && meta.kind === "antigravity") {
-              meta.antigravity_harness = "antigravity-machine";
-            }
-            if (opts.auto_approve === true && isAcpMachineSeat(meta)) meta.auto_approve = true;
-            if (isWin) meta.windows_launch_exit_tracked = true;
-            if (kind === "claude" || kind === "codex" || isAcpMachineSeat(meta)) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
-            // 席は通常の速度で始まる（Claude Code・Codexは起動の引数で明示する）。fast版のmodel IDで起こした時だけtrue。
-            meta.fast = opts.fast_state === true;
-            meta.model = opts.base_model !== undefined ? opts.base_model : model;
-            initializeAgentActivity(meta);
-            // The new physical shell is already pinned by its actual create receipt.
-            // Validate it before publishing metadata, then bind this internally
-            // generated managed launch. Model arguments cannot select this ID.
-            writeAgentMetadata(meta);
-            if (initialNative) {
-              const proof: AgentResumeNative = { schema: "aiterm.agent-resume-native.v1", launch_id: meta.launch_id, ...initialNative };
-              writeAgentResumeNative(meta, proof);
-              initialLaunch = meta; initialProof = proof;
-            }
-            const resumeRoot = kind === "claude" ? meta.claude_home!
-              : kind === "cursor" ? meta.cursor_home!
-              : kind === "grok" ? meta.grok_home!
-              : kind === "antigravity" ? meta.antigravity_home!
-              : kind === "opencode" ? openCodeDataDir(claudeEnv)
-              : meta.codex_home!;
-            try { captureAgentResumeTemplate(meta, effort, envVars, resumeRoot, claudeEnv, opts.settings_env ?? null, callerMcp); }
-            catch { process.stderr.write("aiterm: resume_template_unconfirmed\n"); }
-            agentMetadataNegativeCache.delete(sid);
+        const meta = agentDone
+          ? kind === "claude"
+            ? createClaudeAgentMetadata(
+                sid,
+                cwd,
+                opts.prompt ? "pending" : "none",
+                launchOperationId,
+                launchRequestDigest,
+                lineageContext,
+                model,
+                effort,
+                claudeRoot?.root,
+                opts.settings_env ?? null,
+              )
+            : kind === "codex"
+            ? createCodexAgentMetadata(sid, cwd, opts.prompt ? "pending" : "none", { model, effort }, writeScope, lineageContext)
+            : kind === "opencode"
+              ? createOpenCodeAgentMetadata(sid, cwd ?? process.cwd(), opts.prompt ? "pending" : "none", writeScope, lineageContext)
+            : kind === "antigravity"
+              ? createAntigravityAgentMetadata(sid, cwd ?? process.cwd(), opts.prompt ? "pending" : "none", writeScope, lineageContext)
+            : kind === "cursor"
+              ? createCursorAgentMetadata(sid, cwd, opts.prompt ? "pending" : "none", writeScope, lineageContext)
+              : createGrokAgentMetadata(kind, sid, cwd, opts.prompt ? "pending" : "none", grokAuthPath, writeScope, lineageContext)
+          : null;
+        if (meta) {
+          meta.agent_executable = bin;
+          // Caller name precedence: a server the seat's own config defines stays its own unless the entry says replace.
+          let callerMcp = opts.mcp_config ?? null;
+          if (callerMcp !== null) {
+            const applied = applyCallerPrecedence(callerMcp, ownMcpNames(meta, claudeEnv), ownHttpOnlyNames(meta));
+            callerMcp = applied.config;
+            meta.caller_mcp = applied.precedence;
           }
-          return meta;
-        });
-        if (meta && hasExecutionCreationScope()) bindExecutionCreatedLaunch({ session_id: sid, launch_id: meta.launch_id });
+          if (meta.kind === "claude") writeClaudeCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
+          if (meta.kind === "codex") {
+            const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
+            assertCodexStdioEnv(callerMcp, name => seatEnv.get(name));
+            writeCodexCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
+          }
+          if (meta.kind === "grok" || meta.kind === "cursor" || meta.kind === "antigravity") {
+            // The seat's own environment: what ${NAME} in a header resolves to (and what a harness reads at run time).
+            const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
+            const write = meta.kind === "grok" ? writeGrokCallerFiles : meta.kind === "cursor" ? writeCursorCallerFiles : writeAntigravityCallerFiles;
+            write(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
+          }
+          if (meta.kind === "opencode") {
+            if (allowedProviders) meta.opencode_providers = allowedProviders;
+            meta.opencode_env_vars = envVars;
+            const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
+            writeOpenCodeCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
+          }
+          if (opts.fork_of) meta.fork_of = opts.fork_of;
+          if (opts.seat_role === "resident" && lineageContext.parentSessionId === "host-root" && lineageContext.delegationDepth === 1) {
+            meta.seat_role = "resident";
+          }
+          if (opts.claude_harness === "claude-machine" && meta.kind === "claude") meta.claude_harness = "claude-machine";
+          if (opts.codex_harness === "codex-machine" && meta.kind === "codex") meta.codex_harness = "codex-machine";
+          if (opts.cursor_harness === "cursor-machine" && meta.kind === "cursor") meta.cursor_harness = "cursor-machine";
+          if (opts.grok_harness === "grok-machine" && meta.kind === "grok") {
+            meta.grok_harness = "grok-machine";
+            // grok agent stdio assigns its own sessionId in session/new (unlike TUI --session-id).
+            meta.vendor_session_id = null;
+          }
+          if (opts.antigravity_harness === "antigravity-machine" && meta.kind === "antigravity") {
+            meta.antigravity_harness = "antigravity-machine";
+          }
+          if (opts.auto_approve === true && isAcpMachineSeat(meta)) meta.auto_approve = true;
+          if (isWin) meta.windows_launch_exit_tracked = true;
+          if (kind === "claude" || kind === "codex" || isAcpMachineSeat(meta)) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
+          // 席は通常の速度で始まる（Claude Code・Codexは起動の引数で明示する）。fast版のmodel IDで起こした時だけtrue。
+          meta.fast = opts.fast_state === true;
+          meta.model = opts.base_model !== undefined ? opts.base_model : model;
+          initializeAgentActivity(meta);
+          // The new physical shell is already pinned by its actual create receipt.
+          // Validate it before publishing metadata, then bind this internally
+          // generated managed launch. Model arguments cannot select this ID.
+          writeAgentMetadata(meta);
+          if (initialNative) {
+            const proof: AgentResumeNative = { schema: "aiterm.agent-resume-native.v1", launch_id: meta.launch_id, ...initialNative };
+            writeAgentResumeNative(meta, proof);
+            initialLaunch = meta; initialProof = proof;
+          }
+          const resumeRoot = kind === "claude" ? meta.claude_home!
+            : kind === "cursor" ? meta.cursor_home!
+            : kind === "grok" ? meta.grok_home!
+            : kind === "antigravity" ? meta.antigravity_home!
+            : kind === "opencode" ? openCodeDataDir(claudeEnv)
+            : meta.codex_home!;
+          try { captureAgentResumeTemplate(meta, effort, envVars, resumeRoot, claudeEnv, opts.settings_env ?? null, callerMcp); }
+          catch { process.stderr.write("aiterm: resume_template_unconfirmed\n"); }
+          agentMetadataNegativeCache.delete(sid);
+        }
         launchNote = buildAgentLaunchNote(kind, model, effort, meta);
         launchStage = "launch_argv";
         let full: string;
@@ -11851,7 +11176,7 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
       const receipt: NativeSessionReceipt = held;
       return readProcessStartsAsync([receipt.server_pid, receipt.pane_pid], process.platform).then(launchCreated);
     };
-    if (hasExecutionCreationScope() || !agentDone || (!["claude", "codex", "opencode"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine" && opts.antigravity_harness !== "antigravity-machine")) return create();
+    if (!agentDone || (!["claude", "codex", "opencode"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine" && opts.antigravity_harness !== "antigravity-machine")) return create();
     const failed = (error: unknown) => freshLaunchFailure(error, opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind));
     const release = () => { if (initialAdmission) agentSendHeld.delete(initialAdmission.name); };
     try {
@@ -12060,8 +11385,6 @@ export async function openAgentWithInitialPrompt(
   if (opts.configuration_root != null && kind !== "claude")
     throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_root can only be used with the claude-code harness.", 2);
   const claudeRoot = fork ? fork.root : opts.configuration_root == null ? undefined : resolveClaudeConfigurationRoot(opts.configuration_root);
-  if (opts.session_name) await withExecutionNativeAdmission(opts.session_name, () => assertExecutionContext(opts.session_name));
-  else assertExecutionContext(opts.session_name);
   if (opts.require_existing_resume && (!opts.session_name || opts.prompt != null || (opts.images?.length ?? 0) > 0 || opts.throughline_source_session != null
     || opts.throughline_supplement_file != null))
     throw new AitermError("require_existing_resume requires session_name and no prompt or Throughline fork", 2);
@@ -12273,7 +11596,7 @@ export async function openAgentWithInitialPrompt(
     // Before the user-config lock: it counts as abandoned after 120 s, and the wait in the CLI's queue must not use that up.
     const create = await prepareAgentLaunch(kind, openOptions, true);
     const admitted = async (): Promise<[string, string]> => {
-      const created = await takeLaunchTurn(() => opts.session_name ? withExecutionNativeAdmission(opts.session_name, create) : create());
+      const created = await takeLaunchTurn(create);
       if (openOptions.claude_harness === "claude-machine") await assertClaudeMachineCameUp(created[0]);
       if (openOptions.codex_harness === "codex-machine") await assertCodexMachineCameUp(created[0]);
       if (openOptions.cursor_harness === "cursor-machine") await assertAcpMachineCameUp(created[0], "Cursor");

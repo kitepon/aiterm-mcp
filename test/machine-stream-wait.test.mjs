@@ -17,7 +17,7 @@ function seat(letter, t) {
   const stream = agentClaudeMachineFilePath(s.aiterm_session, s.launch_id, "stream");
   const state = agentClaudeMachineFilePath(s.aiterm_session, s.launch_id, "state");
   const fd = fs.openSync(stream, "w");
-  writeMachineStateFile(state, stateOf("t1"));
+  writeMachineStateFile(state, stateOf("t1"), stream);
   t.after(() => fs.closeSync(fd));
   return { s, stream, state, append: line => fs.writeSync(fd, `${line}\n`) };
 }
@@ -64,7 +64,7 @@ test("stream_read's wait ends on a line appended through the host's open handle,
   const started = performance.now();
   const third = readClaudeStream(files.s, { cursor: next.cursor, wait_ms: 20_000 });
   await sleep(300);
-  writeMachineStateFile(files.state, { ...stateOf("t2"), state: "busy" });
+  writeMachineStateFile(files.state, { ...stateOf("t2"), state: "busy" }, files.stream);
   const changed = await third;
   assert.deepEqual(changed.lines, []);
   assert.equal(changed.state.state, "busy");

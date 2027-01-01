@@ -4,6 +4,7 @@
   "tests": [
     "test/smoke.test.mjs",
     "test/process-start.test.mjs",
+"test/opencode-probe-tree.test.mjs",
     "test/process-runtime.test.mjs",
     "test/process-probe-error.test.mjs",
     "test/process-tree-stop.test.mjs",

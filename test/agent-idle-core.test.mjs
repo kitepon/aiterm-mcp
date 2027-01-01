@@ -15,7 +15,6 @@ import {agentMetadataPath,agentEventPath,writeAgentMetadata,ensureStateRoot,publ
 import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
 import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
 import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
-import {requireExecutionEffectScope,withExecutionEffectScope} from '../dist/execution-effect.js';
 import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
 import {readAgentActivity} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
@@ -204,9 +203,9 @@ test('a native-identity refusal after the first input effect of the same send is
  const run=failOnCall=>{
   let calls=0;
   try{
-   withExecutionEffectScope(f.name,()=>{},()=>withNativeSessionTarget(receipt,()=>{if(++calls>=failOnCall)throw new NativeIdentityError('AGENT_RESUME_UNCONFIRMED: fixture','identity_unknown');},()=>{
+   withNativeSessionTarget(receipt,()=>{if(++calls>=failOnCall)throw new NativeIdentityError('AGENT_RESUME_UNCONFIRMED: fixture','identity_unknown');},()=>{
     tmuxCommand(false,'send-keys','-t',f.name,'-l','a');tmuxCommand(false,'send-keys','-t',f.name,'-l','b');
-   }));
+   });
   }catch(error){return error;}
   assert.fail('the verification should have refused');
  };
@@ -728,14 +727,6 @@ test('a conflicting same-name launch cannot replace the saved conversation or it
  assert.equal(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length,1);assert.equal(fs.existsSync(f.keys),false);
 });
 
-test('a mounted execution graph refuses resume before metadata creation or native issuance',{skip,timeout:15000},async t=>{
- const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');let issued=0;
- await assert.rejects(withExecutionEffectScope(f.name,()=>{issued++;},()=>core.sendAgentMessage(f.name,'never-body',{raw:true})),/EXECUTION_UNSUPPORTED/);
- assert.equal(issued,0);assert.equal(readAgentLifecycle(f.meta).state,'hibernated');
- assert.equal(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length,1);
- assert.equal(fs.existsSync(f.keys),false);
-});
-
 test('failure to persist the actual native receipt leaves a blocked attempt and starts no CLI',{skip,timeout:15000},async t=>{
  const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  const original=fs.renameSync;t.mock.method(fs,'renameSync',function(from,to){
@@ -941,19 +932,6 @@ test('a replacement after native exit retains uncertain stopping instead of comp
  assert.equal(replaced,true,JSON.stringify(result));assert.equal(result.outcome,'unconfirmed');
  assert.equal(readAgentLifecycle(f.meta).state,'stopping');
  assert.equal(fs.existsSync(agentMetadataPath(f.name,'b'.repeat(32))),true);
-});
-
-
-test('the idle adapter cannot create or replace a required native effect scope',{skip,timeout:15000},async t=>{
- const f=await fixture(t);let issued=0;
- requireExecutionEffectScope(true);
- try{
-  await assert.rejects(core.checkAgentIdle(f.expected),error=>error.code==='EXECUTION_UNSUPPORTED');
-  await assert.rejects(withExecutionEffectScope('different-seat',()=>issued++,()=>core.checkAgentIdle(f.expected)),
-   error=>error.code==='EXECUTION_CONFLICT');
- }finally{requireExecutionEffectScope(false);}
- assert.equal(issued,0);assert.equal(core.observeSession(f.name).harness_alive,true);
- assert.equal(readAgentLifecycle(f.meta),null);
 });
 
 

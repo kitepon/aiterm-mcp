@@ -12,7 +12,6 @@ import {agentMetadataPath,agentEventPath,writeAgentMetadata,ensureStateRoot,publ
 import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
 import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
 import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
-import {requireExecutionEffectScope,withExecutionEffectScope} from '../dist/execution-effect.js';
 import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
 import {readAgentActivity} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';

@@ -16,7 +16,7 @@ digraph overview {
   manage [label="Auth / model / goal / remote\ncore admission + harness configure adapters\nclaude-catalog-root.ts: catalog-only Claude root per configuration root\nuser-config.ts: snapshot / restore\nremote-contract.ts: input contract\nseparate inspect, mutation and readback"];
   resume_diag [label="Resume failure records\nagent-resume-diagnostic.ts\nphase / safe cause / readiness; no body",fillcolor="#eaf8f1"];
   checkpoint [label="Offline resume CLI: resume-state-cli.ts\nStrict codec + readonly checkpoint / startup restore\nresume-checkpoint.ts, resume-checkpoint-files.ts",fillcolor="#eaf8f1"];
-  pending [label="Setup / update / diagnostics / private execution\nSee detailed maps; runtime acceptance pending"];
+  pending [label="Setup / update / diagnostics\nSee detailed maps; runtime acceptance pending"];
   entries [label="Public package entry points: package.json exports (bellteam-boundary.md)\nsetup-node (mcpRegistration) / setup-integrations / native-entry\nchild-result / resume-state-cli\nstate-compat.json / package.json; the exports map is the promise (string targets in the root)",fillcolor="#eaf8f1"];
  }
  subgraph cluster_s {
@@ -48,12 +48,12 @@ digraph overview {
  bridge -> channels [label="UUID-directory enumeration (read only)",style=dashed];
  mcp -> manage [label="feature requests / typed receipts",dir=both];
  manage -> lifecycle [label="shared seat / native admission"];
- pending -> lifecycle [label="setup probe / private native adapters"];
+ pending -> lifecycle [label="setup probe"];
  mcp -> pending [label="diagnostics / reporting trigger"];
  pending -> sdk [label="hook setup / provider contracts"];
-  client -> entries [label="import by name: registration shape, hook merge, native execution args, child-result preface"];
+  client -> entries [label="import by name: registration shape, hook merge, native entry args, child-result preface"];
   client -> pending [label="aiterm-setup hook-entries --json: hook entries (aiterm.hook-entries.v1); BellTeam writes CLI files"];
-  entries -> pending [label="setup / hook / native execution functions"];
+  entries -> pending [label="setup / hook / native entry functions"];
   entries -> parents [label="CHILD_RESULT_PREFACE (start of answerMessage)"];
   client -> checkpoint [label="offline stream; supply owns stopped source / startup admission"];
   checkpoint -> state [label="bounded records / exact bytes / current last",dir=both];

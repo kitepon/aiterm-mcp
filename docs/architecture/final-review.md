@@ -16,7 +16,7 @@
 | [通常PTY](ordinary-pty.md)、[観測/回答](observation-results.md)、[5harness](harness-contracts.md) | native入力receipt、vendor開始、完了正本、表示reducerを区別。wait取消は観測の取消でありnative停止ではない。欠測を成功へ丸めない |
 | [goal/設定/認証/remote](goal-configuration-auth-remote.md)、[設定分離](model-configuration.md) | goal/入力guard・beforeChange・catalog照会時機・既定復元・失敗後cleanupの順を維持。認証の本人性/秘密入力とSSH transportは分離した所有者のまま |
 | [親配送](parent-delivery.md)と[Steer](../../../steer-refactor-20261102/docs/architecture/README.md) | record検証とmanagerの予約/監視/owner回収、queue受付とhook出力、claim/withdraw/settle/closedを区別。unknownの自動再送なし、emittedをvendor開始/画面反映へ補完しない |
-| [private基盤](private-execution.md)、[受付](private-admission.md)、[親配送](private-parent-delivery.md)、[停止](private-stop.md) | pure plan、耐久化、native作用、canonical completion、fence/retirementを分離。通常cancel receipt、v2 interruption proof、v1管理closeは別契約。未mount/未対応を動作可能へ変えない |
+| [停止キー](private-stop.md) | 停止キーの受付だけを返し、中断の完了へ読み替えない |
 | [承認/operation/環境](approval-operation-environment.md) | approval入力と作用、operationのaccepted/pending/completed/unknown、snapshot/復元/cleanupを追跡。設定の復元は従来のbest-effortで、完全rollbackの新保証ではない |
 | [native/OS](native-runtime.md)、[setup/update](setup-update.md)、[relay](codex-relay-runtime.md)、[障害記録](runtime-errors.md)、[配布](release-verification.md) | process出生・部分入力・欠測、登録/更新/診断の副作用と返却先、報告ackと修理完了の違いを保持。OS操作を行わず既存実装と図を照合 |
 | [外部接点](external-contracts.md)、[BellTeam境界](bellteam-boundary.md) | BellTeamの実行方針/設定適用時機/会話、BridgeのDB/予約/receiptと製品内部を分離。旧module path、公開再export、保存形式への読取依存を維持 |

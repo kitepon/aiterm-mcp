@@ -107,6 +107,7 @@ const POSIX_TABLE_ARGS = ["-axww", "-o", "pid=,ppid=,pgid=,stat=,lstart=,time=,c
 const POSIX_SESSION_TABLE_ARGS = ["-axww", "-o", "pid=,ppid=,pgid=,sess=,stat=,lstart=,time=,command="];
 const POSIX_IDENTITY_ARGS = ["-o", "pid=,lstart=", "-p"];
 const POSIX_ELAPSED_ARGS = ["-o", "etime=", "-p"];
+const POSIX_STATE_ARGS = ["-o", "pid=,stat=,lstart=", "-p"];
 const WINDOWS_PROBE_HEADER = ["$ErrorActionPreference='Stop'", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)"];
 const WINDOWS_PROBE_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"];
 
@@ -170,6 +171,12 @@ export const readRuntimeProcessesShared = freshShared(() => {
   const [bin, args, options] = isWin ? windowsTableRun() : posixTableRun(false);
   // A missed deadline is "unknown" (ProcessProbeError), never "exited"; it also frees the shared slot.
   return spawnCollect(bin, args, { timeout: 60_000, ...options }).then(result => parseRuntimeTable(result, false));
+});
+
+/** The same with the session column (process-tree-stop needs it). */
+export const readSessionTableShared = freshShared(() => {
+  const [bin, args, options] = isWin ? windowsTableRun() : posixTableRun(true);
+  return spawnCollect(bin, args, { timeout: 60_000, ...options }).then(result => parseRuntimeTable(result, true));
 });
 
 /** The process table was not read in time: unknown, never "exited". */
@@ -321,6 +328,58 @@ export function readProcessIdentities(pids: number[]): { pid: number; started_id
   if (wanted.length === 0) return [];
   if (!isWin) return parsePosixIdentities(spawnSync(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], posixIdentityOptions()));
   return parseWindowsIdentities(spawnSync(...windowsIdentityRun(wanted)));
+}
+
+/** `ps -o lstart=` of an epoch second in this process's time zone (C locale). */
+function lstartText(seconds: number): string {
+  const [weekday, month, day, year, time] = new Date(seconds * 1000).toString().split(" ");
+  return `${weekday} ${month} ${day.replace(/^0/, " ")} ${time} ${year}`;
+}
+
+/** One pid from /proc: null = gone, undefined = cannot tell here (ps decides). */
+function linuxProcessState(target: { pid: number; started_identity: string }): { stopped: boolean } | null | undefined {
+  try {
+    const stat = fs.readFileSync(`/proc/${target.pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (fields[0] === "Z" || fields[0] === "X") return null;
+    const boot = Number(/^btime (\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
+    // shortcut: USER_HZ is 100 on every Linux this runs on; elsewhere the text never matches and ps answers instead.
+    const started = boot + Math.floor(Number(fields[19]) / 100);
+    // ps rounds the same sum; a pid is not reused within a second.
+    return Number.isFinite(started) && [0, -1, 1].some(shift => lstartText(started + shift) === target.started_identity)
+      ? { stopped: fields[0] === "T" } : undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ESRCH" ? null : undefined;
+  }
+}
+
+/** Which of these processes, as a table read saw them, are still that process (null = ended or replaced), without reading
+ * the whole table again. `stopped` is always false on Windows. */
+export function readProcessStates(targets: { pid: number; started_identity: string }[]): ({ stopped: boolean } | null)[] {
+  if (isWin) {
+    const rows = readProcessIdentities(targets.map(target => target.pid));
+    return targets.map(target => rows.some(row => row.pid === target.pid && row.started_identity === target.started_identity)
+      ? { stopped: false } : null);
+  }
+  if (process.platform === "linux") {
+    const states = targets.map(linuxProcessState);
+    if (states.every(state => state !== undefined)) return states;
+  }
+  const wanted = identityQuery(targets.map(target => target.pid));
+  if (wanted.length === 0) return targets.map(() => null);
+  const result = spawnSync(POSIX_PS, [...POSIX_STATE_ARGS, wanted.join(",")], posixIdentityOptions());
+  if (result.error || (result.status !== 0 && !(result.status === 1 && !result.stdout.trim()))) throw processReadError("identity", result);
+  const rows = new Map(result.stdout.split("\n").filter(line => line.trim()).map(line => {
+    const match = /^\s*(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s*$/.exec(line);
+    if (!match) throw new AitermError("Unrecognized process list format", 2);
+    return [Number(match[1]), { stat: match[2], started_identity: match[3] }] as const;
+  }));
+  return targets.map(target => {
+    const row = rows.get(target.pid);
+    return row && row.started_identity === target.started_identity && !row.stat.includes("Z")
+      ? { stopped: row.stat.includes("T") } : null;
+  });
 }
 
 /** Private metadata-lock recovery read, not actor/invocation termination proof.

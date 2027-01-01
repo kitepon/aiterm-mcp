@@ -34,7 +34,7 @@ test('ACP machine seats read idle/running seat turns from acp-machine-state and 
    const script=Buffer.from(args.at(-1),'base64').toString('utf16le'),si=new NativeDate(born).toISOString();
    if(script.includes('Get-CimInstance Win32_Process |'))return result(JSON.stringify([{pid:222,parent_pid:1,started_identity:si,command:'bash',cpu_seconds:0},
     {pid:333,parent_pid:222,started_identity:si,command:'native-'+metas[active].kind+' '+metas[active].launch_id,cpu_seconds:0}]));
-   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify([{pid:process.pid,started_identity:si}]));
+   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify([process.pid,222,333].map(pid=>({pid,started_identity:si}))));
    throw Error('Unexpected mocked PowerShell read');
   }
   if(bin===tmux){
@@ -44,12 +44,16 @@ test('ACP machine seats read idle/running seat turns from acp-machine-state and 
    if(args.includes('display-message'))return result('222\t0\n');
    if(args.includes('capture-pane'))return result('');
   }
+  if(args.includes('pid=,stat=,lstart='))return result('222 S '+born+'\n333 S '+born+'\n');
   if(args.includes('pid=,lstart=')){const ids=args.at(-1).split(',').map(Number);return result(ids.filter(id=>id!==2147483000).map(id=>id+' '+born).join('\n')+'\n');}
   if(args.includes('pid=,ppid=,pgid=,stat=,lstart=,time=,command='))return result('222 1 222 S '+born+' 00:00:00 bash\n333 222 333 S '+born+' 00:00:00 native-'+metas[active].kind+' '+metas[active].launch_id+'\n');
   throw Error('Unexpected subprocess: '+JSON.stringify([bin,args]));
  };
- process.kill=(pid,signal)=>{if(pid===2147483000&&signal===0)throw Object.assign(Error('gone'),{code:'ESRCH'});return oldKill(pid,signal);};
- syncBuiltinESMExports();t.after(()=>{childProcess.spawnSync=oldSpawn;process.kill=oldKill;syncBuiltinESMExports();});
+ process.kill=(pid,signal)=>{if(pid===2147483000&&signal===0)throw Object.assign(Error('gone'),{code:'ESRCH'});if((pid===222||pid===333)&&signal===0)return true;return oldKill(pid,signal);};
+ // The mocked pids have no /proc of their own: Linux then asks ps for the two.
+ const oldRead=fs.readFileSync;
+ fs.readFileSync=(file,...rest)=>{if(/^\/proc\/(222|333)\/stat$/.test(String(file)))throw Object.assign(Error('denied'),{code:'EACCES'});return oldRead(file,...rest);};
+ syncBuiltinESMExports();t.after(()=>{childProcess.spawnSync=oldSpawn;process.kill=oldKill;fs.readFileSync=oldRead;syncBuiltinESMExports();});
  const core=await import('../dist/core.js');
  const turn=meta=>{active=meta.aiterm_session;return core.readSeatTurns([meta.aiterm_session]).seats[0]?.turn;};
  const settle=meta=>{assert.equal(turn(meta),null,'first ready only starts the settle clock');clock+=300;return turn(meta);};

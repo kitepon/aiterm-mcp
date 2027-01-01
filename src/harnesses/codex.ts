@@ -40,12 +40,13 @@ import {
   assertSessionName,
   agentsDir,
 } from "../agent-shared.js";
+import { launchEnvValue } from "../private-env.js";
 import { fileChanges } from "../machine-stream-wait.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 import { confirmedAgentResumeRecoveryOrigin, readAgentLifecycle, readAgentResumeRecipe, agentResumeRecipeDigest } from "../agent-lifecycle.js";
 
 export function realCodexHome(): string {
-  return process.env.CODEX_HOME || path.join(process.env.HOME ?? os.homedir(), ".codex");
+  return launchEnvValue("CODEX_HOME") || path.join(process.env.HOME ?? os.homedir(), ".codex");
 }
 
 // config.toml の top-level model / model_reasoning_effort ピンを起動報告用に読む。TOML パーサは
@@ -757,10 +758,10 @@ export function codexWorkingResumeConfiguration(meta: AgentMetadata): { session_
       if (record.type !== "turn_context" || record.payload?.turn_id !== root.boundary.turn_id) continue;
       const context = record.payload, saved = context.collaboration_mode?.settings;
       const effort = saved && Object.hasOwn(saved, "reasoning_effort") ? saved.reasoning_effort
-        : Object.hasOwn(context, "effort") ? context.effort : undefined;
+        : context.effort ?? null;
       if (context.cwd !== meta.cwd || typeof context.model !== "string" || !context.model
         || (saved?.model != null && saved.model !== context.model)
-        || (effort !== null && (typeof effort !== "string" || !["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort)))
+        || (effort !== null && (typeof effort !== "string" || !effort))
         || settings) return null;
       settings = { model: context.model, effort };
     }

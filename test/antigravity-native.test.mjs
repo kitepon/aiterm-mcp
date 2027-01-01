@@ -298,7 +298,8 @@ fi
 if [ "$1" = logout ]; then printf 'error: unknown command "logout"\\nUsage: agy [command]\\n' >&2; exit 1; fi
 if [ "$1" = --settings ]; then printf '%s\\n' "$2" >> ${JSON.stringify(settingsLog)}; fi
 if [ -f ${JSON.stringify(account)} ]; then
-  printf '>\\n? for shortcuts\\n'
+  # Clear first, as the real TUI redraws: a command echo that is an exact multiple of the pane width otherwise joins the composer line.
+  printf '\\033[2J\\033[H>\\n? for shortcuts\\n'
   IFS= read -r command || exit 1
   [ "$command" = /logout ] || exit 2
   printf '%s\\n' "$command" >> ${JSON.stringify(logoutLog)}

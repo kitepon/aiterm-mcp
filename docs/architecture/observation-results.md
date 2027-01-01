@@ -209,6 +209,48 @@ State transitions: no span + positive busy => capture ID/start; fresh binding (n
 Affected checks: four live-frame branches, queue/hook/output false positives, long unchanged wait and absorbed steer, positive terminal/late child/Stop veto, identity persistence/restart/current generation, loss/corruption/concurrent capture, six keys/null tracking. Build/new fixtures only; no old successful suites or native/probe/AI launch. Source candidate is not real-host latency or3OS acceptance.
 
 
+### Process reads of one seat-turns read
+
+Applies to the four managed harnesses in the A-1 table. One `readSeatTurns` call starts the whole process table at most once, plus once for each seat whose pane the table does not show.
+
+#### Function diagram: seat-turns process reads
+
+```mermaid
+flowchart LR
+turns["core.readSeatTurns"] --> table["process-runtime<br/>readRuntimeProcesses (once per call)"]
+turns --> seat["core.readManagedSeatTurn"]
+seat --> span["managed-seat-turn.withManagedSpan"]
+span --> own["own identity<br/>readProcessIdentities (once per process)"]
+seat --> before["core.observeSessionNative"]
+before --> pane["core.readPaneProcess (tmux)"]
+seat --> after["core.readPaneProcess (tmux)"]
+seat --> states["process-runtime.readProcessStates<br/>pane and harness only"]
+```
+
+#### Data flow: seat-turns process reads
+
+```mermaid
+flowchart LR
+T[(process table)] --> S[rows held for the call] --> B[pane and harness identity before the capture]
+P[("Linux /proc/pid/stat, /proc/stat<br/>elsewhere ps or Windows, two pids")] --> A[still the same process, stopped]
+B --> A
+A --> R[turn or null]
+```
+
+#### States: one seat inside a seat-turns read
+
+| state | event | next |
+|---|---|---|
+| table not read | the first seat needs it | table read, or table failed (kept for the whole call) |
+| before | pane pid not in the shared table | read a table for this seat alone |
+| before | table failed; pane or harness missing, ambiguous or stopped | turn null |
+| before | pane and harness found | capture |
+| after capture | pane gone, dead or another pid; either process ended, replaced or zombie; harness stopped; the two-pid read failed | turn null |
+| after capture | both processes unchanged | span observation (A-1) |
+
+Every state ends inside the call; nothing is saved, so a restart reads again. `started_identity` stays the `ps lstart` text. On Linux, `/proc` only confirms that text; when it cannot (unreadable, or the formatted time differs), `ps -p` answers.
+
+
 ## A-1b start position and terminal seats (Kiro, 2026-11-10)
 
 Supersedes the null `interim_from` above for Claude and Grok rows. Other fields and rules of A-1 stay.

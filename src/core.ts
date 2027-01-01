@@ -7349,26 +7349,48 @@ function authProcessCommand(meta: AgentAuthMetadata): string {
   return `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`;
 }
 
+type AuthPaneSize = [cols: string, rows: string, required: boolean];
+
+/** AU-02a: the ~110-character Claude token must not wrap (400x50); AGY 1.4.12 hides its OAuth code field at 80x24 (120x60); the rest get 120x40.
+ * The OpenCode sign-in address is one line of about 600 characters in a 400-column pane joined back by capture-pane -J. */
+function authPaneSize(meta: Pick<AgentAuthMetadata, "kind" | "login">): AuthPaneSize {
+  return meta.login || meta.kind === "opencode" ? ["400", "50", true] : meta.kind === "antigravity" ? ["120", "60", true] : ["120", "40", false];
+}
+
+function resizeAuthPane(session: string, [cols, rows, required]: AuthPaneSize): void {
+  if (tmux("resize-window", "-t", session, "-x", cols, "-y", rows).code !== 0 && required)
+    throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set the authentication screen size.", 2);
+}
+
 /**
- * On Windows the command is started as the pane's process: input typed while MSYS2 bash is still starting loses characters.
- * psmux joins the words after "--" with spaces and starts the program directly only when the text has no shell
- * metacharacter, so the command travels as PowerShell 7's -EncodedCommand. psmux answers 0 even when the start failed;
- * pane_dead and the screen tell the outcome.
+ * On Windows the command is started as a new pane's process, never typed: input typed while MSYS2 bash is still starting
+ * loses characters, and psmux 3.3.8 leaves #{pane_pid} empty after respawn-pane. psmux joins the words after "--" and
+ * starts the program directly only without shell metacharacters, so the script travels as -EncodedCommand; the command
+ * rides in a variable because bash.exe's command-line parsing would fold its backslashes.
  */
-function startInAuthPane(name: string, command: string): void {
+function startInAuthPane(session: string, command: string, size: AuthPaneSize): void {
   if (!isWin) {
-    send(name, command, { enter: true, force: true, raw: true });
+    send(session, command, { enter: true, force: true, raw: true });
     return;
   }
+  const failed = () => new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not start the official CLI in the authentication pane.", 2);
+  const [oldPane, oldPosition] = tmux("display-message", "-p", "-t", session, "#{pane_id}\t#{window_index}.#{pane_index}").stdout.trim().split("\t");
+  if (!/^%\d+$/.test(oldPane ?? "") || !/^\d+\.\d+$/.test(oldPosition ?? "")) throw failed();
   // -i as in the shell this replaces: ~/.bashrc PATH and settings reach the official CLI.
-  const script = `& ${powershellLiteral(resolveWinPaneShell("bash"))} -ic ${powershellLiteral(command)}; exit $LASTEXITCODE`;
-  if (tmux("respawn-pane", "-k", "-t", name, "--", resolveWinPaneShell("pwsh"), "-NoProfile", "-EncodedCommand",
-    Buffer.from(script, "utf16le").toString("base64")).code !== 0)
-    throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not start the official CLI in the authentication pane.", 2);
+  const script = `$env:AITERM_AUTH_COMMAND = ${powershellLiteral(command)}; & ${powershellLiteral(resolveWinPaneShell("bash"))} -ic ` +
+    `${powershellLiteral('c=$AITERM_AUTH_COMMAND; unset AITERM_AUTH_COMMAND; eval "$c"')}; exit $LASTEXITCODE`;
+  const made = tmux("new-window", "-P", "-F", "#{pane_id}", "-t", session, "--", resolveWinPaneShell("pwsh"), "-NoProfile",
+    "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"));
+  // On a spawn error psmux prints the previous window, so an unchanged id means nothing started.
+  const pane = made.stdout.trim();
+  if (made.code !== 0 || !/^%\d+$/.test(pane) || pane === oldPane) throw failed();
+  resizeAuthPane(session, size);
+  tmux("kill-pane", "-t", `${session}:${oldPosition}`);
+  disableAuthLogging(session);
 }
 
 function launchAuthProcess(name: string, meta: AgentAuthMetadata): void {
-  startInAuthPane(name, authProcessCommand(meta));
+  startInAuthPane(name, authProcessCommand(meta), authPaneSize(meta));
 }
 
 /**
@@ -7476,7 +7498,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       if (tmux("resize-window", "-t", logoutSession, "-x", "120", "-y", "60").code !== 0)
         return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: Cannot set the Antigravity screen size.");
       const cmd = `cd ${shq(paneCwdArgument(tmpDir))} && exec env ${shq(agentBinForPaneShell(bin))} --settings ${shq(settings)}`;
-      try { startInAuthPane(logoutSession, cmd); }
+      try { startInAuthPane(logoutSession, cmd, ["120", "60", true]); }
       catch (error) { return result("failed", null, error instanceof Error ? error.message : String(error)); }
       let issued = false;
       const readyDeadline = performance.now() + 15000;
@@ -7555,11 +7577,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       const kept = tmux("set-option", "-t", name, "remain-on-exit", "on");
       if (kept.code !== 0) throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set up exit observation for the authentication process.", 2);
       disableAuthLogging(name);
-      // AU-02a: the ~110-character Claude token must not wrap (400x50); AGY 1.4.12 hides its OAuth code field at 80x24 (120x60); the rest get 120x40.
-      // The OpenCode sign-in address is one line of about 600 characters in a 400-column pane joined back by capture-pane -J.
-      const [cols, rows, required] = login || kind === "opencode" ? ["400", "50", true] : kind === "antigravity" ? ["120", "60", true] : ["120", "40", false];
-      if (tmux("resize-window", "-t", name, "-x", cols, "-y", rows).code !== 0 && required)
-        throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set the authentication screen size.", 2);
+      resizeAuthPane(name, authPaneSize(meta));
       writeAuthActivity(name, { last_activity_at: meta.created_at });
       if (meta.codex_stage_dir) {
         fs.mkdirSync(meta.codex_stage_dir, { mode: 0o700 });
@@ -7674,7 +7692,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
         if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
         const reauthFailed = "Could not start the official CLI for re-authentication.";
         if (isWin) {
-          try { startInAuthPane(paneId, authProcessCommand(current)); }
+          try { launchAuthProcess(session, current); }
           catch { return res("failed", session, reauthFailed); }
         } else if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
           return res("failed", session, reauthFailed);

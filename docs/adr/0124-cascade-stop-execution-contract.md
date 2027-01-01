@@ -350,7 +350,7 @@ asyncの持ち主が居ればBUSYを作用前に返すため、同じNodeのeven
 sync store/observerが無ければdeferred口はUNSUPPORTEDで、従来の発行時点へfallbackしない。
 
 native側の`execution-effect` scopeは、最初の作用直前にissueを同期commitする。
-tmux/psmuxのnew-session/send-keys/paste-buffer/respawn-pane/kill-session、buffer/環境/pipeの変更と
+tmux/psmuxのnew-session/new-window/send-keys/paste-buffer/respawn-pane/kill-pane/kill-session、buffer/環境/pipeの変更と
 Windowsの直接payload workerを同じ入口へ繋いだ。tmuxのcommand queue全件の対象を先に照合し、
 セッション名の作用先を完全一致の`=name:`へ揃える。window/pane指定は保持する。
 未知native command、global killや対象違いは拒否する。捕捉済みnative IDは期待世代close primitiveだけがbindする。

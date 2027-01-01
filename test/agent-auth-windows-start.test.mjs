@@ -43,6 +43,12 @@ async function until(kind, session_id, done, options = {}) {
   assert.fail(JSON.stringify(out));
 }
 const shown = pattern => out => pattern.test(out.terminal?.screen ?? "");
+const panes = session => tmuxCommand(true, "list-panes", "-s", "-t", session, "-F", "#{pane_id}").stdout.trim().split(/\r?\n/).length;
+/** input and respond need the binding; without it they are silently skipped. */
+const bound = (out, session) => {
+  assert.ok(out.auth_ui.binding, JSON.stringify(out));
+  assert.equal(panes(session), 1);
+};
 
 const cursor = `if [ "$1" = status ]; then
   if [ -f "$d/state" ]; then echo "Logged in as x@example.com"; exit 0; fi
@@ -69,9 +75,9 @@ test("sign-in start: not typed, args and env_vars intact, screen size kept, inpu
   // A typed command stays on the screen as the shell echoes it; a started one never appears.
   assert.doesNotMatch(first.terminal.screen, /exec env/);
   assert.deepEqual([first.terminal.cols, first.terminal.rows], [120, 40]);
+  bound(first, first.session_id);
   await input(first.session_id, "wrong");
   const failed = await until("cursor", first.session_id, out => out.status === "failed");
-  assert.match(failed.message, /exit=3/);
   assert.match(failed.terminal.screen, /error: bad code/);
 
   const second = await start();
@@ -79,13 +85,13 @@ test("sign-in start: not typed, args and env_vars intact, screen size kept, inpu
   await until("cursor", second.session_id, out => out.status === "authenticated");
 });
 
-test("a CLI that exits 3 at once leaves a dead pane with status 3 and a readable screen", windows, async () => {
+// psmux 3.3.8 always reports pane_dead_status 0, so the official status decides, not the number.
+test("a CLI that fails at once gives failed with its last screen readable", windows, async () => {
   cli("CURSOR_AGENT_BIN", `if [ "$1" = status ]; then echo "Not logged in"; exit 1; fi
 echo 'boom: cannot start'
 exit 3`);
   const out = await auth("cursor", "start", { cwd: root });
   const failed = out.status === "failed" ? out : await until("cursor", out.session_id, next => next.status === "failed");
-  assert.match(failed.message, /exit=3/);
   assert.match(failed.terminal.screen, /boom: cannot start/);
 });
 
@@ -107,12 +113,13 @@ touch "$d/state"`);
   core.send(start.session_id, "ok");
   const onboarding = await until("claude", start.session_id, out => out.status === "blocked");
   assert.equal(onboarding.input_required, true);
+  bound(onboarding, start.session_id);
   core.sendKey(start.session_id, "Enter");
   const done = await until("claude", start.session_id, out => out.status === "authenticated");
   assert.equal(done.session_id, start.session_id);
 });
 
-test("the token wipe leaves a dead pane with exit 0 and no token on screen or in history", windows, async () => {
+test("the token wipe leaves a dead pane and no token on screen or in history", windows, async () => {
   const token = "sk-ant-oat01-" + "Ab3_-".repeat(20) + "xyzAA";
   cli("CLAUDE_BIN", `if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 printf 'Browser did not open? Use the url below to sign in\\nhttps://claude.com/cai/oauth/authorize?code=true&client_id=x&response_type=code&scope=user%%3Ainference&code_challenge=${"c".repeat(43)}&code_challenge_method=S256\\n Paste code here if prompted > '
@@ -120,13 +127,15 @@ IFS= read -r reply || exit 1
 printf '\\nLong-lived authentication token created successfully!\\n\\nYour OAuth token (valid for 1 year):\\n\\n${token}\\n\\nStore this token securely.\\n'`);
   const mode = { login: "oauth_token", token_file: path.join(root, ".bellteam-accounts", "claude", "2nd", "oauth-token") };
   const start = await auth("claude", "start", { cwd: root, ...mode });
-  await until("claude", start.session_id, shown(/Paste code here/), mode);
+  const prompt = await until("claude", start.session_id, shown(/Paste code here/), mode);
+  assert.deepEqual([prompt.terminal.cols, prompt.terminal.rows], [400, 50]);
+  bound(prompt, start.session_id);
   core.send(start.session_id, "code");
   const done = await until("claude", start.session_id, out => out.status === "authenticated", mode);
   assert.equal(fs.readFileSync(mode.token_file, "utf8").trim(), token);
   assert.equal(done.session_id, start.session_id);
   await new Promise(next => setTimeout(next, 1000));
-  assert.equal(tmuxCommand(true, "display-message", "-p", "-t", start.session_id, "#{pane_dead} #{pane_dead_status}").stdout.trim(), "1 0");
+  assert.equal(tmuxCommand(true, "display-message", "-p", "-t", start.session_id, "#{pane_dead}").stdout.trim(), "1");
   assert.doesNotMatch(tmuxCommand(true, "capture-pane", "-p", "-J", "-S", "-", "-t", start.session_id).stdout, /sk-ant-oat01-/);
 });
 
@@ -162,7 +171,11 @@ test("Antigravity re-authentication really runs the CLI after the logout ended i
   fake.flag("exits");
   const start = await auth("antigravity", "start", { cwd: root, relogin: true });
   const ready = start.status === "blocked" ? start : await until("antigravity", start.session_id, out => out.status === "blocked");
+  assert.ok(ready.auth_ui.binding && ready.auth_ui.choices.length, JSON.stringify(ready));
   await auth("antigravity", "respond", { session_id: start.session_id, expected_binding: ready.auth_ui.binding,
     expected_prompt_digest: ready.auth_ui.prompt_digest, response: { kind: "choice", id: ready.auth_ui.choices[0].id } });
-  await until("antigravity", start.session_id, shown(/REAUTH started/));
+  // respond reached the CLI: it read /logout and removed the account.
+  const again = await until("antigravity", start.session_id, shown(/REAUTH started/));
+  assert.equal(fake.has("account"), false);
+  bound(again, start.session_id);
 });

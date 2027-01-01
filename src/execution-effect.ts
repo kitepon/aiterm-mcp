@@ -301,7 +301,7 @@ export function beforeExecutionEffect(session: string, verify?: () => void): voi
 
 const metadataOrRead = new Set(["list-sessions", "list-commands", "list-panes", "list-windows", "has-session", "display-message",
   "capture-pane", "show-environment", "show-options"]);
-const targetCommands = new Set(["send-keys", "paste-buffer", "respawn-pane", "kill-session", "set-environment", "pipe-pane"]);
+const targetCommands = new Set(["send-keys", "paste-buffer", "respawn-pane", "new-window", "kill-pane", "kill-session", "set-environment", "pipe-pane"]);
 /** Inspect a native command queue before dispatch, without reading its payload.
  * Exact session selectors prevent natural disappearance from turning a name
  * into tmux's prefix-match for a different seat. Native IDs need a prior bind.

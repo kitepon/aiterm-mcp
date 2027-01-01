@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changed: `pty_list` with `include: ["own_work"]` starts one tmux process for the panes of all seats instead of one per seat (Linux, macOS; Windows reads each seat as before), and matches a process to a seat's launch id before the command pattern.
+
 ## [0.70.211] - 2027-01-01
 
 - Changed: `pty_send` to a machine seat (`claude-machine`, `codex-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`) writes the message at once. It no longer waits for other sends to the same seat and no longer reads the process list or the terminal first. Aiterm looks at the seat only when the seat did not take the message, wakes it if it is gone, and sends again, so a message can arrive twice. `opencode-machine` and screen seats are unchanged.

@@ -270,7 +270,7 @@ Other harnesses: Codex records its limit in the turn (existing rate_limited), Gr
 
 ## own_work の1回の読み（機能図・データフロー・状態）
 
-`core.seatOwnWork`（`pty_list` の `include: ["own_work"]`）は、process表とペインの一覧を1回ずつ読んで、全席の行を作る。
+`core.seatOwnWork`（`pty_list` の `include: ["own_work"]`）は、process表とペインの一覧を1回ずつ読んで、全席の行を作る。ペインの一覧は、最初に必要になった席で読み、同じ答えを残りの席に使う。
 
 ### own_work の機能図
 
@@ -278,7 +278,7 @@ Other harnesses: Codex records its limit in the turn (existing rate_limited), Gr
 flowchart LR
   list["pty_list include own_work"] --> work["core.seatOwnWork"]
   work --> table["process-runtime: process表を1回"]
-  work --> panes["tmux-runtime.sessionPaneAsync: 全席の分を同時に頼む"]
+  work --> panes["tmux-runtime.sessionPaneReader: 1回の読みで全席へ答える"]
   panes -->|"POSIX"| all["tmux list-panes -a を1回"]
   panes -->|"Windows psmux / native target frame"| each["席ごとの display-message"]
   work --> select["core.selectHarnessProcesses: launch_id を含む行だけ照合する"]

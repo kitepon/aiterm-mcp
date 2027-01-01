@@ -344,8 +344,7 @@ const CLAUDE_ALIASES: Record<string, CliOp> = { claude_version: "cli_version", c
 // (the same commands and readings as the local agent_auth status in harnesses/*.ts).
 interface CliSpec {
   bin: string; posixDir: string; winPath: string; install: { posix: string | null; windows: string | null }; auth: string[];
-  classify: (code: number | null, stdout: string, stderr: string) => boolean | null; recheckMs?: number;
-}
+  classify: (code: number | null, stdout: string, stderr: string) => boolean | null;}
 const posixInstall = (url: string, shell = "bash") => `curl -fsSL ${url} | ${shell} 2>&1`;
 // A failure stops with exit 1 and its message (the official installers are `irm | iex`).
 const windowsInstall = (url: string) => `& { $ErrorActionPreference = 'Stop'; try { irm ${url} | iex } catch { $_.Exception.Message; exit 1 } } *>&1; exit 0`;
@@ -362,8 +361,7 @@ const CLI: Record<CliHarness, CliSpec> = {
     classify: (code, out, err) => { const t = `${out}\n${err}`; return /Not logged in/i.test(t) ? false : code === 0 && /Logged in/i.test(t) ? true : null; } },
   "grok-cli": { bin: "grok", posixDir: "$HOME/.grok/bin", winPath: "Join-Path $env:USERPROFILE '.grok\\bin\\grok.exe'",
     install: { posix: posixInstall("https://x.ai/cli/install.sh"), windows: windowsInstall("https://x.ai/cli/install.ps1") },
-    auth: ["models"], recheckMs: 1500,
-    classify: (code, out, err) => { const t = `${out}\n${err}`; return /You are not authenticated|Not signed in/i.test(t) ? false : code === 0 && /Available models/i.test(t) ? true : null; } },
+    auth: ["models"],    classify: (code, out, err) => { const t = `${out}\n${err}`; return /You are not authenticated|Not signed in/i.test(t) ? false : code === 0 && /Available models/i.test(t) ? true : null; } },
   "cursor-cli": { bin: "cursor-agent", posixDir: "$HOME/.local/bin", winPath: "Join-Path $env:LOCALAPPDATA 'cursor-agent\\cursor-agent.cmd'",
     install: { posix: "curl https://cursor.com/install -fsS | bash 2>&1", windows: "& { $ErrorActionPreference = 'Stop'; try { irm 'https://cursor.com/install?win32=true' | iex } catch { $_.Exception.Message; exit 1 } } *>&1; exit 0" },
     auth: ["status"],
@@ -624,15 +622,10 @@ export async function runRemoteCommand(host: CommandHost, op: RemoteCommandOp, t
 
 /** The login state and nothing of the CLI's own answer: `{op, harness, logged_in}`. */
 async function cliAuthStatus(host: CommandHost, h: CliHarness, spec: CliSpec): Promise<{ op: string; harness: string; logged_in: boolean }> {
-  const ask = async () => {
-    const r = await host.exec(cliAuthScript(spec), 60_000);
-    if (r.code === 255) { const f = classifySshFailure(r.stderr); throw new RemoteTerminalError(f.code, f.message, f.action); }
-    if (r.code === 127) throw new RemoteTerminalError("CLI_NOT_INSTALLED", `${h} is not installed on the terminal (neither on PATH nor in its installer's place)`);
-    return spec.classify(r.code, r.stdout, r.stderr);
-  };
-  let answer = await ask();
-  // A live login can answer "not authenticated" once while it refreshes an old token (grokAuthStatus asks again the same way).
-  if (answer === false && spec.recheckMs) { await new Promise(resolve => setTimeout(resolve, spec.recheckMs)); answer = await ask(); }
+  const r = await host.exec(cliAuthScript(spec), 60_000);
+  if (r.code === 255) { const f = classifySshFailure(r.stderr); throw new RemoteTerminalError(f.code, f.message, f.action); }
+  if (r.code === 127) throw new RemoteTerminalError("CLI_NOT_INSTALLED", `${h} is not installed on the terminal (neither on PATH nor in its installer's place)`);
+  let answer = spec.classify(r.code, r.stdout, r.stderr);
   if (answer === null) throw new RemoteTerminalError("AUTH_STATUS_UNCONFIRMED", `the login state of ${h} could not be read from its status answer`);
   // `codex login status` still says "Logged in" after the refresh token expired: ask the terminal's Aiterm (App Server) too.
   // shortcut: a terminal older than CODEX_AUTH_PROBE_VERSION, or a probe that cannot answer, keeps the login-status answer.
@@ -912,8 +905,6 @@ function releaseLock(ref: string): void {
 /** P is usable only when a live owner's running ssh -R has reported it ready (its remote command started after the listener). */
 function forwardReady(ref: string, port: number): boolean {
   const owner = lockOwner(ref);
-  // shortcut: a keeper of Aiterm 0.70.16 or older (lock without boot) never reports ready; trust it while alive, until it exits.
-  if (owner && owner.boot === undefined) return ownerAlive(owner);
   if (!owner || owner.ready !== port) return false;
   return Number(owner.pid) === process.pid ? Boolean(keepers.get(ref)?.child) : ownerAlive(owner);
 }

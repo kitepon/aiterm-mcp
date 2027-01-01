@@ -25,6 +25,7 @@ function world(t) {
   w.remove = name => { w.rows.delete(name); w.unreadable.delete(name); w.revision.delete(name); w.records++; };
   const deps = {
     read: async only => {
+      if (only && w.slow) await sleep(w.slow);
       if (w.fail) throw new Error("no list");
       if (only) w.reads.push(...only);
       const sessions = [...w.rows.values()].filter(row => (!only || only.has(row.session_id)) && !w.unreadable.has(row.session_id)).map(row => ({ ...row }));
@@ -131,7 +132,8 @@ test("a turn unreadable once keeps its row; unreadable again 5 s later it is nul
   w.set("a", { turn: null }); w.touch("a");
   const kept = await c.call(1000);
   assert.deepEqual([kept.sessions, c.held.get("a").turn.turn_id], [[], "A"]);
-  await c.call(8000);
+  w.slow = 100; // the own-work clock then comes due before the re-read's: an answer with the kept turn arrives first
+  for (let i = 0; i < 3 && c.held.get("a").turn !== null; i++) await c.call(8000);
   assert.equal(c.held.get("a").turn, null);
 });
 

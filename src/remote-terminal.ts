@@ -14,6 +14,7 @@ import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { deserializeMessage, serializeMessage, STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { ensureStateRoot, writeJson0600 } from "./agent-shared.js";
+import { withFileLock } from "./state-migration.js";
 import { callRemoteTool, evictControlMaster, powershellForShell, remotePlatform, remoteShell, sshInvocation, terminalCommand, terminalProgram, type RemotePlatform, type RemoteShell, type TerminalScript } from "./remote.js";
 import { PRIVATE_ENV_SCHEMA } from "./private-env.js";
 import { checkRemotePath } from "./remote-path.js";
@@ -786,20 +787,40 @@ function readSeats(): Record<string, string> {
     return parsed?.schema === "aiterm.terminal-seats.v1" && parsed.seats && typeof parsed.seats === "object" ? parsed.seats : {};
   } catch { return {}; }
 }
-function writeSeats(seats: Record<string, string>): void { writeJson0600(seatsFile(), { schema: "aiterm.terminal-seats.v1", seats }); }
-export function bindTerminalSession(session: string, ref: string): void { writeSeats({ ...readSeats(), [session]: ref }); }
+/** The one writer: read, change and replace under a lock, so no process drops another's binding. Readers take no lock.
+ * A file that cannot be read is never replaced: to a writer only an absent one is empty. */
+function changeSeats<T>(change: (seats: Record<string, string>) => T): T {
+  const file = seatsFile();
+  return withFileLock(`${file}.lock`, () => {
+    let seats: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed?.schema !== "aiterm.terminal-seats.v1" || !parsed.seats || typeof parsed.seats !== "object") throw new Error("unknown schema");
+      seats = parsed.seats;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new RemoteTerminalError("TERMINAL_SEATS_UNREADABLE", `${file} cannot be read, so it was left as it is (${(error as Error).message}). Repair or move that file`);
+    }
+    const before = JSON.stringify(seats), result = change(seats);
+    if (JSON.stringify(seats) !== before) writeJson0600(file, { schema: "aiterm.terminal-seats.v1", seats });
+    return result;
+  });
+}
+/** Returns the undo: back to the earlier binding (or none), unless someone else changed it since. */
+export function bindTerminalSession(session: string, ref: string): () => void {
+  const earlier = changeSeats(seats => { const previous = seats[session]; seats[session] = ref; return previous; });
+  return () => changeSeats(seats => {
+    if (seats[session] !== ref) return;
+    if (earlier === undefined) delete seats[session];
+    else seats[session] = earlier;
+  });
+}
 /** Whether a terminal seat's pty_close ended it: a hibernated seat keeps its binding, so its resume and reads still reach the terminal. */
 export function closeEndsTerminalSeat(args: { hibernate?: unknown }, result: { isError?: unknown; structuredContent?: { outcome?: unknown } } | undefined): boolean {
   if (!result || result.isError) return false;
   const outcome = result.structuredContent?.outcome;
   return typeof outcome === "string" ? outcome !== "hibernated" : args.hibernate !== true;
 }
-export function unbindTerminalSession(session: string): void {
-  const seats = readSeats();
-  if (!(session in seats)) return;
-  delete seats[session];
-  writeSeats(seats);
-}
+export function unbindTerminalSession(session: string): void { changeSeats(seats => { delete seats[session]; }); }
 /** A later call's target, by session only. null = a local session. */
 export function boundTerminalTarget(session: unknown): TrustedRemoteTarget | null {
   if (typeof session !== "string") return null;

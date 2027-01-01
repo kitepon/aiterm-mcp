@@ -49,6 +49,14 @@ export function terminalLaunchAction(code: unknown): string | null {
 export const LAUNCH_ERROR_META = "aiterm/launch_error";
 export const ERROR_CODE_META = "aiterm/error_code";
 
+/** A launch answer that proves no seat was started. Anything else, and no answer at all, may have started one. */
+export function launchNeverStarted(result: any): boolean {
+  if (!result?.isError) return false;
+  if (result._meta?.[LAUNCH_ERROR_META]?.effect === "not_started") return true;
+  // Refused before anything was started, but answered without a launch structure.
+  return errorCode(result.content?.find((item: any) => item.type === "text")?.text ?? "") === "AGENT_RESUME_CONFLICT";
+}
+
 /** R18 for a local launch: the fresh native creation left no seat (core.freshLaunchFailure). */
 export function launchNotStartedMeta(harness: string, phase: "native_create" | "input" = "native_create",
   code: "AGENT_LAUNCH_NOT_STARTED" | "AGENT_AUTH_REQUIRED" | "AGENT_STARTUP_BLOCKED" = "AGENT_LAUNCH_NOT_STARTED", action?: string,

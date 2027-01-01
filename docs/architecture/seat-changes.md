@@ -1,6 +1,6 @@
 # Seat changes: `pty_list` that waits
 
-Status: design, audited (Eternity, a1: 6 findings, settled below), not built (chart bellteam/aiterm-turn-notices-20270101, e1). Owner of the port: Aiterm (Elegg). First consumer: BellTeam execution (Kilo; code by Bell). Nothing in it is special to BellTeam.
+Status: design, audited (Eternity, a1: 6 findings, settled below), built in `src/seat-watch.ts`; cost figures not yet measured (chart bellteam/aiterm-turn-notices-20270101). Owner of the port: Aiterm (Elegg). First consumer: BellTeam execution (Kilo; code by Bell). Nothing in it is special to BellTeam.
 
 ## Why
 

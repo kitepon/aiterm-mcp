@@ -380,7 +380,8 @@ export class ParentDeliveryManager {
       job.record.state = "submitted";
     } catch (error) {
       const known = error instanceof CodexDeliveryError || error instanceof ClaudeDeliveryError || error instanceof CursorDeliveryError;
-      job.record.state = known && !error.outcome_unknown ? "failed" : "unknown";
+      // A resend meets the record the first submit left, which may never have been confirmed: neither failed nor submitted.
+      job.record.state = known && !error.outcome_unknown && error.delivery_code !== "CODEX_DELIVERY_DUPLICATE" ? "failed" : "unknown";
       job.record.error = error instanceof Error ? error.message : String(error);
     }
     this.finish(job);

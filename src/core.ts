@@ -5900,10 +5900,7 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   raw?: boolean;
   typedPreface?: string;
   preserveAgentOperation: boolean;
-  // 貼付とEnterを包む枠。dispatchと差し込みはnative admissionの枠の中で打つ。起動時promptと設定の命令は、
-  // 起動の受付が返った後の打鍵なので枠に入れない（既存の受付とunknownの数え方を変えない）。
-  admission: "native" | "none";
-  // 貼付と同じ枠の中で、貼付の直前に行う控え（dispatchの送信境界の控えとClaudeの番の予約）。
+  // 貼付の直前に行う控え（dispatchの送信境界の控えとClaudeの番の予約）。
   beforePaste?: () => void;
   inputMeta?: AgentMetadata;
   checkInput?: (inputStarted: boolean, table?: ProcessTable) => void;
@@ -5918,8 +5915,6 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
   // Cursorの入力欄へ本文が現れなかった時の文言の主語。
   subject: string;
 }): Promise<void> {
-  const admit = async <T>(effect: () => T): Promise<T> =>
-    o.admission === "native" ? effect() : effect();
   // a471: a machine seat takes the text as one user message in its input file, not as typed keys.
   const machine = tryLoadAgentMetadata(name);
   const driver = machineSeatDriver(machine);
@@ -5934,16 +5929,15 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     // opencode-machine refuses a send during a turn instead of queueing it; the host answers by the prompt ID.
     const promptUuid = machine.kind === "opencode" ? o.promptUuid ?? randomUUID() : o.promptUuid;
     let streamOffset = 0;
-    const end = await admit(() => {
-      o.checkInput?.(false, table);
-      sendGate.getStore()?.write();
-      o.beforePaste?.();
-      if (o.inputMeta) recordAgentInput(o.inputMeta);
-      markNativeInputIssued();
-      if (machine.kind === "opencode") streamOffset = acpStreamSize(machine);
-      try { return driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor; }
-      catch (error) { throw o.direct && /^STREAM_SEAT_NOT_RUNNING:/.test((error as Error).message) ? new DirectSendMissed() : error; }
-    });
+    o.checkInput?.(false, table);
+    sendGate.getStore()?.write();
+    o.beforePaste?.();
+    if (o.inputMeta) recordAgentInput(o.inputMeta);
+    markNativeInputIssued();
+    if (machine.kind === "opencode") streamOffset = acpStreamSize(machine);
+    let end;
+    try { end = driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor; }
+    catch (error) { throw o.direct && /^STREAM_SEAT_NOT_RUNNING:/.test((error as Error).message) ? new DirectSendMissed() : error; }
     const taken = await driver.waitInputConsumed(machine, end);
     if (!taken && o.direct) throw new DirectSendMissed();
     if (!taken)
@@ -5952,21 +5946,19 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     return;
   }
   const beforePasteTable = o.checkInput ? await sendProcessTable() : undefined;
-  await admit(() => {
-    o.checkInput?.(false, beforePasteTable);
-    sendGate.getStore()?.write();
-    o.beforePaste?.();
-    send(name, body, {
-      enter: false,
-      force: o.force,
-      raw: o.raw,
-      mark: false,
-      rtk: false,
-      preserveAgentOperation: o.preserveAgentOperation,
-      bracketedPaste: true,
-      typedPreface: o.typedPreface,
-      ...(o.inputMeta ? { beforePtyWrite: () => recordAgentInput(o.inputMeta!) } : {}),
-    });
+  o.checkInput?.(false, beforePasteTable);
+  sendGate.getStore()?.write();
+  o.beforePaste?.();
+  send(name, body, {
+    enter: false,
+    force: o.force,
+    raw: o.raw,
+    mark: false,
+    rtk: false,
+    preserveAgentOperation: o.preserveAgentOperation,
+    bracketedPaste: true,
+    typedPreface: o.typedPreface,
+    ...(o.inputMeta ? { beforePtyWrite: () => recordAgentInput(o.inputMeta!) } : {}),
   });
   if (kind === "cursor") {
     const visible = await waitCursorPromptVisible(name, body);
@@ -5981,10 +5973,8 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
     await sleep(AGENT_SUBMIT_DELAY_MS);
   }
   const beforeEnterTable = o.checkInput ? await sendProcessTable() : undefined;
-  await admit(() => {
-    o.checkInput?.(true, beforeEnterTable);
-    sendKey(name, "Enter", { preserveAgentOperation: o.preserveAgentOperation });
-  });
+  o.checkInput?.(true, beforeEnterTable);
+  sendKey(name, "Enter", { preserveAgentOperation: o.preserveAgentOperation });
 }
 
 async function sendAgentPromptText(
@@ -6000,7 +5990,7 @@ async function sendAgentPromptText(
   const prefaced = kind === undefined ? { body: text } : splitAgentPreface(kind, null, text, { defaultForWrapped: true });
   await submitAgentComposerText(name, kind, prefaced.body, {
     force: true, raw: false, typedPreface: prefaced.typedPreface, preserveAgentOperation: true,
-    admission: "none", subject: "prompt",
+    subject: "prompt",
     inputMeta,
     images,
     preparedClaudeContent,
@@ -9988,7 +9978,7 @@ async function dispatchAgentTurnInLock(
   await submitAgentComposerText(name, meta.kind, dispatchText, {
     inputMeta: meta,
     force: o.force, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
-    admission: "native", subject: "prompt",
+    subject: "prompt",
     promptUuid: inputId ? claudeInputUuid(inputId) : undefined,
     images: o.images,
     preparedClaudeContent,
@@ -10341,7 +10331,7 @@ async function steerRunningTurn(
   // Claudeのoperation相関は変えない。差し込みは実行中turnの一部であり、新しいturnを予約しない。
   await submitAgentComposerText(name, meta.kind, text, {
     force: true, raw: o.raw, typedPreface: prefaced.typedPreface, preserveAgentOperation: meta.kind === "claude",
-    admission: "native", subject: "injected text",
+    subject: "injected text",
     inputMeta: meta,
     images: o.images,
     preparedClaudeContent,
@@ -11590,7 +11580,7 @@ export async function openAgentWithInitialPrompt(
     // Before the user-config lock: it counts as abandoned after 120 s, and the wait in the CLI's queue must not use that up.
     const create = await prepareAgentLaunch(kind, openOptions, true);
     const admitted = async (): Promise<[string, string]> => {
-      const created = await takeLaunchTurn(() => opts.session_name ? create() : create());
+      const created = await takeLaunchTurn(create);
       if (openOptions.claude_harness === "claude-machine") await assertClaudeMachineCameUp(created[0]);
       if (openOptions.codex_harness === "codex-machine") await assertCodexMachineCameUp(created[0]);
       if (openOptions.cursor_harness === "cursor-machine") await assertAcpMachineCameUp(created[0], "Cursor");

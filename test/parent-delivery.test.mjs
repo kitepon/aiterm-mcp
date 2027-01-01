@@ -349,6 +349,18 @@ test("キュー送信中のMCP終了は、本文を保持して次の持ち主�
   assert.match(h.submitted[0].text, /失ってはいけない本文$/);
 });
 
+test("送り直しが二重配送として断られた記録は、failedでもsubmittedでもなくunknownにする", async (t) => {
+  const h = setup(t, { submit: async () => { throw new CodexDeliveryError("CODEX_DELIVERY_DUPLICATE", "試験", false); } });
+  const manager = h.create();
+  await manager.request(parent()).before_send(boundary()); await manager.close();
+  const stored = records(h.root)[0];
+  Object.assign(stored.value, { state: "sending", text: "本文", child_outcome: "done" });
+  fs.writeFileSync(stored.file, JSON.stringify(stored.value));
+  const resumed = h.create(); await resumed.recover();
+  await until(() => resumed.status("child")[0]?.error_code === "CODEX_DELIVERY_DUPLICATE");
+  assert.equal(resumed.status("child")[0].state, "unknown");
+});
+
 test("読めない記録が1件あっても、他の記録は回収し、読めない記録は残す", async (t) => {
   const h = setup(t); const manager = h.create();
   await manager.request(parent()).before_send(boundary()); await manager.close();

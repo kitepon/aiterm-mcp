@@ -354,6 +354,7 @@ import { interimFromNow, interimFromToken, readInterimWords, recordInterimBounda
 import type { InterimFrom, InterimWordsResult } from "./interim-words.js";
 import { codexSeatAwaitingRollout, codexSeatTurn, grokSteerAcceptance, observeSteerDone, readSteerEntry, recordSteer } from "./steer-follow.js";
 import type { SeatTurn } from "./steer-follow.js";
+import { powershellLiteral } from "./powershell-quote.js";
 import { resolveAgentBin, runAgentControlCommand, resolveThroughlineBin, runThroughlineHandoffContext, isUsableExecutableFile, isWindowsNativeExecutable, isUsableAgentExecutableFile, agentBinForPaneShell, resolveWinPaneShell, windowsAgentArgv, windowsAgentLaunchLine, windowsLaunchIndirection } from "./agent-resolver.js";
 export { AitermError } from "./errors.js";
 export { tmuxSpawnEnv } from "./tmux-runtime.js";
@@ -7348,14 +7349,21 @@ function authProcessCommand(meta: AgentAuthMetadata): string {
   return `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`;
 }
 
-/** On Windows the command is started as the pane's process: input typed while MSYS2 bash is still starting loses characters. */
+/**
+ * On Windows the command is started as the pane's process: input typed while MSYS2 bash is still starting loses characters.
+ * psmux joins the words after "--" with spaces and starts the program directly only when the text has no shell
+ * metacharacter, so the command travels as PowerShell 7's -EncodedCommand. psmux answers 0 even when the start failed;
+ * pane_dead and the screen tell the outcome.
+ */
 function startInAuthPane(name: string, command: string): void {
   if (!isWin) {
     send(name, command, { enter: true, force: true, raw: true });
     return;
   }
   // -i as in the shell this replaces: ~/.bashrc PATH and settings reach the official CLI.
-  if (tmux("respawn-pane", "-k", "-t", name, resolveWinPaneShell("bash"), "-ic", command).code !== 0)
+  const script = `& ${powershellLiteral(resolveWinPaneShell("bash"))} -ic ${powershellLiteral(command)}; exit $LASTEXITCODE`;
+  if (tmux("respawn-pane", "-k", "-t", name, "--", resolveWinPaneShell("pwsh"), "-NoProfile", "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64")).code !== 0)
     throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not start the official CLI in the authentication pane.", 2);
 }
 
@@ -7633,7 +7641,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       withExecutionPreparation(session, () => { meta.token_written = true; writeJson0600(authMetadataPath(session), meta); });
       // The token was only on this pane: clear its history and screen, leaving a dead pane that exited 0.
       const wiped = tmux("clear-history", "-t", session).code === 0
-        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? [helperExecutable("cmd.exe"), "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
+        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? ["--", helperExecutable("cmd.exe"), "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
       if (!wiped) closeSession(session);
       return res("authenticated", wiped ? session : null, null);
     }
@@ -7664,9 +7672,12 @@ export async function authenticateAgent(kind: AgentKind, options: {
         current.phase = "login";
         withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), current));
         if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
-        const respawnShell = isWin ? resolveWinPaneShell("bash") : "/bin/sh";
-        if (tmux("respawn-pane", "-t", paneId, respawnShell, "-c", authProcessCommand(current)).code !== 0)
-          return res("failed", session, "Could not start the official CLI for re-authentication.");
+        const reauthFailed = "Could not start the official CLI for re-authentication.";
+        if (isWin) {
+          try { startInAuthPane(paneId, authProcessCommand(current)); }
+          catch { return res("failed", session, reauthFailed); }
+        } else if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
+          return res("failed", session, reauthFailed);
         return res("waiting", session, null);
       } finally { release(); }
     }

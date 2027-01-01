@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: when the OS user has no free inotify instance, OpenCode sign-in, `auth list` and the model list answer instead of hanging (seats are unchanged). The model list limit is 50 s, so its error reaches a caller that gives up at 60 s.
 - Fixed: reading the OpenCode model list leaves no `opencode` process behind, also when the read reaches its limit or the Aiterm process that asked is ended. A read that stops answering now names the step and shows OpenCode's error output, without keys.
 
 ## [0.70.214] - 2027-01-01

@@ -177,9 +177,13 @@ export function classifyOpenCodeError(error: { code?: unknown; message?: unknown
   return { category: "error", reason: null };
 }
 
+// With no free inotify instance OpenCode's config watcher blocks `acp` and `auth list` for good. Not set on seats: without
+// the watcher a running seat does not see an edited AGENTS.md (2.7.0).
+const OPENCODE_NO_WATCHER = { OPENCODE_DISABLE_FILEWATCHER: "1" };
+
 /** The environment of a sign-in or model-list child: a Google key only when the caller named it. */
 export function openCodeControlEnv(providers: readonly string[] | undefined, envNames: readonly string[], base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...base, ...openCodeChildEnv(providers) };
+  const env: NodeJS.ProcessEnv = { ...base, ...openCodeChildEnv(providers), ...OPENCODE_NO_WATCHER };
   for (const name of OPENCODE_GOOGLE_KEY_ENV) delete env[name];
   for (const name of envNames) {
     const value = launchEnvValue(name, base);
@@ -190,7 +194,7 @@ export function openCodeControlEnv(providers: readonly string[] | undefined, env
 
 // ---- Sign-in (`agent_auth`). Without --standalone `auth` would leave a background service.
 export function openCodeAuthPlan(provider: string, envNames: readonly string[]): AgentAuthPlan & { unset: string[] } {
-  return { args: ["auth", "login", provider, "--standalone"], env: Object.entries(openCodeChildEnv([provider])) as [string, string][],
+  return { args: ["auth", "login", provider, "--standalone"], env: Object.entries({ ...openCodeChildEnv([provider]), ...OPENCODE_NO_WATCHER }) as [string, string][],
     unset: OPENCODE_GOOGLE_KEY_ENV.filter(name => !envNames.includes(name)) };
 }
 
@@ -244,7 +248,8 @@ async function probeOpenCode<T>(bin: string, cwd: string, providers: readonly st
   child.on("error", () => lines.close());
   child.stdin.on("error", () => lines.close());
   const stop = () => { child.stdin.destroy(); lines.close(); };
-  const timer = setTimeout(stop, 60_000);
+  // Below the 60 s at which an MCP client gives up (counting from earlier), so this error still reaches it.
+  const timer = setTimeout(stop, 50_000);
   let id = 0;
   const call = async (method: string, params: object): Promise<Reply> => {
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");

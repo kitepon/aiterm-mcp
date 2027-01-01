@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.213] - 2027-01-01
+
 - Fixed: a Claude machine seat whose process exited after its first turn takes the next message, instead of refusing it for good as "waiting for the startup prompt".
 - Changed: a `pty_list` pass over unchanged saved seats reads no record file and lists the agents directory no more than once, also right after another seat wrote. With 330 saved seats and 12,800 files one pass went from about 50 ms to 14 ms, and right after a write from 86 ms to 31 ms.
 - Fixed: closing a machine seat no longer leaves its state file behind. The host ended after the close and wrote the file again, so the state directory kept growing. The saved-session sweep removes the files already left under names without a record.
@@ -4211,7 +4213,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.212...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.213...HEAD
+[0.70.213]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.212...v0.70.213
 [0.70.212]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.211...v0.70.212
 [0.70.211]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.210...v0.70.211
 [0.70.210]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.209...v0.70.210

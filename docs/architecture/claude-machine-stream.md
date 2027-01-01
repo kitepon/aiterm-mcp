@@ -87,7 +87,17 @@ flowchart LR
   F[stream file, first 64 KiB window] --> S[lines] --> R
 ```
 
-No state is added: the words are read from the transcript and the boundary record on every call.
+No state is added in Aiterm: the words are read from the transcript and the boundary record on every call. The caller keeps one choice per follower:
+
+##### Interim words port states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Stream: follow starts
+  Stream --> Stream: answer has the words key
+  Stream --> Observe: no words key, STREAM_UNSUPPORTED or REMOTE_AITERM_TOO_OLD
+  Observe --> Observe: every later read
+```
 
 #### Waiting (all machine harnesses)
 

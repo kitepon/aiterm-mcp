@@ -42,6 +42,23 @@ async function until(kind, session_id, done, options = {}) {
   }
   assert.fail(JSON.stringify(out));
 }
+/** On a refused input, prints the pane process, its descendants and the CLI's parent chain. */
+async function rows(binding, call) {
+  try { return await call(); } catch (error) {
+    const { readRuntimeProcesses, processSubtree } = await import("../dist/process-runtime.js");
+    const all = readRuntimeProcesses(), byPid = new Map(all.map(row => [row.pid, row]));
+    const line = row => [row.pid, row.parent_pid, row.command.slice(0, 90)];
+    const chains = all.filter(row => /a b&c/.test(row.command) && !/psmux/.test(row.command)).map(row => {
+      const chain = [];
+      for (let at = row; at && chain.length < 8; at = byPid.get(at.parent_pid)) chain.push(line(at));
+      return chain;
+    });
+    const pane = tmuxCommand(true, "display-message", "-p", "-t", binding.session_id, "#{pane_id} #{pane_pid} #{pid}").stdout.trim();
+    console.log("ROWS " + JSON.stringify({ binding_pane_pid: binding.pane_pid, now: pane, pane_row: byPid.has(binding.pane_pid) ? line(byPid.get(binding.pane_pid)) : null,
+      subtree: processSubtree(all, binding.pane_pid).map(line), children: all.filter(row => row.parent_pid === binding.pane_pid).map(line), chains }));
+    throw error;
+  }
+}
 const shown = pattern => out => pattern.test(out.terminal?.screen ?? "");
 const panes = session => tmuxCommand(true, "list-panes", "-s", "-t", session, "-F", "#{pane_id}").stdout.trim().split(/\r?\n/).length;
 /** input and respond need the binding; without it they are silently skipped. */
@@ -67,7 +84,7 @@ test("sign-in start: not typed, args and env_vars intact, screen size kept, inpu
     const out = await auth("cursor", "start", { cwd: root, env_vars: ["AWS_TEST_MARK"] });
     return until("cursor", out.session_id, shown(/Paste the code:/));
   };
-  const input = (session_id, text) => auth("cursor", "input", { session_id, text, submit: true });
+  const input = (out, text) => rows(out.auth_ui.binding, () => auth("cursor", "input", { session_id: out.session_id, text, submit: true }));
 
   const first = await start();
   assert.match(first.terminal.screen, /args=login/);
@@ -76,12 +93,12 @@ test("sign-in start: not typed, args and env_vars intact, screen size kept, inpu
   assert.doesNotMatch(first.terminal.screen, /exec env/);
   assert.deepEqual([first.terminal.cols, first.terminal.rows], [120, 40]);
   bound(first, first.session_id);
-  await input(first.session_id, "wrong");
+  await input(first, "wrong");
   const failed = await until("cursor", first.session_id, out => out.status === "failed");
   assert.match(failed.terminal.screen, /error: bad code/);
 
   const second = await start();
-  await input(second.session_id, "good");
+  await input(second, "good");
   await until("cursor", second.session_id, out => out.status === "authenticated");
 });
 
@@ -172,16 +189,8 @@ test("Antigravity re-authentication really runs the CLI after the logout ended i
   const start = await auth("antigravity", "start", { cwd: root, relogin: true });
   const ready = start.status === "blocked" ? start : await until("antigravity", start.session_id, out => out.status === "blocked");
   assert.ok(ready.auth_ui.binding && ready.auth_ui.choices.length, JSON.stringify(ready));
-  try {
-    await auth("antigravity", "respond", { session_id: start.session_id, expected_binding: ready.auth_ui.binding,
-      expected_prompt_digest: ready.auth_ui.prompt_digest, response: { kind: "choice", id: ready.auth_ui.choices[0].id } });
-  } catch (error) {
-    const { readRuntimeProcesses } = await import("../dist/process-runtime.js");
-    const pid = ready.auth_ui.binding.pane_pid;
-    const rows = readRuntimeProcesses().filter(row => row.pid === pid || row.ppid === pid || /bash|pwsh|a b&c/.test(row.command));
-    console.log("ROWS pane_pid=" + pid + " " + JSON.stringify(rows.map(row => [row.pid, row.ppid, row.command.slice(0, 160)])));
-    throw error;
-  }
+  await rows(ready.auth_ui.binding, () => auth("antigravity", "respond", { session_id: start.session_id, expected_binding: ready.auth_ui.binding,
+    expected_prompt_digest: ready.auth_ui.prompt_digest, response: { kind: "choice", id: ready.auth_ui.choices[0].id } }));
   // respond reached the CLI: it read /logout and removed the account.
   const again = await until("antigravity", start.session_id, shown(/REAUTH started/));
   assert.equal(fake.has("account"), false);

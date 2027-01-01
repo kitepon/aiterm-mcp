@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added: `pty_list` takes `wait_ms` (0-30000) and `cursor`. The call waits until an agent seat's row or `unreadable_sessions` changes, and answers only the changed rows with `cursor`, `full` and `gone`. A call without them answers as before.
 - Fixed: after the server host loses power or its connection, the forward to a remote terminal is reconnected on the same port: the keeper ends its own stale sshd session there. Before, it moved to a new port and running seats lost BellTeam.
+- Fixed: a whole-app stop (`agent_stop` with `pause_goals`) no longer stays unconfirmed because of seats that are not running. A seat that was never launched, is hibernated, or has no session left (for example after a restart) answers `already_inactive`, and its stop key answers `idle` instead of `failed`. A live seat whose goal state Aiterm cannot read stays `unsupported`.
+- Fixed: `agent_stop` with `pause_goals` now reaches the goal of a terminal seat: that terminal's Aiterm pauses it by the same rules. A terminal that cannot answer still gets the stop key and stays unconfirmed (`goal_pause: "unavailable"`).
+- Fixed: a Codex seat launched with the default model and effort, stopped in the middle of a turn, resumes its conversation after a restart. The effort the session really used is kept for the next resume; a different chosen effort is still refused.
 
 ## [0.70.214] - 2027-01-01
 

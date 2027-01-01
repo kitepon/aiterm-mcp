@@ -1888,7 +1888,7 @@ const CURSOR_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 const GROK_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.126";
 const ACP_AUTO_APPROVE_MINIMUM_VERSION = "0.70.192";
 /** First release with the opencode-machine harness. */
-const OPENCODE_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.207";
+const OPENCODE_MACHINE_HARNESS_MINIMUM_VERSION = "0.70.210";
 /** First release with stream_read / stream_send (a471, ruling 13). */
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 /** First release with single-seat MCP agent_wait over the dedicated remote wait lane (F9). */

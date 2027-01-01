@@ -211,3 +211,37 @@ aiterm: loop stall start=2026-12-31T23:16:15.820Z ms=13760 running=pty_observe:b
 - An error of the observation has the same text from the worker as from the direct call.
 - Linux send: no synchronous whole-table `ps` on the main thread; a harness that exited before the paste is still refused.
 - A blocked main thread writes one stall line with the tool's name; a quiet one writes none.
+
+## Completion waits
+
+`agent_wait`, the parent-delivery watch and the steer follow read again when a file of the seat changed, not on a clock (`fileChanges` in `machine-stream-wait.ts`, shared with `stream_read`). A timer remains only for what no file reports: the usage-limit screen, the grace periods of a steered text, the settle of an idle Claude machine turn, and a harness record whose path is not known yet.
+
+### Completion wait parts
+
+```mermaid
+flowchart LR
+  callers["agent_wait / parent-delivery watch"] --> loops["completion loops (core, codex, cursor, grok, acp, steer-follow)"]
+  loops --> changes["fileChanges (machine-stream-wait.ts)"]
+  changes --> os["OS watchers / 100 ms size comparison"]
+```
+
+### Completion wait data flow
+
+```mermaid
+flowchart LR
+  harness["hooks / hosts / CLI"] --> files[("event, transcript, marker, state, metadata files")]
+  files --> changes[fileChanges]
+  changes -- "changed, due time or abort" --> loop[completion loop]
+  loop -- reads --> files
+  loop --> result["done / error / rate_limited / closed / input changed / timeout"]
+```
+
+### Completion wait states
+
+```mermaid
+stateDiagram-v2
+  [*] --> reading
+  reading --> waiting: nothing final yet
+  waiting --> reading: file changed / due time / abort
+  reading --> [*]: answer, closed, deadline or abort (watchers closed)
+```

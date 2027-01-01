@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a terminal seat no longer becomes unreachable when the answer to its launch is lost. A launch that names its session is bound right before the call is sent, and a launch answered as not started restores the earlier binding. Writes to `terminal-seats.json` go through one lock, so concurrent processes no longer drop each other's bindings, and a file that cannot be read is no longer replaced by an empty one (`TERMINAL_SEATS_UNREADABLE`).
+
+## [0.70.216] - 2027-01-01
+
 - Fixed: when the OS user has no free inotify instance, OpenCode sign-in, `auth list` and the model list answer instead of hanging (seats are unchanged). The model list limit is 50 s, so its error reaches a caller that gives up at 60 s.
 - Fixed: reading the OpenCode model list leaves no `opencode` process behind, also when the read reaches its limit or the Aiterm process that asked is ended. A read that stops answering now names the step and shows OpenCode's error output, without keys.
-- Fixed: a terminal seat no longer becomes unreachable when the answer to its launch is lost. A launch that names its session is bound right before the call is sent, and a launch answered as not started restores the earlier binding. Writes to `terminal-seats.json` go through one lock, so concurrent processes no longer drop each other's bindings, and a file that cannot be read is no longer replaced by an empty one (`TERMINAL_SEATS_UNREADABLE`).
 
 ## [0.70.215] - 2027-01-01
 
@@ -4230,7 +4233,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.215...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.216...HEAD
+[0.70.216]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.215...v0.70.216
 [0.70.215]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.214...v0.70.215
 [0.70.214]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.213...v0.70.214
 [0.70.213]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.212...v0.70.213

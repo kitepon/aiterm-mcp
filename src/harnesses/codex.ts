@@ -758,10 +758,10 @@ export function codexWorkingResumeConfiguration(meta: AgentMetadata): { session_
       if (record.type !== "turn_context" || record.payload?.turn_id !== root.boundary.turn_id) continue;
       const context = record.payload, saved = context.collaboration_mode?.settings;
       const effort = saved && Object.hasOwn(saved, "reasoning_effort") ? saved.reasoning_effort
-        : Object.hasOwn(context, "effort") ? context.effort : undefined;
+        : context.effort ?? null;
       if (context.cwd !== meta.cwd || typeof context.model !== "string" || !context.model
         || (saved?.model != null && saved.model !== context.model)
-        || (effort !== null && (typeof effort !== "string" || !["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort)))
+        || (effort !== null && (typeof effort !== "string" || !effort))
         || settings) return null;
       settings = { model: context.model, effort };
     }

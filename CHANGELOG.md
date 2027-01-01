@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a Codex seat launched without an effort goes on in the same conversation after a restart, whether it was working or idle. Codex writes no effort into its record then, and Aiterm took that for an unreadable configuration and answered `AGENT_RESUME_UNAVAILABLE`. An effort name Aiterm does not know no longer refuses the resume either.
 - Fixed: a Codex seat on a remote terminal with its own `CODEX_HOME` ends its turn and its reply arrives. Aiterm recorded `~/.codex` and looked for the conversation there; it now records the home the seat is started with. The same holds for `CLAUDE_CONFIG_DIR` and `GROK_HOME` given to a terminal seat. Launch a seat that is already stuck again.
 
 ## [0.70.216] - 2027-01-01

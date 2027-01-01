@@ -17,6 +17,14 @@ Claudeの入力IDはbefore_send→保存boundary→watch/beforeChange/再構築�
 | Steer receiver | 親とのbinding、queue/hookの所有record、出力、起床 | profileと親endpoint・delivery ID・確定本文を受ける。下表のvendorごとの到達点を返す |
 | vendor harness | 実際の親の会話/turn、hook起動、公式queue、表示と業務処理 | Steerの出力・受付だけでは最終回答/表示を証明できない |
 
+```mermaid
+flowchart LR
+  caller[pty_send / 起動の呼出し] --> manager[ParentDeliveryManager]
+  manager --> observe[observeAnywhere / answerAnywhere]
+  manager --> receiver[Steer receiver]
+  receiver --> harness[親の vendor harness]
+```
+
 ## 保存と予約
 
 managerは親kindごとの `parent-deliveries` / `claude-parent-deliveries` / `cursor-parent-deliveries`、remoteは `remote-` 付きrootを使う。root下は `active/<pid-startdigest-uuid>/owner.json` と配送record、`results/<delivery>.json`。公開statusは同local/remote内の3kindを横断する。予約は共通の `parent-deliveries/claims/<child-key>.json`（rootを明示した時はその下）。
@@ -35,6 +43,13 @@ watchは期限なしで固定境界をobserveする。doneならraw回答を読�
 
 `finish` はclaim解放→save→結果rootへの移動の順で、jobsから除く。
 
+```mermaid
+flowchart LR
+  child[子の固定したturn境界] -->|完了または失敗| record[回答本文を持つ配送記録]
+  record -->|delivery ID と本文| submit[vendor receiver へ一度渡す]
+  submit --> result[results に receipt を保存]
+```
+
 ## 停止・取消・回復
 
 `close()` は新規prepareとtimerを止め、回復/登録を待ち、waiting watchだけabortし、進行中capture/deliveryを待ってowner.closedを書き込む。子のnative席や親会話を停止する操作ではない。未完recordは他managerの回復対象として保持する。通常 `status` は読取だが、manager構築/prepareには回復副作用があるため、API全体を一律「読取のみ」としない。
@@ -42,6 +57,20 @@ watchは期限なしで固定境界をobserveする。doneならraw回答を読�
 回復はownerがclosed/gone/reused/vanished/unverifiedかを区別する。aliveと新規未判定ownerは引き取らない。既存コードはidentity未確認のownerのrecordも回収経路へ入り得るため、「明示的なPID不在だけで回収」とは図示しない。元recordのrenameを競合点として引き取る。waitingはwatchを再開し、readyとsendingは親verify後に配送する（送る途中で終了した持ち主の本文は送り直す。親へ同じ回答が2回届く事がある）。読めない持ち主・記録はstderrへ記録してその場に残し、ほかの回収は続ける。失敗はfailed。`execution` 欄を持つ古い未完の記録（0.70.104より前の実行追跡が書いた物）は、`PARENT_EXECUTION_ADAPTER_UNAVAILABLE` のunknownにして配送しない。
 
 旧版のremoval_safe印がない生存ownerがある間はdirectory削除を抑制する。回収済みownerのclosed保存と、空/終了directoryのbest-effort掃除を分ける。削除失敗は次の回へ回すが配送本文の再送にはしない。
+
+```mermaid
+stateDiagram-v2
+  [*] --> waiting
+  waiting --> ready: 本文を保存
+  waiting --> unknown: dispatch不明
+  ready --> sending
+  sending --> submitted: 受付成功
+  sending --> failed: 未作用と分かる拒否
+  sending --> unknown: 受付不明、または二重配送の拒否（CODEX_DELIVERY_DUPLICATE）
+  sending --> sending: 持ち主が終了し、次の持ち主が送り直す
+```
+
+送り直しが `CODEX_DELIVERY_DUPLICATE` で断られた記録は unknown にする。最初の送信が受け付けられたか確かめられていない時にも同じ拒否が返るので、submittedとも failed とも言えない。
 
 ## vendorごとの受付・出力・起床
 

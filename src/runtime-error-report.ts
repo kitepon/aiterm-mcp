@@ -24,7 +24,6 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // 受け口の上限は端末×製品ごとに1分に1回。自動の送信は、未受領がある時だけ、多くても1時間に1回。
 const MANUAL_MIN_INTERVAL_MS = 60_000;
 const AUTO_MIN_INTERVAL_MS = 60 * 60_000;
-const LOCK_STALE_MS = 2 * 60_000;
 
 type ReportRecord = Pick<RuntimeErrorRecord,
   "fingerprint" | "error_code" | "component" | "message_template" | "severity" | "status"
@@ -284,83 +283,68 @@ export async function reportRuntimeErrors(options: ReportOptions): Promise<Repor
   const snapshot = store.snapshot();
   if (snapshot.collection !== "enabled" || snapshot.cursor <= snapshot.acknowledged_cursor) return result("nothing_to_report");
 
-  const lock = `${paths.reportStatePath}.lock`;
-  fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
-  try { fs.mkdirSync(lock); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    // 別のprocessが送っている。途中で落ちたprocessの残りだけ、時間を置いて引き取る。
-    let stale = false;
-    try { stale = now().getTime() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS; } catch { /* 相手が外した */ }
-    if (!stale) return result("deferred");
-    try { fs.rmdirSync(lock); fs.mkdirSync(lock); } catch { return result("deferred"); }
+  const state = readReportState(paths.reportStatePath);
+  const started = now();
+  const sinceLast = state.last_attempt_at === null ? Infinity : started.getTime() - Date.parse(state.last_attempt_at);
+  if (sinceLast < (options.trigger === "auto" ? AUTO_MIN_INTERVAL_MS : MANUAL_MIN_INTERVAL_MS)) return result("deferred");
+  let credentialMtime: number | null = null;
+  try { credentialMtime = fs.statSync(credentialFile).mtimeMs; } catch { /* 読めた直後に消えた時は下の送信結果に任せる */ }
+  if (options.trigger === "auto" && state.halted_credential_mtime_ms !== null && state.halted_credential_mtime_ms === credentialMtime) {
+    return result("halted");
   }
-  try {
-    const state = readReportState(paths.reportStatePath);
-    const started = now();
-    const sinceLast = state.last_attempt_at === null ? Infinity : started.getTime() - Date.parse(state.last_attempt_at);
-    if (sinceLast < (options.trigger === "auto" ? AUTO_MIN_INTERVAL_MS : MANUAL_MIN_INTERVAL_MS)) return result("deferred");
-    let credentialMtime: number | null = null;
-    try { credentialMtime = fs.statSync(credentialFile).mtimeMs; } catch { /* 読めた直後に消えた時は下の送信結果に任せる */ }
-    if (options.trigger === "auto" && state.halted_credential_mtime_ms !== null && state.halted_credential_mtime_ms === credentialMtime) {
-      return result("halted");
-    }
 
-    // tsとobserved_atは同じ時刻から作る（受け口は両者が10分より離れたreportを断る）。
-    // observed_atは秒へ切り捨てず、載せる記録のどの時刻よりも前にしない。受け口は、記録や解決が観測より後のreportを
-    // 422で断る。記録の時刻はミリ秒まで持つので、切り捨てると、記録の直後（同じ秒の中）の自動送信が断られていた。
-    const ts = String(Math.floor(started.getTime() / 1000));
-    const observed = Math.max(started.getTime(), ...snapshot.records.flatMap((record) =>
-      [Date.parse(record.last_seen), record.resolved_at === null ? 0 : Date.parse(record.resolved_at)]));
-    const reportId = randomUUID();
-    const report = buildRuntimeErrorReport(snapshot.records, {
-      installedVersion: options.installedVersion ?? pkg.version, reportId,
-      observedAt: new Date(observed).toISOString(),
+  // tsとobserved_atは同じ時刻から作る（受け口は両者が10分より離れたreportを断る）。
+  // observed_atは秒へ切り捨てず、載せる記録のどの時刻よりも前にしない。受け口は、記録や解決が観測より後のreportを
+  // 422で断る。記録の時刻はミリ秒まで持つので、切り捨てると、記録の直後（同じ秒の中）の自動送信が断られていた。
+  const ts = String(Math.floor(started.getTime() / 1000));
+  const observed = Math.max(started.getTime(), ...snapshot.records.flatMap((record) =>
+    [Date.parse(record.last_seen), record.resolved_at === null ? 0 : Date.parse(record.resolved_at)]));
+  const reportId = randomUUID();
+  const report = buildRuntimeErrorReport(snapshot.records, {
+    installedVersion: options.installedVersion ?? pkg.version, reportId,
+    observedAt: new Date(observed).toISOString(),
+  });
+  const body = Buffer.from(JSON.stringify(report), "utf8");
+  if (body.byteLength > MAX_REPORT_BYTES) throw new Error("report is too large");
+  const finish = (status: ReportStatus, httpStatus: number | null, acknowledged: number | null = null): ReportResult => {
+    writeReportState(paths.reportStatePath, {
+      ...state, last_attempt_at: started.toISOString(), last_status: status, last_http_status: httpStatus,
+      last_accepted_at: status === "accepted" ? started.toISOString() : state.last_accepted_at,
+      halted_credential_mtime_ms: status === "halted" ? credentialMtime : null,
     });
-    const body = Buffer.from(JSON.stringify(report), "utf8");
-    if (body.byteLength > MAX_REPORT_BYTES) throw new Error("report is too large");
-    const finish = (status: ReportStatus, httpStatus: number | null, acknowledged: number | null = null): ReportResult => {
-      writeReportState(paths.reportStatePath, {
-        ...state, last_attempt_at: started.toISOString(), last_status: status, last_http_status: httpStatus,
-        last_accepted_at: status === "accepted" ? started.toISOString() : state.last_accepted_at,
-        halted_credential_mtime_ms: status === "halted" ? credentialMtime : null,
-      });
-      return result(status, { http_status: httpStatus, reported_records: report.runtime_errors.length, acknowledged_cursor: acknowledged });
-    };
+    return result(status, { http_status: httpStatus, reported_records: report.runtime_errors.length, acknowledged_cursor: acknowledged });
+  };
 
-    let authorization: string;
-    if (signing.status === "ready") {
-      try { authorization = authorizationEs256(target.key_id, ts, await (options.sign ?? signViaModule)(signing.config, `${ts}\n${reportBodyDigest(body)}`)); }
-      catch { return finish("signing_unavailable", null); }
-    } else authorization = reportAuthorization(target.key_id, ts, signReport((credential as { status: "ready"; credential: ProductCredential }).credential.secret, ts, body));
-    let response: Response;
-    let text: string;
-    try {
-      response = await (options.fetch ?? fetch)(target.url, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        headers: { "content-type": "application/json", authorization },
-        body,
-      });
-      text = (await response.text()).slice(0, MAX_RESPONSE_BYTES);
-    } catch { return finish("delivery_unknown", null); }
-    if (response.status === 200) {
-      let parsed: unknown = null;
-      try { parsed = JSON.parse(text); } catch { /* 署名を確かめられない200は受領にしない */ }
-      const verified = signing.status === "ready"
-        ? verifyReportResponseEs256(options.responseKey ?? BUGHUB_RESPONSE_KEY, reportId, parsed)
-        : verifyReportResponse((credential as { status: "ready"; credential: ProductCredential }).credential.secret, reportId, parsed);
-      if (!verified) return finish("delivery_unknown", 200);
-      store.acknowledge(snapshot.cursor);
-      return finish("accepted", 200, snapshot.cursor);
-    }
-    // 合鍵が無効な間は、同じファイルのまま自動で送り続けない。時刻のずれ（401 timestamp_skew）は合鍵の問題ではない。
-    if ((response.status === 401 && !/skew/i.test(text)) || response.status === 403) return finish("halted", response.status);
-    if (response.status === 429) return finish("rate_limited", 429);
-    if (response.status >= 500) return finish("delivery_unknown", response.status);
-    return finish("rejected", response.status);
-  } finally {
-    try { fs.rmdirSync(lock); } catch { /* 古いlockとして引き取られた */ }
+  let authorization: string;
+  if (signing.status === "ready") {
+    try { authorization = authorizationEs256(target.key_id, ts, await (options.sign ?? signViaModule)(signing.config, `${ts}\n${reportBodyDigest(body)}`)); }
+    catch { return finish("signing_unavailable", null); }
+  } else authorization = reportAuthorization(target.key_id, ts, signReport((credential as { status: "ready"; credential: ProductCredential }).credential.secret, ts, body));
+  let response: Response;
+  let text: string;
+  try {
+    response = await (options.fetch ?? fetch)(target.url, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      headers: { "content-type": "application/json", authorization },
+      body,
+    });
+    text = (await response.text()).slice(0, MAX_RESPONSE_BYTES);
+  } catch { return finish("delivery_unknown", null); }
+  if (response.status === 200) {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(text); } catch { /* 署名を確かめられない200は受領にしない */ }
+    const verified = signing.status === "ready"
+      ? verifyReportResponseEs256(options.responseKey ?? BUGHUB_RESPONSE_KEY, reportId, parsed)
+      : verifyReportResponse((credential as { status: "ready"; credential: ProductCredential }).credential.secret, reportId, parsed);
+    if (!verified) return finish("delivery_unknown", 200);
+    store.acknowledge(snapshot.cursor);
+    return finish("accepted", 200, snapshot.cursor);
   }
+  // 合鍵が無効な間は、同じファイルのまま自動で送り続けない。時刻のずれ（401 timestamp_skew）は合鍵の問題ではない。
+  if ((response.status === 401 && !/skew/i.test(text)) || response.status === 403) return finish("halted", response.status);
+  if (response.status === 429) return finish("rate_limited", 429);
+  if (response.status >= 500) return finish("delivery_unknown", response.status);
+  return finish("rejected", response.status);
 }
 
 /**

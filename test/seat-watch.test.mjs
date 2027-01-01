@@ -133,6 +133,7 @@ test("a turn unreadable once keeps its row; unreadable again 5 s later it is nul
   const kept = await c.call(1000);
   assert.deepEqual([kept.sessions, c.held.get("a").turn.turn_id], [[], "A"]);
   w.slow = 100; // the own-work clock then comes due before the re-read's: an answer with the kept turn arrives first
+  // The own-work count, read on its own 5 s beat, can answer first with the kept turn.
   for (let i = 0; i < 3 && c.held.get("a").turn !== null; i++) await c.call(8000);
   assert.equal(c.held.get("a").turn, null);
 });

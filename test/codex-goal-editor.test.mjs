@@ -78,3 +78,11 @@ test('Fast footer stays outside styled composer text and preserves literal draft
     assert.deepEqual(codexGoalUiState(adapt(main('literal draft'))),{kind:'composer',empty:false,text:'literal draft'});
   }
 });
+
+// Codex 0.180.0 after an interrupt: a rule under the input, and a footer whose model name has a space.
+test('composer ends at the rule under it', () => {
+  const rule = '\x1b[38;5;244m' + '─'.repeat(80) + '\x1b[0m';
+  const frame = [rule, '\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m', rule,
+    '  \x1b[38;5;223mGPT-6.3 Astra low\x1b[39m · /work', '  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts'].join('\n');
+  assert.deepEqual(codexGoalUiState(frame), { kind: 'composer', empty: true, text: '' });
+});

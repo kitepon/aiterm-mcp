@@ -20,7 +20,7 @@ import {
   sendAgentMessage,
   streamSend,
 } from "../dist/core.js";
-import { classifyOpenCodeError, projectInstructionFiles } from "../dist/harnesses/opencode-machine.js";
+import { classifyOpenCodeError, openCodeAuthPlan, openCodeChildEnv, openCodeControlEnv, projectInstructionFiles } from "../dist/harnesses/opencode-machine.js";
 
 import { fakeOpenCode } from "./fake-opencode.mjs";
 
@@ -47,6 +47,12 @@ const turn = async (sid, text) => {
   const sent = await sendAgentMessage(sid, text);
   return observeAgentDone(sid, { timeout: 15, cursor: sent.event_cursor });
 };
+
+test("the sign-in, auth list and model list children run without the config watcher; a seat keeps it", () => {
+  assert.equal(openCodeControlEnv(["anthropic"], [], {}).OPENCODE_DISABLE_FILEWATCHER, "1");
+  assert.equal(Object.fromEntries(openCodeAuthPlan("anthropic", []).env).OPENCODE_DISABLE_FILEWATCHER, "1");
+  assert.equal(openCodeChildEnv(["anthropic"]).OPENCODE_DISABLE_FILEWATCHER, undefined);
+});
 
 test("launch, turn, configure: providers, model and effort reach OpenCode, and a key it was not given does not", () =>
   withFake("launch", async ({ dir, sid, events }) => {

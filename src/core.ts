@@ -18,7 +18,9 @@ export type { AgentSubmitResidueResult, CursorPromptVisibleResult } from "./agen
 import { parseClaudeOperationMarker, type ClaudeOperationMarker } from "./claude-operation-marker.js";
 import { claudeInputUuid, claudeMachineForeignTurn, claudeMachineMarker } from "./claude-machine.js";
 import { machineSettleDueAt, releaseStaleMachineMarker, settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
-import { fileChanges } from "./machine-stream-wait.js";
+import { psmuxDataDir } from "./psmux-data-dir.js";
+import { fileChanges, fileStamp } from "./machine-stream-wait.js";
+import type { SeatFiles } from "./seat-watch.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings, agentClaudeMachineFilePath, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import { agentCodexMachineFilePath, isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { isCursorMachine } from "./harnesses/cursor-machine.js";
@@ -69,7 +71,7 @@ import { observeClaudeGoalRows, clearClaudeGoal, setClaudeGoalObjective, claudeC
 import { AgentGoalNotIssuedError, manageAgentGoal, type AgentGoalInput, type AgentGoalResult, type GoalTarget } from "./agent-goal.js";
 import { withCodexGoal } from "./harnesses/codex-goal.js";
 import { configureWithPausedGoal } from "./configure-goal.js";
-import { initializeAgentActivity, recordAgentInput, recordAgentTurnEnd, readAgentActivity, type AgentActivity } from "./agent-activity.js";
+import { initializeAgentActivity, recordAgentInput, recordAgentTurnEnd, readAgentActivity, agentActivityPath, type AgentActivity } from "./agent-activity.js";
 import { checkIdleSeat, decideIdleSeat, idleMinutes, type IdleSeatSnapshot, type IdleCheckResult } from "./agent-idle.js";
 import { AGENT_IDLE_ENABLED, armAgentIdleClock, endAgentIdleClock, idleClockDeadline, isAgentIdleClockOwner, requestAgentIdleClock, requestAgentIdleClocks } from "./agent-idle-clock.js";
 import { stopProcessTree } from "./process-tree-stop.js";
@@ -315,7 +317,7 @@ import {
   bindCursorTranscriptSession,
   cursorTurnBoundary,
   latestCursorCompletion,
-  cursorTranscript, cursorTranscriptSessionId,
+  cursorTranscript, cursorTranscriptRoot, cursorTranscriptSessionId,
   observeCursorDone,
   cursorTranscriptText,
   assertCursorAuthenticationReady,
@@ -2740,7 +2742,7 @@ function nativeSessionExists(name: string): boolean {
   return native.sessions.some(row => row.session_id === name);
 }
 
-function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux): {
+function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux, only?: ReadonlySet<string>): {
   schema: "aiterm.pty-list-result.v1"; observed_at: string; sessions: ListedSession[]; unreadable_sessions: string[];
 } {
   for (const key of envKeys) {
@@ -2749,6 +2751,7 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
   const sessions: ListedSession[] = [];
   const { rows, unread } = listNativeSessionRows(runTmux);
   for (const [name, command, attached, width, height] of rows) {
+    if (only && !only.has(name)) continue;
     const environment: Record<string, string | null> = {};
     const meta = tryLoadAgentMetadata(name);
     const registered = envKeys.length ? registeredSessionEnvironment(name) : null;
@@ -2777,7 +2780,8 @@ function listNativeSessionsResult(envKeys: string[] = [], runTmux: typeof tmux =
       vendor_session_id: meta?.vendor_session_id ?? null, environment, ...claudeListedFields(meta) });
     listedMeta.set(sessions[sessions.length - 1], meta);
   }
-  return { schema: "aiterm.pty-list-result.v1", observed_at: new Date().toISOString(), sessions, unreadable_sessions: unread };
+  return { schema: "aiterm.pty-list-result.v1", observed_at: new Date().toISOString(), sessions,
+    unreadable_sessions: only ? unread.filter(name => only.has(name)) : unread };
 }
 
 /** The conversation a seat holds: its record, completed by Aiterm's own binding or host state. Throws when they disagree or cannot be read. */
@@ -2799,15 +2803,15 @@ const listedMeta = new WeakMap<ListedSession, AgentMetadata | null>();
 
 /** `vanished` is the public pty_list's view only: generation existence (observeSessionGeneration) and lineage keep native + dormant.
  * `all` (include:["vanished"]) is the complete list of held conversations: vanished seats of every harness, IDs checked against the bindings. */
-export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux, o: { vanished?: boolean; all?: boolean } = {}): ReturnType<typeof listNativeSessionsResult> {
+export function listSessionsResult(envKeys: string[] = [], runTmux: typeof tmux = tmux, o: { vanished?: boolean; all?: boolean; only?: ReadonlySet<string> } = {}): ReturnType<typeof listNativeSessionsResult> {
   return withEnsuredStateRoot(() => listSessionsResultIn(envKeys, runTmux, o));
 }
-function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vanished?: boolean; all?: boolean }): ReturnType<typeof listNativeSessionsResult> {
-  const result = listNativeSessionsResult(envKeys, runTmux);
+function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vanished?: boolean; all?: boolean; only?: ReadonlySet<string> }): ReturnType<typeof listNativeSessionsResult> {
+  const result = listNativeSessionsResult(envKeys, runTmux, o.only);
   const present = new Map(result.sessions.map(row => [row.session_id, row]));
   const unread = new Set(result.unreadable_sessions);
   for (const name of savedAgentSessionNames()) {
-    if (unread.has(name)) continue; // its server is alive or unknown: no "vanished" row
+    if ((o.only && !o.only.has(name)) || unread.has(name)) continue; // unread: its server is alive or unknown, no "vanished" row
     // An unreadable record, or one a close removed after the readdir, drops only that seat; the list still answers (BugHub d90f8b67).
     const meta = tryLoadAgentMetadata(name);
     if (!meta) {
@@ -2845,6 +2849,72 @@ function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vani
       if (!o.vanished && !o.all) throw error;
       result.unreadable_sessions.push(name);
     }
+  }
+  return result;
+}
+
+// ---- what the seat watch looks at (seat-watch.ts, docs/architecture/seat-changes.md)
+
+/** Per seat with a record, what its files are now: which ones exist, and the records that are rewritten in place of one another. */
+export function seatRecords(): Map<string, string> {
+  return withEnsuredStateRoot(() => {
+    const dir = existingAgentsDir();
+    return new Map(!dir ? [] : savedAgentSessionNames().map(name => {
+      const files = agentFilesOf(dir, name).filter(file => !file.endsWith(".tmp")).sort();
+      return [name, files.map(file => /\.(?:agent|lifecycle|resume-attempt|active-launch)\.json$/.test(file) ? file + fileStamp(path.join(dir, file)) : file).join()];
+    }));
+  });
+}
+
+export const seatRecordsStamp = (): string => withEnsuredStateRoot(() => { const dir = existingAgentsDir(); return dir ? fileStamp(dir) : ""; });
+
+/** The files whose change is a reason to read this seat again. */
+export function seatFiles(name: string): SeatFiles | null {
+  return withEnsuredStateRoot(() => {
+    const meta = tryLoadAgentMetadata(name);
+    if (!meta) return null;
+    const look = <T>(read: () => T): T | null => { try { return read(); } catch { return null; } };
+    const machine = isClaudeMachine(meta) ? { file: agentClaudeMachineFilePath(name, meta.launch_id, "state"), state: readClaudeMachineState(meta)?.state }
+      : isCodexMachine(meta) ? { file: agentCodexMachineFilePath(name, meta.launch_id, "state"), state: readCodexMachineState(meta)?.state }
+      : isAcpMachineSeat(meta) ? { file: agentAcpMachineFilePath(name, meta.launch_id, "state"), state: readAcpMachineState(meta)?.state }
+      : null;
+    const conversation = look(() => meta.kind === "claude" ? claudeSessionTranscriptPath(meta) : meta.kind === "codex" ? codexRootTranscript(meta)
+      : meta.kind === "cursor" ? cursorTranscript(meta) : meta.kind === "grok" ? grokEventsTranscript(meta) : null);
+    let folder: SeatFiles["folder"] = null;
+    if (!machine) {
+      const codexHome = meta.kind === "codex" ? meta.codex_home : undefined;
+      const fixed = look(() => meta.kind === "claude" ? conversation && path.dirname(conversation)
+        : meta.kind === "cursor" ? cursorTranscriptRoot(meta)
+        : meta.kind === "grok" ? look(() => path.dirname(grokSessionDirectory(meta)!)) : null);
+      // Codex files a new conversation under the local date of its start.
+      if (codexHome) folder = () => { const d = new Date(), two = (n: number) => String(n).padStart(2, "0");
+        return path.join(codexHome, "sessions", String(d.getFullYear()), two(d.getMonth() + 1), two(d.getDate())); };
+      else if (fixed) folder = () => fixed;
+    }
+    return {
+      // A psmux server that ends leaves no pane to signal: its registry files going is the change.
+      state: [meta.event_file, agentActivityPath(meta), machine?.file,
+        ...(hasPsmuxRegistry() ? ["port", "key"].map(kind => path.join(psmuxDataDir(), `${WIN_NS}__${name}.${kind}`)) : [])].filter((file): file is string => !!file),
+      conversation, folder, polled: !machine || isCodexMachine(meta),
+      busy: machine?.state === "busy" ? true : machine?.state === "idle" ? false : null,
+    };
+  });
+}
+
+/** The pane process and, when the table shows it, the host's or CLI's process of each named seat. */
+export async function seatProcessIds(names: string[]): Promise<Map<string, number[]>> {
+  const result = new Map<string, number[]>();
+  let rows: RuntimeProcess[] | null = null;
+  try { rows = await readRuntimeProcessesWithin(OBSERVE_TABLE_WAIT_MS); } catch { /* the pane process alone is watched */ }
+  const paneOf = sessionPaneReader();
+  for (const name of names) {
+    const meta = tryLoadAgentMetadata(name);
+    const pane = await paneOf(name);
+    const [pidText, dead] = pane.code === 0 ? pane.stdout.trim().split("\t") : [];
+    const pid = Number(pidText);
+    if (!meta || dead !== "0" || !(pid > 0)) continue;
+    const harness = rows ? selectHarnessProcesses(meta, rows, processSubtree(rows, pid)) : [];
+    result.set(name, [pid, ...harness.map(row => row.pid)]);
   }
   return result;
 }

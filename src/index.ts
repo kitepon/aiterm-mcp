@@ -34,6 +34,7 @@ import { distrustRemoteSendEffect, finalizePtySendError, type SendEffect } from 
 import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
 import { watchLoopStalls } from "./loop-stall-log.js";
 import { readSeatTurnsOffLoop, observeSessionOffLoop } from "./seat-turns-worker.js";
+import { createSeatWatches, type SeatWatchDeps } from "./seat-watch.js";
 import { parseCallerMcp, withoutReplaceKeys, type CallerLabel } from "./harnesses/caller-mcp.js";
 import { CallToolRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -1088,9 +1089,11 @@ registerRemoteAwareTool(
 registerRemoteAwareTool(
   "pty_list",
   {
-    description: "List of held sessions (name / current foreground command / attach state / size / agent info).",
+    description: "List of held sessions (name / current foreground command / attach state / size / agent info). With wait_ms it waits until the row of an agent seat changes and returns only the changed rows (pass the cursor of the previous answer).",
     inputSchema: {
       env_keys: z.array(z.string()).optional().describe("Non-secret environment variable names for ownership checks. Returns only the specified keys"),
+      wait_ms: z.number().int().min(0).max(30_000).optional().describe("Asks for a cursor in the answer. With a valid cursor, waits at most this long until an agent seat row or unreadable_sessions changes"),
+      cursor: z.string().optional().describe("The cursor of the previous answer. Used only with wait_ms; without one the answer is the whole list"),
       include: z.array(z.enum(["turn", "own_work", "vanished"])).max(3).optional().describe(
         "Facts to add to agent seat rows. turn: the seat's current turn (running / idle / null when unreadable). own_work: work the seat started itself that has not finished (processes, child_results, tasks). vanished: also list the seats of every harness whose terminal is gone, with each conversation ID checked against Aiterm's own binding (without it only Claude seats are listed as vanished). Calls that omit this behave as before and do not compute it (so calls such as version checks do not get heavy)"),
     },
@@ -1099,6 +1102,9 @@ registerRemoteAwareTool(
       observed_at: z.string(),
       unreadable_sessions: z.array(z.string()).optional().describe(
         "Agent seats whose records cannot be read or contradict each other; with include:[\"vanished\"] also when the binding disagrees. What conversation they hold is unknown. Absent (older remote version) means unknown, not empty"),
+      cursor: z.string().optional().describe("Only with wait_ms. Opaque; pass it to the next call"),
+      full: z.boolean().optional().describe("Only with wait_ms. true: sessions is the whole list. false: sessions holds only the agent rows that changed"),
+      gone: z.array(z.string()).optional().describe("With full:false: names of seats that left the list"),
       sessions: z.array(z.object({
         session_id: z.string(), current_command: z.string().describe(
           "Foreground command. Seats in states such as hibernation show the state name (hibernated etc.); a Claude seat (with include:[\"vanished\"], any agent seat) whose terminal is gone (container restart etc.) shows \"vanished\". Resumed by the next send"),
@@ -1135,28 +1141,63 @@ registerRemoteAwareTool(
       })),
     },
   },
-  async ({ env_keys, include }, extra) => {
+  async ({ env_keys, include, wait_ms, cursor }, extra) => {
     try {
-      await core.maintainAgentIdleClocks();
-      await core.maintainSavedAgentSessions();
-      const result = core.listSessionsResult(env_keys, undefined, { vanished: true, all: include?.includes("vanished") });
-      // One read of each seat per call, shared by `include` and the caller-marked seat_turns meta (two readers of one seat leave one without the span lock).
-      const agents = result.sessions.filter(session => session.harness !== null).map(session => session.session_id);
       const exclusions = extra._meta && typeof extra._meta === "object" ? (extra._meta as Record<string, unknown>)["aiterm/own_work_exclusions"] : undefined;
-      let turnsRead: Promise<core.SeatTurnsResult> | null = null, workRead: Promise<Map<string, core.OwnWork>> | null = null;
-      const shared = { turns: () => (turnsRead ??= readSeatTurnsOffLoop(agents, core.readSeatTurns)), ownWork: () => (workRead ??= core.seatOwnWork(agents, exclusions)) };
-      let sessions = result.sessions;
-      if (include?.length) sessions = await withSeatFacts(result.sessions, include, shared);
-      return { ...ok(core.listSessions(result)), structuredContent: { ...result, sessions } };
+      // A waiting caller asks again at once: the idle clock sweep starts programs, so it runs at most every 5 minutes for it.
+      if (wait_ms === undefined || !cursor || Date.now() - lastWaitingSweep >= WAITING_SWEEP_MS) {
+        if (wait_ms !== undefined) lastWaitingSweep = Date.now();
+        await core.maintainAgentIdleClocks();
+      }
+      await core.maintainSavedAgentSessions();
+      if (wait_ms === undefined) {
+        const result = await readPtyList(env_keys, include, exclusions);
+        return { ...ok(core.listSessions(result)), structuredContent: { ...result } };
+      }
+      const result = await seatWatches([include ? [...include].sort() : null, env_keys ?? null, exclusions ?? null],
+        () => seatWatchDeps(env_keys, include, exclusions), { cursor, waitMs: wait_ms, signal: extra.signal });
+      const answer = { schema: "aiterm.pty-list-result.v1" as const, ...result };
+      return { ...ok(core.listSessions(answer)), structuredContent: { ...answer } };
     } catch (e) {
       return fail(e);
     }
   },
 );
 
+const WAITING_SWEEP_MS = 300_000;
+let lastWaitingSweep = 0;
+type ListInclude = Array<"turn" | "own_work" | "vanished"> | undefined;
+type ListRow = ReturnType<typeof core.listSessionsResult>["sessions"][number] & Record<string, any>;
+const seatWatches = createSeatWatches<ListRow>();
+
+/** One read of the list with the asked facts; only reads just those seats. */
+async function readPtyList(envKeys: string[] | undefined, include: ListInclude, exclusions: unknown, only?: ReadonlySet<string>) {
+  const result = core.listSessionsResult(envKeys, undefined, { vanished: true, all: include?.includes("vanished"), only });
+  // One read of each seat per call (two readers of one seat leave one without the span lock).
+  const agents = result.sessions.filter(session => session.harness !== null).map(session => session.session_id);
+  let turnsRead: Promise<core.SeatTurnsResult> | null = null, workRead: Promise<Map<string, core.OwnWork>> | null = null;
+  const shared = { turns: () => (turnsRead ??= readSeatTurnsOffLoop(agents, core.readSeatTurns)), ownWork: () => (workRead ??= core.seatOwnWork(agents, exclusions)) };
+  const sessions: ListRow[] = include?.length ? await withSeatFacts(result.sessions, include, shared) : result.sessions;
+  return { ...result, sessions };
+}
+
+function seatWatchDeps(envKeys: string[] | undefined, include: ListInclude, exclusions: unknown): SeatWatchDeps<ListRow> {
+  return {
+    read: only => readPtyList(envKeys, include, exclusions, only),
+    ownWork: include?.includes("own_work") ? async names => new Map([...await core.seatOwnWork(names, exclusions)]
+      .map(([name, own]) => [name, ownWorkRow(own)])) : null,
+    recordsStamp: core.seatRecordsStamp,
+    records: core.seatRecords,
+    files: core.seatFiles,
+    processes: core.seatProcessIds,
+  };
+}
+
 // Declared controller caller markers opt into current-turn metadata (ADR 0122).
 // 説明と引数には出さない（steer-follow.ts の冒頭）。それ以外の呼び手には何も足さない。
 type SharedSeatReads = { turns: () => Promise<core.SeatTurnsResult>; ownWork: () => Promise<Map<string, core.OwnWork>> };
+
+const ownWorkRow = (own: core.OwnWork) => ({ processes: own.processes, excluded: own.excluded, child_results: own.child_results, exclusions_digest: own.exclusions_digest, oldest: own.oldest, tasks: own.tasks, task: own.task });
 
 /** pty_list include (0.70.108): the seat's turn and own work as plain fields of its row, the same reads seat_turns uses. */
 async function withSeatFacts<T extends { session_id: string; harness: string | null }>(sessions: T[], include: Array<"turn" | "own_work" | "vanished">, shared: SharedSeatReads): Promise<T[]> {
@@ -1173,7 +1214,7 @@ async function withSeatFacts<T extends { session_id: string; harness: string | n
         : { state: "idle" };
     }
     const own = work?.get(session.session_id);
-    if (own) extra.own_work = { processes: own.processes, excluded: own.excluded, child_results: own.child_results, exclusions_digest: own.exclusions_digest, oldest: own.oldest, tasks: own.tasks, task: own.task };
+    if (own) extra.own_work = ownWorkRow(own);
     return { ...session, ...extra };
   });
 }

@@ -13,6 +13,9 @@ flowchart LR
   A -->|"model, effort, MCP servers, providers"| H
   H -->|"ACP v1 stdio"| O[opencode acp]
   O -->|"own private server, ends with acp"| S[OpenCode server]
+  A -->|"agent_models / fuel check: stdin, ACP v1"| P[opencode-probe-reaper]
+  P -->|"ACP v1 stdio; kills the tree at stdin EOF"| D[disposable opencode acp]
+  D --> DS[its OpenCode server]
   H --> F[stream / input / state files]
   F --> R[observeAcpDone: answer or typed failure]
   R --> C
@@ -31,6 +34,8 @@ flowchart LR
   MCP[caller MCP] -->|"session/new, session/load mcpServers"| O
   DB[("OpenCode data dir: conversations, sign-in")] <--> O
   O -->|"sessionId, updates, stopReason or error"| H[acp-machine-host] --> OUT[receipt / answer / failure]
+  Q["cwd, providers, key names"] -->|"ACP requests through opencode-probe-reaper"| PD[disposable opencode acp]
+  PD -->|"models and efforts, or method + redacted error output"| A[opencode-machine adapter]
 ```
 
 | Port | Input | Output | State owner | Failure |
@@ -59,6 +64,7 @@ flowchart LR
   - **Limit**: the OS user's own global OpenCode settings, and a file or directory named by an inherited `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR`, stay in force. A global agent is under the policy deny; a policy there that allows `tool.use`, an MCP server or a plugin is the user's own choice and is not blocked.
 - **MCP**: caller servers go through `mcpServers` (stdio and HTTP). A stdio server gets its own `env` and also inherits the seat environment. OpenCode offers MCP tools through its `execute` tool.
 - **Secrets**: an API key comes only through the existing `env_vars` (names; the value is read from the calling process) and is never written to argv, recipe, stream or an OpenCode file. For provider `google` OpenCode reads `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`. The seat's own tools and MCP servers inherit the environment, so the agent on such a seat can read the key.
+- **Config watcher**: the sign-in, `auth list` and model list children run with `OPENCODE_DISABLE_FILEWATCHER=1`. With no free inotify instance for the OS user, OpenCode 2.7.0's watcher blocks `acp`, and `session/new` and `auth list` never answer. Seats keep the watcher, and so the block, because without it an `AGENTS.md` edited during a session does not reach the next turn (measured on 2.7.0). A model read ends after 50 s, below the 60 s at which an MCP client gives up, so its error reaches the caller.
 - **Updates and free models**: `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_FREE_MODELS=1`. The free models need no sign-in and would send the conversation to other vendors.
 - **Sign-in (`agent_auth`)**: `opencode auth login <provider> --standalone` in the existing auth PTY; without `--standalone` it would leave a background service. The URL is Google's. After approval the browser goes to a 127.0.0.1 address; when that is another computer, the caller pastes the address with `action: "input"`. While OpenCode asks for it, `auth_ui` is stage `paste_code` with input `authorization_code`, so `action: "respond"` types the whole address too; a rejected address brings the field back with OpenCode's reason. That address holds a one-time code and is masked in every returned screen. Status comes from `opencode auth list --standalone`, which shows a saved sign-in, not that Google still accepts it; an expired one appears as `sign_in_required` on the next turn. Seats of one OS user share one OpenCode data directory. A refresh runs under a file lock across processes and reads the saved credential again first, so seats do not refresh the same token twice (OpenCode v2.7.0 source, `packages/core/src/credential.ts`). Run with a live Google sign-in on Linux: two seats sent to at the same time with an expired token both answered, with one credential update.
 
@@ -93,6 +99,18 @@ HTTP 429: OpenCode retries by itself, at most 10 times and at most 15 minutes pe
 | any | stop or child exit | exited; the conversation stays in OpenCode's data directory |
 | exited, after a restart too | resume, saved recipe | starting, with `session/load` |
 | exited | resume with a replacement set | starting, with `session/load`, the new providers, key names and model; on failure exited with the old recipe |
+
+## Disposable session states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Running: reaper starts opencode acp
+  Running --> Ending: stdin EOF (read done, failed, limit reached, or caller gone)
+  Ending --> [*]: child and descendants killed
+  Running --> [*]: child exits by itself
+```
+
+- **Disposable session** (`agent_models`, the check before a fuel replacement): `opencode acp` runs under `opencode-probe-reaper`, a small detached process. When its stdin ends it ends the child and every descendant, `opencode serve` included, on all 3 OSes. It ends only what it started. A stopped read names the ACP method it waited on and the end of the error output, with key values removed.
 
 ## To prove in the implementation
 

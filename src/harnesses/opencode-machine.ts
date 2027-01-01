@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { agentEventPath, agentLineageFields, agentsDir, assertSessionName, createEmpty0600, writeAgentMetadata, writeText0600,
   type AgentLineageContext, type AgentMetadata, type InitialPromptState } from "../agent-shared.js";
 import { createInterface } from "node:readline";
@@ -176,9 +177,13 @@ export function classifyOpenCodeError(error: { code?: unknown; message?: unknown
   return { category: "error", reason: null };
 }
 
+// With no free inotify instance OpenCode's config watcher blocks `acp` and `auth list` for good. Not set on seats: without
+// the watcher a running seat does not see an edited AGENTS.md (2.7.0).
+const OPENCODE_NO_WATCHER = { OPENCODE_DISABLE_FILEWATCHER: "1" };
+
 /** The environment of a sign-in or model-list child: a Google key only when the caller named it. */
 export function openCodeControlEnv(providers: readonly string[] | undefined, envNames: readonly string[], base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...base, ...openCodeChildEnv(providers) };
+  const env: NodeJS.ProcessEnv = { ...base, ...openCodeChildEnv(providers), ...OPENCODE_NO_WATCHER };
   for (const name of OPENCODE_GOOGLE_KEY_ENV) delete env[name];
   for (const name of envNames) {
     const value = launchEnvValue(name, base);
@@ -189,7 +194,7 @@ export function openCodeControlEnv(providers: readonly string[] | undefined, env
 
 // ---- Sign-in (`agent_auth`). Without --standalone `auth` would leave a background service.
 export function openCodeAuthPlan(provider: string, envNames: readonly string[]): AgentAuthPlan & { unset: string[] } {
-  return { args: ["auth", "login", provider, "--standalone"], env: Object.entries(openCodeChildEnv([provider])) as [string, string][],
+  return { args: ["auth", "login", provider, "--standalone"], env: Object.entries({ ...openCodeChildEnv([provider]), ...OPENCODE_NO_WATCHER }) as [string, string][],
     unset: OPENCODE_GOOGLE_KEY_ENV.filter(name => !envNames.includes(name)) };
 }
 
@@ -230,20 +235,31 @@ async function probeOpenCode<T>(bin: string, cwd: string, providers: readonly st
   read: (session: NonNullable<Reply["result"]>, set: (configId: string, value: string) => Promise<Reply>, version: string | null) => Promise<T>): Promise<T> {
   const env = openCodeControlEnv(providers, envNames);
   const target = resolveAcpChildSpawn(bin, ["acp"]);
-  const child = spawn(target.command, target.args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  // Detached, so that it outlives a caller that is killed and still ends what it started.
+  const reaper = fileURLToPath(new URL("./opencode-probe-reaper.js", import.meta.url));
+  const child = spawn(process.execPath, [reaper, target.command, ...target.args], { cwd, env, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  let errorOutput = "";
+  const redact = (output: string) => [...OPENCODE_GOOGLE_KEY_ENV, ...envNames].map(name => env[name])
+    .reduce<string>((text, secret) => secret ? text.replaceAll(secret, "[redacted]") : text, output);
+  // Redacted before the cut: a key cut in half no longer matches.
+  child.stderr.on("data", (chunk: Buffer) => { errorOutput = redact(errorOutput + chunk.toString("utf8")).slice(-2000); });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const replies = lines[Symbol.asyncIterator]();
   child.on("error", () => lines.close());
   child.stdin.on("error", () => lines.close());
-  const stop = () => { child.stdin.destroy(); child.kill("SIGKILL"); };
-  const timer = setTimeout(stop, 60_000);
+  const stop = () => { child.stdin.destroy(); lines.close(); };
+  // Below the 60 s at which an MCP client gives up (counting from earlier), so this error still reaches it.
+  const timer = setTimeout(stop, 50_000);
   let id = 0;
   const call = async (method: string, params: object): Promise<Reply> => {
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
     for (;;) {
       const line = await replies.next();
-      if (line.done) throw catalogUnavailable("OpenCode", "opencode acp stopped answering");
+      if (line.done) {
+        const shown = errorOutput.trim();
+        throw catalogUnavailable("OpenCode", `opencode acp stopped answering at ${method}${shown ? `; its error output: ${shown}` : ""}`);
+      }
       const reply = JSON.parse(line.value) as Reply;
       if (reply.id === id && (reply.result !== undefined || reply.error !== undefined)) return reply;
     }
@@ -269,9 +285,7 @@ async function probeOpenCode<T>(bin: string, cwd: string, providers: readonly st
     }
   } finally {
     child.stdin.end();
-    const kill = setTimeout(stop, 3_000);
     await closed;
-    clearTimeout(kill);
     clearTimeout(timer);
     lines.close();
   }

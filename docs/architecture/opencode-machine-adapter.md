@@ -42,7 +42,7 @@ flowchart LR
 |---|---|---|---|---|
 | launch | model, effort, `allowed_providers`, cwd, MCP, secret environment | launch receipt with `vendor_session_id` and the model read back | host state file; OpenCode owns the conversation | `session_open_failed`; no first prompt is sent |
 | resume | saved recipe, unchanged or with one replacement set (see Changing the fuel) | same conversation | same | unknown session is an error from OpenCode; never a new conversation |
-| send | text, images | answer of that prompt | host, one prompt at a time | busy seat: `AGENT_SEND_BUSY`, `send_effect: not_started`, nothing sent; otherwise a typed failure below |
+| send, also during a turn | text, images | answer of that prompt; during a turn the same steer receipt and completion record as the other ACP seats | host: queue, running prompt and its steers | a typed failure below |
 | interrupt / stop | cancel / close | `cancelled` / exit | host | child exit ends in-flight prompts as transport errors |
 | `agent_auth` | `allowed_providers` with exactly one provider | sign-in URL, then authenticated or not | OpenCode data directory | existing auth results |
 | `agent_models` | cwd, `allowed_providers`, `env_vars` (names, for a provider that needs a key) | models and efforts OpenCode offers | none: the empty session is deleted with `session/delete` | catalog error |
@@ -54,7 +54,7 @@ flowchart LR
 - **Model**: required on a new seat, because OpenCode otherwise selects one itself (a third-party free model when nothing is configured). `<provider>/<model>`, passed unchanged and confirmed from the returned `model` option. A model that is not offered fails the launch, resume or configure. There is no fallback to another model or provider.
 - **Changing the fuel**: a resume of a stopped seat may replace `allowed_providers`, `model`, `reasoning_effort` and `env_vars` as one set. Giving `allowed_providers` selects the replacement: `model` is then required, `env_vars` is the complete new list of names (omitted means none), and omitted `reasoning_effort` means the new model's default. Saved key names that are not in the new list are dropped and not asked for. Without `allowed_providers` the existing resume rule stays: the saved values, and any difference is `AGENT_RESUME_CONFLICT`. The new recipe is saved only when the session is open with the new model confirmed; a failure keeps the old recipe. Within one provider use `agent_configure`. Measured: a conversation started on one provider loads and continues with its history when only another provider is allowed.
 - **Effort**: config option `effort` (category `thought_level`). The host must read this ID as effort like `reasoning_effort` and `thought_level`.
-- **Send during a turn**: refused, never queued. The host decides when it reads the `user` line: with a prompt in flight, a pending request or before `ready`, it does not send the line to OpenCode and records the refusal for that prompt ID; `pty_send` and `stream_send` return it as `AGENT_SEND_BUSY` with `send_effect: not_started`. Checking in the host closes the gap between a caller looking and sending. Reason: a queued prompt would start later without the caller's fuel check. The caller keeps the message and sends it again. This is a host option used only by `opencode-machine`; the other harnesses keep their queue. OpenCode's own `_session/steering` extension is not used.
+- **Send during a turn**: steered, as on the other ACP seats. Queue, receipt and completion record are the [shared host's](acp-machine-host.md); OpenCode's own part is one driver value, the steer call `_session/steering`, because a second `session/prompt` during a turn is refused (`Session already has an active ACP prompt`). See "Steer" below. Aiterm makes no fuel check: the text joins a turn, or starts the next one, in the process that is already running.
 - **Approval**: normal seats set `permission` to ask for `edit`, `bash` and `opencode_api`; without the last one, `execute` can save a project start command through OpenCode's own API and create a worktree that runs it, with no request (measured). An agent the project or the user defines with its own allow rules is not asked; requests arrive as `session/request_permission` and use the host's pending path. `auto_approve: true` uses the host's existing auto-approval.
 - **Read-only (`write_scope: "read-only"`)**: `permission` denies `edit`, `bash` and `opencode_api`, plus initial mode `plan` and the host's mode lock. The `edit`, `write` and `shell` tools are then not offered.
   - **Why `permission` is not enough**: an agent's own rules are applied after ours, so an agent defined with allow rules, used as a subagent, can write and run commands. Measured with an agent from the project's `opencode.json` or `.opencode/agent`. Two layers close this, on read-only seats only:
@@ -84,6 +84,50 @@ Each failure keeps OpenCode's message unchanged. A caller branches on provider a
 
 HTTP 429: OpenCode retries by itself, at most 10 times and at most 15 minutes per wait (`packages/core/src/model-retry.ts`), then ends the turn with the `provider.rate-limit` row. Measured without a Retry-After: 10 retries, 83 s; with long ones it can take about 2.5 hours. The seat is `busy` meanwhile. Each wait is in the stream as `session_info_update` with `_meta["opencode/retry"]` (attempt, `nextRetryAt`, provider message), `null` when the retry starts; cancel ends it. Aiterm adds no limit. Whether Google reports a used-up credit as 429 or as a quota error is not known.
 
+## Steer
+
+Measured on 2027-01-02 with OpenCode 2.7.0 (`opencode acp`, Linux x64) and a scripted local model; "source" means read in the shipped binary. `_session/steering {sessionId, prompt}` stores the text in the session's inbox and does not start anything (source: `resume: false`). OpenCode reads the inbox before each model step and when a step ends.
+
+| Case | What OpenCode does |
+|---|---|
+| a command is running | `injected` after 8 ms; the next model step of the same turn reads it. Three texts sent together arrive in order |
+| the last answer is being written | `injected`; the turn goes on with one more step that reads it |
+| the last step has just ended, its `session/prompt` reply is not out yet (about 9 ms with the scripted model) | `injected`, 18 of 18 times, and **not read**: the turn ends and the text waits in the inbox. The next prompt delivers it first, also after a restart and `session/load`; neither the end nor the load starts a turn for it |
+| the turn has ended, or a prompt was sent a moment ago and has not begun | `promptRequired`, `noRunningTurn`; nothing stored |
+| cancel after an injection | the turn ends `cancelled`; the unread text comes with the next prompt |
+| text and image | both reach the model as one user message |
+| an open approval | `injected` while it is open; read by the first step after the approval. A rejection ends the turn as `cancelled` by itself and leaves the text unread |
+| a block OpenCode cannot take | JSON-RPC error, nothing stored, the turn goes on |
+| `session/prompt` with `prompt: []` | starts a turn on what is in the inbox; the model sees each waiting text once and no empty message. With an empty inbox it is a useless extra answer, so it is sent only for an unread text |
+
+Nothing in ACP says that a stored text was read. What shows it is the next model step: every text or thought chunk carries its step's `messageId` (a thought adds `:reasoning:<n>`).
+
+```mermaid
+stateDiagram-v2
+  [*] --> Held: user line during a turn
+  Held --> Asked: the step shows output or an open tool call
+  Held --> Prompt: the turn ended
+  Held --> Dropped: cancel
+  Asked --> Stored: injected
+  Asked --> Prompt: promptRequired or an error, and the turn ended
+  Asked --> Dropped: promptRequired after a cancel
+  Stored --> Read: a chunk of a later step
+  Stored --> Woken: the turn ended, no cancel from the caller, no error
+  Stored --> Ended: cancel, turn error or child exit
+  Woken --> [*]: session/prompt with prompt [] answers it, next_turn
+  Prompt --> [*]: session/prompt with the text, next_turn
+  Read --> [*]: end of the turn, same_turn
+  Ended --> [*]: recorded with that turn's end
+  Dropped --> [*]: recorded as cancelled
+```
+
+- **Held**: the host injects only while the running step has shown a chunk or has an open tool call; else the line waits in the shared queue. Before that, OpenCode answers `promptRequired` for a turn that is about to begin, and the host could not tell the running step from the next. It costs no time: a step that has begun cannot read the text any more. It ends with the next update, the reply, cancel or child exit; there is no timer.
+- **One steer call at a time**, so the order of the texts stays the caller's. Lines that arrive meanwhile stay in the queue.
+- **Read**: a chunk whose step differs from the step known at the injection. Update events can be some milliseconds late; should a text pass as read wrongly for that reason, it is still in OpenCode's inbox and comes with the next prompt.
+- **Woken**: one `session/prompt` with `prompt: []` for all unread texts of the turn, before the rest of the queue. Its prompt ID is the last unread text's, the earlier ones are in `superseded_prompt_ids`, so a waiter gets that turn's answer. A rejected approval is no cancel from the caller, so the text that came with it is answered.
+- **Ended**: after a cancel, an error of the turn (for example a used-up fuel) or a child exit the host starts nothing. The stored text is not lost: it joins the next prompt of this conversation. A caller that sends it again shows it to the model twice.
+- An error reply to the steer call is handled like `promptRequired`: the text becomes the next prompt, whose reply carries the real error.
+
 ## Seat states
 
 | State | Event | Next |
@@ -91,7 +135,8 @@ HTTP 429: OpenCode retries by itself, at most 10 times and at most 15 minutes pe
 | starting | session opened, model and effort confirmed | idle |
 | starting | error, refused model, child exit | exited (`session_open_failed`) |
 | idle | send | busy |
-| busy, waiting for an answer to a request, or starting | send | unchanged; the send is refused with `AGENT_SEND_BUSY`, nothing sent |
+| starting, or waiting for an answer to a request | send | unchanged; the host queues the line and sends it when the seat takes input |
+| busy | send | busy; steered ("Steer") |
 | busy | provider asks to wait (`opencode/retry`) | busy, retrying; the next try returns to busy, 10 failed retries end the turn as `rate_limit`, cancel ends it |
 | busy | permission request | waiting for the answer; answer or cancel returns to busy |
 | busy | `end_turn` or error | idle |
@@ -116,7 +161,7 @@ stateDiagram-v2
 
 - On a read-only seat neither `execute` nor the `subagent` tool can write files or run commands, with an allow-everything agent defined in the project and, separately, in the global configuration. The project's `AGENTS.md` or `CLAUDE.md` is still read. An inherited `OPENCODE_CONFIG_PROJECT_DISABLE=0` changes nothing. The `general` subagent calling `PATCH /api/project/<id>` and `POST /api/worktree` through `execute` is refused and no file appears.
 - On a normal seat the same two calls ask first, and nothing runs after a reject.
-- A send that reaches the host just after another turn started is refused with nothing sent, and a refused text never runs later.
+- On the real CLI, through `pty_send`: a text sent while a command runs is answered in that same turn (`same_turn`); a text injected after the last step is answered in a turn of its own (`next_turn`), once; two sends in one input read arrive in order; a rejected approval with a queued text is followed by a turn that answers the text; after a cancel nothing runs until the next send.
 - A replacement resume from a seat with a key to one without: the new process has no key and no resume asks for it.
 - The end of the 429 retries, against the mock, maps to `rate_limit`.
 - macOS and Windows: finding the binary (npm installs `bin/opencode.exe` on every OS; `postinstall.mjs` must have run) and child exit.

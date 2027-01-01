@@ -14,7 +14,7 @@
 
 | `type` | 許す中身 | host がすること |
 | --- | --- | --- |
-| `user` | `message {role:"user", content}`（文字列または ACP content block 配列）、`uuid`（任意） | 空いていれば `session/prompt`。実行中は、`--concurrent-steer` の席（antigravity-machine・cursor-machine）はすぐ次の `session/prompt` を送り、grok-machine はキューへ積み終端応答後に送る |
+| `user` | `message {role:"user", content}`（文字列または ACP content block 配列）、`uuid`（任意） | 空いていれば `session/prompt`。実行中は、antigravity-machine・cursor-machine は `session/prompt`、opencode-machine は `_session/steering` で差し込み、grok-machine はキューへ積み終端応答後に送る（[acp-machine-host](acp-machine-host.md)） |
 | `control` | `request.subtype`: `cancel`（`session/cancel`＋未回答 `session/request_permission` へ `cancelled` 応答）、`set_mode` `{modeId}`（`session/set_mode`）、`set_config_option` `{configId, value}`（`session/set_config_option`）、`set_model` `{modelId}`（`session/set_model`）、`set_auto_approve` `{enabled: boolean}`（ホスト側の自動承認切替。有効時は `session/request_permission` で一意の `allow_once`/`allow_always` を自動選択。`write_scope=read-only` 時は `WRITE_SCOPE_READ_ONLY` で拒否）。全 method はこの host の `sessionId` に固定 | 答えは `{"aiterm":"control_response","request_id","ok","result"\|"error"}` で stream へ出す |
 | `response` | `request_id`（`state.pending` にある時だけ）と `result` または `error` の**どちらか一方のみ** | server request（`session/request_permission` 等）への JSON-RPC 応答（消費時点で消えていた場合は `response_not_pending` を stream へ出す） |
 

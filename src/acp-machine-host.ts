@@ -45,7 +45,28 @@ interface InFlightPrompt {
   successorRpcId: number | null;
   /** The agent had finished answering when the successor was sent: its late end_turn is its own turn's end. */
   parkedAtSuccessor: boolean;
+  /** `_session/steering`: the texts stored into this turn, in the order they were sent. */
+  steers: SteerText[];
+  /** Set by the cancel control only: a rejected approval also ends a turn as "cancelled". */
+  callerCancelled: boolean;
+  /** `_session/steering` was refused for this turn: the lines wait for its end. */
+  noSteer: boolean;
+  /** The texts this `prompt: []` turn was started for: none of them joined the turn before it. */
+  wokenPromptIds: string[];
+  outcome?: TurnOutcome;
 }
+
+interface SteerText {
+  seq: number;
+  promptId: string;
+  /** The step running when the text was stored; a chunk of any other step means the agent has read it. */
+  step: string | null;
+  read: boolean;
+}
+
+type TurnOutcome = Pick<AcpMachineTurnResult, "stop_reason" | "error" | "is_error" | "transport_error">;
+
+export type AcpSteerCall = "session/prompt" | "_session/steering";
 
 export interface AcpMachineHostPorts {
   /** One JSON-RPC line to the ACP child's stdin. */
@@ -79,10 +100,11 @@ export interface AcpMachineHostOptions {
   verifyLoadViaList?: boolean;
   /** When true (and writeScope !== "read-only"), auto-approve session/request_permission requests without holding in state.pending. */
   autoApprove?: boolean;
-  /** When true (agy acp, cursor-agent acp), a user line during a turn is sent at once as another session/prompt (mid-turn steer). */
-  concurrentSteer?: boolean;
-  /** opencode-machine: a user line the host cannot start now is refused and recorded, never queued. */
-  refuseBusy?: boolean;
+  /**
+   * How a user line during a turn reaches it (mid-turn steer): another `session/prompt` (agy acp, cursor-agent acp) or
+   * `_session/steering` (opencode acp). Without it the line waits for the turn's end.
+   */
+  steerCall?: AcpSteerCall | null;
   /** opencode-machine: the initial model must be read back from the returned `model` option. */
   confirmModel?: boolean;
 }
@@ -100,8 +122,15 @@ export class AcpMachineHost {
   /** Insertion order is dispatch order; the last entry is the prompt the running turn answers. */
   private readonly inFlight = new Map<number, InFlightPrompt>();
   private promptSeq = 0;
-  private readonly concurrentSteer: boolean;
   private loading = false;
+  /** The one `_session/steering` call out: its text is still the host's to account for. */
+  private asking: { line: Json; seq: number; promptId: string; turn: InFlightPrompt; cancelled: boolean } | null = null;
+  /** Stored texts the ended turn did not read, held until the call out has answered. */
+  private unread: SteerText[] = [];
+  /** The running step: its message ID, whether it has produced a chunk, and the tool calls still open. */
+  private step: string | null = null;
+  private stepShown = false;
+  private readonly openTools = new Set<string>();
   private started: AcpMachineStarted | undefined;
   private autoApprove: boolean;
   private currentModel: string | null = null;
@@ -118,14 +147,18 @@ export class AcpMachineHost {
   constructor(private readonly ports: AcpMachineHostPorts, private readonly options: AcpMachineHostOptions) {
     this.id = ports.id ?? (() => randomUUID());
     this.now = ports.now ?? (() => new Date().toISOString());
-    this.autoApprove = options.autoApprove === true && options.writeScope !== "read-only";
-    this.concurrentSteer = options.concurrentSteer === true;
-  }
+    this.autoApprove = options.autoApprove === true && options.writeScope !== "read-only";  }
 
   private latestPrompt(): InFlightPrompt | null {
     let latest: InFlightPrompt | null = null;
     for (const entry of this.inFlight.values()) latest = entry;
     return latest;
+  }
+
+  /** The prompt the running turn answers: the last text stored into it, else the latest prompt sent. */
+  private activePromptId(): string | null {
+    const turn = this.latestPrompt();
+    return turn ? turn.steers.at(-1)?.promptId ?? turn.promptId : this.asking?.promptId ?? null;
   }
 
   private publish(): void {
@@ -136,7 +169,7 @@ export class AcpMachineHost {
       pending: this.pending.map(({ rpcId: _rpcId, ...rest }) => rest),
       input_bytes_consumed: this.inputBytes,
       session_id: this.sessionId,
-      active_prompt_id: this.latestPrompt()?.promptId ?? null,
+      active_prompt_id: this.activePromptId(),
       loading: this.loading,
       ready: this.ready,
       last_result: this.lastResult,
@@ -423,10 +456,8 @@ export class AcpMachineHost {
       return;
     }
     if (line.type === "user") {
-      if (this.options.refuseBusy && (!this.ready || this.sessionId === null || this.inFlight.size > 0 || this.pending.length > 0)) {
-        this.append(JSON.stringify({ aiterm: "send_refused", at: this.now(), prompt_id: typeof line.uuid === "string" ? line.uuid : null }));
-      } else if (!this.ready || this.sessionId === null || (!this.concurrentSteer && this.inFlight.size > 0) || this.pending.length > 0) this.queue.push(line);
-      else this.sendPrompt(line);
+      this.queue.push(line);
+      this.drain();
     } else if (line.type === "control") {
       this.control(line);
     } else if (line.type === "response") {
@@ -441,7 +472,7 @@ export class AcpMachineHost {
     return Array.isArray(content) ? content : [{ type: "text", text: String(content ?? "") }];
   }
 
-  private sendPrompt(line: Json): void {
+  private sendPrompt(line: Json): InFlightPrompt {
     const promptId = typeof line.uuid === "string" && line.uuid ? line.uuid : this.id();
     const prompt = this.promptBlocks(line);
     const prior = this.latestPrompt();
@@ -455,7 +486,12 @@ export class AcpMachineHost {
       supersededPromptIds: [],
       successorRpcId: null,
       parkedAtSuccessor: false,
+      steers: [],
+      callerCancelled: false,
+      noSteer: false,
+      wokenPromptIds: [],
     };
+    if (this.inFlight.size === 0) { this.stepShown = false; this.openTools.clear(); }
     if (this.pending.length === 0) this.set("busy");
     entry.rpcId = this.call("session/prompt", { sessionId: entry.sessionId, prompt }, reply => this.onPromptReply(entry.rpcId, reply));
     if (prior) {
@@ -463,6 +499,52 @@ export class AcpMachineHost {
       prior.parkedAtSuccessor = this.pending.length === 0 && prior.replyTextSinceLastTool && prior.usageSinceLastTool;
     }
     this.inFlight.set(entry.rpcId, entry);
+    return entry;
+  }
+
+  private steer(line: Json): void {
+    const promptId = typeof line.uuid === "string" && line.uuid ? line.uuid : this.id();
+    this.asking = { line: { ...line, uuid: promptId }, seq: ++this.promptSeq, promptId, turn: this.latestPrompt()!, cancelled: false };
+    this.call("_session/steering", { sessionId: this.sessionId, prompt: this.promptBlocks(line) }, reply => this.onSteerReply(reply));
+  }
+
+  /** The reply is a receipt, never a turn's end: only the running session/prompt's reply is. */
+  private onSteerReply(reply: Json): void {
+    const asked = this.asking;
+    if (!asked) return;
+    this.asking = null;
+    const injected = !reply.error && reply.result?.outcome === "injected";
+    const text: SteerText = { seq: asked.seq, promptId: asked.promptId, step: this.step, read: false };
+    const outcome = asked.turn.outcome;
+    if (injected && this.inFlight.has(asked.turn.rpcId)) asked.turn.steers.push(text);
+    else if (asked.cancelled) this.record(asked.promptId, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
+    else if (injected && outcome?.is_error) this.record(asked.promptId, outcome);
+    else if (injected) this.unread.push(text);
+    else {
+      asked.turn.noSteer = true;
+      this.queue.unshift(asked.line);
+    }
+    if (this.inFlight.size === 0) this.wake();
+    this.drain();
+    this.settle();
+    this.publish();
+  }
+
+  /** One `prompt: []` turn for every stored text no turn read, before the rest of the queue. */
+  private wake(): void {
+    if (this.asking || this.unread.length === 0) return;
+    const texts = this.unread.splice(0);
+    const last = texts.pop()!;
+    const entry = this.sendPrompt({ uuid: last.promptId, message: { content: [] } });
+    entry.seq = last.seq;
+    entry.supersededPromptIds = texts.map(({ seq, promptId }) => ({ seq, promptId }));
+    entry.wokenPromptIds = [...texts, last].map(text => text.promptId);
+  }
+
+  /** A line that ends without a prompt of its own. */
+  private record(promptId: string | null, outcome: TurnOutcome): void {
+    const record: AcpMachineTurnResult = { at: this.now(), prompt_id: promptId, session_id: this.sessionId, ...outcome, stream_cursor: this.streamBytes };
+    this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: null, ...record }));
   }
 
   private onPromptReply(rpcId: number, reply: Json): void {
@@ -490,7 +572,12 @@ export class AcpMachineHost {
         this.absorb(earlier, entry);
       }
       this.inFlight.delete(rpcId);
+      if (!entry.callerCancelled && !isError) {
+        this.unread.push(...entry.steers.filter(text => !text.read));
+        entry.steers = entry.steers.filter(text => text.read);
+      }
       this.complete(entry, { stop_reason: validStopReason, error: errMsg, is_error: isError, transport_error: false });
+      this.wake();
     }
     // Drain first: a queued prompt keeps the state "busy", with no "idle" write between turns.
     this.drain();
@@ -505,16 +592,19 @@ export class AcpMachineHost {
   }
 
   /** Persist the durable per-prompt correlation in the stream BEFORE advancing state or draining the next queued prompt. */
-  private complete(entry: InFlightPrompt, outcome: Pick<AcpMachineTurnResult, "stop_reason" | "error" | "is_error" | "transport_error">): void {
+  private complete(entry: InFlightPrompt, outcome: TurnOutcome): void {
+    entry.outcome = outcome;
+    // Chronological: the first id is the prompt that started the turn, the last one names its end.
+    const ids = [...entry.supersededPromptIds, entry, ...entry.steers].sort((a, b) => a.seq - b.seq).map(p => p.promptId);
+    const promptId = ids.pop()!;
     const record: AcpMachineTurnResult = {
       at: this.now(),
-      prompt_id: entry.promptId,
+      prompt_id: promptId,
       session_id: entry.sessionId,
       ...outcome,
       stream_cursor: this.streamBytes,
-      // Chronological: the first id is the prompt that started the turn.
-      ...(entry.supersededPromptIds.length > 0
-        ? { steered: true, superseded_prompt_ids: entry.supersededPromptIds.map(p => p.promptId) } : {}),
+      ...(ids.length > 0 ? { steered: true, superseded_prompt_ids: ids } : {}),
+      ...(entry.wokenPromptIds.length > 0 ? { next_turn_prompt_ids: entry.wokenPromptIds } : {}),
     };
     this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: entry.rpcId, ...record }));
     this.lastResult = { ...record, stream_cursor: this.streamBytes };
@@ -543,6 +633,21 @@ export class AcpMachineHost {
     }
   }
 
+  /** opencode acp: what shows that a step is running and can no longer read a text stored from now on. */
+  private trackStep(update: Json | undefined): void {
+    if (update?.sessionUpdate === "agent_message_chunk" || update?.sessionUpdate === "agent_thought_chunk") {
+      // A thought's ID is its step's ID plus `:reasoning:<n>`.
+      this.step = typeof update.messageId === "string" ? update.messageId.replace(/:reasoning:\d+$/, "") : null;
+      this.stepShown = true;
+      for (const text of this.latestPrompt()?.steers ?? []) if (this.step !== null && this.step !== text.step) text.read = true;
+    } else if ((update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") && typeof update.toolCallId === "string") {
+      if (update.status === "completed" || update.status === "failed") {
+        // The step ends with its last tool: the next one has shown nothing yet.
+        if (this.openTools.delete(update.toolCallId) && this.openTools.size === 0) this.stepShown = false;
+      } else if (update.sessionUpdate === "tool_call" || update.status) this.openTools.add(update.toolCallId);
+    }
+  }
+
   private control(line: Json): void {
     const id = typeof line.request_id === "string" ? line.request_id : `aiterm-${this.id()}`;
     const request = (line.request ?? {}) as Json;
@@ -552,24 +657,13 @@ export class AcpMachineHost {
     );
     switch (request.subtype) {
       case "cancel": {
-        const dropped = this.queue.splice(0);
-        for (const entry of dropped) {
-          const promptId = typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null;
-          const record: AcpMachineTurnResult = {
-            at: this.now(),
-            prompt_id: promptId,
-            session_id: this.sessionId,
-            stop_reason: "cancelled",
-            error: null,
-            is_error: false,
-            transport_error: false,
-            stream_cursor: this.streamBytes,
-          };
-          this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: null, ...record }));
-        }
-        const latest = this.latestPrompt();
-        if (this.sessionId === null || latest === null) {
-          if (dropped.length > 0) {
+        const dropped = [...this.unread.splice(0), ...this.queue.splice(0).map(entry =>
+          ({ promptId: typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null }))];
+        for (const { promptId } of dropped) this.record(promptId, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
+        if (this.asking) this.asking.cancelled = true;
+        for (const entry of this.inFlight.values()) entry.callerCancelled = true;
+        if (this.sessionId === null || this.inFlight.size === 0) {
+          if (dropped.length > 0 || this.asking) {
             reply(true, { result: { cancelled: true, prompt_id: null, dropped_queued: dropped.length } });
           } else {
             reply(true, { result: { cancelled: false, reason: "no_active_turn" } });
@@ -589,7 +683,7 @@ export class AcpMachineHost {
         }
         this.pending = kept;
         this.settleAfterPendingChange();
-        reply(true, { result: { cancelled: true, prompt_id: latest.promptId, ...(dropped.length > 0 ? { dropped_queued: dropped.length } : {}) } });
+        reply(true, { result: { cancelled: true, prompt_id: this.activePromptId(), ...(dropped.length > 0 ? { dropped_queued: dropped.length } : {}) } });
         return;
       }
       case "set_mode": {
@@ -681,7 +775,7 @@ export class AcpMachineHost {
       this.set("starting");
       return;
     }
-    this.set(this.inFlight.size > 0 ? "busy" : "idle");
+    this.set(this.inFlight.size > 0 || this.asking ? "busy" : "idle");
   }
 
   private settle(): void {
@@ -694,7 +788,7 @@ export class AcpMachineHost {
       this.set("starting");
       return;
     }
-    if (this.inFlight.size > 0) {
+    if (this.inFlight.size > 0 || this.asking) {
       this.set("busy");
       return;
     }
@@ -702,8 +796,13 @@ export class AcpMachineHost {
   }
 
   private drain(): void {
-    while (this.ready && this.sessionId !== null && this.pending.length === 0 && this.queue.length > 0
-      && (this.concurrentSteer || this.inFlight.size === 0)) this.sendPrompt(this.queue.shift()!);
+    // One steer call at a time, and nothing overtakes it: the texts keep the caller's order.
+    while (this.ready && this.sessionId !== null && this.pending.length === 0 && this.queue.length > 0 && !this.asking) {
+      const turn = this.latestPrompt();
+      if (!turn || this.options.steerCall === "session/prompt") this.sendPrompt(this.queue.shift()!);
+      else if (this.options.steerCall === "_session/steering" && !turn.noSteer && (this.stepShown || this.openTools.size > 0)) this.steer(this.queue.shift()!);
+      else break;
+    }
   }
 
   private syncConfigOptions(configOptions: unknown): void {
@@ -734,7 +833,7 @@ export class AcpMachineHost {
     if (message?.method === "session/update") {
       const update = message.params?.update;
       // session/load replay is history, not live turn activity.
-      if (!this.loading) this.trackTurnProgress(update);
+      if (!this.loading) { this.trackTurnProgress(update); this.trackStep(update); }
       if (update?.sessionUpdate === "config_option_update") {
         this.recordModeConfigIds(update.configOptions);
         this.syncConfigOptions(update.configOptions);
@@ -784,6 +883,8 @@ export class AcpMachineHost {
     }
 
     if (!message) return;
+    // A line held until the step showed something can go now.
+    if (message.method === "session/update" && this.options.steerCall === "_session/steering" && !this.loading) this.drain();
     if (isReply && typeof message.id === "number" && callEntry) {
       this.calls.delete(message.id);
       callEntry.handler(message);
@@ -804,21 +905,11 @@ export class AcpMachineHost {
       this.complete(entry, { stop_reason: null, error: "ACP child process exited before session/prompt completed", is_error: true, transport_error: true });
     }
     this.inFlight.clear();
-    const dropped = this.queue.splice(0);
-    for (const entry of dropped) {
-      const promptId = typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null;
-      const record: AcpMachineTurnResult = {
-        at: this.now(),
-        prompt_id: promptId,
-        session_id: this.sessionId,
-        stop_reason: null,
-        error: "ACP child process exited before queued prompt started",
-        is_error: true,
-        transport_error: true,
-        stream_cursor: this.streamBytes,
-      };
-      this.append(JSON.stringify({ aiterm: "prompt_completed", rpc_id: null, ...record }));
-    }
+    const lost: TurnOutcome = { stop_reason: null, error: "ACP child process exited before queued prompt started", is_error: true, transport_error: true };
+    for (const text of this.unread.splice(0)) this.record(text.promptId, lost);
+    if (this.asking) this.record(this.asking.promptId, lost);
+    this.asking = null;
+    for (const entry of this.queue.splice(0)) this.record(typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null, lost);
     this.state = "exited";
     this.reason = null;
     this.pending = [];
@@ -1113,8 +1204,7 @@ function main(): void {
     }),
     verifyLoadViaList: args.has("--verify-load-list"),
     autoApprove: args.has("--auto-approve"),
-    concurrentSteer: args.has("--concurrent-steer"),
-    refuseBusy: args.has("--refuse-busy"),
+    steerCall: args.flag("--steer-call") as AcpSteerCall | null,
     confirmModel: args.has("--confirm-model"),
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");

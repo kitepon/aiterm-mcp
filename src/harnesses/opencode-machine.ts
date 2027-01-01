@@ -138,7 +138,7 @@ function hostArgv(mode: "new" | "load", bin: string, model: string | null, effor
     initialMode: readOnly ? "plan" : null,
     initialConfigs: effort ? [{ configId: "effort", value: effort }] : [],
     autoApprove: meta.auto_approve === true && !readOnly,
-    refuseBusy: true,
+    steerCall: "_session/steering",
     mcpServers: callerServers(meta),
     prompt: caller ? `${caller}\n\n${prompt}` : prompt,
   });

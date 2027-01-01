@@ -1,3 +1,4 @@
+import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import * as fs from "node:fs";
 import * as path from "node:path";
 

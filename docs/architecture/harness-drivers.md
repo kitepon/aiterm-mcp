@@ -1,25 +1,18 @@
 # Harness table and ACP drivers
 
-Status: design, not built. Base: main `4a41688` (0.70.216). Contract: kitepon/BellTeam `docs/architecture/opencode-seat.md`, "Shared, not copied". Steer for OpenCode is designed and built first and separately ([OpenCode](opencode-machine-adapter.md)); this design starts from the code after it.
+Status: steps 1 to 4 built; step 5 ("Gaps this closes") is design. Contract: kitepon/BellTeam `docs/architecture/opencode-seat.md`, "Shared, not copied".
 
 **Goal**: a new ACP harness is one table row, one adapter file and its two registrations. It then has every feature the other ACP harnesses have. `core.ts`, `index.ts`, the schemas and the observers are not edited for it. A feature it cannot have is a field of its row with the reason.
-
-## What is there now
-
-- The list of all 11 harness ids is written out in 15 schemas (`index.ts` 12, `agent-goal.ts`, `configure-request.ts`, `parent-delivery-record.ts`), the list of the 6 CLIs in 8, and the 6 machine ids in `agent-lifecycle.ts`. Types, labels, minimum versions, binary places and the harness-to-CLI mapping are further copies.
-- `machine-seat.ts` has four ACP drivers with 14 fields each; 8 are equal, and only the names and three argv functions differ. Of those three, two build the same host options for "new" and "load", and the third wraps the first.
-- `core.ts` asks for a CLI by name (`kind === "..."`) on 36 lines for OpenCode, 39 for Antigravity, 44 for Grok and 55 for Cursor. Launch carries five options (`claude_harness` ... `antigravity_harness`) for one value. Four functions change the settings of an ACP seat with the same send, wait, check and record steps.
-- The cost is visible: where OpenCode was not added to a copied list, it silently lacks the feature (see "Gaps this closes").
 
 ## Function diagram
 
 ```mermaid
 flowchart TB
-  T["harness-table.ts (new): one row per CLI and per harness. Data only, imports nothing"]
+  T["harness-table.ts: one row per CLI and per harness. Data only, imports nothing"]
   A["harnesses/NAME.ts, harnesses/NAME-machine.ts: what this CLI says and expects"]
   F["harnesses/acp-seat.ts: one ACP driver factory, settings change, completion reader"]
   M["machine-seat.ts: MACHINE_SEAT_DRIVERS"]
-  K["harness-adapters.ts (new): one adapter per CLI"]
+  K["harness-adapters.ts: one adapter per CLI"]
   C["core.ts: order, locks, receipts"]
   I["index.ts, configure-request, agent-goal, parent-delivery-record, agent-lifecycle: schemas"]
   H["acp-machine-host.ts (own process): queue, prompts, receipts"]
@@ -49,33 +42,35 @@ No new store, no new process and no new state. The seat states stay as in the ad
 
 ## The table (`src/harness-table.ts`)
 
-Data only and no import, so the host process, the hooks and the schemas can all read it. `AgentKind` and `AgentHarness` become types derived from it; `agent-shared.ts` re-exports them, so importers do not change.
+Data only and no import, so the host process, the hooks and the schemas can all read it. `AgentKind`, `AgentHarness`, `MachineHarness` and `AcpHarness` are types derived from it.
 
-| Row | Field | Replaces |
-|---|---|---|
-| CLI (`kind`) | label; binary: environment name, home path, Windows places, command name | `agentLabel`, the ladder in `resolveAgentBin`, the "CLI not found" places in `prepareAgentLaunch`, `CLI` places in `remote-terminal.ts` |
-| CLI | `remote_cli`: installer, update command, sign-in check, or null with the reason | `CLI_HARNESSES` and `CLI` in `remote-terminal.ts` (the function that reads the sign-in answer stays there, one per row, checked by type) |
-| CLI | `default_harness`: the id of a seat that records no machine harness | the end of `agentHarness` |
-| harness | id, `kind`, `protocol` (`tui`, `claude-stream`, `codex-app-server`, `acp`) | `kindForHarness`, `isAcpMachine` in `agent-lifecycle.ts`, name lists around `auto_approve` |
-| harness | `record_field`: `cursor_harness`, `grok_harness` ...; null when the CLI has one harness only | `agentHarness`, `recipeWithHarness`, the five ladders from launch options to a harness id |
-| harness | `since`: first Aiterm version that has it on a terminal | `TERMINAL_MINIMUM_VERSION` and the `requirements` ladder in `launchRemoteAgent` |
-| harness | `without`: `{ feature: reason }` | every refusal that names a harness, see "Exceptions" |
+| Row | Field |
+|---|---|
+| CLI (`kind`) | `label`, `name`; `binary`: command name, environment name, home path, Windows places |
+| CLI | `remote_cli`: installer, Windows place, sign-in check; null = not offered on a terminal (the function that reads the sign-in answer is in `remote-terminal.ts`, one per CLI, checked by type) |
+| CLI | `default_harness`: the id of a seat that records no machine harness |
+| CLI | `record`: what a seat record of this CLI must hold: routes, home field, form of a conversation id, caller file names |
+| harness | id, `kind`, `protocol` (`tui`, `claude-stream`, `codex-app-server`, `acp`) |
+| harness | `record_field`: `cursor_harness`, `grok_harness` ...; null when the CLI has one harness only |
+| harness | `since`, `auto_approve_since`: first Aiterm version that has it on a terminal |
+| harness | `without`: `{ feature: reason }`, see "Exceptions" |
 
-Port: `AGENT_KINDS`, `HARNESS_IDS`, `MACHINE_HARNESS_IDS` (tuples for `z.enum`), `kindRow(kind)`, `harnessRow(id)`, `harnessOf(record)`. Every schema uses these tuples. A list of harness names anywhere else is removed.
+Port: `AGENT_KINDS`, `HARNESS_IDS`, `MACHINE_HARNESS_IDS` (tuples for `z.enum`), `kindRow(kind)`, `callerFiles(kind)`, `harnessRow(id)`, `harnessOf(record)`, `isMachineHarness(id)`, `harnessRefusal(id, feature)`. Every schema uses these tuples. There is no list of harness names anywhere else.
 
 ## The CLI adapter (`src/harness-adapters.ts`)
 
-`Record<AgentKind, CliAdapter>`, so the compiler refuses a CLI without one. Its functions exist today; only the ladders that choose between them go.
+`HARNESS_ADAPTERS`: `Record<AgentKind, CliAdapter>`, so the compiler refuses a CLI without one.
 
-| Function | Today |
+| Function | What it does |
 |---|---|
-| `createRecord` | `create*AgentMetadata`, chosen in `prepareAgentLaunch` and again in `resumeAgentInLock` |
-| `checkCaller`, `writeCaller`, `ownMcpNames` | the ladders in `refuseCallerInput`, `prepareAgentLaunch`, `resumeAgentInLock`, `ownMcpNames` |
-| `configurationRoot` | three ladders (launch, resume, recipe check) |
-| `carried`: record fields a resume copies | 11 `if (previous.x) next.x = previous.x` lines |
-| `models`, `auth.plan`, `auth.status`, `auth.pane`, `auth.logout` | the `switch` statements in `listAgentModels`, `authPlan`, `authStatus`, `authPane`, and the branches in logout |
+| `createRecord` | makes the seat record, for a launch and a resume alike |
+| `checkLaunch`, `checkSignIn` | refuse launch values or a sign-in file the CLI cannot use, before anything exists |
+| `checkCaller`, `writeCaller`, `caller_template`, `ownMcpNames`, `ownHttpOnlyNames` | the caller's launch text and servers |
+| `configurationRoot` | where the CLI keeps its conversations, when that is not a field of the record |
+| `limitTo`, `replaceOnResume` | the providers of a seat, and their replacement on a resume (OpenCode) |
+| `models`, `auth` (`plan`, `status`, `pane`, `logout`) | `agent_models` and `agent_auth` |
 
-`agent-metadata-reader.ts` keeps its checks. Antigravity, Cursor, OpenCode and any new CLI go through one reader that takes route, home field, conversation-id pattern and caller file names from data; Claude, Codex and Grok keep theirs, because they check correlation files of their own. The reader cannot import the adapters (they import it through the Codex modules), so these four values are in the table.
+`agent-metadata-reader.ts` checks a saved record. Antigravity, Cursor, OpenCode and any new CLI go through one reader that takes route, home field, conversation-id pattern and caller file names from `record` in the table; Claude, Codex and Grok keep theirs, because they check correlation files of their own. The reader cannot import the adapters (they import it through the Codex modules), so these values are in the table.
 
 ## The ACP driver
 
@@ -86,16 +81,16 @@ An adapter in `harnesses/<name>-machine.ts` gives only this:
 | Field | What it says | Cursor | Grok | Antigravity | OpenCode |
 |---|---|---|---|---|---|
 | `host(ctx)` | child argv, child environment, sign-in method, model, mode, settings, MCP servers, first prompt; `ctx.mode` is new or load | `--approve-mcps --trust acp`, `cursor_login`, mode `ask` | `agent stdio`, MCP of the home config too | `acp`, `oauth-personal`, mode `plan`, checks the list before a load | `acp`, providers and permissions in the environment, mode `plan`, model read back |
-| `steer` | how a text enters a running turn | second `session/prompt` | none: the host queues it | second `session/prompt` | `_session/steering` |
-| `settings(request, seat)` | the ordered calls for model, effort and fast, and for each call whether the answer confirms it | one `set_model` with effort and fast in the id | `set_model` or option `model`, then `reasoning_effort`; fast ids from the catalog | option `model`, then `thought_level`; also accepts family plus level for a joined id | option `model`, then `effort`; must read back equal |
-| `goal` | the goal command and the key of the pushed state; absent means no goal over ACP | none | none | none | `/goal`, `opencode/goal` ([design](opencode-machine-adapter.md#goal)) |
-| `turnReader()` | reads the lines of a turn and names a limit or failure | usage limit | free quota | quota text in the answer | typed failure with `reason` |
+| `host(ctx).steerCall` | how a text enters a running turn | second `session/prompt` | none: the host queues it | second `session/prompt` | `_session/steering` |
+| `configure(want, seat)` | sends the calls for model, effort and fast in order through `seat.call`, checks what the answers confirm, and returns the model, fast state and readback to record | one `set_model` with effort and fast in the id | `set_model` or option `model`, then `reasoning_effort`; fast ids from the catalog | option `model`, then `thought_level`; also accepts family plus level for a joined id | option `model`, then `effort`; must read back equal |
+| `goal` (step 5) | the goal command and the key of the pushed state; absent means no goal over ACP | none | none | none | `/goal`, `opencode/goal` ([design](opencode-machine-adapter.md#goal)) |
+| `turnReader(meta, cursor)` | reads the lines of a turn and names a limit or failure when it ends | usage limit | free quota | quota text in the answer | typed failure with `reason` |
 | `openFailure(error)` | the `reason=` of a session that did not open | none | none | none | `provider_unavailable`, `sign_in_required` |
 
-- **Settings**: one `configureAcpSeat` in `core.ts` takes the calls from `settings`, and alone does the idle check, `beforeChange`, append, wait for the reply, refusal, launch-id check, record and receipt. `switchAgentFast` for Cursor and Grok is the same function with only `fast`. Error codes stay `<CLI>_ACP_CONFIG_REFUSED`, `_UNCONFIRMED`, `_UNSUPPORTED`.
-- **Completion**: `observeAcpDone` gets the reader as an argument from `machine-seat.ts`. It keeps offsets, prompt matching, timeouts and the order of checks. `acp-seat.ts` then no longer imports `opencode-machine.ts`.
-- **Steer**: the steer change puts the wire call in a driver function. That function must sit in a module that imports neither `core.ts` nor an adapter, because the host process loads it. This design moves nothing of it; after it `refuseBusy`, `openCodeBusy`, `acpSendRefused` and the OpenCode lines in `submitAgentComposerText`, `stream_send` and the direct send are gone.
-- **Launch and resume**: the five `*_harness` options become one `harness`. `allowed_providers` stays its own option.
+- **Settings**: one `configureAcpSeat` in `core.ts` gives `configure` the seat, and alone does the idle check, `beforeChange`, append, wait for the reply, refusal, launch-id check, record and receipt. `switchAgentFast` for an ACP seat is the same function with only `fast`. Error codes: `<CLI>_ACP_CONFIG_REFUSED`, `_UNCONFIRMED`, `_UNSUPPORTED`.
+- **Completion**: `observeAcpTurn` in `acp-seat.ts` takes the adapter; `observeAcpDone` in `machine-seat.ts` passes the one of the seat. It keeps offsets, prompt matching, timeouts and the order of checks. `acpQuotaReader` holds the conditions every used-up plan must meet (an answer of the agent itself, on the seat's own conversation, read from a known cursor).
+- **Steer**: the host process makes the call; the adapter only names it, because the host imports neither `core.ts` nor an adapter.
+- **Launch and resume**: one `harness` option. `allowed_providers` stays its own option.
 
 ## What stays OpenCode's own
 
@@ -103,9 +98,9 @@ An adapter in `harnesses/<name>-machine.ts` gives only this:
 |---|---|---|
 | Providers and key names (`allowed_providers`, `env_vars` as one set), the replacement on resume | `opencode-machine.ts`; `agent_launch` calls one adapter function `replaceOnResume` | the two fuels |
 | Sign-in per provider, pasted address, key names removed from the child | its `auth` functions | the sign-in terms |
-| Model required as `<provider>/<model>` | its `host` check before launch | OpenCode picks a third-party free model otherwise |
+| Model required as `<provider>/<model>` | `checkLaunch` of its CLI adapter | OpenCode picks a third-party free model otherwise |
 | Failure reasons, and `reason=` for a session that did not open | `turnReader`, `openFailure` | the failure texts |
-| `_session/steering` | its steer function | the wire call |
+| `_session/steering` | `host(ctx).steerCall` | the wire call |
 | Read-only policies, no free models, no self-update | `host(ctx).childEnv` | how OpenCode is told what every harness is told in its own way |
 
 The names `allowed_providers` and `opencode-machine` stay in the tool text of `index.ts`, taken from the row (`without` is absent only there).
@@ -118,6 +113,9 @@ The reason is what the refusal says. Anything not listed is on.
 |---|---|---|
 | `write_scope` | grok-machine; claude-code and claude-machine take none today | `grok agent stdio` enforces neither its sandbox nor a mode |
 | `auto_approve` | harnesses whose protocol is not ACP | they have their own approval path |
+| `settings_env` | all but claude-code and claude-machine | Claude Code's own settings |
+| `resume` | grok-cli, cursor-cli, antigravity-cli | their terminal screen has no resume in Aiterm |
+| `vanished_resume` | grok-machine, cursor-machine | the load after a lost process is not measured on the real CLI |
 | `fast` | antigravity, opencode | the CLI has no fast switch |
 | `allowed_providers` | all but opencode-machine | OpenCode's own |
 | goal | cursor-cli, cursor-machine, antigravity-cli, antigravity-machine, grok-machine | Aiterm drives no goal of theirs (`native_goal_adapter_not_implemented`); it does not say that the CLI has none |
@@ -151,14 +149,12 @@ Found in the code on 2027-01-02. All but the last two are OpenCode only.
 
 ## Build order
 
-Starts after the steer change is on main; both touch `core.ts`, `acp-machine-host.ts`, `machine-seat.ts` and `opencode-machine.ts`. One pull request per step, each complete on its own.
-
 | Step | Content | Behaviour |
 |---|---|---|
-| 1 | table; schemas, types, labels, binaries, minimum versions, refusals read it | same |
-| 2 | CLI adapters, `acpDriver`, one `harness` launch option; ladders in launch, resume, auth and models go | same |
-| 3 | `configureAcpSeat`; the four functions and two fast branches go | same |
-| 4 | `turnReader` and `openFailure`; names leave `observeAcpDone` | same |
+| 1 | table; schemas, types, labels, binaries, minimum versions, refusals read it | built |
+| 2 | CLI adapters, `acpDriver`, one `harness` launch option; ladders in launch, resume, auth and models go | built |
+| 3 | `configureAcpSeat`; the four functions and two fast branches go | built |
+| 4 | `turnReader` and `openFailure`; names leave `observeAcpDone` | built |
 | 5 | the gaps above, one commit per row | new, needs the audit as a public change |
 
 Not done: the TUI ladders for Claude, Codex, Grok and Cursor in the screen readers and transcript readers stay. They are reached only after the driver was asked, and a new ACP harness never comes there. They change when a new TUI harness is added.
@@ -166,6 +162,6 @@ Not done: the TUI ladders for Claude, Codex, Grok and Cursor in the screen reade
 ## Checks
 
 - `test/harness-table.test.mjs`: every CLI has an adapter and every machine id a driver; `core.ts` and `index.ts` contain no `opencode` in a comparison, and no source outside the table writes a list of harness ids. This is what stops a new copy.
-- The ACP tests (launch, steer, cancel, settings, failure, resume, vanished seat) become one file that runs over every ACP row against the existing fake agent. A new row is tested without a new file; its own file tests only its adapter.
+- The ACP tests (launch, cancel, settings, failure, `auto_approve`, resume, vanished seat) that every harness shares are in `test/acp-seat.test.mjs`, which runs over every ACP row against one fake agent. A new row is tested by its entry there; its own file tests only its adapter.
 - Before and after steps 1 to 4, the tool schemas are equal when lists are compared as sets, and the host argv of every harness is equal for new and load.
 - Records written by 0.70.216 for all 11 harnesses load and resume.

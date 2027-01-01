@@ -2,11 +2,11 @@
 
 このdirectoryが製品内部図の編集正本。全体図はAitermとSteerの接点を示し、Steer内部の詳細はSteer製品正本へリンクする。keeper基盤とHost権限運用、本体/Bridge内部は範囲外。
 
-[全体図](current-overview.svg) / [全体説明](current-overview.md) → 各機能詳細 → 全176source（[source索引](source-index.md)：作成時137 fileの責務・関数・位置と、追加moduleの表）。編集原本は各SVGと同名のDOT。図のsourceとコードを同じ差分で保守する。
+[全体図](current-overview.svg) / [全体説明](current-overview.md) → 各機能詳細 → 全183source（[source索引](source-index.md)：作成時137 fileの責務・関数・位置と、追加moduleの表）。編集原本は各SVGと同名のDOT。図のsourceとコードを同じ差分で保守する。
 
 - [起動・本人性・入力](launch-identity-input.md) / [状態所有・停止・取消・cleanup](lifecycle-state-ownership.md)
 - [観測・回答](observation-results.md) / [5vendor・完了・差込](harness-contracts.md) / [Claude machine launch mode](claude-machine-host.md) / [machine席のstream（データ）](claude-machine-stream.md) / [Codex machine launch mode](codex-machine-host.md) / [Codex machine席のstream](codex-machine-stream.md)
-- [ACP host](acp-machine-host.md) / [ACP machine stream](acp-machine-stream.md) / [Cursor](cursor-machine-adapter.md) / [Grok](grok-machine-adapter.md) / [Antigravity](antigravity-machine-adapter.md) / [OpenCode](opencode-machine-adapter.md) / [harnessの表とACP driver（設計）](harness-drivers.md)
+- [ACP host](acp-machine-host.md) / [ACP machine stream](acp-machine-stream.md) / [Cursor](cursor-machine-adapter.md) / [Grok](grok-machine-adapter.md) / [Antigravity](antigravity-machine-adapter.md) / [OpenCode](opencode-machine-adapter.md) / [harnessの表とACP driver](harness-drivers.md)
 - [goal・設定・認証・remote](goal-configuration-auth-remote.md) / [設定の分離後](model-configuration.md)
 - [起動記録reader](metadata-reader.md) / [通常PTY入出力・表示](ordinary-pty.md)
 - [親配送と記録](parent-delivery.md) / [承認・耐久operation・環境](approval-operation-environment.md)

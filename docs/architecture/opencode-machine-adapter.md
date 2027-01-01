@@ -151,7 +151,7 @@ OpenCode 2.7.0 has a goal of its own: the built-in command `/goal <objective> | 
 | `session/fork` | the copy has no goal |
 | mode `plan`; 4000 characters; several lines; an objective that begins with "clear " | work unchanged |
 
-### Design
+### Design (not built; step 5 of [the harness table](harness-drivers.md))
 
 The goal stays OpenCode's. Aiterm stores and repeats nothing; the host keeps only the last state OpenCode pushed, in its state file. The driver gives the host one value, `goal: { command: "/goal", meta: "opencode/goal" }`; the rest is shared host code that other harnesses leave off by having no such value.
 

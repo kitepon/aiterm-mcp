@@ -18,6 +18,8 @@
 | [src/background-tasks.ts](../../src/background-tasks.ts) | harnessごとの未完了background taskを会話記録から読む | [observation-results.md](observation-results.md) |
 | [src/claude-machine-settle.ts](../../src/claude-machine-settle.ts) | Stop hookが失敗したclaude-machineのturnを同じhookで確定する | [claude-machine-stream.md](claude-machine-stream.md) |
 | [src/harnesses/antigravity-machine.ts](../../src/harnesses/antigravity-machine.ts) | `agy acp`常駐席の起動・再開argv | [antigravity-machine-adapter.md](antigravity-machine-adapter.md) |
+| [src/harness-table.ts](../../src/harness-table.ts) | CLIとharnessの表（名前・実行ファイル・端末の最低版・席の記録の項目・持たない機能と理由） | [harness-drivers.md](harness-drivers.md) |
+| [src/harness-adapters.ts](../../src/harness-adapters.ts) | CLIごとの口（席の記録・呼び手の指示とMCP・認証・model一覧） | [harness-drivers.md](harness-drivers.md) |
 | [src/harnesses/opencode-machine.ts](../../src/harnesses/opencode-machine.ts) | `opencode acp`常駐席の起動・再開、読み取り専用の拒否設定、認証、model一覧 | [opencode-machine-adapter.md](opencode-machine-adapter.md) |
 | [src/private-env.ts](../../src/private-env.ts) | bound terminalが専用stdin行で渡す値を`process.env`の外で持つ | [remote-terminal.md](remote-terminal.md) |
 | [src/remote-path.ts](../../src/remote-path.ts) | terminal側のpath確認・一覧・作成 | [remote-terminal.md](remote-terminal.md) |

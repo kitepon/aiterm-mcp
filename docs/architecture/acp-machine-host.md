@@ -52,10 +52,6 @@ host ─ state derived from events ─> <launch>.acp-machine-state.json ─> acp
 
 呼び出しは1本ずつ。呼び出し中と、走っている段がまだ何も出していない間の `user` 行はキューで待つ（理由と実測は [OpenCode](opencode-machine-adapter.md) の Steer）。
 
-## prompt の外で走る goal
-
-driver の値 `goal`（command と state の `_meta` の名前）を持つ席だけ。今は opencode だけである。push された goal が `active` で、応答待ちの `session/prompt` が無い時、host は `prompt: []` を1本送る。以後の停止・差し込み・承認・完了は上の共通の扱いのまま。成功した goal command の応答は番の完了として記録せず、その行の `prompt_id` を `prompt: []` が引き継ぐ。最後に push された goal は state file に置く。理由・実測・操作ごとの扱いは [OpenCode](opencode-machine-adapter.md) の Goal。
-
 更新前の host が動いている席（`--refuse-busy`）は、番の途中の行を断って `send_refused` を書く。送信側はその記録をハーネス名を見ずに読み、これまでどおり `AGENT_SEND_BUSY`（`not_started`）で返す。読まないと、断られた本文が送れた扱いになって消える。新しい host は書かない。
 
 ## in-flight prompt の状態遷移（N = ある `session/prompt`、N+1 = その後続）

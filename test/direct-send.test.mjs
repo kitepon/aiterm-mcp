@@ -33,7 +33,7 @@ after(() => { try { core.killAll(); } catch { /* nothing left */ } fs.rmSync(roo
 const count = body => (fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "").split(body).length - 1;
 const arrived = async body => { for (let i = 0; i < 100 && !count(body); i++) await sleep(50); assert.ok(count(body) >= 1, `${body} did not arrive`); };
 async function seat(name, prompt) {
-  await core.openAgentWithInitialPrompt("claude", { session_name: name, cwd: root, claude_harness: "claude-machine", model: "claude-opus-4-6", reasoning_effort: "low", prompt });
+  await core.openAgentWithInitialPrompt("claude", { session_name: name, cwd: root, harness: "claude-machine", model: "claude-opus-4-6", reasoning_effort: "low", prompt });
   await arrived(prompt); await sleep(400);
   return name;
 }
@@ -83,7 +83,7 @@ test("a seat that is gone is looked at only then, woken, and gets the message", 
 
 test("a message that arrives while the seat is being launched goes after the first prompt", { skip, timeout: 60000 }, async () => {
   const sid = "direct_launching";
-  const launched = core.openAgentWithInitialPrompt("claude", { session_name: sid, cwd: root, claude_harness: "claude-machine", model: "claude-opus-4-6", reasoning_effort: "low", prompt: "LAUNCH-PROMPT" });
+  const launched = core.openAgentWithInitialPrompt("claude", { session_name: sid, cwd: root, harness: "claude-machine", model: "claude-opus-4-6", reasoning_effort: "low", prompt: "LAUNCH-PROMPT" });
   let sent;
   for (let i = 0; i < 400 && !sent; i++) { try { core.isAgentSession(sid) && (sent = core.sendAgentMessage(sid, "DURING-LAUNCH")); } catch { /* not registered yet */ } await sleep(10); }
   await launched; await sent;

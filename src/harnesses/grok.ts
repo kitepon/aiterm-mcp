@@ -3,6 +3,7 @@ import { authUrl, type AgentAuthPlan, type AgentAuthStatus, type AgentAuthPane }
 // （2026-09-27 grok 1.0.41 実測でcatalogに無い）。
 // core 所有のサービス（transcript 行読取・rate limit 検知）は引数で注入し、
 // 依存方向を core → harnesses → agent-shared の一方向に保つ。
+import { callerFilePath } from "../agent-shared.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,8 +20,6 @@ import {
   readFileRange,
   sleep,
   agentMetadataPath,
-  agentsDir,
-  assertSessionName,
   writeAgentMetadata,
   writeText0600,
   agentEventPath,
@@ -41,16 +40,6 @@ import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, In
 
 // ---- Caller launch fields (launch-identity-input.md "Caller launch fields"). The text joins the one --rules value;
 // the servers are a per-seat agent definition passed as --agent. Both files live in Aiterm state (0600), never in ~/.grok or the project.
-
-export function agentGrokCallerPromptPath(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.grok-caller-prompt.md`);
-}
-
-export function agentGrokCallerAgentPath(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.grok-caller-agent.md`);
-}
 
 /** Grok does not expand ${VAR} in headers: 'Bearer ${NAME}' is bearer_token_env_var (read from the seat env at run time),
  * any other ${NAME} is written as the seat's value. `mcpServers` must be a LIST of entries (a map keyed by name silently
@@ -78,12 +67,12 @@ export function writeGrokCallerFiles(meta: AgentMetadata, prompt: string | null,
   const servers = checkGrokCallerInput(prompt, mcp);
   assertCallerEnv("GROK", servers, valueOf);
   if (prompt !== null) {
-    const file = agentGrokCallerPromptPath(meta.aiterm_session);
+    const file = callerFilePath("grok", "grok_caller_prompt_file", meta.aiterm_session);
     writeText0600(file, prompt);
     meta.grok_caller_prompt_file = file;
   }
   if (mcp !== null) {
-    const file = agentGrokCallerAgentPath(meta.aiterm_session);
+    const file = callerFilePath("grok", "grok_caller_mcp_file", meta.aiterm_session);
     writeText0600(file, grokCallerAgentDefinition(servers, valueOf));
     meta.grok_caller_mcp_file = file;
   }
@@ -226,6 +215,21 @@ export function grokFastVariants(models: { id: string; display_name: string | nu
 export function grokFastBase(catalog: AgentModelCatalog, model: string): string | null {
   return Object.keys(catalog.fast_ids ?? {}).find((base) => catalog.fast_ids?.[base] === model) ?? null;
 }
+
+export const GROK_FAST_CATALOG_RETRY_MS = 1_500;
+/**
+ * Grokの一覧（fast版の対を読むため）。Grokは、しばらく聞かれていないと最初の答えにfast版が入っていない事がある
+ * （Windowsの1.0.50で見た。直後の聞き直しには入っている）。そのmodelのfast版が見えない時は、少し置いて1度だけ聞き直す。
+ */
+export async function grokCatalogForFast(bin: string, cwd: string, base: string): Promise<AgentModelCatalog> {
+  const first = await grokModelChoices(bin, cwd);
+  if (first.fast_ids?.[base]) return first;
+  await sleep(GROK_FAST_CATALOG_RETRY_MS);
+  return grokModelChoices(bin, cwd);
+}
+
+/** Grokのfast版は一覧の表示名で対にする（grokFastVariants）。一覧を引かずに済むよう、IDの末尾で見る。 */
+export const grokModelIsFastVariant = (model: string): boolean => /-fast$/.test(model);
 
 export async function assertGrokModelAvailable(bin: string, cwd: string, model: string): Promise<void> {
   const models = await grokModelCatalog(bin, cwd);

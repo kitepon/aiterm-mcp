@@ -1,5 +1,6 @@
 // Bound remote terminal (remote-terminal.md). Runs only as the UID that can read the terminal key:
 // the key is loaded into a per-connection private ssh-agent and never leaves this process.
+import { AGENT_KINDS, harnessRow, kindRow, type RemoteCliKind } from "./harness-table.js";
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
@@ -335,45 +336,26 @@ export type RemoteCommandOp = "claude_version" | "claude_install" | "claude_upda
   | "cli_version" | "cli_install" | "cli_update" | "cli_auth_status";
 export const REMOTE_COMMAND_OPS = ["claude_version", "claude_install", "claude_update", "path_status", "make_dir", "list_dirs",
   "cli_version", "cli_install", "cli_update", "cli_auth_status"] as const;
-export const CLI_HARNESSES = ["claude-code", "codex-cli", "grok-cli", "cursor-cli", "antigravity-cli"] as const;
-export type CliHarness = typeof CLI_HARNESSES[number];
+const REMOTE_CLI_KINDS = AGENT_KINDS.filter((kind): kind is RemoteCliKind => kindRow(kind).remote_cli !== null);
 type CliOp = "cli_version" | "cli_install" | "cli_update" | "cli_auth_status";
 const CLAUDE_ALIASES: Record<string, CliOp> = { claude_version: "cli_version", claude_install: "cli_install", claude_update: "cli_update" };
 
-// One entry per CLI (remote-terminal.md R10). Posix scripts sit inside `/bin/sh -c '...'`: no single quote in them.
-// `auth` is the official non-interactive status check, `classify` its answer: true / false, null = not a clear answer
-// (the same commands and readings as the local agent_auth status in harnesses/*.ts).
-interface CliSpec {
-  bin: string; posixDir: string; winPath: string; install: { posix: string | null; windows: string | null }; auth: string[];
-  classify: (code: number | null, stdout: string, stderr: string) => boolean | null;
+// Install, places and the status check of a CLI are in its row (remote-terminal.md R10).
+interface CliSpec { bin: string; posixDir: string; winPath: string; install: { posix: string | null; windows: string | null }; auth: readonly string[] }
+function cliSpec(kind: RemoteCliKind): CliSpec {
+  const { binary, remote_cli } = kindRow(kind);
+  return { bin: binary.command, posixDir: ["$HOME", ...binary.home.slice(0, -1)].join("/"), winPath: remote_cli!.windows_path, install: remote_cli!.install, auth: remote_cli!.auth };
 }
-const posixInstall = (url: string, shell = "bash") => `curl -fsSL ${url} | ${shell} 2>&1`;
-// A failure stops with exit 1 and its message (the official installers are `irm | iex`).
-const windowsInstall = (url: string) => `& { $ErrorActionPreference = 'Stop'; try { irm ${url} | iex } catch { $_.Exception.Message; exit 1 } } *>&1; exit 0`;
 const readJson = (text: string): any => { try { return JSON.parse(text.trim()); } catch { return null; } };
 
-const CLI: Record<CliHarness, CliSpec> = {
-  "claude-code": { bin: "claude", posixDir: "$HOME/.local/bin", winPath: "Join-Path $env:USERPROFILE '.local\\bin\\claude.exe'",
-    install: { posix: posixInstall("https://claude.ai/install.sh"), windows: windowsInstall("https://claude.ai/install.ps1") },
-    auth: ["auth", "status", "--json"],
-    classify: (code, out) => { const j = readJson(out); return j?.loggedIn === false ? false : j?.loggedIn === true && code === 0 ? true : null; } },
-  "codex-cli": { bin: "codex", posixDir: "$HOME/.local/bin", winPath: "Join-Path $env:LOCALAPPDATA 'Programs\\OpenAI\\Codex\\bin\\codex.exe'",
-    install: { posix: posixInstall("https://chatgpt.com/codex/install.sh", "CODEX_NON_INTERACTIVE=true sh"), windows: windowsInstall("https://chatgpt.com/codex/install.ps1") },
-    auth: ["login", "status"],
-    classify: (code, out, err) => { const t = `${out}\n${err}`; return /Not logged in/i.test(t) ? false : code === 0 && /Logged in/i.test(t) ? true : null; } },
-  "grok-cli": { bin: "grok", posixDir: "$HOME/.grok/bin", winPath: "Join-Path $env:USERPROFILE '.grok\\bin\\grok.exe'",
-    install: { posix: posixInstall("https://x.ai/cli/install.sh"), windows: windowsInstall("https://x.ai/cli/install.ps1") },
-    auth: ["models"],
-    classify: (code, out, err) => { const t = `${out}\n${err}`; return /You are not authenticated|Not signed in/i.test(t) ? false : code === 0 && /Available models/i.test(t) ? true : null; } },
-  "cursor-cli": { bin: "cursor-agent", posixDir: "$HOME/.local/bin", winPath: "Join-Path $env:LOCALAPPDATA 'cursor-agent\\cursor-agent.cmd'",
-    install: { posix: "curl https://cursor.com/install -fsS | bash 2>&1", windows: "& { $ErrorActionPreference = 'Stop'; try { irm 'https://cursor.com/install?win32=true' | iex } catch { $_.Exception.Message; exit 1 } } *>&1; exit 0" },
-    auth: ["status"],
-    classify: (code, out, err) => { const t = `${out}\n${err}`;
-      return /not logged in|unauthenticated|sign in/i.test(t) ? false : /unable to fetch user details/i.test(t) ? null : code === 0 ? true : null; } },
-  "antigravity-cli": { bin: "agy", posixDir: "$HOME/.local/bin", winPath: "Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'",
-    install: { posix: posixInstall("https://antigravity.google/cli/install.sh"), windows: windowsInstall("https://antigravity.google/cli/install.ps1") },
-    auth: ["models"],
-    classify: (code, out, err) => code === 0 && /^\S+\t.+/m.test(out) ? true : /Please sign in to view available models/.test(err) ? false : null },
+/** The answer of the status check: true / false, null = not a clear answer (the same readings as the local agent_auth status in harnesses/*.ts). */
+const CLASSIFY: Record<RemoteCliKind, (code: number | null, stdout: string, stderr: string) => boolean | null> = {
+  claude: (code, out) => { const j = readJson(out); return j?.loggedIn === false ? false : j?.loggedIn === true && code === 0 ? true : null; },
+  codex: (code, out, err) => { const t = `${out}\n${err}`; return /Not logged in/i.test(t) ? false : code === 0 && /Logged in/i.test(t) ? true : null; },
+  grok: (code, out, err) => { const t = `${out}\n${err}`; return /You are not authenticated|Not signed in/i.test(t) ? false : code === 0 && /Available models/i.test(t) ? true : null; },
+  cursor: (code, out, err) => { const t = `${out}\n${err}`;
+    return /not logged in|unauthenticated|sign in/i.test(t) ? false : /unable to fetch user details/i.test(t) ? null : code === 0 ? true : null; },
+  antigravity: (code, out, err) => code === 0 && /^\S+\t.+/m.test(out) ? true : /Please sign in to view available models/.test(err) ? false : null,
 };
 
 /** Version of a CLI: on PATH, else in its installer's place (a login shell may not have that on PATH yet). */
@@ -442,8 +424,6 @@ export const REMOTE_LIST_DIRS_VERSION = "0.70.0";
 export const REMOTE_WINDOWS_PATH_VERSION = "0.70.8";
 // First harness-generic cli_* ops and first terminal release for Grok and Cursor CLI seats.
 export const REMOTE_CLI_OPS_VERSION = "0.70.9";
-// First remote release whose Antigravity adapter does not use print mode.
-export const ANTIGRAVITY_REMOTE_MINIMUM_VERSION = "0.70.130";
 // First release whose `aiterm-mcp --codex-auth-status` tells an expired Codex login from a live one.
 export const CODEX_AUTH_PROBE_VERSION = "0.70.183";
 
@@ -623,12 +603,14 @@ export async function runRemoteCommand(host: CommandHost, op: RemoteCommandOp, t
   const cliOp = alias ?? op;
   if (!cliOp.startsWith("cli_")) throw new RemoteTerminalError("COMMAND_UNSUPPORTED", "unknown op");
   const h = alias ? "claude-code" : harness;
-  if (!h || !Object.hasOwn(CLI, h)) throw new RemoteTerminalError("COMMAND_INVALID", `${op} needs harness: one of ${CLI_HARNESSES.join(", ")}`);
-  const minimum = h === "antigravity-cli" ? ANTIGRAVITY_REMOTE_MINIMUM_VERSION : REMOTE_CLI_OPS_VERSION;
+  const kind = REMOTE_CLI_KINDS.find(kind => kindRow(kind).default_harness === h);
+  if (!h || !kind) throw new RemoteTerminalError("COMMAND_INVALID", `${op} needs harness: one of ${REMOTE_CLI_KINDS.map(kind => kindRow(kind).default_harness).join(", ")}`);
+  const since = harnessRow(kindRow(kind).default_harness).since;
+  const minimum = versionAtLeast(since, REMOTE_CLI_OPS_VERSION) ? since : REMOTE_CLI_OPS_VERSION;
   if (!alias && !versionAtLeast(host.remoteVersion, minimum))
     throw new RemoteTerminalError("REMOTE_AITERM_TOO_OLD", `the terminal runs Aiterm ${host.remoteVersion}; ${minimum} or later is required (update Aiterm on the terminal)`);
-  const spec = CLI[h as CliHarness];
-  if (cliOp === "cli_auth_status") return cliAuthStatus(host, h as CliHarness, spec);
+  const spec = cliSpec(kind);
+  if (cliOp === "cli_auth_status") return cliAuthStatus(host, h, kind, spec);
   const cell = host.shell === "posix" ? "posix" : "windows";
   const installer = spec.install[cell];
   if (cliOp === "cli_install" && installer === null) throw new RemoteTerminalError("CLI_INSTALL_UNSUPPORTED", `no official one-line installer is known for ${h} on ${host.platform}`);
@@ -642,11 +624,11 @@ export async function runRemoteCommand(host: CommandHost, op: RemoteCommandOp, t
 }
 
 /** The login state and nothing of the CLI's own answer: `{op, harness, logged_in}`. */
-async function cliAuthStatus(host: CommandHost, h: CliHarness, spec: CliSpec): Promise<{ op: string; harness: string; logged_in: boolean }> {
+async function cliAuthStatus(host: CommandHost, h: string, kind: RemoteCliKind, spec: CliSpec): Promise<{ op: string; harness: string; logged_in: boolean }> {
   const r = await host.exec(cliAuthScript(spec), 60_000);
   if (r.code === 255) { const f = classifySshFailure(r.stderr); throw new RemoteTerminalError(f.code, f.message, f.action); }
   if (r.code === 127) throw new RemoteTerminalError("CLI_NOT_INSTALLED", `${h} is not installed on the terminal (neither on PATH nor in its installer's place)`);
-  let answer = spec.classify(r.code, r.stdout, r.stderr);
+  let answer = CLASSIFY[kind](r.code, r.stdout, r.stderr);
   if (answer === null) throw new RemoteTerminalError("AUTH_STATUS_UNCONFIRMED", `the login state of ${h} could not be read from its status answer`);
   // `codex login status` still says "Logged in" after the refresh token expired: ask the terminal's Aiterm (App Server) too.
   // shortcut: a terminal older than CODEX_AUTH_PROBE_VERSION, or a probe that cannot answer, keeps the login-status answer.

@@ -6,7 +6,7 @@ import * as path from "node:path";
 import test from "node:test";
 
 import { resolveAgentBin, runAgentControlCommand } from "../dist/agent-resolver.js";
-import { cursorMachineLaunchArgv } from "../dist/harnesses/cursor-machine.js";
+import { machineSeatDriver } from "../dist/machine-seat.js";
 import {
   bindCursorTranscriptSession,
   buildCursorAgentCmd,
@@ -410,7 +410,7 @@ test("Cursor resolver: after the agent-host switch Cursor's own newest CLI is ru
   assert.equal(fs.readlinkSync(link), host, "the user's link is left alone");
   const status = await runAgentControlCommand(link, ["status"], { kind: "cursor", cwd: root, timeout: 10_000, maxBuffer: 1024 });
   assert.equal(status.stdout.trim(), "own");
-  assert.ok(cursorMachineLaunchArgv(link, null, null, null, createCursorAgentMetadata("switched_seat", root, "none", undefined, { agentRole: "subagent", parentSessionId: "host-root", delegationDepth: 1, lineage: "host-root>cursor:switched_seat", delegationAllowed: false })).includes(newest));
+  assert.ok(machineSeatDriver({ kind: "cursor", cursor_harness: "cursor-machine" }).launchArgv(link, null, null, null, createCursorAgentMetadata("switched_seat", root, "none", undefined, { agentRole: "subagent", parentSessionId: "host-root", delegationDepth: 1, lineage: "host-root>cursor:switched_seat", delegationAllowed: false })).includes(newest));
   relink(newest);
   assert.equal(resolveAgentBin("cursor"), link, "not switched: the command as before");
   process.env.CURSOR_AGENT_BIN = host;

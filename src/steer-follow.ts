@@ -44,10 +44,9 @@ import {
   codexFailureCategory,
 } from "./harnesses/codex.js";
 import { interimFromToken, parseInterimFrom } from "./interim-words.js";
-import { observeAcpDone } from "./harnesses/acp-seat.js";
 import { fileChanges } from "./machine-stream-wait.js";
 import { grokEventsTranscript, grokSessionDirectory, grokUserPrompt } from "./harnesses/grok.js";
-import { isAcpMachineSeat } from "./machine-seat.js";
+import { isAcpMachineSeat, observeAcpDone } from "./machine-seat.js";
 import type { InterimFrom } from "./interim-words.js";
 
 /** 差し込みの返りの_metaで返すキー。 */

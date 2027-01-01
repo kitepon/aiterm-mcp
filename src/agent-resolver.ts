@@ -1,5 +1,6 @@
 // エージェント CLI（claude / codex / grok / cursor-agent）・Throughline・pane shell（Windows は PowerShell / Git Bash）の
 // 実行ファイルをどう見つけ、どう起動するかの所有者（OS 分岐の所有者。tmux とは独立）。
+import { kindRow } from "./harness-table.js";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -229,19 +230,8 @@ export function cursorOwnBin(bin: string): string {
 
 export function resolveAgentBin(kind: AgentKind): string | null {
   const home = process.env.HOME ?? os.homedir();
-  const [envVar, rel, name] =
-    kind === "claude"
-      ? ["CLAUDE_BIN", [".local", "bin", "claude"], "claude"]
-      : kind === "codex"
-      ? ["CODEX_BIN", [".local", "bin", "codex"], "codex"]
-      : kind === "cursor"
-      ? ["CURSOR_AGENT_BIN", [".local", "bin", "cursor-agent"], "cursor-agent"]
-      : kind === "antigravity"
-      ? ["ANTIGRAVITY_BIN", [".local", "bin", "agy"], "agy"]
-      : kind === "opencode"
-      ? ["OPENCODE_BIN", [".opencode", "bin", isWin ? "opencode.exe" : "opencode"], "opencode"]
-      : ["GROK_BIN", [".grok", "bin", isWin ? "grok.exe" : "grok"], "grok"];
-  const fromEnv = process.env[envVar as string];
+  const { env: envVar, command: name, home: rel, home_exe, local_app_data } = kindRow(kind).binary;
+  const fromEnv = process.env[envVar];
   if (fromEnv) {
     // 明示指定 env は実在を検証する。存在しないパスを黙って返すと、session を作って
     // `'/typo' ...` を送信し bash が command not found を出すだけで openAgent は「起動した」と
@@ -249,22 +239,14 @@ export function resolveAgentBin(kind: AgentKind): string | null {
     if (isUsableAgentExecutableFile(fromEnv)) return resolveWindowsCodexShim(kind, fromEnv);
     throw new AitermError(`The ${name} specified in ${envVar} does not exist: ${fromEnv}`, 2);
   }
-  const defaultCandidates = [path.join(home, ...(rel as string[]))];
-  if (kind === "antigravity" && isWin && process.env.LOCALAPPDATA) {
-    defaultCandidates.unshift(path.join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe"));
-  }
-  if (kind === "cursor" && isWin && process.env.LOCALAPPDATA) {
-    // Cursor公式Windows installerは %LOCALAPPDATA%\cursor-agent をPATHへ追加し、
-    // cursor-agent.exe/cmdを置く。GUI hostの古いPATHでも公式配置を直接解決する。
-    defaultCandidates.unshift(
-      path.join(process.env.LOCALAPPDATA, "cursor-agent", "cursor-agent.exe"),
-      path.join(process.env.LOCALAPPDATA, "cursor-agent", "cursor-agent.cmd"),
-    );
-  }
+  const defaultCandidates = [
+    ...(isWin && process.env.LOCALAPPDATA ? (local_app_data ?? []).map(place => path.join(process.env.LOCALAPPDATA!, ...place)) : []),
+    path.join(home, ...rel) + (isWin && home_exe ? ".exe" : ""),
+  ];
   for (const cand of defaultCandidates) {
     if (isUsableAgentExecutableFile(cand)) return kind === "cursor" ? cursorOwnBin(cand) : resolveWindowsCodexShim(kind, cand);
   }
-  const w = spawnSync(isWin ? helperExecutable("where.exe") : "which", [name as string], {
+  const w = spawnSync(isWin ? helperExecutable("where.exe") : "which", [name], {
     encoding: "utf8",
     timeout: 5000,
     ...whereOptions(),

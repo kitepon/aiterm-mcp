@@ -36,7 +36,7 @@ async function hibernatedSeat(t, name, refuseMs, thenExit) {
   const saved = process.env.CLAUDE_BIN;
   process.env.CLAUDE_BIN = fakeClaude(dir, refuseMs, thenExit);
   t.after(() => { if (saved === undefined) delete process.env.CLAUDE_BIN; else process.env.CLAUDE_BIN = saved; core.closeSession(name); fs.rmSync(dir, { recursive: true, force: true }); });
-  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "fixture", reasoning_effort: "high", claude_harness: "claude-machine" });
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "fixture", reasoning_effort: "high", harness: "claude-machine" });
   const first = readAgentMeta(name);
   for (const until = Date.now() + 10000; Date.now() < until && !fs.existsSync(agentMetadataPath(name, first.launch_id)); ) await new Promise(r => setTimeout(r, 50));
   assert.equal(spawnSync(resolveTmux(), ["-S", SOCK, "kill-session", "-t", name]).status, 0);

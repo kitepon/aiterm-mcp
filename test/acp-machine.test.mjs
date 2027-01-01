@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { acpMachineMarker, acpMachineMarkerLine } from "../dist/acp-machine.js";
 import { AcpMachineHost, parseAcpHostArgs, resolveAcpChildSpawn } from "../dist/acp-machine-host.js";
 import { agentEventPath, agentMetadataPath, writeAgentMetadata } from "../dist/agent-shared.js";
-import { observeAcpDone } from "../dist/harnesses/acp-seat.js";
+import { observeAcpDone } from "../dist/machine-seat.js";
 import {
   agentAcpMachineFilePath,
   acpMachineObserverScreen,
@@ -1302,7 +1302,7 @@ test("observeAcpDone: Antigravity official agy acp third-party quota banner prod
 });
 
 test("observeAcpDone: cursor-machine usage-limit JSON-RPC error emits rate_limited + cursor_acp quota_exhaustion and excludes generic/unbound errors", async t => {
-  const { observeAcpDone } = await import("../dist/harnesses/acp-seat.js");
+  const { observeAcpDone } = await import("../dist/machine-seat.js");
   const sid = `acp-cursor-quota-${process.pid}`;
   const launchId = "c0c1c2c3d4d5e6f708192a3b4c5d6e7f";
   const meta = {

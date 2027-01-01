@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: `pty_list` no longer reads every Claude seat's transcript again on each call. The cache of usage-limit answers was emptied whenever it held 256 entries, so with more saved Claude seats than that nearly every transcript was read on every call. `pty_list` also reads a seat's resume record only when `env_keys` is given, and a seat's activity record once per row.
+
 ## [0.70.211] - 2027-01-01
 
 - Changed: `pty_send` to a machine seat (`claude-machine`, `codex-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`) writes the message at once. It no longer waits for other sends to the same seat and no longer reads the process list or the terminal first. Aiterm looks at the seat only when the seat did not take the message, wakes it if it is gone, and sends again, so a message can arrive twice. `opencode-machine` and screen seats are unchanged.

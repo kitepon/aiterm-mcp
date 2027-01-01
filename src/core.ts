@@ -11190,7 +11190,9 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
           const cmd = (meta?.fork_of ? writeBanPrefix(meta.fork_of.write_ban).map(shq).join(" ") + " " : "")
             + buildAgentCmd(kind, binForCmd, model, effort, opts.prompt ?? null, meta, cursorFast);
           const envPrefix = (!claudeRoot ? "" : claudeRoot.selector === null ? "unset CLAUDE_CONFIG_DIR && "
-            : `CLAUDE_CONFIG_DIR=${shq(claudeRoot.selector)} `) + launchEnvSource(sid, [...agentEnvEntries(null, sid, envVars), ...seatForwardEntries(envVars)]) + agentEnvPrefix(meta, sid);
+            : `CLAUDE_CONFIG_DIR=${shq(claudeRoot.selector)} `) + launchEnvSource(sid, [...agentEnvEntries(null, sid, envVars), ...seatForwardEntries(envVars)]) + agentEnvPrefix(meta, sid)
+            // Cursor's own mark: this interactive start is not handed over to the Grok Build CLI (agent-host).
+            + (kind === "cursor" ? "CURSOR_AGENT_SELF_RELAUNCH=1 " : "");
           const command = cwdForCmd ? `cd ${shq(cwdForCmd)} && ${envPrefix}${cmd}` : `${envPrefix}${cmd}`;
           // このpaneのbashはAitermが自分で選んだ。sub-agent instructionのLFを含む起動commandは、
           // 利用者のshell送信と同じknown-shell適合で1物理行にしてから打つ（sanitizeはしない）。

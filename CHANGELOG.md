@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: Cursor seats keep starting after Cursor's background update relinked `cursor-agent` to the Grok Build CLI. Aiterm runs Cursor's own CLI while it is installed, instead of answering `AGENT_AUTH_REQUIRED` from the second launch on. Your Cursor files and links are not changed, and `CURSOR_AGENT_BIN` still wins.
+
 ## [0.70.217] - 2027-01-01
 
 - Fixed: a Codex seat launched without an effort goes on in the same conversation after a restart, whether it was working or idle. Codex writes no effort into its record then, and Aiterm took that for an unreadable configuration and answered `AGENT_RESUME_UNAVAILABLE`. An effort name Aiterm does not know no longer refuses the resume either.

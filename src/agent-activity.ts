@@ -20,7 +20,8 @@ function read(launch: Launch): { activity: AgentActivity; completed: Set<string>
   let stat: fs.Stats;
   try { stat = fs.statSync(file); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw unreadable(); return { activity: { tracked: false, last_input_at: null, last_turn_end_at: null }, completed: new Set() }; }
-  return cachedRecord(file, stat, () => parse(file));
+  // `completed` grows with every turn and is only looked up: copying it for each listed seat would cost more than reading the record.
+  return cachedRecord(file, stat, () => parse(file), ({ activity, completed }) => ({ activity: { ...activity }, completed }));
 }
 
 function parse(file: string): { activity: AgentActivity; completed: Set<string> } {

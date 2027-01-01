@@ -803,7 +803,9 @@ function cleanupAgentState(name: string): void {
   try { saveForkSource(dir, name); } catch { /* best-effort like the cleanup below: a missing copy only refuses a later fork */ }
   const prefix = `${name}.`;
   try {
-    for (const f of fs.readdirSync(dir)) {
+    // Streams go first: a machine host still ending drops its late state write once its stream is gone.
+    const isStream = (f: string) => Number(f.endsWith("-stream.jsonl"));
+    for (const f of fs.readdirSync(dir).sort((a, b) => isStream(b) - isStream(a))) {
       if (!f.startsWith(prefix)) continue;
       const p = path.join(dir, f);
       forgetRecord(p);
@@ -2933,8 +2935,26 @@ function tornHibernatedRetirees(live: ReadonlySet<string>, now: number): { name:
     .map(([name, { launch_id }]) => ({ name, launch_id, torn: true as const }));
 }
 
+/** Machine-seat files under a name that has no record and no native seat: nothing will read them again.
+ * A launching seat has its native session and agent record before its host writes the first file. */
+function removeUnownedMachineFiles(live: ReadonlySet<string>): void {
+  const dir = existingAgentsDir();
+  if (!dir) return;
+  try {
+    const owned = new Set(live);
+    const machine: [string, string][] = [];
+    for (const file of fs.readdirSync(dir)) {
+      const name = file.slice(0, file.indexOf("."));
+      if (/\.(?:agent|lifecycle|resume-attempt)\.json$/.test(file)) owned.add(name);
+      else if (isMachineSeatArtifact(file.replace(/\.tmp$/, ""))) machine.push([name, file]);
+    }
+    for (const [name, file] of machine) if (!owned.has(name)) fs.rmSync(path.join(dir, file), { force: true });
+  } catch { /* the next sweep tries again */ }
+}
+
 /** Closes the retirees' records the way pty_close does (fork-source kept 30 days, ADR 0140), each under its seat's send lock after a recheck. */
 export async function retireSavedAgentSessions(live: ReadonlySet<string>, o: { now?: number; limit?: number } = {}): Promise<string[]> {
+  removeUnownedMachineFiles(live);
   const retired: string[] = [];
   for (const { name, launch_id, torn } of savedSessionRetirees(live, o.now).slice(0, o.limit ?? SAVED_SESSION_SWEEP_BATCH)) {
     if (torn) {

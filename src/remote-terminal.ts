@@ -344,7 +344,8 @@ const CLAUDE_ALIASES: Record<string, CliOp> = { claude_version: "cli_version", c
 // (the same commands and readings as the local agent_auth status in harnesses/*.ts).
 interface CliSpec {
   bin: string; posixDir: string; winPath: string; install: { posix: string | null; windows: string | null }; auth: string[];
-  classify: (code: number | null, stdout: string, stderr: string) => boolean | null;}
+  classify: (code: number | null, stdout: string, stderr: string) => boolean | null;
+}
 const posixInstall = (url: string, shell = "bash") => `curl -fsSL ${url} | ${shell} 2>&1`;
 // A failure stops with exit 1 and its message (the official installers are `irm | iex`).
 const windowsInstall = (url: string) => `& { $ErrorActionPreference = 'Stop'; try { irm ${url} | iex } catch { $_.Exception.Message; exit 1 } } *>&1; exit 0`;
@@ -361,7 +362,8 @@ const CLI: Record<CliHarness, CliSpec> = {
     classify: (code, out, err) => { const t = `${out}\n${err}`; return /Not logged in/i.test(t) ? false : code === 0 && /Logged in/i.test(t) ? true : null; } },
   "grok-cli": { bin: "grok", posixDir: "$HOME/.grok/bin", winPath: "Join-Path $env:USERPROFILE '.grok\\bin\\grok.exe'",
     install: { posix: posixInstall("https://x.ai/cli/install.sh"), windows: windowsInstall("https://x.ai/cli/install.ps1") },
-    auth: ["models"],    classify: (code, out, err) => { const t = `${out}\n${err}`; return /You are not authenticated|Not signed in/i.test(t) ? false : code === 0 && /Available models/i.test(t) ? true : null; } },
+    auth: ["models"],
+    classify: (code, out, err) => { const t = `${out}\n${err}`; return /You are not authenticated|Not signed in/i.test(t) ? false : code === 0 && /Available models/i.test(t) ? true : null; } },
   "cursor-cli": { bin: "cursor-agent", posixDir: "$HOME/.local/bin", winPath: "Join-Path $env:LOCALAPPDATA 'cursor-agent\\cursor-agent.cmd'",
     install: { posix: "curl https://cursor.com/install -fsS | bash 2>&1", windows: "& { $ErrorActionPreference = 'Stop'; try { irm 'https://cursor.com/install?win32=true' | iex } catch { $_.Exception.Message; exit 1 } } *>&1; exit 0" },
     auth: ["status"],

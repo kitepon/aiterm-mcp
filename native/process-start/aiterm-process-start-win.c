@@ -5,8 +5,11 @@
 //   readable command line and birth.
 // `--identities pid...`: [{"pid","started_identity"|null}], absent pids left out.
 // Non-ASCII is written as \uXXXX, so the output is plain ASCII.
+// `--dacl-apply` / `--dacl-verify`: owner-only DACL of the path in AITERMMCP_ACL_PATH (AITERMMCP_ACL_KIND "file" or "directory").
+//   Exit 0: the current user owns it and one explicit ACE grants that user full control. Exit 9: it does not. Exit 1: a Win32 call failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <aclapi.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,7 +166,50 @@ static int from_table(int count, char **pids) {
   return fflush(stdout) || ferror(stdout) ? 1 : 0;
 }
 
+static int dacl_failed(const char *call, DWORD error) {
+  fprintf(stderr, "%s failed: %lu\n", call, error);
+  return 1;
+}
+
+// The same rules as the PowerShell scripts this replaced: a cold pwsh start per file lost error records on a busy computer.
+static int dacl(int apply) {
+  static WCHAR path[32768];
+  WCHAR kind[16] = {0};
+  DWORD length = GetEnvironmentVariableW(L"AITERMMCP_ACL_PATH", path, 32768);
+  if (!length || length >= 32768) return dacl_failed("AITERMMCP_ACL_PATH", ERROR_ENVVAR_NOT_FOUND);
+  GetEnvironmentVariableW(L"AITERMMCP_ACL_KIND", kind, 16);
+  HANDLE token;
+  static union { TOKEN_USER user; unsigned char bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } self;
+  DWORD need = 0;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return dacl_failed("OpenProcessToken", GetLastError());
+  if (!GetTokenInformation(token, TokenUser, &self, sizeof self, &need)) return dacl_failed("GetTokenInformation", GetLastError());
+  PSID sid = self.user.User.Sid;
+  DWORD error;
+  if (apply) {
+    static union { ACL acl; unsigned char bytes[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE]; } next;
+    DWORD inherit = wcscmp(kind, L"directory") ? 0 : CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE;
+    if (!InitializeAcl(&next.acl, sizeof next, ACL_REVISION)
+      || !AddAccessAllowedAceEx(&next.acl, ACL_REVISION, inherit, FILE_ALL_ACCESS, sid)) return dacl_failed("AddAccessAllowedAceEx", GetLastError());
+    error = SetNamedSecurityInfoW(path, SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, sid, NULL, &next.acl, NULL);
+    if (error) return dacl_failed("SetNamedSecurityInfoW", error);
+  }
+  PSID owner = NULL;
+  PACL acl = NULL;
+  PSECURITY_DESCRIPTOR descriptor = NULL;
+  error = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL, &acl, NULL, &descriptor);
+  if (error) return dacl_failed("GetNamedSecurityInfoW", error);
+  void *entry = NULL;
+  if (!owner || !EqualSid(owner, sid) || !acl || acl->AceCount != 1 || !GetAce(acl, 0, &entry)) return 9;
+  const ACCESS_ALLOWED_ACE *ace = entry;
+  if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || ace->Header.AceFlags & INHERITED_ACE
+    || !EqualSid((PSID)&ace->SidStart, sid) || (ace->Mask & FILE_ALL_ACCESS) != FILE_ALL_ACCESS) return 9;
+  return 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "--dacl-apply")) return dacl(1);
+  if (argc > 1 && !strcmp(argv[1], "--dacl-verify")) return dacl(0);
   if (argc > 1 && !strcmp(argv[1], "--table")) return from_table(0, NULL);
   if (argc > 1 && !strcmp(argv[1], "--identities")) return from_table(argc - 2, argv + 2);
   putchar('[');

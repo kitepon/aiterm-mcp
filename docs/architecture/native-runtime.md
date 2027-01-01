@@ -408,7 +408,7 @@ Tests: 3.3.8 exit 0 and 3.4.0 exit 1, each with `.port` left and with nothing le
 
 ## Windows process reads
 
-The process table, the identity reads and the state reads run the bundled `native/process-start/win32-<arch>/aiterm-process-start.exe`, never PowerShell: while a security product holds PowerShell (fox, 2027-01-02: about 4 s per start) a seat read still answers. Signals and the shell of a seat still use PowerShell.
+The process table, the identity reads and the state reads run the bundled `native/process-start/win32-<arch>/aiterm-process-start.exe`, never PowerShell: while a security product holds PowerShell (fox, 2027-01-02: about 4 s per start) a seat read still answers. Signals and the shell of a seat still use PowerShell. The same helper applies and checks the private DACL of the runtime error store ([runtime errors](runtime-errors.md)).
 
 The rows are the ones the PowerShell reads gave: a process without a readable command line or birth is not in the table; an identity whose birth is unknown is `null` and a missing pid is absent; `started_identity` is the same millisecond UTC text, so older records still match.
 

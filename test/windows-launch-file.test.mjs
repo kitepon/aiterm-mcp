@@ -44,3 +44,24 @@ test('an npm .cmd shim runs its .exe directly, so cmd.exe cannot cut a multi-lin
     assert.deepEqual(windowsAgentArgv([other, 'x'], () => 'bash'), [other, 'x']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the launch file goes away only once the pane PowerShell runs the typed line', { skip: process.platform !== 'win32' && 'Windows の pane の試験' }, async () => {
+  const session = 'launch_file_shell', launch_id = 'c'.repeat(32);
+  const file = agentMetadataPath(session, launch_id) + '.launch.ps1';
+  try {
+    core.openSession(session, 'pwsh');
+    const typed = core.windowsLaunchTyped(session, launch_id, "Write-Output ('SHELL' + '_RAN')");
+    assert.ok(fs.existsSync(file), 'opening the pane does not run anything');
+    core.send(session, typed, { enter: true, mark: false, force: true, rtk: false, raw: true, launchShell: 'pwsh' });
+    let screen = '';
+    for (const deadline = Date.now() + 60_000; Date.now() < deadline && !screen.includes('SHELL_RAN');) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      screen = await core.readOutput(session, { full: true });
+    }
+    assert.match(screen, /SHELL_RAN/);
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    try { core.closeSession(session); } catch {}
+    fs.rmSync(file, { force: true });
+  }
+});

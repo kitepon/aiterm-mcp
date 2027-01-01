@@ -3,6 +3,8 @@ import "./seat-env.mjs"; // 最初のimportに置く（ADR 0121）
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import mutableFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -18,7 +20,7 @@ import {
   windowsPrivateDaclCommand,
   windowsPrivateDaclVerifyCommand,
 } from "../dist/runtime-error-store.js";
-import { expectedHostProfiles } from "../dist/runtime-error-os.js";
+import { expectedHostProfiles, readBoundedFile } from "../dist/runtime-error-os.js";
 import { HERE, CORE_URL, STORE_URL, actualProfile, applyWindowsPrivateAcl, fixture } from "./runtime-error-store-support.mjs";
 
 test("resolve/reopen と monotonic cursor acknowledgement を固定する", () => {
@@ -102,18 +104,60 @@ test("Windows native の canonical config/state path と current SID only DACL c
     configPath: "D:\\Local\\dotagents\\factory-reporter\\config.json",
     storePath: "D:\\Local\\aiterm-mcp\\runtime-errors.json",
   });
+  // The bundled helper, never PowerShell: its cold start per file lost records on a busy computer.
   const command = windowsPrivateDaclCommand("D:\\Local\\aiterm-mcp", "directory");
-  assert.match(command.command, /PowerShell[\\/]7[\\/]pwsh\.exe$/iu);
+  assert.match(command.command, /aiterm-process-start\.exe$/u);
+  assert.deepEqual(command.args, ["--dacl-apply"]);
   assert.equal(command.env.AITERMMCP_ACL_PATH, "D:\\Local\\aiterm-mcp");
   assert.equal(command.env.AITERMMCP_ACL_KIND, "directory");
-  assert.match(command.args.at(-1), /WindowsIdentity.*GetCurrent/);
-  assert.match(command.args.at(-1), /SetAccessRuleProtection\(\$true,\$false\)/);
-  assert.match(command.args.at(-1), /rules\.Count -ne 1/);
-  assert.match(command.args.at(-1), /IdentityReference\.Value -ne \$sid\.Value/);
-  assert.match(command.args.at(-1), /GetOwner\(\[Security\.Principal\.SecurityIdentifier\]\)/);
-  assert.match(command.args.at(-1), /FileSystemRights.*FullControl/);
   const verify = windowsPrivateDaclVerifyCommand("D:\\Local\\dotagents\\factory-reporter\\config.json", "file");
-  assert.equal(verify.command, command.command); assert.match(verify.args.at(-1), /FileSystemAclExtensions.*GetAccessControl/); assert.doesNotMatch(verify.args.at(-1), /SetAccessControl/);
+  assert.equal(verify.command, command.command);
+  assert.deepEqual(verify.args, ["--dacl-verify"]);
+});
+
+test("DACL の確認が失敗した理由（code・status・signal）を残す", () => {
+  const f = fixture();
+  try {
+    // Windows では継承 DACL（不一致）、他の OS では helper が起動できない失敗になる。
+    if (process.platform === "win32") assert.equal(spawnSync("icacls", [f.configPath, "/reset"]).status, 0);
+    assert.throws(() => readBoundedFile(f.configPath, 4096, "win32", true), /Invalid file DACL \(code=\w+ status=\w+ signal=\w+\)/u);
+  } finally { f.cleanup(); }
+});
+
+const verifiedStatus = (target) => {
+  const command = windowsPrivateDaclVerifyCommand(target);
+  return spawnSync(command.command, command.args, { env: command.env, windowsHide: true }).status;
+};
+
+test("継承 DACL のまま残った store は次の record() が直して、記録を保つ", { skip: process.platform === "win32" ? undefined : "Windows の DACL の試験" }, () => {
+  const f = fixture();
+  try {
+    assert.equal(f.store.record({ code: "AITERM.PTY_DEPENDENCY_UNAVAILABLE" }), true);
+    assert.equal(spawnSync("icacls", [f.storePath, "/reset"]).status, 0);
+    assert.equal(verifiedStatus(f.storePath), 9);
+    assert.equal(f.store.record({ code: "AITERM.PTY_DEPENDENCY_UNAVAILABLE" }), true);
+    assert.equal(verifiedStatus(f.storePath), 0);
+    assert.equal(f.store.snapshot().records[0].occurrence_count, 2);
+  } finally { f.cleanup(); }
+});
+
+test("store の DACL は rename の前の temp に付ける", { skip: process.platform === "win32" ? undefined : "Windows の DACL の試験" }, () => {
+  const f = fixture();
+  const rename = mutableFs.renameSync;
+  const seen = [];
+  mutableFs.renameSync = (from, to) => {
+    if (to === f.storePath) seen.push(verifiedStatus(from));
+    return rename(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(f.store.record({ code: "AITERM.PTY_DEPENDENCY_UNAVAILABLE" }), true);
+    assert.deepEqual(seen, [0]);
+  } finally {
+    mutableFs.renameSync = rename;
+    syncBuiltinESMExports();
+    f.cleanup();
+  }
 });
 
 test("aiterm-runtime-errors CLI は snapshot/ack を JSON で公開し network を使わない", () => {

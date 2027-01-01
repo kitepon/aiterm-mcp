@@ -1,11 +1,11 @@
 // runtime-error-store の OS 依存部分の所有者: パス規約（LOCALAPPDATA / XDG）、
-// Windows DACL（PowerShell）、host profile 判定、安全な bounded read、
+// Windows DACL（同梱の native helper）、host profile 判定、安全な bounded read、
 // process start identity 観測、force kill。store 本体は OS 非依存ロジックに保つ。
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resolveWindowsPowerShell7, windowsPowerShell7Command } from "./windows-powershell.js";
+import { safeErrorCode, windowsProcessHelper } from "./process-start.js";
 import { helperExecutable } from "./windows-exec.js";
 
 export function defaultRuntimeErrorPaths(options: {
@@ -70,42 +70,21 @@ export function runtimeErrorReportingStatus(file: string, platform: NodeJS.Platf
   } catch { return "malformed"; }
 }
 
-const WINDOWS_DACL_VERIFY_SCRIPT = String.raw`
-$ErrorActionPreference='Stop'
-$target=$env:AITERMMCP_ACL_PATH; $kind=$env:AITERMMCP_ACL_KIND
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-$item=Get-Item -LiteralPath $target
-$sections=[Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
-$check=[IO.FileSystemAclExtensions]::GetAccessControl($item,$sections)
-$ownerSid=$check.GetOwner([Security.Principal.SecurityIdentifier]).Value
-$rules=@($check.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
-if($ownerSid -ne $sid.Value -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].IsInherited -or (($rules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl)){exit 9}
-`;
-const WINDOWS_DACL_SCRIPT = String.raw`
-$ErrorActionPreference='Stop'
-$target=$env:AITERMMCP_ACL_PATH; $kind=$env:AITERMMCP_ACL_KIND
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-if($kind -eq 'directory'){$acl=New-Object Security.AccessControl.DirectorySecurity;$inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'}else{$acl=New-Object Security.AccessControl.FileSecurity;$inherit=[Security.AccessControl.InheritanceFlags]::None}
-$acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false)
-$rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,[Security.AccessControl.FileSystemRights]::FullControl,$inherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
-$acl.AddAccessRule($rule); $item=Get-Item -LiteralPath $target; [IO.FileSystemAclExtensions]::SetAccessControl($item,$acl)
-` + WINDOWS_DACL_VERIFY_SCRIPT;
-
-export function windowsPrivateDaclCommand(target: string, kind: "directory" | "file" = "directory"):
+// The bundled helper applies and reads back the DACL: a PowerShell start per file took seconds and lost records under load.
+function windowsDaclCommand(mode: "--dacl-apply" | "--dacl-verify", target: string, kind: "directory" | "file"):
   { command: string; args: string[]; env: NodeJS.ProcessEnv } {
-  return {
-    command: windowsPowerShell7Command(),
-    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_DACL_SCRIPT],
-    env: { ...process.env, AITERMMCP_ACL_PATH: target, AITERMMCP_ACL_KIND: kind },
-  };
+  return { command: windowsProcessHelper(), args: [mode], env: { ...process.env, AITERMMCP_ACL_PATH: target, AITERMMCP_ACL_KIND: kind } };
 }
-export function windowsPrivateDaclVerifyCommand(target: string, kind: "directory" | "file" = "file"):
-  { command: string; args: string[]; env: NodeJS.ProcessEnv } {
-  return {
-    command: windowsPowerShell7Command(),
-    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_DACL_VERIFY_SCRIPT],
-    env: { ...process.env, AITERMMCP_ACL_PATH: target, AITERMMCP_ACL_KIND: kind },
-  };
+export function windowsPrivateDaclCommand(target: string, kind: "directory" | "file" = "directory") {
+  return windowsDaclCommand("--dacl-apply", target, kind);
+}
+export function windowsPrivateDaclVerifyCommand(target: string, kind: "directory" | "file" = "file") {
+  return windowsDaclCommand("--dacl-verify", target, kind);
+}
+
+/** Why a helper run failed: a timeout and an ACL mismatch (status 9) stay distinguishable. Never stderr or the path. */
+export function windowsDaclFailure(result: SpawnSyncReturns<string | Buffer>): string {
+  return `code=${result.error ? safeErrorCode(result.error) : "none"} status=${result.status ?? "none"} signal=${result.signal ?? "none"}`;
 }
 
 export function expectedHostProfiles(
@@ -128,7 +107,7 @@ export function readBoundedFile(file: string, maxBytes: number, platform: NodeJS
   if (platform === "win32") {
     const before = fs.lstatSync(file);
     if (!before.isFile() || before.isSymbolicLink() || before.size > maxBytes) throw new Error("Invalid file shape/size");
-    if (requirePrivate) { const command = windowsPrivateDaclVerifyCommand(file); const verified = spawnSync(command.command, command.args, { encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 16 * 1024, env: command.env }); if (verified.error || verified.status !== 0) throw new Error("Invalid file DACL"); }
+    if (requirePrivate) { const command = windowsPrivateDaclVerifyCommand(file); const verified = spawnSync(command.command, command.args, { encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 16 * 1024, env: command.env }); if (verified.error || verified.status !== 0) throw new Error(`Invalid file DACL (${windowsDaclFailure(verified)})`); }
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); try { const after = fs.fstatSync(fd); if (before.dev !== after.dev || before.ino !== after.ino || after.size > maxBytes) throw new Error("file was replaced during read"); return fs.readFileSync(fd, "utf8"); } finally { fs.closeSync(fd); }
   }
   const before = fs.lstatSync(file);

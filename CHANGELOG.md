@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: on a busy Windows computer Aiterm no longer loses its error records. Making a file of the error store private started PowerShell about ten times per record, each within 5 seconds; the bundled native helper does it now, and a failure names its code, status and signal.
+- Fixed: on Windows, the start of a new seat's PowerShell no longer counts against `ready_timeout`, so a slow start is not answered as `AGENT_STARTUP_BLOCKED reason=unrecognized_screen`. Aiterm first waits, at most 30 seconds from the launch, until that shell has run the launch line; `ready_timeout: 0` does not wait.
+
 - Fixed: on Windows, reading the seats no longer starts PowerShell. The process table and the identity reads come from the bundled native helper, so a computer where every PowerShell start takes seconds (a security product holding it) still answers `pty_list`.
 - Fixed: stopping a Codex seat with `agent_stop` also ends the command its turn was running. Codex keeps such a command running after an interrupt: a `codex-machine` seat now terminates the stopped turn's background terminals, and a TUI seat gets `/stop` typed (which ends every background terminal of that seat). A terminal seat is stopped by its terminal's own `agent_stop`, with or without `pause_goals`. `pty_key` stays only a key. The input line of Codex 0.180.0 is read correctly again when the model name in the line under it has a space: `/stop` and `/goal` commands are no longer held back as if a draft were there.
 - Fixed: a message sent to an OpenCode seat during its turn reaches that turn, as on the other AI seats, instead of `AGENT_SEND_BUSY`. It goes in through OpenCode's own `_session/steering`; a text no step read is answered in a turn of its own, and nothing is started after a cancel. A seat started before this update keeps refusing until it is stopped and resumed.

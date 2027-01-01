@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed: on Windows, reading the seats no longer starts PowerShell. The process table and the identity reads come from the bundled native helper, so a computer where every PowerShell start takes seconds (a security product holding it) still answers `pty_list`.
 - Fixed: stopping a Codex seat with `agent_stop` also ends the command its turn was running. Codex keeps such a command running after an interrupt: a `codex-machine` seat now terminates the stopped turn's background terminals, and a TUI seat gets `/stop` typed (which ends every background terminal of that seat). A terminal seat is stopped by its terminal's own `agent_stop`, with or without `pause_goals`. `pty_key` stays only a key. The input line of Codex 0.180.0 is read correctly again when the model name in the line under it has a space: `/stop` and `/goal` commands are no longer held back as if a draft were there.
+- Fixed: Cursor seats keep starting after Cursor's background update relinked `cursor-agent` to the Grok Build CLI. Aiterm runs Cursor's own CLI while it is installed, instead of answering `AGENT_AUTH_REQUIRED` from the second launch on. Your Cursor files and links are not changed, and `CURSOR_AGENT_BIN` still wins.
 
 ## [0.70.218] - 2027-01-01
 

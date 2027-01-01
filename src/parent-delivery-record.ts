@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { z } from "zod";
 import { AitermError } from "./errors.js";
+import { AGENT_KINDS, HARNESS_IDS } from "./harness-table.js";
 import { remoteTargetSchema } from "./remote-contract.js";
 import { claudeParentSchema } from "./claude-parent-receiver.js";
 import { cursorParentSchema } from "./cursor-parent-receiver.js";
@@ -42,8 +43,8 @@ export const recordSchema = z.object({
   boundary: z.object({
     session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     launch_id: z.string().regex(/^[0-9a-f]{32}$/),
-    vendor: z.enum(["claude", "codex", "grok", "cursor", "antigravity", "opencode"]),
-    harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
+    vendor: z.enum(AGENT_KINDS),
+    harness: z.enum(HARNESS_IDS),
     event_cursor: z.number().int().nonnegative(), operation_id: z.string().nullable(),
     input_id: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     // 別端末の子。remote用の保存場所にだけ書き、旧版のreaderへ渡さない。

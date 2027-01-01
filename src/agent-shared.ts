@@ -6,11 +6,10 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AitermError, NativeIdentityError } from "./errors.js";
+import { kindRow, type AgentHarness, type AgentKind } from "./harness-table.js";
+export { harnessOf as agentHarness, type AgentHarness, type AgentKind } from "./harness-table.js";
 
-/** 既存launcher／stateとの互換に残す内部profile名。新規公開APIの選択軸は AgentHarness。 */
-export type AgentKind = "claude" | "codex" | "grok" | "cursor" | "antigravity" | "opencode";
 export type AgentSeatRole = "delegated" | "resident";
-export type AgentHarness = "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "grok-cli" | "grok-machine" | "cursor-cli" | "cursor-machine" | "antigravity-cli" | "antigravity-machine" | "opencode-machine";
 export type InitialPromptState = "none" | "not_sent" | "sent" | "pending" | "done" | "failed";
 
 export interface HarnessPaneObservation {
@@ -683,36 +682,7 @@ export function writeAgentMetadata(meta: AgentMetadata): void {
   writeJson0600(agentMetadataPath(meta.aiterm_session, meta.launch_id), meta);
 }
 
-export function agentLabel(kind: AgentKind): string {
-  if (kind === "antigravity") return "Antigravity CLI";
-  if (kind === "opencode") return "OpenCode";
-  return kind === "claude"
-    ? "Claude Code"
-    : kind === "grok"
-      ? "Grok Build(Grok)"
-      : kind === "cursor"
-        ? "Cursor Agent CLI"
-        : "Codex";
-}
-
-/** The public harness id of a seat: a Claude seat of the machine driver is claude-machine; `kind` stays the vendor (claude). */
-export function agentHarness(of: AgentKind | Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness" | "grok_harness" | "antigravity_harness">): AgentHarness {
-  const kind = typeof of === "string" ? of : of.kind;
-  if (typeof of !== "string" && of.kind === "claude" && of.claude_harness === "claude-machine") return "claude-machine";
-  if (typeof of !== "string" && of.kind === "codex" && of.codex_harness === "codex-machine") return "codex-machine";
-  if (typeof of !== "string" && of.kind === "cursor" && of.cursor_harness === "cursor-machine") return "cursor-machine";
-  if (typeof of !== "string" && of.kind === "grok" && of.grok_harness === "grok-machine") return "grok-machine";
-  if (typeof of !== "string" && of.kind === "antigravity" && of.antigravity_harness === "antigravity-machine") return "antigravity-machine";
-  if (kind === "antigravity") return "antigravity-cli";
-  if (kind === "opencode") return "opencode-machine";
-  return kind === "claude"
-    ? "claude-code"
-    : kind === "codex"
-      ? "codex-cli"
-      : kind === "cursor"
-        ? "cursor-cli"
-        : "grok-cli";
-}
+export const agentLabel = (kind: AgentKind): string => kindRow(kind).label;
 
 /**
  * 呼び手が`preface`を渡さない時に、Aitermが自分で貼り付けの印なしで入れる1行（ADR 0116）。

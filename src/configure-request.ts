@@ -7,6 +7,7 @@ import { stateRoot, ensureStateRoot } from "./agent-shared.js";
 import { writeExecutionCheckpoint } from "./execution-checkpoint.js";
 import { withConfigurationEffects } from "./configuration-effect.js";
 import { AitermError } from "./errors.js";
+import { AGENT_KINDS, HARNESS_IDS } from "./harness-table.js";
 import type { AgentConfigureResult } from "./core.js";
 
 export const configurationRequestSchema = z.object({
@@ -23,8 +24,8 @@ export function configurationRequestDigest(input: SettingsInput): string {
 export const configurationBindingSchema = configurationRequestSchema.extend({ session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) }).strict();
 type Binding = z.infer<typeof configurationBindingSchema>;
 const resultSchema = z.object({ schema: z.literal("aiterm.agent-configure-result.v1"), session_id: z.string(),
-  provider: z.enum(["claude", "codex", "grok", "cursor", "antigravity", "opencode"]),
-  harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]),
+  provider: z.enum(AGENT_KINDS),
+  harness: z.enum(HARNESS_IDS),
   model: z.string().nullable(), reasoning_effort: z.string().nullable(), fast: z.boolean().nullable(), applies_from: z.literal("next_turn").optional() }).strict();
 const recordSchema = z.object({ schema: z.literal("aiterm.configuration-request.v1"), binding: configurationBindingSchema,
   requested: settingsSchema, terminal_at: z.iso.datetime().nullable(), native_effect: z.enum(["not_issued", "possible", "selection_excluded"]),

@@ -1,4 +1,5 @@
 import { claudeMachineRestartingOnPolicyRefusal, readClaudeMachineVendorReason, recordAgentResumeFailure, safeResumeReadiness, type VendorReason, type AgentResumeFailure, type ResumeFailurePhase } from "./agent-resume-diagnostic.js";
+import { AGENT_KINDS, harnessOf, harnessRefusal, harnessRow, isMachineHarness, kindRow, type MachineHarness } from "./harness-table.js";
 import { configureClaudeForSessionOnly } from "./harnesses/claude-configure.js";
 import { configureCodexModel } from "./harnesses/codex-configure.js";
 import { lineCounts, type AgentModelUi } from "./agent-model-ui.js";
@@ -1546,7 +1547,7 @@ function readInterruptionTarget(name: string): { kind: AgentKind; launch_id: str
     const files = agentFilesOf(agentsDir(), name).filter(file => file.endsWith(".agent.json"));
     if (files.length === 0) return null;
     const meta = JSON.parse(fs.readFileSync(path.join(agentsDir(), selectAgentMetadataFile(name, files)), "utf8"));
-    return meta.aiterm_session === name && ["codex", "claude", "cursor", "grok", "antigravity", "opencode"].includes(meta.kind)
+    return meta.aiterm_session === name && AGENT_KINDS.includes(meta.kind)
       && typeof meta.launch_id === "string" && LAUNCH_ID_RE.test(meta.launch_id) ? { kind: meta.kind, launch_id: meta.launch_id } : null;
   } catch { return null; }
 }
@@ -1582,7 +1583,7 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
   const native = listing.sessions.find(session => session.session_id === name);
   if (!native) return { session_id: name, outcome: "idle" };
   const meta = readInterruptionTarget(name);
-  if (!meta || !["codex", "claude", "cursor", "grok", "antigravity", "opencode"].includes(meta.kind)) throw new ExecutionError("EXECUTION_UNSUPPORTED");
+  if (!meta || !AGENT_KINDS.includes(meta.kind)) throw new ExecutionError("EXECUTION_UNSUPPORTED");
   const key = meta.kind === "codex" ? CODEX_INTERRUPT_KEY : meta.kind === "claude" ? CLAUDE_INTERRUPT_KEY
     : meta.kind === "cursor" ? CURSOR_INTERRUPT_KEY : meta.kind === "antigravity" || meta.kind === "opencode" ? "C-c" : GROK_INTERRUPT_KEY;
   // A normal Ctrl+C can quit an idle CLI. Use its existing immediate pane
@@ -7482,6 +7483,8 @@ async function planLaunchFast(
   }
   if (o.fast !== true || variant) return plan;
   const untouched = "Nothing was launched.";
+  const refusal = harnessRefusal(harnessOf(kind), "fast");
+  if (refusal) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `${refusal} ${untouched}`);
   const bin = resolveAgentBin(kind);
   // CLIが無い時は、後の起動が同じ訳で断る。ここでは先へ進める。
   if (!bin) return plan;
@@ -7503,9 +7506,7 @@ async function planLaunchFast(
     await assertCursorModelAvailable(bin, cwd, o.model, o.effort, true);
     return { ...plan, cursor_fast: true, state: true };
   }
-  if (kind === "antigravity") throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no official contract for switching to low-latency fast (/boost is a different execution mode). Nothing was launched.");
-  if (kind === "opencode") throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "OpenCode has no fast switch. Nothing was launched.");
-  const base = o.model ?? GROK_MODEL_DEFAULTS[kind];
+  const base = o.model ?? GROK_MODEL_DEFAULTS.grok;
   const catalog = await grokCatalogForFast(bin, cwd, base);
   const fastId = catalog.fast_ids?.[base];
   if (!fastId) {
@@ -7597,8 +7598,9 @@ function recordAgentFast(meta: AgentMetadata, fast: boolean): void {
 
 /** 動いている席のfastを切り替える。返りは切り替えた後の状態。席は入力待ちである事（呼び手が確かめる）。 */
 async function switchAgentFast(name: string, meta: AgentMetadata, target: boolean, verified = false): Promise<boolean> {
-  if (meta.kind === "antigravity") {
-    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no official contract for switching to low-latency fast (/boost is a different execution mode)");
+  const refusal = harnessRefusal(harnessOf(meta), "fast");
+  if (refusal) {
+    if (target) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", refusal);
     recordAgentFast(meta, false); return false;
   }
   if (isClaudeMachine(meta)) {
@@ -9442,8 +9444,8 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
     const native = observeExecutionNativeSessions(meta.aiterm_session);
     if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   };
-  const machineAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
-  if ((meta.kind !== "claude" && meta.kind !== "codex" && meta.kind !== "opencode" && !machineAntigravity) || readAgentResumeAttempt(meta)) throw unavailable();
+  const { without } = harnessRow(harnessOf(meta));
+  if (without.resume !== undefined || without.vanished_resume !== undefined || readAgentResumeAttempt(meta)) throw unavailable();
   absent();
   const template = readAgentResumeTemplate(meta);
   if (meta.kind === "codex" && (!meta.vendor_session_id || !template?.model || !template.reasoning_effort)) {
@@ -9594,15 +9596,10 @@ const CLAUDE_LOGIN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
  * only the Claude login). Without them (pty_send, dispatch, vanished adopt) a recipe naming a secret is refused before any effect.
  */
 /** a471: the recipe with the Claude harness of this wake applied (the same conversation resumes in either; none named keeps the saved). */
-function recipeWithHarness<T extends { kind: string; harness?: "claude-machine" | "codex-machine" | "cursor-machine" | "grok-machine" | "antigravity-machine" | "opencode-machine" }>(recipe: T, want?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine"): T {
-  if (want === undefined) return recipe;
+function recipeWithHarness<T extends { kind: AgentKind; harness?: MachineHarness }>(recipe: T, want?: AgentHarness): T {
+  if (want === undefined || harnessRow(want).kind !== recipe.kind) return recipe;
   const { harness: _saved, ...rest } = recipe;
-  if (recipe.kind === "claude" && (want === "claude-code" || want === "claude-machine")) return (want === "claude-machine" ? { ...rest, harness: "claude-machine" } : rest) as T;
-  if (recipe.kind === "codex" && (want === "codex-cli" || want === "codex-machine")) return (want === "codex-machine" ? { ...rest, harness: "codex-machine" } : rest) as T;
-  if (recipe.kind === "cursor" && (want === "cursor-cli" || want === "cursor-machine")) return (want === "cursor-machine" ? { ...rest, harness: "cursor-machine" } : rest) as T;
-  if (recipe.kind === "grok" && (want === "grok-cli" || want === "grok-machine")) return (want === "grok-machine" ? { ...rest, harness: "grok-machine" } : rest) as T;
-  if (recipe.kind === "antigravity" && (want === "antigravity-cli" || want === "antigravity-machine")) return (want === "antigravity-machine" ? { ...rest, harness: "antigravity-machine" } : rest) as T;
-  return recipe;
+  return (isMachineHarness(want) ? { ...rest, harness: want } : rest) as T;
 }
 
 type AcpResumeOverrides = { auto_approve?: boolean; mcp_config?: Record<string, unknown>; retired_headers?: Set<string>; caller_mcp?: CallerMcpPrecedence;
@@ -10945,15 +10942,8 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
     ownTelemetryFailure("AITERM.VENDOR_LAUNCHER_UNRESOLVED", error, 2);
   }
   if (!bin) {
-    const where = kind === "claude"
-      ? "~/.local/bin/claude"
-      : kind === "opencode"
-      ? "~/.opencode/bin/opencode"
-      : kind === "codex"
-        ? "~/.local/bin/codex"
-        : kind === "cursor"
-          ? "~/.local/bin/cursor-agent"
-          : kind === "antigravity" ? "~/.local/bin/agy (on Windows, LOCALAPPDATA/agy/bin/agy.exe)" : "~/.grok/bin/grok";
+    const { home, local_app_data } = kindRow(kind).binary;
+    const where = `~/${home.join("/")}${local_app_data ? ` (on Windows, LOCALAPPDATA/${local_app_data[0]!.join("/")})` : ""}`;
     ownTelemetryFailure("AITERM.VENDOR_CLI_UNAVAILABLE", new AitermError(`The CLI for ${label} was not found (requires ${where} or PATH)`, 2), 2);
   }
   // cwd 検証（session を作る前に。cd 失敗はシェル内で静かに死に「起動した」と偽成功を返すため）。
@@ -11356,7 +11346,7 @@ export function resolveForkSource(kind: AgentKind, from: { session_id: string; f
   write_scope?: string; prompt?: string | null; cwd?: string | null; session_name?: string | null; require_existing_resume?: boolean;
   throughline_source_session?: string | null; launch_operation_id?: string | null; configuration_root?: string | null;
 }, probe: (folder: string) => WriteBan = probeWriteBan): { fork_of: AgentForkOf; cwd: string; root?: ClaudeConfigRoot } {
-  if (kind !== "claude" && kind !== "codex") throw new AitermError("FORK_UNSUPPORTED: fork_from is available for claude-code and codex-cli (ADR 0140)", 2);
+  if (harnessRefusal(harnessOf(kind), "fork_from")) throw new AitermError("FORK_UNSUPPORTED: fork_from is available for claude-code and codex-cli (ADR 0140)", 2);
   if (!opts.prompt?.trim()) throw new AitermError("FORK_INVALID: fork_from requires a prompt (the fork's first input)", 2);
   if (opts.write_scope !== undefined || opts.require_existing_resume || opts.throughline_source_session != null || opts.launch_operation_id != null
     || opts.configuration_root != null)

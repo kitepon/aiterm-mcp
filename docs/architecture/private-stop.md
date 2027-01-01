@@ -17,6 +17,10 @@ flowchart LR
   AS[agent_stop] -->|停止キーの前に尋ねる| C[core.endInterruptedCodexCommands]
   AS -->|Escape| TUI[TUIの席のcodex]
   C -->|キーの後に /stop| TUI
+  AS -->|端末の席は端末のagent_stop| RA[端末のAiterm]
+  RA --> C
+  AS -->|interruptに end_commands| IN
+  PK[pty_key] -->|interruptだけ| IN
   IN[interruptのcontrol行] --> H[codex-machine-host]
   H -->|turn/interrupt の後に list・terminate| APP[codex app-server]
 ```
@@ -34,10 +38,12 @@ flowchart LR
   C -->|打てなければ targetの error: COMMAND_STOP_UNCONFIRMED| R[agent_stopの返事]
 ```
 
-- 機械の席（codex-machine）は、止めた番のコマンドだけを終わらせる。前の番がわざと残したものは残す。
+- 機械の席（codex-machine）は、`agent_stop` の interrupt（`end_commands`）で、止めた番のコマンドだけを終わらせる。前の番がわざと残したものは残す。
 - TUIの席は app-server がTUIのprocessの中にあり、外から呼べないので、`/stop` を打つ。`/stop` はその席の background terminal を全部終わらせる。止める前に番が動いていなかった席には打たない。
 - 入力欄に下書き（中断で戻った順番待ちの文を含む）があれば、壊さないために打たない。コマンドは残り、返事の `error` が知らせる。
-- `pty_key` の停止キーは鍵だけを送る。`pause_goals` を付けない端末の席の停止も同じで、TUIの席のコマンドは残る。
+- TUIの席の `/stop` は、前の番がわざと残した background terminal も終わらせる（Codex にその番の分だけを終わらせる口が TUI に無い。オーナーの裁定 2027-01-02）。
+- 端末の席は、動いていれば `pause_goals` の有無によらず端末の Aiterm の `agent_stop` を呼ぶ。端末が答えられない時だけ `pty_key` の `C-c` を送り、コマンドは残る。
+- `pty_key` の停止キーは鍵だけを送る（機械の席も番の中断だけ）。
 
 ### Codex stop: states
 

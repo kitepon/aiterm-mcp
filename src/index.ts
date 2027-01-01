@@ -1489,10 +1489,11 @@ registerRemoteAwareTool(
       state: streamStateSchema,
     },
   },
-  async ({ session_id, cursor, max_lines, wait_ms }) => {
+  async ({ session_id, cursor, max_lines, wait_ms }, extra) => {
     try {
       const result = await core.streamRead(session_id, { cursor, max_lines, wait_ms });
-      return { content: [{ type: "text" as const, text: JSON.stringify({ ...result, lines: `${result.lines.length} lines` }) }], structuredContent: { ...result } };
+      return { content: [{ type: "text" as const, text: JSON.stringify({ ...result, lines: `${result.lines.length} lines` }) }], structuredContent: { ...result },
+        ...interimWordsMeta(session_id, extra._meta) };
     } catch (e) { return fail(e); }
   },
 );

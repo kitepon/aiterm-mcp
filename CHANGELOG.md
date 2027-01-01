@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changed: `stream_read` returns the words of the running turn to BellTeam (same request `_meta` as `pty_observe`), so reading them no longer observes the seat. With `max_lines: 1` it reads at most 64 KiB first instead of up to 8 MiB.
+
 ## [0.70.213] - 2027-01-01
 
 - Changed: `agent_wait`, the parent-delivery watch and the wait on a steered text read a seat's records when they change, not every 100 ms. The usage-limit screen is still looked at every 2 seconds.

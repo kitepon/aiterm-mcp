@@ -28,7 +28,7 @@ Stop hookはv3 markerのinput_idをagent_doneへ保持し、bound waiterは成�
 | 完了した番の回答も同じ呼びで欲しい | `agent_wait` opt-in `include_answer: true`（0.70.180。既定false/省略は出力が従来と完全に同じ） | `outcome === "done"` の時だけ `core.readAgentTranscriptResult(session_id, {operation_id, input_id, steer_id: input_ref, completion: receipt})` を一度読み、receiptへ `answer`（transcriptの `text`）と `answer_empty`（空回答の時だけtrue）を足す。done以外（timeout/running/closed/rate_limited/error/not_taken）は読まず `answer` を出さない。読めない・投げた時もdone receiptは落とさず `outcome:"done"` のまま `answer: null` + `answer_error: <message>`。別端末は引数をそのまま現地へ中継するので、現地の版が回答を付ける。 |
 | 本文はどれか | `pty_read(agent_transcript:true)` → readAgentTranscriptResult | 同session/launchのdoneとturn/operationを照合してharnessごとの記録から本文を回収。空の本文はtext=""/answer_empty=true、取得不能は例外。旧回答を新完了へ流用しない。Claudeは`input_id`（dispatch receiptの値）でその入力のagent_doneへ束縛でき、後の番のactive markerでは拒否しない |
 | 画面や通常PTY出力は何か | `pty_read` → readOutput / waitCompletion | screen snapshotまたはlogの増分。offsetは読取側state。rangeはoffsetを進めず、UTF-8の端を調整、巨大fullは上限。terminalのsentinel/until/静止はagent turn完了とは別 |
-| BellTeamの途中表示 | `aiterm/caller` metadata → interimWordsMeta | 差込追跡・合間の言葉を専用_metaに載せる（席の番は0.70.119で `seat_turns` の_metaを外し、`pty_list` の `include` だけ）。対応しないcallerへ付けない。欠測/不正fromはerror射影で、最後の別turnの言葉を代用しない |
+| BellTeamの途中表示 | `aiterm/caller` metadata → interimWordsMeta（`pty_observe`、machine席は観測なしの `stream_read` も） | 差込追跡・合間の言葉を専用_metaに載せる（席の番は0.70.119で `seat_turns` の_metaを外し、`pty_list` の `include` だけ）。対応しないcallerへ付けない。欠測/不正fromはerror射影で、最後の別turnの言葉を代用しない |
 
 ## aiterm-wait failure envelope
 

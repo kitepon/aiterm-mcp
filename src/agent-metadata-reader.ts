@@ -1,14 +1,12 @@
 // 起動記録の選択・検証・旧形式の読取。書込と進行状態は呼出元が所有する。
+import { AGENT_KINDS, callerFiles, harnessOf, harnessRow, isMachineHarness, kindRow } from "./harness-table.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AitermError, AgentMetadataError, NativeIdentityError } from "./errors.js";
-import { OPERATION_ID_RE, agentManagedClaudeSettingsPath, agentClaudeResultPath, agentClaudeCallerPromptPath, agentClaudeCallerMcpPath } from "./harnesses/claude.js";
-import { agentCodexCallerPromptPath, agentCodexCallerMcpPath } from "./harnesses/codex.js";
-import { resolveAndValidateGrokAuth, agentGrokCallerPromptPath, agentGrokCallerAgentPath } from "./harnesses/grok.js";
-import { agentCursorCallerPromptPath, agentCursorCallerPluginDir } from "./harnesses/cursor.js";
-import { agentAntigravityCallerDir } from "./harnesses/antigravity.js";
+import { OPERATION_ID_RE, agentManagedClaudeSettingsPath, agentClaudeResultPath } from "./harnesses/claude.js";
+import { resolveAndValidateGrokAuth } from "./harnesses/grok.js";
 import { assertSessionName, cachedRecord, agentFilesOf, agentsDir, readAgentGeneration, selectAgentMetadataFile,
-  agentEventPath, agentLineageFields,
+  agentEventPath, agentLineageFields, callerFilePath,
   LAUNCH_ID_RE, AGENT_LINEAGE_RE, type AgentForkOf, type AgentMetadata, type InitialPromptState,
   type StartupProcessShape } from "./agent-shared.js";
 
@@ -97,7 +95,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   }
   const m = raw as Partial<AgentMetadata>;
   if (
-    (m.kind !== "claude" && m.kind !== "codex" && m.kind !== "grok" && m.kind !== "cursor" && m.kind !== "antigravity" && m.kind !== "opencode") ||
+    !AGENT_KINDS.includes(m.kind!) ||
     m.aiterm_session !== name ||
     typeof m.launch_id !== "string" ||
     !LAUNCH_ID_RE.test(m.launch_id)
@@ -142,37 +140,9 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     ? { startup_process_shapes: m.startup_process_shapes as StartupProcessShape[] } : {};
   const startupFields = Array.isArray(m.startup_processes) && m.startup_processes.every((identity: unknown) => typeof identity === "string")
     ? { startup_processes: m.startup_processes as string[], ...startupShapes } : {};
-  if (m.kind === "opencode") {
-    const callerFile = (suffix: string) => path.join(agentsDir(), `${name}.${suffix}`);
-    if (m.hook_route !== "opencode_acp_stream"
-      || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(m.vendor_session_id)))
-      || (m.opencode_providers !== undefined && !names(m.opencode_providers))) throw new AgentMetadataError("Invalid OpenCode metadata", 2);
-    return { kind: "opencode", aiterm_session: name, launch_id: m.launch_id, event_file: expectedEvent,
-      cwd: typeof m.cwd === "string" ? m.cwd : null, created_at: typeof m.created_at === "string" ? m.created_at : "",
-      vendor_session_id: m.vendor_session_id ?? null, initial_prompt: normalizeInitialPromptState(m.initial_prompt),
-      hook_route: "opencode_acp_stream", node_platform: process.platform,
-      ...(typeof m.write_scope === "string" ? { write_scope: m.write_scope } : {}),
-      ...(m.auto_approve === true && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}),
-      ...(m.opencode_providers ? { opencode_providers: m.opencode_providers } : {}),
-      ...(names(m.opencode_env_vars) ? { opencode_env_vars: m.opencode_env_vars } : {}),
-      ...(m.opencode_caller_prompt_file === callerFile("opencode-caller-prompt.md") ? { opencode_caller_prompt_file: m.opencode_caller_prompt_file } : {}),
-      ...(m.opencode_caller_mcp_file === callerFile("opencode-caller-mcp.json") ? { opencode_caller_mcp_file: m.opencode_caller_mcp_file } : {}),
-      ...deliveryFields, ...executableFields, ...fastFields, ...callerMcpFields, ...resumeFields, ...startupFields, ...loadAgentLineageFields(m, true) };
-  }
-  if (m.kind === "antigravity") {
-    if (m.hook_route !== "shared_antigravity_home" || typeof m.antigravity_home !== "string" || !path.isAbsolute(m.antigravity_home)
-      || (m.vendor_session_id != null && (typeof m.vendor_session_id !== "string" || !UUID_RE.test(m.vendor_session_id)))) throw new AgentMetadataError("Invalid Antigravity metadata", 2);
-    return { kind: "antigravity", aiterm_session: name, launch_id: m.launch_id, event_file: expectedEvent,
-      cwd: typeof m.cwd === "string" ? m.cwd : null, created_at: typeof m.created_at === "string" ? m.created_at : "",
-      vendor_session_id: m.vendor_session_id ?? null, initial_prompt: normalizeInitialPromptState(m.initial_prompt),
-      hook_route: "shared_antigravity_home", antigravity_home: m.antigravity_home, node_platform: process.platform,
-      ...(typeof m.write_scope === "string" ? { write_scope: m.write_scope } : {}),
-      ...(m.antigravity_caller_mcp_dir === agentAntigravityCallerDir(name) ? { antigravity_caller_mcp_dir: m.antigravity_caller_mcp_dir } : {}),
-      ...(m.antigravity_harness === "antigravity-machine" ? { antigravity_harness: "antigravity-machine" as const,
-        // Records written before 0.70.192 name it antigravity_auto_approve.
-        ...((m.auto_approve === true || (m as { antigravity_auto_approve?: unknown }).antigravity_auto_approve === true) && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}) } : {}),
-      ...deliveryFields, ...executableFields, ...fastFields, ...callerMcpFields, ...resumeFields, ...startupFields, ...loadAgentLineageFields(m, true) };
-  }
+  const kind = m.kind!, record = m as AgentMetadata;
+  const callerFields: Partial<AgentMetadata> = Object.fromEntries(callerFiles(kind).flatMap(([field]) =>
+    record[field] === callerFilePath(kind, field, name) ? [[field, record[field]]] : []));
   if (m.kind === "claude") {
     const expectedSettings = agentManagedClaudeSettingsPath(name, m.launch_id);
     const expectedResult = agentClaudeResultPath(name, m.launch_id);
@@ -213,8 +183,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ...loadAgentLineageFields(m, true),
       node_platform: process.platform,
       claude_settings: expectedSettings,
-      ...(m.claude_caller_prompt_file === agentClaudeCallerPromptPath(name) ? { claude_caller_prompt_file: m.claude_caller_prompt_file } : {}),
-      ...(m.claude_caller_mcp_file === agentClaudeCallerMcpPath(name) ? { claude_caller_mcp_file: m.claude_caller_mcp_file } : {}),
+      ...callerFields,
       ...(m.claude_home === undefined ? {} : { claude_home: m.claude_home }),
       ...(m.claude_harness === "claude-machine" ? { claude_harness: "claude-machine" as const } : {}),
       result_file: expectedResult,
@@ -250,24 +219,23 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       completion_route: "codex_transcript",
       ...loadAgentLineageFields(m, true),
       node_platform: process.platform,
-      ...(m.codex_caller_prompt_file === agentCodexCallerPromptPath(name) ? { codex_caller_prompt_file: m.codex_caller_prompt_file } : {}),
-      ...(m.codex_caller_mcp_file === agentCodexCallerMcpPath(name) ? { codex_caller_mcp_file: m.codex_caller_mcp_file } : {}),
+      ...callerFields,
       codex_home: recordedHome,
       ...(m.codex_harness === "codex-machine" ? { codex_harness: "codex-machine" as const } : {}),
     };
   }
-  if (m.kind === "cursor") {
-    const recordedHome = m.cursor_home;
-    if (
-      m.hook_route !== "shared_cursor_home" ||
-      m.completion_route !== "cursor_transcript" ||
-      typeof recordedHome !== "string" ||
-      !path.isAbsolute(recordedHome)
-    ) {
-      throw new AgentMetadataError("Invalid cursor_home in agent metadata (an absolute path record is required)", 2);
-    }
+  if (m.kind !== "grok") {
+    // Every other CLI: what its row says a record holds. The recorded home is the launch's own, not this process's.
+    const { hook_route, completion_route, home_field, conversation } = kindRow(kind).record;
+    const home = home_field && m[home_field];
+    if (m.hook_route !== hook_route || m.completion_route !== completion_route
+      || (home_field && (typeof home !== "string" || !path.isAbsolute(home)))
+      || (conversation && m.vendor_session_id != null && !(typeof m.vendor_session_id === "string" && conversation.test(m.vendor_session_id)))
+      || (m.opencode_providers !== undefined && !names(m.opencode_providers)))
+      throw new AgentMetadataError(`Invalid ${kindRow(kind).name} metadata`, 2);
+    const harness = harnessOf(record), field = harnessRow(harness).record_field;
     return {
-      kind: "cursor",
+      kind,
       aiterm_session: name,
       launch_id: m.launch_id,
       event_file: expectedEvent,
@@ -276,20 +244,18 @@ export function loadAgentMetadata(name: string): AgentMetadata {
       ...(typeof m.write_scope === "string" ? { write_scope: m.write_scope } : {}),
       vendor_session_id: typeof m.vendor_session_id === "string" ? m.vendor_session_id : null,
       initial_prompt: normalizeInitialPromptState(m.initial_prompt),
-      ...deliveryFields,
-      ...executableFields,
-      ...fastFields, ...callerMcpFields,
-      ...resumeFields,
-      ...startupFields,
-      hook_route: "shared_cursor_home",
-      completion_route: "cursor_transcript",
+      ...deliveryFields, ...executableFields, ...fastFields, ...callerMcpFields, ...resumeFields, ...startupFields,
+      hook_route,
+      ...(completion_route ? { completion_route } : {}),
       ...loadAgentLineageFields(m, true),
       node_platform: process.platform,
-      ...(m.cursor_caller_prompt_file === agentCursorCallerPromptPath(name) ? { cursor_caller_prompt_file: m.cursor_caller_prompt_file } : {}),
-      ...(m.cursor_caller_mcp_dir === agentCursorCallerPluginDir(name) ? { cursor_caller_mcp_dir: m.cursor_caller_mcp_dir } : {}),
-      cursor_home: recordedHome,
-      ...(m.cursor_harness === "cursor-machine" ? { cursor_harness: "cursor-machine" as const,
-        ...(m.auto_approve === true && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}) } : {}),
+      ...callerFields,
+      ...(home_field ? { [home_field]: home } : {}),
+      ...(m.opencode_providers ? { opencode_providers: m.opencode_providers } : {}),
+      ...(names(m.opencode_env_vars) ? { opencode_env_vars: m.opencode_env_vars } : {}),
+      ...(isMachineHarness(harness) ? { ...(field ? { [field]: harness } : {}),
+        // Records written before 0.70.192 name it antigravity_auto_approve.
+        ...((m.auto_approve === true || (m as { antigravity_auto_approve?: unknown }).antigravity_auto_approve === true) && m.write_scope !== "read-only" ? { auto_approve: true as const } : {}) } : {}),
     };
   }
   // grok_home も codex_home と同じ理由で per-launch の記録値を正とする（席専用 GROK_HOME）。
@@ -331,8 +297,7 @@ export function loadAgentMetadata(name: string): AgentMetadata {
     completion_route: "grok_transcript",
     ...loadAgentLineageFields(m, true),
     node_platform: process.platform,
-    ...(m.grok_caller_prompt_file === agentGrokCallerPromptPath(name) ? { grok_caller_prompt_file: m.grok_caller_prompt_file } : {}),
-    ...(m.grok_caller_mcp_file === agentGrokCallerAgentPath(name) ? { grok_caller_mcp_file: m.grok_caller_mcp_file } : {}),
+    ...callerFields,
     grok_home: recordedGrokHome,
     grok_auth_path: expectedAuthPath,
     ...(isGrokMachineRecord ? { grok_harness: "grok-machine" as const,

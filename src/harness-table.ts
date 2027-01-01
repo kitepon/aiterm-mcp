@@ -39,6 +39,17 @@ export interface KindRow {
   remote_cli: RemoteCli | null;
   /** The harness of a seat whose record names no machine harness. */
   default_harness: string;
+  /** What a seat record of this CLI must hold, read back by the metadata reader. */
+  record: {
+    hook_route: string;
+    completion_route?: string;
+    /** The field with the CLI's home; absent = the CLI has no per-seat home. */
+    home_field?: string;
+    /** The form of a conversation id; absent = any string. */
+    conversation?: RegExp;
+    /** The caller's launch text and servers: field -> what follows the session name in Aiterm's agents folder. A resume keeps them. */
+    caller_files: Readonly<Record<string, string>>;
+  };
 }
 
 export interface HarnessRow {
@@ -58,30 +69,45 @@ const posixInstall = (url: string, shell = "bash") => `curl -fsSL ${url} | ${she
 // A failure stops with exit 1 and its message (the official installers are `irm | iex`).
 const windowsInstall = (url: string) => `& { $ErrorActionPreference = 'Stop'; try { irm ${url} | iex } catch { $_.Exception.Message; exit 1 } } *>&1; exit 0`;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 const KINDS = {
   claude: { label: "Claude Code", name: "Claude Code", default_harness: "claude-code",
+    record: { hook_route: "shared_claude_settings", home_field: "claude_home",
+      caller_files: { claude_caller_prompt_file: ".claude-caller-prompt.md", claude_caller_mcp_file: ".claude-caller-mcp.json" } },
     binary: { command: "claude", env: "CLAUDE_BIN", home: [".local", "bin", "claude"] },
     remote_cli: { install: { posix: posixInstall("https://claude.ai/install.sh"), windows: windowsInstall("https://claude.ai/install.ps1") },
       windows_path: "Join-Path $env:USERPROFILE '.local\\bin\\claude.exe'", auth: ["auth", "status", "--json"] } },
   codex: { label: "Codex", name: "Codex", default_harness: "codex-cli",
+    record: { hook_route: "shared_codex_home", completion_route: "codex_transcript", home_field: "codex_home",
+      caller_files: { codex_caller_prompt_file: ".codex-caller-prompt.md", codex_caller_mcp_file: ".codex-caller-mcp.json" } },
     binary: { command: "codex", env: "CODEX_BIN", home: [".local", "bin", "codex"] },
     remote_cli: { install: { posix: posixInstall("https://chatgpt.com/codex/install.sh", "CODEX_NON_INTERACTIVE=true sh"), windows: windowsInstall("https://chatgpt.com/codex/install.ps1") },
       windows_path: "Join-Path $env:LOCALAPPDATA 'Programs\\OpenAI\\Codex\\bin\\codex.exe'", auth: ["login", "status"] } },
   grok: { label: "Grok Build(Grok)", name: "Grok", default_harness: "grok-cli",
+    record: { hook_route: "shared_grok_home", completion_route: "grok_transcript", home_field: "grok_home",
+      caller_files: { grok_caller_prompt_file: ".grok-caller-prompt.md", grok_caller_mcp_file: ".grok-caller-agent.md" } },
     binary: { command: "grok", env: "GROK_BIN", home: [".grok", "bin", "grok"], home_exe: true },
     remote_cli: { install: { posix: posixInstall("https://x.ai/cli/install.sh"), windows: windowsInstall("https://x.ai/cli/install.ps1") },
       windows_path: "Join-Path $env:USERPROFILE '.grok\\bin\\grok.exe'", auth: ["models"] } },
   cursor: { label: "Cursor Agent CLI", name: "Cursor", default_harness: "cursor-cli",
+    record: { hook_route: "shared_cursor_home", completion_route: "cursor_transcript", home_field: "cursor_home",
+      // The plugin folder's name becomes part of each server's name (plugin-aiterm-caller-<name>), so it is fixed under a per-seat parent.
+      caller_files: { cursor_caller_prompt_file: ".cursor-caller-prompt.md", cursor_caller_mcp_dir: ".cursor-plugin/aiterm-caller" } },
     binary: { command: "cursor-agent", env: "CURSOR_AGENT_BIN", home: [".local", "bin", "cursor-agent"],
       // The installer adds this folder to PATH; a GUI host with an older PATH still finds it here.
       local_app_data: [["cursor-agent", "cursor-agent.exe"], ["cursor-agent", "cursor-agent.cmd"]] },
     remote_cli: { install: { posix: "curl https://cursor.com/install -fsS | bash 2>&1", windows: windowsInstall("'https://cursor.com/install?win32=true'") },
       windows_path: "Join-Path $env:LOCALAPPDATA 'cursor-agent\\cursor-agent.cmd'", auth: ["status"] } },
   antigravity: { label: "Antigravity CLI", name: "Antigravity", default_harness: "antigravity-cli",
+    record: { hook_route: "shared_antigravity_home", home_field: "antigravity_home", conversation: UUID,
+      caller_files: { antigravity_caller_mcp_dir: ".antigravity-caller" } },
     binary: { command: "agy", env: "ANTIGRAVITY_BIN", home: [".local", "bin", "agy"], local_app_data: [["agy", "bin", "agy.exe"]] },
     remote_cli: { install: { posix: posixInstall("https://antigravity.google/cli/install.sh"), windows: windowsInstall("https://antigravity.google/cli/install.ps1") },
       windows_path: "Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'", auth: ["models"] } },
   opencode: { label: "OpenCode", name: "OpenCode", default_harness: "opencode-machine",
+    record: { hook_route: "opencode_acp_stream", conversation: /^[A-Za-z0-9_-]{1,256}$/,
+      caller_files: { opencode_caller_prompt_file: ".opencode-caller-prompt.md", opencode_caller_mcp_file: ".opencode-caller-mcp.json" } },
     binary: { command: "opencode", env: "OPENCODE_BIN", home: [".opencode", "bin", "opencode"], home_exe: true },
     // Its official installer line is not confirmed yet.
     remote_cli: null },
@@ -128,13 +154,21 @@ export type RemoteCliKind = { [K in AgentKind]: (typeof KINDS)[K]["remote_cli"] 
 /** The fields of a seat record that decide its harness. */
 export type HarnessRecord = { kind: AgentKind } & { [F in NonNullable<(typeof HARNESSES)[AgentHarness]["record_field"]>]?: string };
 
+type KindRecord = (typeof KINDS)[AgentKind]["record"];
+type CallerField = { [K in AgentKind]: keyof (typeof KINDS)[K]["record"]["caller_files"] }[AgentKind];
+
 // Tuples, as z.enum takes them.
 const tuple = <T extends string>(values: string[]) => values as [T, ...T[]];
 export const AGENT_KINDS = tuple<AgentKind>(Object.keys(KINDS));
 export const HARNESS_IDS = tuple<AgentHarness>(Object.keys(HARNESSES));
 export const MACHINE_HARNESS_IDS = tuple<MachineHarness>(HARNESS_IDS.filter(id => isMachineHarness(id)));
 
-export const kindRow = (kind: AgentKind): KindRow & { default_harness: AgentHarness } => KINDS[kind];
+type TypedKindRow = Omit<KindRow, "default_harness" | "record"> & { default_harness: AgentHarness; record: Omit<KindRow["record"], "home_field" | "hook_route" | "completion_route" | "caller_files"> & {
+  hook_route: KindRecord["hook_route"]; completion_route?: Extract<KindRecord, { completion_route: string }>["completion_route"];
+  home_field?: Extract<KindRecord, { home_field: string }>["home_field"]; caller_files: { readonly [F in CallerField]?: string } } };
+export const kindRow = (kind: AgentKind): TypedKindRow => KINDS[kind];
+/** The caller files of a CLI as [record field, suffix]. */
+export const callerFiles = (kind: AgentKind) => Object.entries(KINDS[kind].record.caller_files) as [CallerField, string][];
 export const harnessRow = (id: AgentHarness): HarnessRow & { kind: AgentKind; record_field: Exclude<keyof HarnessRecord, "kind"> | null } => HARNESSES[id];
 
 /** A machine seat has no terminal screen. */

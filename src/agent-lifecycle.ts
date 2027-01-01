@@ -198,7 +198,7 @@ export function captureAgentResumeTemplate(meta: AgentMetadata, effort: string |
     environment: Object.fromEntries(names.filter(name => !isSecretEnvName(name)).map(name => [name, launchEnvValue(name, env) ?? null])),
     ...(secrets.length ? { secret_environment: secrets } : {}), ...(settingsEnv && meta.kind === "claude" ? { settings_env: settingsEnv } : {}),
     ...(isMachineHarness(harness) ? { harness } : {}),
-    ...(row.protocol === "acp" && meta.kind !== "cursor" && callerMcpTemplate ? { caller_mcp_template: callerMcpTemplate } : {}),
+    ...(callerMcpTemplate ? { caller_mcp_template: callerMcpTemplate } : {}),
     ...(meta.opencode_providers ? { allowed_providers: meta.opencode_providers } : {}), state: "confirmed" });
 }
 export function finishAgentResumeConfiguration(meta: AgentMetadata, before: AgentResumeTemplate, model: string | null, effort: string | null): void {

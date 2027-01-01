@@ -1,10 +1,11 @@
-// Shared ACP v1 machine-seat adapter helpers used by vendor ACP adapters
-// (cursor-machine, grok-machine, antigravity-machine).
+// The ACP v1 machine seat: one driver for every ACP harness, built from what its adapter (harnesses/NAME-machine.ts) says.
 // Contract: docs/architecture/acp-machine-host.md and docs/architecture/acp-machine-stream.md.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AitermError } from "../errors.js";
+import { AitermError, launchInputRefusal } from "../errors.js";
+import { harnessRefusal, harnessRow, type AcpHarness } from "../harness-table.js";
+import type { MachineSeatDriver } from "../machine-seat.js";
 import {
   agentHarness,
   agentMetadataPath,
@@ -21,7 +22,7 @@ import {
 } from "../agent-shared.js";
 import { fileChanges } from "../machine-stream-wait.js";
 import { acpMachineMarker } from "../acp-machine.js";
-import { agentAcpMachineFilePath, readAcpMachineState } from "../acp-machine-stream.js";
+import { acpMachineObserverScreen, agentAcpMachineFilePath, appendAcpInput, readAcpMachineState, readAcpStream, waitAcpInputConsumed } from "../acp-machine-stream.js";
 import { resolveWinPaneShell, windowsAgentArgv } from "../agent-resolver.js";
 import { hookNodeExecutable } from "./claude.js";
 import { classifyOpenCodeError } from "./opencode-machine.js";
@@ -626,4 +627,62 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
 
 export function formatAcpHostLaunchCmd(argv: string[]): string {
   return argv.map(arg => (/^--?(?:[a-z][a-z-]*)?$/.test(arg) ? arg : shq(arg))).join(" ");
+}
+
+export interface AcpHostContext {
+  mode: "new" | "load";
+  bin: string;
+  model: string | null;
+  effort: string | null;
+  /** Always null for a load. */
+  prompt: string | null;
+  meta: AgentMetadata;
+  /** The seat was launched with write_scope "read-only". */
+  readOnly: boolean;
+}
+
+/** What one ACP harness says and expects. Everything else of its seat is in `acpDriver`. */
+export interface AcpAdapter {
+  harness: AcpHarness;
+  /** The child and what the host applies to the session it opens. */
+  host(ctx: AcpHostContext): Omit<AcpHostLaunchOptions, "meta" | "mode" | "autoApprove">;
+}
+
+export function acpDriver(adapter: AcpAdapter): MachineSeatDriver {
+  const { harness } = adapter;
+  const argv = (mode: "new" | "load", bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string[] => {
+    const refusal = meta.write_scope === undefined ? null : harnessRefusal(harness, "write_scope");
+    if (refusal) throw launchInputRefusal(harness, refusal);
+    const readOnly = meta.write_scope === "read-only";
+    return buildAcpMachineHostArgv({ ...adapter.host({ mode, bin, model, effort, prompt, meta, readOnly }), meta, mode,
+      autoApprove: meta.auto_approve === true && !readOnly });
+  };
+  return {
+    harness,
+    acp: adapter,
+    vendor: harnessRow(harness).kind,
+    protocol: "acp",
+    artifactSuffixes: [
+      ".acp-stream.jsonl",
+      ".acp-input.jsonl",
+      ".acp-machine-state.json",
+      ".acp-machine-state.json.first-prompt",
+      ".acp-machine-state.json.mcp-servers",
+    ],
+    filePath: agentAcpMachineFilePath,
+    observerScreen: acpMachineObserverScreen,
+    async readStream(seat, opts) {
+      const { lines, cursor, at_end, state } = await readAcpStream(seat, opts);
+      return { lines, cursor, at_end, state: { state: state.state, reason: state.reason,
+        pending: state.pending.map(request => ({ request_id: request.request_id, subtype: request.method, tool_name: null,
+          stream_offset: request.stream_offset, stream_end: request.stream_end })),
+        ...(state.effective ? { effective: state.effective } : {}) } };
+    },
+    appendInput: appendAcpInput,
+    waitInputConsumed: waitAcpInputConsumed,
+    interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
+    launchArgv: (bin, model, effort, prompt, meta) => argv("new", bin, model, effort, prompt, meta),
+    buildLaunchCmd: (bin, model, effort, prompt, meta) => formatAcpHostLaunchCmd(argv("new", bin, model, effort, prompt, meta)),
+    resumeArgv: (bin, model, effort, meta) => argv("load", bin, model, effort, null, meta),
+  };
 }

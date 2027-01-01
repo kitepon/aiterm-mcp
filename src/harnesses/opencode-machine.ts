@@ -6,20 +6,17 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { agentEventPath, agentLineageFields, agentsDir, assertSessionName, createEmpty0600, writeAgentMetadata, writeText0600,
+import { agentEventPath, agentLineageFields, callerFilePath, createEmpty0600, writeAgentMetadata, writeText0600,
   type AgentLineageContext, type AgentMetadata, type InitialPromptState } from "../agent-shared.js";
 import { createInterface } from "node:readline";
 import { resolveAcpChildSpawn } from "../acp-machine-host.js";
 import type { AgentAuthPane, AgentAuthPlan, AgentAuthStatus } from "../agent-auth.js";
 import { AitermError } from "../errors.js";
 import { catalogUnavailable, checkedCatalog, type AgentModelCatalog } from "../model-catalog.js";
+import { runAgentControlCommand } from "../agent-resolver.js";
 import { launchEnvValue } from "../private-env.js";
-import { buildAcpMachineHostArgv, formatAcpHostLaunchCmd } from "./acp-seat.js";
+import type { AcpAdapter } from "./acp-seat.js";
 import { assertCallerEnv, checkCallerInput, readCallerText, stdioEnvRefs, writeCallerJson, type CallerServer } from "./caller-mcp.js";
-
-export const OPENCODE_MACHINE_HARNESS = "opencode-machine" as const;
-
-export const isOpenCodeMachine = (meta: Pick<AgentMetadata, "kind"> | null | undefined): boolean => meta?.kind === "opencode";
 
 /** The names OpenCode reads a Google API key from. A seat gets one only when its env_vars name it. */
 export const OPENCODE_GOOGLE_KEY_ENV = ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] as const;
@@ -104,14 +101,13 @@ export function writeOpenCodeCallerFiles(meta: AgentMetadata, prompt: string | n
   valueOf: (name: string) => string | undefined): void {
   const servers = checkOpenCodeCallerInput(prompt, mcp);
   assertCallerEnv("OPENCODE", servers, valueOf);
-  assertSessionName(meta.aiterm_session);
   if (prompt !== null) {
-    const file = path.join(agentsDir(), `${meta.aiterm_session}.opencode-caller-prompt.md`);
+    const file = callerFilePath("opencode", "opencode_caller_prompt_file", meta.aiterm_session);
     writeText0600(file, prompt);
     meta.opencode_caller_prompt_file = file;
   }
   if (mcp !== null) {
-    const file = path.join(agentsDir(), `${meta.aiterm_session}.opencode-caller-mcp.json`);
+    const file = callerFilePath("opencode", "opencode_caller_mcp_file", meta.aiterm_session);
     writeCallerJson(file, openCodeCallerMcpServers(servers));
     meta.opencode_caller_mcp_file = file;
   }
@@ -123,38 +119,25 @@ function callerServers(meta: AgentMetadata): Array<Record<string, unknown>> | nu
   catch { throw new AitermError("AGENT_CALLER_MCP_INVALID: Cannot read the OpenCode caller MCP settings", 2); }
 }
 
-function hostArgv(mode: "new" | "load", bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string[] {
-  const readOnly = meta.write_scope === "read-only";
-  const caller = prompt && meta.opencode_caller_prompt_file ? readCallerText(meta.opencode_caller_prompt_file) : null;
-  const named = new Set(meta.opencode_env_vars ?? []);
-  return buildAcpMachineHostArgv({
-    meta,
-    mode,
-    childArgv: [bin, "acp"],
-    childEnv: openCodeChildEnv(meta.opencode_providers, readOnly ? meta.cwd ?? process.cwd() : null),
-    childEnvUnset: OPENCODE_GOOGLE_KEY_ENV.filter(name => !named.has(name)),
-    initialModel: model,
-    confirmModel: true,
-    initialMode: readOnly ? "plan" : null,
-    initialConfigs: effort ? [{ configId: "effort", value: effort }] : [],
-    autoApprove: meta.auto_approve === true && !readOnly,
-    steerCall: "_session/steering",
-    mcpServers: callerServers(meta),
-    prompt: caller ? `${caller}\n\n${prompt}` : prompt,
-  });
-}
-
-export function openCodeMachineLaunchArgv(bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string[] {
-  return hostArgv("new", bin, model, effort, prompt, meta);
-}
-
-export function openCodeMachineResumeArgv(bin: string, model: string | null, effort: string | null, meta: AgentMetadata): string[] {
-  return hostArgv("load", bin, model, effort, null, meta);
-}
-
-export function buildOpenCodeMachineAgentCmd(bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string {
-  return formatAcpHostLaunchCmd(openCodeMachineLaunchArgv(bin, model, effort, prompt, meta));
-}
+export const openCodeAcp: AcpAdapter = {
+  harness: "opencode-machine",
+  host({ bin, model, effort, prompt, meta, readOnly }) {
+    const caller = prompt && meta.opencode_caller_prompt_file ? readCallerText(meta.opencode_caller_prompt_file) : null;
+    const named = new Set(meta.opencode_env_vars ?? []);
+    return {
+      childArgv: [bin, "acp"],
+      childEnv: openCodeChildEnv(meta.opencode_providers, readOnly ? meta.cwd ?? process.cwd() : null),
+      childEnvUnset: OPENCODE_GOOGLE_KEY_ENV.filter(name => !named.has(name)),
+      initialModel: model,
+      confirmModel: true,
+      initialMode: readOnly ? "plan" : null,
+      initialConfigs: effort ? [{ configId: "effort", value: effort }] : [],
+      steerCall: "_session/steering",
+      mcpServers: callerServers(meta),
+      prompt: caller ? `${caller}\n\n${prompt}` : prompt,
+    };
+  },
+};
 
 export type OpenCodeFailureReason = "provider_unavailable" | "sign_in_required" | "plan_not_eligible" | "allowance_used" | "quota_used" | "rate_limit";
 export interface OpenCodeFailure { category: "auth_required" | "rate_limited" | "error"; reason: OpenCodeFailureReason | null }
@@ -206,6 +189,13 @@ export function parseOpenCodeAuthList(stdout: string, provider: string): AgentAu
   return rows.some(row => row?.id === provider && Array.isArray(row.connections) && row.connections.length > 0)
     ? { status: "authenticated", message: null }
     : { status: "unauthenticated", message: `OpenCode has no saved sign-in for ${provider}` };
+}
+
+export async function openCodeAuthStatus(bin: string, cwd: string, env: NodeJS.ProcessEnv, provider: string, envNames: readonly string[]): Promise<AgentAuthStatus> {
+  const listed = await runAgentControlCommand(bin, ["auth", "list", "--standalone", "--format", "json"],
+    { kind: "opencode", cwd, env: openCodeControlEnv([provider], envNames, env), timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
+  if (listed.error || listed.status !== 0) return { status: "failed", message: "Cannot confirm the OpenCode sign-in status" };
+  return parseOpenCodeAuthList(listed.stdout, provider);
 }
 
 export function openCodeAuthPane(screen: string): AgentAuthPane {

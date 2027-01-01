@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AitermError, NativeIdentityError } from "./errors.js";
-import { kindRow, type AgentHarness, type AgentKind } from "./harness-table.js";
+import { callerFiles, kindRow, type AgentHarness, type AgentKind } from "./harness-table.js";
 export { harnessOf as agentHarness, type AgentHarness, type AgentKind } from "./harness-table.js";
 
 export type AgentSeatRole = "delegated" | "resident";
@@ -683,6 +683,12 @@ export function writeAgentMetadata(meta: AgentMetadata): void {
 }
 
 export const agentLabel = (kind: AgentKind): string => kindRow(kind).label;
+
+/** Where the caller's launch text or servers of a seat are kept (launch-identity-input.md "Caller launch fields"). */
+export function callerFilePath(kind: AgentKind, field: ReturnType<typeof callerFiles>[number][0], name: string): string {
+  assertSessionName(name);
+  return path.join(agentsDir(), name + kindRow(kind).record.caller_files[field]!);
+}
 
 /**
  * 呼び手が`preface`を渡さない時に、Aitermが自分で貼り付けの印なしで入れる1行（ADR 0116）。

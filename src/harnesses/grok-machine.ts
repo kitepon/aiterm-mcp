@@ -4,22 +4,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentMetadata } from "../agent-shared.js";
-import { AitermError, launchInputRefusal } from "../errors.js";
-import { buildAcpMachineHostArgv, formatAcpHostLaunchCmd } from "./acp-seat.js";
+import { AitermError } from "../errors.js";
+import type { AcpAdapter } from "./acp-seat.js";
 import { readCallerText } from "./caller-mcp.js";
 import { realGrokHome } from "./grok.js";
-
-export const GROK_MACHINE_HARNESS = "grok-machine" as const;
-
-export const GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED =
-  "The grok-machine harness does not support effective enforcement of write_scope (grok agent stdio in grok 1.0.92 does not apply --sandbox read-only or GROK_SANDBOX=read-only, and ACP modes are not provided either). Remove write_scope or use grok-cli";
-
-export const isGrokMachine = (meta: Pick<AgentMetadata, "kind" | "grok_harness"> | null | undefined): boolean =>
-  meta?.kind === "grok" && meta.grok_harness === GROK_MACHINE_HARNESS;
-
-function grokAcpChildArgv(bin: string): string[] {
-  return [bin, "agent", "stdio"];
-}
 
 /**
  * Convert Aiterm's stored Grok caller MCP definition (`grok_caller_mcp_file`) into ACP v1
@@ -220,59 +208,13 @@ function grokFirstPrompt(meta: AgentMetadata, prompt: string | null): string | n
   return caller ? `${caller}\n\n${prompt}` : prompt;
 }
 
-export function grokMachineLaunchArgv(
-  bin: string,
-  model: string | null,
-  effort: string | null,
-  prompt: string | null,
-  meta: AgentMetadata,
-): string[] {
-  if (meta.write_scope !== undefined) {
-    throw launchInputRefusal(GROK_MACHINE_HARNESS, GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED);
-  }
-  return buildAcpMachineHostArgv({
-    meta,
-    mode: "new",
-    childArgv: grokAcpChildArgv(bin),
-    authMethod: null,
+export const grokAcp: AcpAdapter = {
+  harness: "grok-machine",
+  host: ({ bin, model, effort, prompt, meta }) => ({
+    childArgv: [bin, "agent", "stdio"],
     initialModel: model,
-    initialMode: null,
-    autoApprove: meta.auto_approve === true,
     initialConfigs: effort ? [{ configId: "reasoning_effort", value: effort }] : [],
     mcpServers: grokMachineMcpServers(meta),
     prompt: grokFirstPrompt(meta, prompt),
-  });
-}
-
-export function grokMachineResumeArgv(
-  bin: string,
-  model: string | null,
-  effort: string | null,
-  meta: AgentMetadata,
-): string[] {
-  if (meta.write_scope !== undefined) {
-    throw launchInputRefusal(GROK_MACHINE_HARNESS, GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED);
-  }
-  return buildAcpMachineHostArgv({
-    meta,
-    mode: "load",
-    childArgv: grokAcpChildArgv(bin),
-    authMethod: null,
-    initialModel: model,
-    initialMode: null,
-    autoApprove: meta.auto_approve === true,
-    initialConfigs: effort ? [{ configId: "reasoning_effort", value: effort }] : [],
-    mcpServers: grokMachineMcpServers(meta),
-    prompt: null,
-  });
-}
-
-export function buildGrokMachineAgentCmd(
-  bin: string,
-  model: string | null,
-  effort: string | null,
-  prompt: string | null,
-  meta: AgentMetadata,
-): string {
-  return formatAcpHostLaunchCmd(grokMachineLaunchArgv(bin, model, effort, prompt, meta));
-}
+  }),
+};

@@ -62,7 +62,7 @@ test("a running goal that cannot be paused stays unsupported", { skip, timeout: 
   ].join("\n"), { mode: 0o700 });
   withEnv(t, "CLAUDE_BIN", bin);
   t.after(() => { core.closeSession(name); fs.rmSync(dir, { recursive: true, force: true }); });
-  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "fixture", reasoning_effort: "high", claude_harness: "claude-machine" });
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "fixture", reasoning_effort: "high", harness: "claude-machine" });
   const meta = readAgentMeta(name), transcript = claudeSessionTranscriptPath(meta);
   assert.deepEqual(await pause(name), { status: "no_goal" });
   fs.mkdirSync(path.dirname(transcript), { recursive: true });

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AGENT_KINDS, HARNESS_IDS, harnessOf, harnessRefusal, harnessRow, isMachineHarness, kindRow } from "../dist/harness-table.js";
+import { HARNESS_ADAPTERS } from "../dist/harness-adapters.js";
 import { MACHINE_SEAT_DRIVERS } from "../dist/machine-seat.js";
 
 const src = path.join(import.meta.dirname ?? path.dirname(new URL(import.meta.url).pathname), "..", "src");
@@ -17,6 +18,14 @@ test("every harness row is reached from a seat record, and every machine harness
   }
   for (const kind of AGENT_KINDS) assert.equal(harnessRow(kindRow(kind).default_harness).kind, kind);
   assert.deepEqual(MACHINE_SEAT_DRIVERS.map(driver => driver.harness).sort(), HARNESS_IDS.filter(isMachineHarness).sort());
+});
+
+test("no source outside the table lists harnesses or CLIs", () => {
+  assert.deepEqual(Object.keys(HARNESS_ADAPTERS).sort(), [...AGENT_KINDS].sort());
+  const list = (ids, run) => new RegExp(`(?:["'](?:${ids.join("|")})["'][\\s,|[\\]]*){${run}}`);
+  // The set-up writes one configuration per CLI; the lists of three are the parents that take a pushed answer.
+  const listsKinds = (file, text) => file !== "setup-integrations.ts" && list(AGENT_KINDS, 4).test(text);
+  assert.deepEqual(sources.filter(([file, text]) => list(HARNESS_IDS, 3).test(text) || listsKinds(file, text)).map(([file]) => file), []);
 });
 
 test("a refusal of a feature few harnesses have names those that have it", () => {

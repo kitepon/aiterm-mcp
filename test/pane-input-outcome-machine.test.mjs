@@ -149,7 +149,7 @@ for (const receipt of [true,false]) for (const mode of ["malformed","rcfail","va
   fs.writeFileSync(path.join(gh,"auth.json"),JSON.stringify({access_token:"t"}),{mode:0o600});
   const sid="grk-p12-"+process.pid+"-"+Math.random().toString(36).slice(2,6);
   try{
-    await openAgentWithInitialPrompt("grok",{session_name:sid,cwd:dir,grok_harness:"grok-machine",model:"grok-4.7",reasoning_effort:"xhigh",prompt:via==="steer"?"HOLD T1":"T1"});
+    await openAgentWithInitialPrompt("grok",{session_name:sid,cwd:dir,harness: "grok-machine",model:"grok-4.7",reasoning_effort:"xhigh",prompt:via==="steer"?"HOLD T1":"T1"});
     if(!receipt){const m=loadAgentMetadata(sid);fs.rmSync(agentMetadataPath(sid,m.launch_id).replace(/\.agent\.json$/,".resume-native.json"),{force:true});}
     const consumed=()=>fs.existsSync(logFile)&&fs.readFileSync(logFile,"utf8").includes(BODY);
     // The machine host's own receipt: its input cursor passed the line carrying BODY (a steer reaches the CLI only later).

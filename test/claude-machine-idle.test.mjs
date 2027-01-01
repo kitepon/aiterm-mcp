@@ -28,7 +28,7 @@ test("a resumed claude-machine seat is hibernated with control lines only, and k
   const saved = process.env.CLAUDE_BIN, name = "claude_machine_resumed_idle";
   process.env.CLAUDE_BIN = bin;
   t.after(() => { if (saved === undefined) delete process.env.CLAUDE_BIN; else process.env.CLAUDE_BIN = saved; core.closeSession(name); fs.rmSync(dir, { recursive: true, force: true }); });
-  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "fixture", reasoning_effort: "high", claude_harness: "claude-machine" });
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "fixture", reasoning_effort: "high", harness: "claude-machine" });
   const first = readAgentMeta(name);
   for (const end = Date.now() + 10000; Date.now() < end && !fs.existsSync(agentMetadataPath(name, first.launch_id)); ) await new Promise(r => setTimeout(r, 50));
   const resume = async () => {
@@ -69,7 +69,7 @@ test("the idle clock never writes to a claude-machine seat: it hibernates on a m
     for (const [key, value] of [["CLAUDE_BIN", saved[0]], ["AITERM_IDLE_MINUTES", saved[1]]]) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     core.closeSession(name); fs.rmSync(dir, { recursive: true, force: true });
   });
-  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "claude-opus-4-6", reasoning_effort: "high", claude_harness: "claude-machine" });
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: dir, model: "claude-opus-4-6", reasoning_effort: "high", harness: "claude-machine" });
   const first = readAgentMeta(name);
   for (const end = Date.now() + 10000; Date.now() < end && !fs.existsSync(agentMetadataPath(name, first.launch_id)); ) await new Promise(r => setTimeout(r, 50));
   assert.equal(spawnSync(resolveTmux(), ["-S", SOCK, "kill-session", "-t", name]).status, 0);

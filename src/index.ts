@@ -2019,24 +2019,16 @@ async function launchAgent(
   kind: core.AgentKind,
   args: any,
   extra: { _meta?: unknown },
-  claudeHarness?: "claude-code" | "claude-machine",
-  codexHarness?: "codex-cli" | "codex-machine",
-  cursorHarness?: "cursor-cli" | "cursor-machine",
-  grokHarness?: "grok-cli" | "grok-machine",
-  antigravityHarness?: "antigravity-cli" | "antigravity-machine",
+  /** Absent for the legacy tools of one CLI: a resume then keeps the saved harness. */
+  harness?: core.AgentHarness,
 ): Promise<any> {
   const { prompt, image, throughline_source_session, throughline_supplement_file, model, reasoning_effort, fast, env_vars, cwd, session_name, launch_operation_id, write_scope, auto_approve, trust_project, require_existing_resume, configuration_root, append_system_prompt, mcp_config, settings_env, fork_from, post_launch, seat_role, allowed_providers } = args;
-  const supportsWriteScope = kind !== "claude" && grokHarness !== "grok-machine";
+  const asked = harness ?? core.agentHarness(kind), noWriteScope = harnessRefusal(asked, "write_scope");
   let delivery: DeliveryRequest | null = null;
   try {
-    if (!supportsWriteScope && write_scope !== undefined) {
-      if (grokHarness === "grok-machine") {
-        throw launchInputRefusal("grok-machine", "The grok-machine harness does not support effective enforcement of write_scope (grok 1.0.92's grok agent stdio does not apply --sandbox read-only or GROK_SANDBOX=read-only, and ACP modes are not provided either). Remove write_scope or use grok-cli");
-      }
-      throw launchInputRefusal(core.agentHarness(kind), "The claude-code harness does not support write_scope. Remove it");
-    }
+    if (noWriteScope && write_scope !== undefined) throw launchInputRefusal(asked, noWriteScope);
     if (require_existing_resume && ((image?.length ?? 0) > 0 || prompt != null || throughline_source_session != null || throughline_supplement_file != null))
-      throw launchInputRefusal(core.agentHarness(kind), "require_existing_resume is promptless");
+      throw launchInputRefusal(asked, "require_existing_resume is promptless");
     if (!require_existing_resume) await core.maintainAgentIdleClocks();
     const hasImages = Boolean(image && image.length > 0);
     if (hasImages) core.validateAttachedImages(image);
@@ -2064,13 +2056,9 @@ async function launchAgent(
       append_system_prompt,
       mcp_config,
       settings_env,
-      claude_harness: kind === "claude" ? claudeHarness : undefined,
-      codex_harness: kind === "codex" ? codexHarness : undefined,
-      cursor_harness: kind === "cursor" ? cursorHarness : undefined,
-      grok_harness: kind === "grok" ? grokHarness : undefined,
-      antigravity_harness: kind === "antigravity" ? antigravityHarness : undefined,
+      harness,
       launch_operation_id: launch_operation_id ?? undefined,
-      ...(supportsWriteScope ? { write_scope } : {}),
+      write_scope,
       ...(fork_from ? { fork_from } : {}),
     });
     // A pending resume sent no prompt: its delivery request is not left waiting.
@@ -2094,7 +2082,7 @@ async function launchAgent(
       startup,
       fast: fastState.fast,
       fast_error: fastState.fast_error,
-      ...(supportsWriteScope && write_scope !== undefined
+      ...(write_scope !== undefined
         ? {
             write_scope,
             write_scope_enforcement:
@@ -2123,7 +2111,7 @@ async function launchAgent(
       return {
         ...fail(e),
         structuredContent: {
-          schema: "aiterm.agent-launch-result.v1", provider: kind, harness: core.agentHarness(kind),
+          schema: "aiterm.agent-launch-result.v1", provider: kind, harness: asked,
           session_id: e.session_id, managed_completion: true, event_cursor: e.event_cursor,
           ...completionWait(delivery, e.session_id, e.event_cursor),
           ...(delivery?.result() ? { parent_delivery: delivery.result() } : {}),
@@ -2299,11 +2287,7 @@ server.registerTool(
       harnessRow(harness).kind,
       args,
       extra,
-      harness === "claude-code" || harness === "claude-machine" ? harness : undefined,
-      harness === "codex-cli" || harness === "codex-machine" ? harness : undefined,
-      harness === "cursor-cli" || harness === "cursor-machine" ? harness : undefined,
-      harness === "grok-cli" || harness === "grok-machine" ? harness : undefined,
-      harness === "antigravity-cli" || harness === "antigravity-machine" ? harness : undefined,
+      harness,
     );
     try {
       const target = acceptRemote(remote);

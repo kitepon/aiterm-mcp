@@ -1,5 +1,5 @@
 import { claudeMachineRestartingOnPolicyRefusal, readClaudeMachineVendorReason, recordAgentResumeFailure, safeResumeReadiness, type VendorReason, type AgentResumeFailure, type ResumeFailurePhase } from "./agent-resume-diagnostic.js";
-import { AGENT_KINDS, harnessOf, harnessRefusal, harnessRow, isMachineHarness, kindRow, type MachineHarness } from "./harness-table.js";
+import { AGENT_KINDS, callerFiles, harnessOf, harnessRefusal, harnessRow, isMachineHarness, kindRow, type HarnessRecord, type MachineHarness } from "./harness-table.js";
 import { configureClaudeForSessionOnly } from "./harnesses/claude-configure.js";
 import { configureCodexModel } from "./harnesses/codex-configure.js";
 import { lineCounts, type AgentModelUi } from "./agent-model-ui.js";
@@ -24,12 +24,8 @@ import { fileChanges, fileStamp } from "./machine-stream-wait.js";
 import type { SeatFiles } from "./seat-watch.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings, agentClaudeMachineFilePath, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import { agentCodexMachineFilePath, isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
-import { isCursorMachine } from "./harnesses/cursor-machine.js";
-import { isGrokMachine } from "./harnesses/grok-machine.js";
-import {
-  assertOpenCodeOffers, checkOpenCodeCallerInput, checkOpenCodeProviders, openCodeAuthPane, openCodeAuthPlan, openCodeControlEnv, openCodeModelChoices, parseOpenCodeAuthList, OPENCODE_GOOGLE_KEY_ENV, classifyOpenCodeError, createOpenCodeAgentMetadata, openCodeDataDir, writeOpenCodeCallerFiles,
-} from "./harnesses/opencode-machine.js";
-import { GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED } from "./harnesses/grok-machine.js";
+import { HARNESS_ADAPTERS, type AuthPaneSize, type FuelReplacement } from "./harness-adapters.js";
+import { checkOpenCodeProviders, classifyOpenCodeError } from "./harnesses/opencode-machine.js";
 import {
   acpMachineStartedSettings,
   acpMachineTranscriptText,
@@ -62,7 +58,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { launchEnvValue, privateEnvValue } from "./private-env.js";
-import { applyCallerPrecedence, assertCallerEnv, jsonMcpServerNames, mergeResumeCallerServers, stdioEnvRefs, tomlMcpServerNames, type CallerMcpPrecedence } from "./harnesses/caller-mcp.js";
+import { applyCallerPrecedence, mergeResumeCallerServers, stdioEnvRefs, type CallerMcpPrecedence } from "./harnesses/caller-mcp.js";
 import { fileURLToPath } from "node:url";
 import * as rtk from "./rtk.js";
 import { manageClaudeAgentGoal, manageGrokAgentGoal, type AgentGoalWireResult } from "./agent-goal-native-result.js";
@@ -84,7 +80,7 @@ import { executionLaunchSchema, type ExecutionLaunch } from "./execution-contrac
 import { beforeConfigurationEffect } from "./configuration-effect.js";
 import { ExecutionError } from "./execution-wire.js";
 import { isCursorMcpClient } from "aiterm-steer-delivery";
-import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
+import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
 import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readRuntimeProcessesWithin, readSessionTableShared, readProcessTableAhead, type ProcessTable, readProcessIdentities, readProcessStates, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
@@ -195,10 +191,8 @@ import { FastModeError, fastModeFailure, launchContinuesWithoutFast, type FastMo
 import { readFileOrNull, restoreJsonSetting, withUserConfigLock, restoreUserDefaults, keepingUserDefaults, USER_DEFAULT_SETTLE_MS } from "./user-config.js";
 import { isDeepStrictEqual } from "node:util";
 import {
-  grokAuthPlan, grokAuthStatus, grokAuthPane,
   GROK_MODEL_DEFAULTS,
   realGrokHome,
-  resolveAndValidateGrokAuth,
   assertGrokModelAvailable,
   grokModelChoices,
   grokModelFromFooter,
@@ -213,8 +207,6 @@ import {
   observeGrokDone,
   buildGrokAgentCmd,
   grokAgentArgv,
-  writeGrokCallerFiles,
-  checkGrokCallerInput,
   grokLaunchNote,
   grokEnvTokens,
   grokEnvEntries,
@@ -227,10 +219,8 @@ import {
   grokStartupAction,
   grokFooterHasConfiguration,
   grokTranscriptText,
-  createGrokAgentMetadata,
 } from "./harnesses/grok.js";
 import {
-  codexAuthPlan, codexAuthStatus, codexAuthPane,
   realCodexHome,
   readCodexConfigPins,
   bindCodexTranscriptSession,
@@ -246,9 +236,6 @@ import {
   codexResumeArgv,
   writeCodexCallerFiles,
   cleanupCodexCallerProfile,
-  refuseCodexCallerInput,
-  assertCodexStdioEnv,
-  codexUserServers,
   codexLaunchNote,
   codexPaneObservation,
   codexTuiBusy,
@@ -261,7 +248,6 @@ import {
   codexEffortChoice,
   codexMoreReasoningChoice,
   codexTranscriptText,
-  createCodexAgentMetadata,
   codexModelChoices,
   codexFastCommandOffered,
   codexFooterShowsFast,
@@ -272,7 +258,7 @@ import {
 } from "./harnesses/codex.js";
 import type { CodexConfigPin } from "./harnesses/codex.js";
 import {
-  claudeAuthPlan, claudeAuthStatus, claudeAuthPane, claudeOauthTokenFile, claudeSetupTokenPlan, claudeOauthToken, claudeOauthTokenPresent, writeClaudeOauthToken,
+  claudeOauthTokenFile, claudeSetupTokenPlan, claudeOauthToken, claudeOauthTokenPresent, writeClaudeOauthToken,
   OPERATION_ID_RE,
   CLAUDE_RESULT_MAX_BYTES,
   CLAUDE_EFFORTS,
@@ -298,7 +284,6 @@ import {
   claudeLiveSelectMenu,
   claudeModelPicker,
   claudeStartupAction,
-  createClaudeAgentMetadata,
   writeClaudeCallerFiles,
   claudeSessionTranscriptPath,
   claudeApiErrorFromLine,
@@ -310,12 +295,10 @@ import {
   claudeApiErrorEndingTurn,
   claudeFailureCategory,
   type ClaudeApiError,
-  claudeOwnMcpNames,
   claudeModelSwitchResult,
   claudeModelSwitchConfirm,
 } from "./harnesses/claude.js";
 import {
-  cursorAuthPlan, cursorAuthStatus, cursorAuthPane,
   bindCursorTranscriptSession,
   cursorTurnBoundary,
   latestCursorCompletion,
@@ -338,9 +321,6 @@ import {
   cursorAgentArgv,
   cursorPromptWithLineage,
   cursorLineagePreface,
-  writeCursorCallerFiles,
-  checkCursorCallerInput,
-  createCursorAgentMetadata,
   cursorLaunchNote,
   cursorEffortNavigation,
   cursorTuiReady,
@@ -1585,7 +1565,7 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
   const meta = readInterruptionTarget(name);
   if (!meta || !AGENT_KINDS.includes(meta.kind)) throw new ExecutionError("EXECUTION_UNSUPPORTED");
   const key = meta.kind === "codex" ? CODEX_INTERRUPT_KEY : meta.kind === "claude" ? CLAUDE_INTERRUPT_KEY
-    : meta.kind === "cursor" ? CURSOR_INTERRUPT_KEY : meta.kind === "antigravity" || meta.kind === "opencode" ? "C-c" : GROK_INTERRUPT_KEY;
+    : meta.kind === "cursor" ? CURSOR_INTERRUPT_KEY : meta.kind === "grok" ? GROK_INTERRUPT_KEY : "C-c";
   // A normal Ctrl+C can quit an idle CLI. Use its existing immediate pane
   // observation, never repeated Ctrl+C or kill as an escalation.
   if (key === "C-c") {
@@ -6497,43 +6477,16 @@ function authMetadataPath(name: string): string {
   return path.join(agentsDir(), `${name}.auth.json`);
 }
 
-function authPlan(kind: AgentKind, phase: AgentAuthMetadata["phase"], login?: AgentAuthMetadata["login"], antigravityRelogin = false, provider?: string): AgentAuthPlan {
-  if (login === "oauth_token") return claudeSetupTokenPlan();
-  switch (kind) {
-    case "claude": return claudeAuthPlan(phase === "onboarding");
-    case "codex": return codexAuthPlan();
-    case "grok": return grokAuthPlan();
-    case "cursor": return cursorAuthPlan();
-    case "antigravity": return antigravityRelogin ? { args: [], env: [] } : { args: ["acp", "--login"], env: [] };
-    case "opencode": return openCodeAuthPlan(provider!, []);
-  }
+function authPlan(meta: AgentAuthMetadata): AgentAuthPlan & { unset?: string[] } {
+  return meta.login === "oauth_token" ? claudeSetupTokenPlan() : HARNESS_ADAPTERS[meta.kind].auth.plan(meta);
 }
 
 async function authStatus(kind: AgentKind, bin: string, cwd: string, env = process.env, provider?: string, envNames: string[] = []): Promise<AgentAuthStatus> {
-  switch (kind) {
-    case "claude": return claudeAuthStatus(bin, cwd, env);
-    case "codex": return await codexAuthStatus(bin, cwd, env);
-    case "grok": return await grokAuthStatus(bin, cwd, env);
-    case "cursor": return cursorAuthStatus(bin, cwd, env);
-    case "antigravity": return antigravityAuthStatus(bin, cwd, env);
-    case "opencode": {
-      const listed = await runAgentControlCommand(bin, ["auth", "list", "--standalone", "--format", "json"],
-        { kind, cwd, env: openCodeControlEnv([provider!], envNames, env), timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
-      if (listed.error || listed.status !== 0) return { status: "failed", message: "Cannot confirm the OpenCode sign-in status" };
-      return parseOpenCodeAuthList(listed.stdout, provider!);
-    }
-  }
+  return HARNESS_ADAPTERS[kind].auth.status(bin, cwd, env, { provider, env_vars: envNames });
 }
 
 function authPane(meta: AgentAuthMetadata, screen: string): AgentAuthPane {
-  switch (meta.kind) {
-    case "claude": return claudeAuthPane(screen, meta.phase === "onboarding");
-    case "codex": return codexAuthPane(screen);
-    case "grok": return grokAuthPane(screen);
-    case "cursor": return cursorAuthPane(screen);
-    case "antigravity": return antigravityAuthPane(screen, meta.antigravity_relogin === "confirm" ? meta.cwd : null);
-    case "opencode": return openCodeAuthPane(screen);
-  }
+  return HARNESS_ADAPTERS[meta.kind].auth.pane(screen, meta);
 }
 
 function loadAuthMetadata(name: string, kind: AgentKind): AgentAuthMetadata | null {
@@ -6564,7 +6517,7 @@ function loadAuthMetadata(name: string, kind: AgentKind): AgentAuthMetadata | nu
       || !path.basename(value.codex_stage_dir).startsWith(CODEX_STAGE_PREFIX)))
     || (value.antigravity_relogin !== undefined && (kind !== "antigravity"
       || !["confirm", "issued"].includes(value.antigravity_relogin)))
-    || (kind === "opencode" && typeof value.provider !== "string")) {
+    || (HARNESS_ADAPTERS[kind].auth.per_provider && typeof value.provider !== "string")) {
     throw new AitermError("AGENT_AUTH_STATE_INVALID: The authentication session record is invalid.", 2);
   }
   return value;
@@ -6935,22 +6888,18 @@ function promoteCodexStage(meta: AgentAuthMetadata, session: string): string | n
 }
 
 function authProcessCommand(meta: AgentAuthMetadata): string {
-  const plan = authPlan(meta.kind, meta.phase, meta.login, Boolean(meta.antigravity_relogin), meta.provider);
-  const unset = meta.kind === "opencode" ? OPENCODE_GOOGLE_KEY_ENV.filter(key => !meta.env_vars.includes(key)).flatMap(key => ["-u", key]) : [];
+  const plan = authPlan(meta);
   const root = meta.claude_root;
-  const env = [...unset, ...(meta.codex_stage_dir ? [shq(`CODEX_HOME=${meta.codex_stage_dir}`)] : []),
+  const env = [...(plan.unset ?? []).flatMap(key => ["-u", key]), ...(meta.codex_stage_dir ? [shq(`CODEX_HOME=${meta.codex_stage_dir}`)] : []),
     ...(!root ? [] : root.selector === null ? ["-u", "CLAUDE_CONFIG_DIR"] : [shq(`CLAUDE_CONFIG_DIR=${root.selector}`)]),
     ...plan.env.map(([key, value]) => shq(`${key}=${value}`))];
   const cmd = ["exec", "env", ...env, shq(agentBinForPaneShell(meta.bin)), ...plan.args.map(shq)].join(" ");
   return `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`;
 }
 
-type AuthPaneSize = [cols: string, rows: string, required: boolean];
-
-/** AU-02a: the ~110-character Claude token must not wrap (400x50); AGY 1.4.12 hides its OAuth code field at 80x24 (120x60); the rest get 120x40.
- * The OpenCode sign-in address is one line of about 600 characters in a 400-column pane joined back by capture-pane -J. */
+/** AU-02a: the ~110-character Claude token must not wrap (400x50); a CLI whose screen needs more says so in its adapter; the rest get 120x40. */
 function authPaneSize(meta: Pick<AgentAuthMetadata, "kind" | "login">): AuthPaneSize {
-  return meta.login || meta.kind === "opencode" ? ["400", "50", true] : meta.kind === "antigravity" ? ["120", "60", true] : ["120", "40", false];
+  return meta.login ? ["400", "50", true] : HARNESS_ADAPTERS[meta.kind].auth.pane_size ?? ["120", "40", false];
 }
 
 function resizeAuthPane(session: string, [cols, rows, required]: AuthPaneSize): void {
@@ -7007,12 +6956,14 @@ export async function authenticateAgent(kind: AgentKind, options: {
   if ((options.login !== undefined || options.token_file !== undefined) && (kind !== "claude" || options.login !== "oauth_token" || options.token_file === undefined || options.action === "logout"))
     throw new AitermError("AGENT_AUTH_LOGIN_REJECTED: login:\"oauth_token\" can be used only with the claude-code harness, paired with token_file, for start/status/respond/cancel. Nothing was started.", 2);
   const tokenFile = options.token_file === undefined ? undefined : claudeOauthTokenFile(options.token_file);
-  if (options.allowed_providers !== undefined && kind !== "opencode")
-    throw new AitermError("allowed_providers can only be used with the opencode-machine harness. Nothing was started.", 2);
+  const noProviders = harnessRefusal(agentHarness(kind), "allowed_providers");
+  if (options.allowed_providers !== undefined && noProviders) throw new AitermError(`${noProviders}. Nothing was started.`, 2);
+  const adapter = HARNESS_ADAPTERS[kind].auth;
   // A session that already exists keeps the provider it was started with.
-  const signInProvider = (): string => {
+  const signInProvider = (): string | undefined => {
+    if (!adapter.per_provider) return undefined;
     const providers = options.allowed_providers === undefined ? [] : checkOpenCodeProviders(options.allowed_providers);
-    if (providers.length !== 1) throw new AitermError("agent_auth for opencode-machine requires allowed_providers with exactly one provider. Nothing was started.", 2);
+    if (providers.length !== 1) throw new AitermError(`agent_auth for ${agentHarness(kind)} requires allowed_providers with exactly one provider. Nothing was started.`, 2);
     return providers[0];
   };
   // The mode of an existing session is its own; a request naming another mode or file is refused like another root.
@@ -7054,15 +7005,14 @@ export async function authenticateAgent(kind: AgentKind, options: {
   if (options.action === "logout") {
     if (options.session_id !== undefined)
       throw new AitermError("AGENT_AUTH_LOGOUT_REJECTED: session_id cannot be specified for logout.", 2);
-    if (kind === "opencode") throw new AitermError("AGENT_AUTH_LOGOUT_REJECTED: logout is not available for opencode-machine. Nothing was run.", 2);
+    if (!adapter.logout) throw new AitermError(`AGENT_AUTH_LOGOUT_REJECTED: logout is not available for ${agentHarness(kind)}. Nothing was run.`, 2);
     const cwd = options.cwd ?? process.cwd();
     if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("Specify cwd as the absolute path of an existing directory.", 2);
     const bin = resolveAgentBin(kind);
     if (!bin) return result("failed", null, `The official CLI of ${agentLabel(kind)} was not found.`);
     const env = rootEnv(process.env);
     if (kind !== "antigravity") {
-      const args = kind === "claude" ? ["auth", "logout"] : ["logout"];
-      const ran = await runAgentControlCommand(bin, args, { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+      const ran = await runAgentControlCommand(bin, adapter.logout, { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
       if (ran.error) return result("failed", null, `Cannot run the official logout of ${agentLabel(kind)}.`);
       const checked = await authStatus(kind, bin, cwd, env);
       if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? `Logged out of ${agentLabel(kind)}.`);
@@ -7073,7 +7023,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (before.status === "unauthenticated") return result("blocked", null, before.message ?? "Antigravity CLI is already logged out.");
     if (before.status === "failed") return result("failed", null, before.message);
     // agy 1.6.1+ has an official `logout`; only an agy that does not know the subcommand needs the TUI /logout below.
-    const direct = await runAgentControlCommand(bin, ["logout"], { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+    const direct = await runAgentControlCommand(bin, adapter.logout, { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
     const unsupported = !direct.error && direct.status !== 0
       && /unknown (sub)?command|unrecognized (sub)?command|no such (sub)?command|invalid (sub)?command|unknown (argument|option)|unexpected argument|not a valid (sub)?command|usage:/i
         .test(`${direct.stdout ?? ""}\n${direct.stderr ?? ""}`);
@@ -7155,7 +7105,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const envVars = options.env_vars ?? [];
     if (claudeRoot && envVars.includes("CLAUDE_CONFIG_DIR"))
       throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: CLAUDE_CONFIG_DIR in env_vars and configuration_root cannot be specified together.", 2);
-    const provider = kind === "opencode" ? signInProvider() : undefined;
+    const provider = signInProvider();
     const before: AgentAuthStatus = (!agyRelogin && options.relogin) || login ? { status: "unauthenticated", message: null } : await authStatus(kind, bin, cwd, rootEnv(process.env), provider, envVars);
     if (before.status === "failed") return result("failed", null, before.message);
     reloginSafety = await reloginSafetyOf(kind, bin, cwd, options.relogin === true ? undefined : before);
@@ -7192,7 +7142,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (!bin) return result("failed", null, `The official CLI for ${agentLabel(kind)} was not found.`);
     if (tokenFile) return claudeOauthTokenPresent(tokenFile) ? result("authenticated", null, null)
       : result("blocked", null, "token_file is missing. Start with agent_auth start.");
-    const checked = await authStatus(kind, bin, cwd, rootEnv(process.env), kind === "opencode" ? signInProvider() : undefined, options.env_vars);
+    const checked = await authStatus(kind, bin, cwd, rootEnv(process.env), signInProvider(), options.env_vars);
     reloginSafety = await reloginSafetyOf(kind, bin, cwd, checked);
     return result(checked.status === "authenticated" ? "authenticated" : checked.status === "failed" ? "failed" : "blocked",
       null, checked.message ?? (checked.status === "unauthenticated" ? "Official CLI authentication is required. Start with agent_auth start." : null),
@@ -7339,8 +7289,9 @@ export async function listAgentModels(
   kind: AgentKind,
   options: { cwd?: string | null; include_hidden?: boolean; configuration_root?: string; claude_login?: string; allowed_providers?: string[]; env_vars?: string[] } = {},
 ): Promise<AgentModelCatalog> {
-  if ((options.allowed_providers !== undefined || options.env_vars !== undefined) && kind !== "opencode")
-    throw new AitermError("allowed_providers and env_vars can only be used with the opencode-machine harness", 2);
+  const noProviders = harnessRefusal(agentHarness(kind), "allowed_providers");
+  if ((options.allowed_providers !== undefined || options.env_vars !== undefined) && noProviders)
+    throw new AitermError(noProviders.replace("allowed_providers", "allowed_providers and env_vars"), 2);
   const providers = options.allowed_providers === undefined ? undefined : checkOpenCodeProviders(options.allowed_providers);
   if ((options.configuration_root !== undefined || options.claude_login !== undefined) && kind !== "claude")
     throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: configuration_root and claude_login can only be used with the claude-code harness.", 2);
@@ -7352,14 +7303,7 @@ export async function listAgentModels(
   if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError(`cwd not found: ${cwd}`, 2);
   const bin = resolveAgentBin(kind);
   if (!bin) throw catalogUnavailable(agentLabel(kind), `The CLI for ${agentLabel(kind)} was not found`);
-  switch (kind) {
-    case "claude": return claudeModelChoices(bin, cwd, claudeEnv);
-    case "codex": return codexModelChoices(bin, options.include_hidden === true);
-    case "grok": return grokModelChoices(bin, cwd);
-    case "cursor": return cursorModelChoices(bin, cwd);
-    case "antigravity": return antigravityModelChoices(bin, cwd);
-    case "opencode": return openCodeModelChoices(bin, cwd, providers, options.env_vars ?? []);
-  }
+  return HARNESS_ADAPTERS[kind].models({ bin, cwd, env: claudeEnv, include_hidden: options.include_hidden === true, providers, env_vars: options.env_vars ?? [] });
 }
 
 async function inspectAgentIdleSettings(name: string, meta: AgentMetadata, expected: IdleSettings): Promise<boolean> {
@@ -7614,7 +7558,7 @@ async function switchAgentFast(name: string, meta: AgentMetadata, target: boolea
     recordAgentFast(meta, target);
     return target;
   }
-  if (isCursorMachine(meta)) {
+  if (harnessOf(meta) === "cursor-machine") {
     const state = readAcpMachineState(meta);
     const rawModel = meta.model ?? state?.current?.model ?? state?.started?.model ?? null;
     const baseModel = rawModel ? rawModel.replace(/-fast$/, "") : null;
@@ -7630,7 +7574,7 @@ async function switchAgentFast(name: string, meta: AgentMetadata, target: boolea
     recordAgentFast(meta, target);
     return target;
   }
-  if (isGrokMachine(meta)) {
+  if (harnessOf(meta) === "grok-machine") {
     const bin = meta.agent_executable ?? resolveAgentBin("grok");
     const state = readAcpMachineState(meta);
     const currentModel = meta.model ?? state?.current?.model ?? state?.started?.model ?? null;
@@ -8713,8 +8657,8 @@ async function configureAgentInLock(
   if (isCodexMachine(meta)) return configureCodexMachineSeat(name, meta, model, effort, fast, beforeChange);
   if (meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine")
     return configureAntigravityMachineSeat(name, meta, model, effort, fast, beforeChange);
-  if (isCursorMachine(meta)) return configureCursorMachineSeat(name, meta, model, effort, fast, beforeChange);
-  if (isGrokMachine(meta)) return configureGrokMachineSeat(name, meta, model, effort, fast, beforeChange);
+  if (harnessOf(meta) === "cursor-machine") return configureCursorMachineSeat(name, meta, model, effort, fast, beforeChange);
+  if (harnessOf(meta) === "grok-machine") return configureGrokMachineSeat(name, meta, model, effort, fast, beforeChange);
   if (meta.kind === "opencode") return configureOpenCodeSeat(name, meta, model, effort, fast, beforeChange);
   let seatEnv: NodeJS.ProcessEnv | null | undefined;
   const claudeSeatEnv = async () => seatEnv === undefined ? (seatEnv = await claudeSeatCatalogEnv(name, meta)) : seatEnv;
@@ -9243,13 +9187,9 @@ function withVerifiedAgentResumeTarget<T>(meta: AgentMetadata, body: () => T, al
 function confirmedAgentResumeRecipe(meta: AgentMetadata, lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin) {
   const unavailable = () => new AitermError("AGENT_RESUME_UNCONFIRMED: Could not verify the resume information of the saved hibernated conversation.", 2);
   const recipe = readAgentResumeRecipe(meta);
-  const expectedRoot = meta.kind === "codex" ? meta.codex_home
-    : meta.kind === "cursor" ? meta.cursor_home
-    : meta.kind === "grok" ? meta.grok_home
-    : meta.kind === "antigravity" ? meta.antigravity_home
-    // OpenCode's data directory is the OS user's, not a per-seat record.
-    : meta.kind === "opencode" ? recipe?.configuration_root
-    : meta.claude_home ?? claudeConfigDir();
+  const home = kindRow(meta.kind).record.home_field;
+  // A CLI without a home per seat (OpenCode) keeps its data in the OS user's directory, which no seat record holds.
+  const expectedRoot = home === undefined ? recipe?.configuration_root : meta[home] ?? (meta.kind === "claude" ? claudeConfigDir() : undefined);
   if (lifecycle.socket !== SOCK || !recipe || recipe.launch_id !== meta.launch_id || recipe.kind !== meta.kind
     || recipe.vendor_session_id !== meta.vendor_session_id || lifecycle.recipe_digest !== agentResumeRecipeDigest(recipe)
     || recipe.model !== meta.model || recipe.fast !== meta.fast || recipe.cwd !== meta.cwd || recipe.executable !== meta.agent_executable
@@ -9595,6 +9535,11 @@ const CLAUDE_LOGIN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
  * `secretValues` (E8, lifecycle-state-ownership 4c): the values agent_launch brought for the recipe's secret names (null = unset,
  * only the Claude login). Without them (pty_send, dispatch, vanished adopt) a recipe naming a secret is refused before any effect.
  */
+function recordMachineHarness(meta: HarnessRecord, harness: MachineHarness): void {
+  const field = harnessRow(harness).record_field;
+  if (field) meta[field] = harness;
+}
+
 /** a471: the recipe with the Claude harness of this wake applied (the same conversation resumes in either; none named keeps the saved). */
 function recipeWithHarness<T extends { kind: AgentKind; harness?: MachineHarness }>(recipe: T, want?: AgentHarness): T {
   if (want === undefined || harnessRow(want).kind !== recipe.kind) return recipe;
@@ -9603,8 +9548,8 @@ function recipeWithHarness<T extends { kind: AgentKind; harness?: MachineHarness
 }
 
 type AcpResumeOverrides = { auto_approve?: boolean; mcp_config?: Record<string, unknown>; retired_headers?: Set<string>; caller_mcp?: CallerMcpPrecedence;
-  /** opencode-machine: the fuel replaced as one set (the saved recipe with these fields). */
-  replacement?: Pick<AgentResumeRecipe, "allowed_providers" | "model" | "reasoning_effort" | "environment" | "secret_environment"> };
+  /** The fuel replaced as one set (the saved recipe with these fields). */
+  replacement?: FuelReplacement };
 
 function antigravityCallerSecretNames(config: Record<string, unknown> | null | undefined): Set<string> {
   return new Set(checkAntigravityCallerInput(null, config).flatMap(server => server.transport === "stdio" ? stdioEnvRefs(server)
@@ -9681,8 +9626,8 @@ async function settlePendingResume(name: string, current: AgentMetadata, attempt
 }
 
 async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot?: ClaudeConfigRoot,
-  secretValues?: Record<string, string | null>, claudeHarness?: "claude-code" | "claude-machine" | "codex-cli" | "codex-machine" | "cursor-cli" | "cursor-machine" | "grok-cli" | "grok-machine" | "antigravity-cli" | "antigravity-machine", antigravity?: AcpResumeOverrides, seatRole?: AgentSeatRole): Promise<AgentMetadata> {
-  const previous = loadAgentMetadata(name);
+  secretValues?: Record<string, string | null>, harness?: AgentHarness, antigravity?: AcpResumeOverrides, seatRole?: AgentSeatRole): Promise<AgentMetadata> {
+  const previous = loadAgentMetadata(name), adapter = HARNESS_ADAPTERS[previous.kind];
   readyTimeout ??= previous.kind === "codex" ? AGENT_TUI_FIRST_DRAW_TIMEOUT_MS : AGENT_TUI_READY_TIMEOUT_MS;
   let lifecycle: AgentLifecycle | AgentResumeRecoveryOrigin | null = readAgentLifecycle(previous);
   const uncertain = () => new AgentResumeError("AGENT_RESUME_UNCONFIRMED",
@@ -9738,8 +9683,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   const rooted = claudeRoot && stored.kind === "claude" ? { ...stored, configuration_root: claudeRoot.root,
     environment: { ...stored.environment, CLAUDE_CONFIG_DIR: claudeRoot.selector } } : stored;
   // a471: a wake that names the Claude harness takes it (the same conversation resumes in either); none named = the saved one.
-  const interfaced = recipeWithHarness(rooted, claudeHarness);
-  const caller = antigravity?.mcp_config === undefined ? null : applyCallerPrecedence(antigravity.mcp_config, ownMcpNames(previous, process.env));
+  const interfaced = recipeWithHarness(rooted, harness);
+  const caller = antigravity?.mcp_config === undefined ? null : applyCallerPrecedence(antigravity.mcp_config, new Set(adapter.ownMcpNames(previous, process.env)));
   if (caller) interfaced.caller_mcp_template = caller.config;
   // Values of this launch only; null = unset in the seat (the Claude login: it resumes on the root's own login).
   const recipe = { ...interfaced, environment: { ...interfaced.environment, ...Object.fromEntries(secretNames.map(key => [key, secretValues![key] ?? null])) } };
@@ -9797,52 +9742,23 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     if (cold) assertFailedCodexNativeAbsent(previous, coldTable);
     if (previous.kind === "codex" && codexResumeProofDigest(readCodexResumeProof(previous)) !== lifecycle.resume_proof_digest) throw uncertain();
     publishAgentGeneration(previous);
-    next = previous.kind === "claude"
-      ? createClaudeAgentMetadata(name, recipe.cwd, "none", null, null, lineage, recipe.model, recipe.reasoning_effort, undefined, recipe.settings_env ?? null)
-      : previous.kind === "cursor"
-        ? createCursorAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
-        : previous.kind === "grok"
-          ? createGrokAgentMetadata("grok", name, recipe.cwd, "none", previous.grok_auth_path ?? null, previous.write_scope, lineage)
-          : previous.kind === "antigravity"
-            ? createAntigravityAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
-            : previous.kind === "opencode"
-            ? createOpenCodeAgentMetadata(name, recipe.cwd, "none", previous.write_scope, lineage)
-            : createCodexAgentMetadata(name, recipe.cwd, "none", { model: recipe.model, effort: recipe.reasoning_effort }, previous.write_scope, lineage);
+    next = adapter.createRecord({ name, cwd: recipe.cwd, initial: "none", model: recipe.model, effort: recipe.reasoning_effort, write_scope: previous.write_scope, lineage,
+      previous, configuration_root: recipe.configuration_root, settings_env: recipe.settings_env });
     next.vendor_session_id = previous.vendor_session_id; next.resumed_from = previous.launch_id;
     next.launch_operation_id = previous.launch_operation_id; next.launch_request_digest = previous.launch_request_digest;
     next.model = recipe.model; next.fast = false; next.agent_executable = recipe.executable;
     if (previous.seat_role === "resident" || (seatRole === "resident" && previous.parent_session_id === "host-root" && previous.delegation_depth === 1)) {
       next.seat_role = "resident";
     }
-    if (recipe.harness === "claude-machine") next.claude_harness = "claude-machine";
-    if (recipe.harness === "codex-machine") next.codex_harness = "codex-machine";
-    if (recipe.harness === "cursor-machine") next.cursor_harness = "cursor-machine";
-    if (recipe.harness === "grok-machine") next.grok_harness = "grok-machine";
-    if (recipe.harness === "antigravity-machine") next.antigravity_harness = "antigravity-machine";
+    if (recipe.harness) recordMachineHarness(next, recipe.harness);
     const callerMcp = caller?.precedence ?? antigravity?.caller_mcp ?? previous.caller_mcp;
     if (callerMcp) next.caller_mcp = callerMcp;
     if (isAcpMachineSeat(next) && (antigravity?.auto_approve ?? previous.auto_approve) === true && previous.write_scope !== "read-only") next.auto_approve = true;
-    if (previous.claude_caller_prompt_file) next.claude_caller_prompt_file = previous.claude_caller_prompt_file;
-    if (previous.claude_caller_mcp_file) next.claude_caller_mcp_file = previous.claude_caller_mcp_file;
-    if (previous.codex_caller_prompt_file) next.codex_caller_prompt_file = previous.codex_caller_prompt_file;
-    if (previous.codex_caller_mcp_file) next.codex_caller_mcp_file = previous.codex_caller_mcp_file;
-    if (previous.cursor_caller_prompt_file) next.cursor_caller_prompt_file = previous.cursor_caller_prompt_file;
-    if (previous.cursor_caller_mcp_dir) next.cursor_caller_mcp_dir = previous.cursor_caller_mcp_dir;
-    if (previous.grok_caller_prompt_file) next.grok_caller_prompt_file = previous.grok_caller_prompt_file;
-    if (previous.grok_caller_mcp_file) next.grok_caller_mcp_file = previous.grok_caller_mcp_file;
-    if (previous.antigravity_caller_mcp_dir) next.antigravity_caller_mcp_dir = previous.antigravity_caller_mcp_dir;
+    for (const [field] of callerFiles(previous.kind)) if (previous[field]) next[field] = previous[field];
     if (isWin) next.windows_launch_exit_tracked = true;
-    if (next.kind === "claude") next.claude_home = recipe.configuration_root;
-    else if (next.kind === "cursor") next.cursor_home = recipe.configuration_root;
-    else if (next.kind === "grok") next.grok_home = recipe.configuration_root;
-    else if (next.kind === "antigravity") next.antigravity_home = recipe.configuration_root;
-    else if (next.kind === "codex") next.codex_home = recipe.configuration_root;
-    if (next.kind === "opencode") {
-      if (recipe.allowed_providers) next.opencode_providers = recipe.allowed_providers;
-      next.opencode_env_vars = Object.keys(recipe.environment);
-      if (previous.opencode_caller_prompt_file) next.opencode_caller_prompt_file = previous.opencode_caller_prompt_file;
-      if (previous.opencode_caller_mcp_file) next.opencode_caller_mcp_file = previous.opencode_caller_mcp_file;
-    }
+    const home = kindRow(next.kind).record.home_field;
+    if (home) next[home] = recipe.configuration_root;
+    adapter.limitTo?.(next, recipe.allowed_providers, Object.keys(recipe.environment));
     if (previous.write_scope !== undefined) next.write_scope = previous.write_scope;
     // A resumed fork stays read-only (ADR 0140): argv and env derive from fork_of.
     if (previous.fork_of) next.fork_of = previous.fork_of;
@@ -9877,11 +9793,10 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
         ...(next.kind === "grok" ? grokEnvEntries(next) : []),
         ...agentEnvEntries(next, name),
         ...seatForwardEntries(Object.keys(recipe.environment))];
-      if (recipe.caller_mcp_template && (next.kind === "grok" || next.kind === "antigravity")) {
+      if (recipe.caller_mcp_template && adapter.caller_template === "rewritten") {
         const seatEnv = new Map(environment);
-        const write = next.kind === "grok" ? writeGrokCallerFiles : writeAntigravityCallerFiles;
-        write(next, null, recipe.caller_mcp_template, key => seatEnv.get(key) ?? undefined);
-        if (next.antigravity_caller_mcp_dir !== previous.antigravity_caller_mcp_dir) writeAgentMetadata(next);
+        adapter.writeCaller(next, null, recipe.caller_mcp_template, key => seatEnv.get(key) ?? undefined);
+        if (callerFiles(next.kind).some(([field]) => next[field] !== previous[field])) writeAgentMetadata(next);
       }
       phase = "vendor_start";
       if (isCodexMachine(next)) endOwnLeftoverTuiCodex(next.vendor_session_id, leftoverTable && tableRows(leftoverTable));
@@ -10688,8 +10603,7 @@ function buildAgentCmd(
   if (kind === "codex") return buildCodexAgentCmd(bin, model, effort, prompt, meta);
   if (kind === "cursor") return buildCursorAgentCmd(bin, model, effort, prompt, meta, cursorFast);
   if (kind === "antigravity") return antigravityAgentArgv(bin, model, prompt, meta).map(shq).join(" ");
-  if (kind === "opencode") throw new AitermError("OpenCode runs only as the opencode-machine harness", 2);
-  return buildGrokAgentCmd(kind, bin, model, effort, prompt, meta);
+  return buildGrokAgentCmd(kind as "grok", bin, model, effort, prompt, meta);
 }
 
 /**
@@ -10770,9 +10684,9 @@ function buildAgentLaunchNote(
 ): string {
   if (kind === "claude") return claudeLaunchNote(model, effort, meta);
   if (kind === "cursor") return cursorLaunchNote(model, effort, meta);
-  if (kind === "antigravity" || kind === "opencode") return `model=${model ?? "CLI default"} effort=${effort ?? "CLI default"}.`;
-  if (kind !== "codex") return grokLaunchNote(kind, model, effort, meta);
-  return codexLaunchNote(model, effort, meta);
+  if (kind === "codex") return codexLaunchNote(model, effort, meta);
+  if (kind === "grok") return grokLaunchNote(kind, model, effort, meta);
+  return `model=${model ?? "CLI default"} effort=${effort ?? "CLI default"}.`;
 }
 
 function claudeLaunchRequestDigest({
@@ -10849,11 +10763,8 @@ export async function openAgent(
     append_system_prompt?: string | null;
     mcp_config?: Record<string, unknown> | null;
     settings_env?: Record<string, string> | null;
-    claude_harness?: "claude-code" | "claude-machine" | null;
-    codex_harness?: "codex-cli" | "codex-machine" | null;
-    cursor_harness?: "cursor-cli" | "cursor-machine" | null;
-    grok_harness?: "grok-cli" | "grok-machine" | null;
-    antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null;
+    /** Absent = the CLI's default harness; a resume then keeps the saved one. */
+    harness?: AgentHarness | null;
     allowed_providers?: string[] | null;
     seat_role?: AgentSeatRole;
     fork_of?: AgentForkOf;
@@ -10879,7 +10790,9 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
   // macOS: read the births of the created native without blocking; the closure then returns a promise.
   asyncBirths = false): Promise<() => [string, string] | Promise<[string, string]>> {
   assertNoDormantSession(opts.session_name);
-  const label = agentLabel(kind);
+  const label = agentLabel(kind), adapter = HARNESS_ADAPTERS[kind];
+  const harness = opts.harness ?? agentHarness(kind), terminalScreen = !isMachineHarness(harness);
+  const resumes = harnessRow(harness).without.resume === undefined;
   // 前提検証は session を作る前に全部済ませる（失敗の残骸 session を作らない）。
   // model/effort → bin → cwd の順: model/effort 検証は CLI 不在の端末でも同じ結果になる（テスト可能性）。
   let model: string | null = null;
@@ -10895,16 +10808,8 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
       throw new AitermError(`env_vars contains an invalid environment variable name: ${JSON.stringify(name)}`, 2);
     }
   }
-  if (effort && kind === "claude" && !CLAUDE_EFFORTS.has(effort)) {
-    throw new AitermError("Claude Code reasoning_effort must be one of low/medium/high/xhigh/max", 2);
-  }
-  if (kind === "cursor") validateCursorModelEffort(model, effort);
   const agentDone = !!opts.agent_done;
-  if (kind === "opencode") {
-    // OpenCode picks a model itself when none is given (a third-party free one when nothing is configured).
-    if (!model || !/^[^/\s]+\/\S+$/.test(model)) throw new AitermError("OpenCode requires model as <provider>/<model>", 2);
-    if (!agentDone) throw new AitermError("OpenCode runs only as the opencode-machine harness (agent_done:true)", 2);
-  }
+  adapter.checkLaunch?.({ model, effort, agent_done: agentDone });
   const allowedProviders = opts.allowed_providers == null ? null : checkOpenCodeProviders(opts.allowed_providers);
   const launchOperationId = opts.launch_operation_id == null
     ? null
@@ -10927,13 +10832,7 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
   // 継承lineageの破損はsession作成前にfail loudする。root callerにはhost-root/depth 1を割り当てる。
   const lineageSeed = readAgentLineageSeed();
   if (opts.seat_role === "resident" && (lineageSeed.parentSessionId !== "host-root" || lineageSeed.delegationDepth !== 1)) {
-    const requestedHarness = opts.claude_harness === "claude-machine" ? "claude-machine"
-      : opts.codex_harness === "codex-machine" ? "codex-machine"
-      : opts.cursor_harness === "cursor-machine" ? "cursor-machine"
-      : opts.grok_harness === "grok-machine" ? "grok-machine"
-      : opts.antigravity_harness === "antigravity-machine" ? "antigravity-machine"
-      : agentHarness(kind);
-    throw launchInputRefusal(requestedHarness, "seat_role:\"resident\" can only be used for a top-level host launch (host-root / depth 1). It cannot be specified for a nested delegated child seat.");
+    throw launchInputRefusal(harness, "seat_role:\"resident\" can only be used for a top-level host launch (host-root / depth 1). It cannot be specified for a nested delegated child seat.");
   }
   let bin: string | null;
   try {
@@ -10987,8 +10886,8 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
   const claudeEnv = claudeRoot ? withClaudeConfigRoot(process.env, claudeRoot) : claudeLaunchEnv();
   const claudeRootEntries: [string, string | null][] = claudeRoot ? [["CLAUDE_CONFIG_DIR", claudeRoot.selector]] : [];
   // No Claude pre-check (ADR 0020, 2026-11-11): it read this computer's login, not the seat's private-env credential; a logged-out Claude stops at its login screen.
-  if (kind === "cursor" && opts.cursor_harness !== "cursor-machine") await assertCursorAuthenticationReady(bin);
-  if (kind === "antigravity" && opts.antigravity_harness !== "antigravity-machine") {
+  if (kind === "cursor" && terminalScreen) await assertCursorAuthenticationReady(bin);
+  if (kind === "antigravity" && terminalScreen) {
     const auth = await antigravityAuthStatus(bin, cwd ?? process.cwd());
     if (auth.status === "unauthenticated") throw launchAuthRequired("antigravity-cli", `${auth.message}`);
     if (auth.status !== "authenticated") throw new AitermError(`ANTIGRAVITY_AUTH_REQUIRED: ${auth.message}`, 2);
@@ -11020,12 +10919,12 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
   }
   const binForCmd = agentBinForPaneShell(bin);
   const cwdForCmd = cwd ? paneCwdArgument(cwd) : cwd;
-  const grokAuthPath = agentDone && kind === "grok" ? resolveAndValidateGrokAuth(realGrokHome()) : null;
-  if (kind === "grok" && opts.grok_harness !== "grok-machine") {
+  if (agentDone) adapter.checkSignIn?.();
+  if (kind === "grok" && terminalScreen) {
     if (model) await assertGrokModelAvailable(bin, cwd ?? process.cwd(), model);
   }
   const cursorFast = kind === "cursor" && opts.cursor_fast === true;
-  if (kind === "cursor" && model && opts.cursor_harness !== "cursor-machine") {
+  if (kind === "cursor" && model && terminalScreen) {
     await assertCursorModelAvailable(bin, cwd ?? process.cwd(), model, effort, cursorFast);
   }
 
@@ -11082,74 +10981,33 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
         }
         const lineageContext = createAgentLineageContext(kind, sid, lineageSeed);
         const meta = agentDone
-          ? kind === "claude"
-            ? createClaudeAgentMetadata(
-                sid,
-                cwd,
-                opts.prompt ? "pending" : "none",
-                launchOperationId,
-                launchRequestDigest,
-                lineageContext,
-                model,
-                effort,
-                claudeRoot?.root,
-                opts.settings_env ?? null,
-              )
-            : kind === "codex"
-            ? createCodexAgentMetadata(sid, cwd, opts.prompt ? "pending" : "none", { model, effort }, writeScope, lineageContext)
-            : kind === "opencode"
-              ? createOpenCodeAgentMetadata(sid, cwd ?? process.cwd(), opts.prompt ? "pending" : "none", writeScope, lineageContext)
-            : kind === "antigravity"
-              ? createAntigravityAgentMetadata(sid, cwd ?? process.cwd(), opts.prompt ? "pending" : "none", writeScope, lineageContext)
-            : kind === "cursor"
-              ? createCursorAgentMetadata(sid, cwd, opts.prompt ? "pending" : "none", writeScope, lineageContext)
-              : createGrokAgentMetadata(kind, sid, cwd, opts.prompt ? "pending" : "none", grokAuthPath, writeScope, lineageContext)
+          ? adapter.createRecord({ name: sid, cwd, initial: opts.prompt ? "pending" : "none", model, effort, write_scope: writeScope, lineage: lineageContext,
+              operation: launchOperationId === null ? null : { id: launchOperationId, digest: launchRequestDigest! },
+              configuration_root: claudeRoot?.root, settings_env: opts.settings_env })
           : null;
         if (meta) {
           meta.agent_executable = bin;
           // Caller name precedence: a server the seat's own config defines stays its own unless the entry says replace.
           let callerMcp = opts.mcp_config ?? null;
           if (callerMcp !== null) {
-            const applied = applyCallerPrecedence(callerMcp, ownMcpNames(meta, claudeEnv), ownHttpOnlyNames(meta));
+            const applied = applyCallerPrecedence(callerMcp, new Set(adapter.ownMcpNames(meta, claudeEnv)), adapter.ownHttpOnlyNames?.(meta));
             callerMcp = applied.config;
             meta.caller_mcp = applied.precedence;
           }
-          if (meta.kind === "claude") writeClaudeCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
-          if (meta.kind === "codex") {
-            const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
-            assertCodexStdioEnv(callerMcp, name => seatEnv.get(name));
-            writeCodexCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp);
-          }
-          if (meta.kind === "grok" || meta.kind === "cursor" || meta.kind === "antigravity") {
-            // The seat's own environment: what ${NAME} in a header resolves to (and what a harness reads at run time).
-            const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
-            const write = meta.kind === "grok" ? writeGrokCallerFiles : meta.kind === "cursor" ? writeCursorCallerFiles : writeAntigravityCallerFiles;
-            write(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
-          }
-          if (meta.kind === "opencode") {
-            if (allowedProviders) meta.opencode_providers = allowedProviders;
-            meta.opencode_env_vars = envVars;
-            const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
-            writeOpenCodeCallerFiles(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
-          }
+          adapter.limitTo?.(meta, allowedProviders, envVars);
+          // The seat's own environment: what ${NAME} in a header resolves to (and what a harness reads at run time).
+          const seatEnv = new Map(agentEnvEntries(meta, sid, envVars));
+          adapter.writeCaller(meta, opts.append_system_prompt ?? null, callerMcp, name => seatEnv.get(name));
           if (opts.fork_of) meta.fork_of = opts.fork_of;
           if (opts.seat_role === "resident" && lineageContext.parentSessionId === "host-root" && lineageContext.delegationDepth === 1) {
             meta.seat_role = "resident";
           }
-          if (opts.claude_harness === "claude-machine" && meta.kind === "claude") meta.claude_harness = "claude-machine";
-          if (opts.codex_harness === "codex-machine" && meta.kind === "codex") meta.codex_harness = "codex-machine";
-          if (opts.cursor_harness === "cursor-machine" && meta.kind === "cursor") meta.cursor_harness = "cursor-machine";
-          if (opts.grok_harness === "grok-machine" && meta.kind === "grok") {
-            meta.grok_harness = "grok-machine";
-            // grok agent stdio assigns its own sessionId in session/new (unlike TUI --session-id).
-            meta.vendor_session_id = null;
-          }
-          if (opts.antigravity_harness === "antigravity-machine" && meta.kind === "antigravity") {
-            meta.antigravity_harness = "antigravity-machine";
-          }
+          if (isMachineHarness(harness)) recordMachineHarness(meta, harness);
+          // An ACP agent assigns its own sessionId in session/new (unlike the TUI --session-id).
+          if (harnessRow(harness).protocol === "acp") meta.vendor_session_id = null;
           if (opts.auto_approve === true && isAcpMachineSeat(meta)) meta.auto_approve = true;
           if (isWin) meta.windows_launch_exit_tracked = true;
-          if (kind === "claude" || kind === "codex" || isAcpMachineSeat(meta)) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
+          if (resumes) meta.cwd = kind === "claude" ? fs.realpathSync(cwd ?? process.cwd()) : path.resolve(cwd ?? process.cwd());
           // 席は通常の速度で始まる（Claude Code・Codexは起動の引数で明示する）。fast版のmodel IDで起こした時だけtrue。
           meta.fast = opts.fast_state === true;
           meta.model = opts.base_model !== undefined ? opts.base_model : model;
@@ -11163,13 +11021,8 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
             writeAgentResumeNative(meta, proof);
             initialLaunch = meta; initialProof = proof;
           }
-          const resumeRoot = kind === "claude" ? meta.claude_home!
-            : kind === "cursor" ? meta.cursor_home!
-            : kind === "grok" ? meta.grok_home!
-            : kind === "antigravity" ? meta.antigravity_home!
-            : kind === "opencode" ? openCodeDataDir(claudeEnv)
-            : meta.codex_home!;
-          try { captureAgentResumeTemplate(meta, effort, envVars, resumeRoot, claudeEnv, opts.settings_env ?? null, callerMcp); }
+          const resumeRoot = adapter.configurationRoot?.(claudeEnv) ?? meta[kindRow(kind).record.home_field!]!;
+          try { captureAgentResumeTemplate(meta, effort, envVars, resumeRoot, claudeEnv, opts.settings_env ?? null, adapter.caller_template ? callerMcp : null); }
           catch { process.stderr.write("aiterm: resume_template_unconfirmed\n"); }
           agentMetadataNegativeCache.delete(sid);
         }
@@ -11229,8 +11082,7 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
           : e instanceof NativeIdentityError && !nativeInputIssued();
         const failure = e instanceof ExecutionError || e instanceof AitermError && preInput ? e
           : telemetryOwnedFailure(vendorLauncherFailureCode(launchStage), e);
-        if (failure instanceof TelemetryOwnedError) failure.vendorLauncher = vendorLauncherDetail(
-          opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind), launchStage, e);
+        if (failure instanceof TelemetryOwnedError) failure.vendorLauncher = vendorLauncherDetail(harness, launchStage, e);
         // 起動コマンドを投入できなかった session は空のまま残る＝残骸を作らない。片付けてから元エラーを伝える。
         // Nothing was submitted: close the created native by its creation token, so a failing identity read cannot block it.
         const rollback = preInput ? createdNativeRollback() : null;
@@ -11276,8 +11128,8 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
       const receipt: NativeSessionReceipt = held;
       return readProcessStartsAsync([receipt.server_pid, receipt.pane_pid], process.platform).then(launchCreated);
     };
-    if (!agentDone || (!["claude", "codex", "opencode"].includes(kind) && opts.cursor_harness !== "cursor-machine" && opts.grok_harness !== "grok-machine" && opts.antigravity_harness !== "antigravity-machine")) return create();
-    const failed = (error: unknown) => freshLaunchFailure(error, opts.claude_harness === "claude-machine" ? "claude-machine" : opts.codex_harness === "codex-machine" ? "codex-machine" : agentHarness(kind));
+    if (!agentDone || !resumes) return create();
+    const failed = (error: unknown) => freshLaunchFailure(error, harness);
     const release = () => { if (initialAdmission) agentSendHeld.delete(initialAdmission.name); };
     try {
       const result = withNativeSessionCreation(opts.session_name ?? null, receipt => {
@@ -11380,68 +11232,24 @@ export function resolveForkSource(kind: AgentKind, from: { session_id: string; f
     write_ban, ...(first_input ? { first_input } : {}) }, cwd: main.cwd, ...(root ? { root } : {}) };
 }
 
-/** Names the seat's own harness config defines (launch-identity-input.md "Caller name precedence"). Cursor runs a caller
- * server as plugin-aiterm-caller-<name> beside its own, so nothing collides there. */
-function ownMcpNames(meta: AgentMetadata, claudeEnv: NodeJS.ProcessEnv): Set<string> {
-  const cwd = meta.cwd ?? process.cwd();
-  if (meta.kind === "claude") return claudeOwnMcpNames(claudeEnv, cwd);
-  if (meta.kind === "codex") return new Set(tomlMcpServerNames(path.join(meta.codex_home ?? realCodexHome(), "config.toml")));
-  if (meta.kind === "grok") return new Set(tomlMcpServerNames(grokUserConfigPath(meta.grok_home ?? realGrokHome())));
-  if (meta.kind === "antigravity") return new Set([
-    ...jsonMcpServerNames(path.join(process.env.HOME ?? os.homedir(), ".gemini", "config", "mcp_config.json")),
-    ...jsonMcpServerNames(path.join(cwd, ".agents", "mcp_config.json")),
-  ]);
-  return new Set();
-}
-
-/** Own servers a stdio caller entry cannot replace: Codex merges `-c` into the user's table and refuses `command` + `url`. */
-function ownHttpOnlyNames(meta: AgentMetadata): Set<string> | undefined {
-  return meta.kind === "codex" ? new Set([...codexUserServers(meta.codex_home ?? realCodexHome())].flatMap(([name, transport]) => transport === "http" ? [name] : [])) : undefined;
-}
-
 /** Caller launch fields refused from the arguments alone, before any session or file exists (phase "input"). */
 function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: string | null; mcp_config?: Record<string, unknown> | null;
   prompt?: string | null; throughline_source_session?: string | null; env_vars?: string[]; settings_env?: Record<string, string> | null;
   write_scope?: string;
   auto_approve?: boolean;
-  claude_harness?: "claude-code" | "claude-machine" | null; codex_harness?: "codex-cli" | "codex-machine" | null; cursor_harness?: "cursor-cli" | "cursor-machine" | null; grok_harness?: "grok-cli" | "grok-machine" | null; antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null; allowed_providers?: string[] | null }): void {
-  const harness = opts.claude_harness === "claude-machine" ? "claude-machine" as const
-    : opts.codex_harness === "codex-machine" ? "codex-machine" as const
-    : opts.cursor_harness === "cursor-machine" ? "cursor-machine" as const
-    : opts.grok_harness === "grok-machine" ? "grok-machine" as const
-    : opts.antigravity_harness === "antigravity-machine" ? "antigravity-machine" as const
-    : agentHarness(kind);
-  if (opts.claude_harness != null && kind !== "claude") throw launchInputRefusal(harness, "The claude-machine harness is for Claude Code only");
-  if (opts.codex_harness != null && kind !== "codex") throw launchInputRefusal(harness, "The codex-machine harness is for Codex only");
-  if (opts.cursor_harness != null && kind !== "cursor") throw launchInputRefusal(harness, "The cursor-machine harness is for Cursor only");
-  if (opts.grok_harness != null && kind !== "grok") throw launchInputRefusal(harness, "The grok-machine harness is for Grok only");
-  if (opts.antigravity_harness != null && kind !== "antigravity") throw launchInputRefusal(harness, "The antigravity-machine harness is for Antigravity only");
-  if (opts.auto_approve !== undefined && !["antigravity-machine", "cursor-machine", "grok-machine", "opencode-machine"].includes(harness))
-    throw launchInputRefusal(harness, "auto_approve can only be used with the antigravity-machine, cursor-machine, grok-machine and opencode-machine harnesses.");
-  if (opts.allowed_providers != null) {
-    if (kind !== "opencode") throw launchInputRefusal(harness, "allowed_providers can only be used with the opencode-machine harness. Remove it");
-    try { checkOpenCodeProviders(opts.allowed_providers); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
+  harness?: AgentHarness | null; allowed_providers?: string[] | null }): void {
+  const harness = opts.harness ?? agentHarness(kind), row = harnessRow(harness);
+  if (row.kind !== kind) throw launchInputRefusal(harness, `The ${harness} harness is for ${kindRow(row.kind).name} only`);
+  for (const feature of ["auto_approve", "allowed_providers", "write_scope", "settings_env"] as const) {
+    const refusal = opts[feature] == null ? null : harnessRefusal(harness, feature);
+    if (refusal) throw launchInputRefusal(harness, refusal);
   }
   if (opts.auto_approve === true && opts.write_scope === "read-only")
     throw launchInputRefusal(harness, "auto_approve:true cannot be specified for a read-only seat.");
-  if (opts.grok_harness === "grok-machine" && opts.write_scope !== undefined) {
-    throw launchInputRefusal("grok-machine", GROK_MACHINE_WRITE_SCOPE_UNSUPPORTED);
-  }
-  if (opts.settings_env != null) {
-    if (kind !== "claude") throw launchInputRefusal(harness, "settings_env can only be used with the Claude (claude-code, claude-machine) harnesses. Remove it");
-    try { checkSettingsEnv(opts.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
-  }
-  const namedValue = (name: string) => opts.env_vars?.includes(name) ? launchEnvValue(name) : undefined;
-  if (kind === "codex") return refuseCodexCallerInput(opts.append_system_prompt, opts.mcp_config, namedValue);
-  if (kind === "claude" && opts.mcp_config != null) {
-    try { applyCallerPrecedence(opts.mcp_config, new Set()); }
-    catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
-  }
-  if (kind !== "grok" && kind !== "cursor" && kind !== "antigravity" && kind !== "opencode") return;
   try {
-    const servers = (kind === "grok" ? checkGrokCallerInput : kind === "cursor" ? checkCursorCallerInput
-      : kind === "opencode" ? checkOpenCodeCallerInput : checkAntigravityCallerInput)(opts.append_system_prompt, opts.mcp_config);
-    assertCallerEnv(kind.toUpperCase() as "GROK" | "CURSOR" | "ANTIGRAVITY" | "OPENCODE", servers, namedValue, true);
+    if (opts.allowed_providers != null) checkOpenCodeProviders(opts.allowed_providers);
+    if (opts.settings_env != null) checkSettingsEnv(opts.settings_env);
+    HARNESS_ADAPTERS[kind].checkCaller(opts.append_system_prompt, opts.mcp_config, name => opts.env_vars?.includes(name) ? launchEnvValue(name) : undefined);
   } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
 }
 
@@ -11469,11 +11277,8 @@ export async function openAgentWithInitialPrompt(
     append_system_prompt?: string | null;
     mcp_config?: Record<string, unknown> | null;
     settings_env?: Record<string, string> | null;
-    claude_harness?: "claude-code" | "claude-machine" | null;
-    codex_harness?: "codex-cli" | "codex-machine" | null;
-    cursor_harness?: "cursor-cli" | "cursor-machine" | null;
-    grok_harness?: "grok-cli" | "grok-machine" | null;
-    antigravity_harness?: "antigravity-cli" | "antigravity-machine" | null;
+    /** Absent = the CLI's default harness; a resume then keeps the saved one. */
+    harness?: AgentHarness | null;
     allowed_providers?: string[] | null;
     seat_role?: AgentSeatRole;
     fork_from?: { session_id: string; fork_id?: string } | null;
@@ -11539,21 +11344,12 @@ export async function openAgentWithInitialPrompt(
           if (opts.require_existing_resume) throw new AgentResumeUnavailableError(name);
           throw error;
         }
-        // opencode-machine: giving allowed_providers replaces providers, model, effort and env_vars as one set.
-        let replacement: AcpResumeOverrides["replacement"];
+        const adapter = HARNESS_ADAPTERS[kind];
         const saved_recipe = recipe;
-        if (previous.kind === "opencode" && kind === "opencode" && opts.allowed_providers != null) {
-          const model = opts.model?.trim();
-          if (!model || !/^[^/\s]+\/\S+$/.test(model)) throw new AitermError("Replacing allowed_providers requires model as <provider>/<model>", 2);
-          const names = [...new Set(opts.env_vars ?? [])];
-          const secrets = names.filter(isSecretEnvName).sort();
-          replacement = { allowed_providers: checkOpenCodeProviders(opts.allowed_providers), model, reasoning_effort: opts.reasoning_effort ?? null,
-            environment: Object.fromEntries(names.filter(key => !isSecretEnvName(key)).map(key => [key, launchEnvValue(key) ?? null])),
-            ...(secrets.length ? { secret_environment: secrets } : {}) };
-          recipe = { ...recipe, secret_environment: undefined, ...replacement };
-        }
-        const agyResume = opts.antigravity_harness === "antigravity-machine";
-        const agyMcp = agyResume ? opts.mcp_config ?? undefined : undefined;
+        const replacement = kind === previous.kind && opts.allowed_providers != null
+          ? adapter.replaceOnResume?.fuel({ ...opts, allowed_providers: opts.allowed_providers }) : undefined;
+        if (replacement) recipe = { ...recipe, secret_environment: undefined, ...replacement };
+        const agyMcp = opts.harness === "antigravity-machine" ? opts.mcp_config ?? undefined : undefined;
         const newHeaderSecrets = antigravityCallerSecretNames(agyMcp);
         const oldHeaderSecrets = agyMcp === undefined ? new Set<string>() : antigravityCallerSecretNames(recipe.caller_mcp_template);
         // The forwarded header names belong to the replacement config. Other saved credentials are
@@ -11563,8 +11359,8 @@ export async function openAgentWithInitialPrompt(
         const expectedEnv = [...Object.keys(recipe.environment), ...recipeSecretNames(recipe).filter(key => !retiredHeaders.has(key)),
           ...(opts.env_vars ?? []).filter(key => newHeaderSecrets.has(key))];
         if (kind !== previous.kind || sourceSessionId !== null
-          || (recipe.harness === "antigravity-machine" && opts.antigravity_harness === "antigravity-cli")
-          || (opts.allowed_providers != null && previous.kind !== "opencode")
+          || (recipe.harness === "antigravity-machine" && opts.harness === "antigravity-cli")
+          || (opts.allowed_providers != null && !replacement)
           || (opts.model != null && opts.model.trim() !== recipe.model)
           || (opts.reasoning_effort != null && opts.reasoning_effort.trim() !== recipe.reasoning_effort)
           || (opts.fast != null && opts.fast !== recipe.fast)
@@ -11600,26 +11396,25 @@ export async function openAgentWithInitialPrompt(
           const file = kind === "claude" ? previous.claude_caller_mcp_file : previous.codex_caller_mcp_file;
           const saved = (file ? JSON.parse(fs.readFileSync(file, "utf8")).mcpServers : {}) as Record<string, unknown>;
           const merged = mergeResumeCallerServers(saved, (opts.mcp_config.mcpServers ?? {}) as Record<string, unknown>,
-            previous.caller_mcp?.dropped ?? [], ownHttpOnlyNames(previous));
+            previous.caller_mcp?.dropped ?? [], adapter.ownHttpOnlyNames?.(previous));
           if (file) (kind === "claude" ? writeClaudeCallerFiles : writeCodexCallerFiles)({ ...previous }, null, { ...opts.mcp_config, mcpServers: merged.servers });
           resumedCallerMcp = { dropped: merged.dropped, replaced: previous.caller_mcp?.replaced ?? [] };
         }
-        // Ask OpenCode before anything changes, so a refused model, provider or key leaves the seat stopped with its old recipe.
+        // Ask the CLI before anything changes, so a refused model, provider or key leaves the seat stopped with its old recipe.
         if (replacement) {
           try {
-            await assertOpenCodeOffers(saved_recipe.executable, saved_recipe.cwd, replacement.allowed_providers!, opts.env_vars ?? [],
-              replacement.model!, replacement.reasoning_effort);
+            await adapter.replaceOnResume!.check(saved_recipe, replacement, opts.env_vars ?? []);
           } catch (error) {
-            // The probe writes the token before OpenCode's message, so the first match is its own.
+            // The probe writes the token before the CLI's message, so the first match is its own.
             const reason = /reason=(?:provider_unavailable|sign_in_required) /.exec((error as Error).message)?.[0];
             if (!reason) throw error;
-            throw new AgentResumeError("AGENT_RESUME_FAILED", `${reason}OpenCode did not open a session, so nothing was changed.`, name, previous.launch_id);
+            throw new AgentResumeError("AGENT_RESUME_FAILED", `${reason}${kindRow(kind).name} did not open a session, so nothing was changed.`, name, previous.launch_id);
           }
         }
         if (preparedLifecycle) commitWorkingAgentResume(previous, preparedLifecycle);
         let resumed: AgentMetadata;
         try {
-          resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.claude_harness ?? opts.codex_harness ?? opts.cursor_harness ?? opts.grok_harness ?? opts.antigravity_harness ?? undefined,
+          resumed = await resumeAgentInLock(name, opts.ready_timeout ?? undefined, rootChange, secretValues, opts.harness ?? undefined,
             // mcp_config and retired_headers are empty except for antigravity-machine.
             { auto_approve: opts.auto_approve, mcp_config: agyMcp, retired_headers: retiredHeaders, caller_mcp: resumedCallerMcp, replacement }, opts.seat_role);
         } catch (error) {
@@ -11682,37 +11477,31 @@ export async function openAgentWithInitialPrompt(
     append_system_prompt: opts.append_system_prompt ?? null,
     mcp_config: opts.mcp_config ?? null,
     settings_env: opts.settings_env ?? null,
-    claude_harness: opts.claude_harness ?? null,
-    codex_harness: opts.codex_harness ?? null,
-    cursor_harness: opts.cursor_harness ?? null,
-    grok_harness: opts.grok_harness ?? null,
-    antigravity_harness: opts.antigravity_harness ?? null,
+    harness: opts.harness ?? null,
     allowed_providers: opts.allowed_providers ?? null,
     seat_role: opts.seat_role,
     ...(fork ? { fork_of: fork.fork_of } : {}),
   };
+  const harness = opts.harness ?? agentHarness(kind), terminalScreen = !isMachineHarness(harness);
   // GrokとCursorは、起動の --model の値を利用者の既定へ書く（Cursorは版による）。起動の前後で、直前の値へ戻す。
   const launch = async (): Promise<[string, string]> => {
     // Before the user-config lock: it counts as abandoned after 120 s, and the wait in the CLI's queue must not use that up.
     const create = await prepareAgentLaunch(kind, openOptions, true);
     const admitted = async (): Promise<[string, string]> => {
       const created = await takeLaunchTurn(create);
-      if (openOptions.claude_harness === "claude-machine") await assertClaudeMachineCameUp(created[0]);
-      if (openOptions.codex_harness === "codex-machine") await assertCodexMachineCameUp(created[0]);
-      if (openOptions.cursor_harness === "cursor-machine") await assertAcpMachineCameUp(created[0], "Cursor");
-      if (openOptions.grok_harness === "grok-machine") await assertAcpMachineCameUp(created[0], "Grok");
-      if (openOptions.antigravity_harness === "antigravity-machine") await assertAcpMachineCameUp(created[0], "Antigravity");
-      if (kind === "opencode") await assertAcpMachineCameUp(created[0], "OpenCode");
+      if (harness === "claude-machine") await assertClaudeMachineCameUp(created[0]);
+      if (harness === "codex-machine") await assertCodexMachineCameUp(created[0]);
+      if (harnessRow(harness).protocol === "acp") await assertAcpMachineCameUp(created[0], kindRow(kind).name);
       return created;
     };
-    if (kind === "grok" && openOptions.grok_harness !== "grok-machine") {
+    if (kind === "grok" && terminalScreen) {
       const configPath = grokUserConfigPath(realGrokHome());
       // Grokは起動完了の直後に書く（入力待ちと読める頃には書き終えている）。
       return launchKeepingUserDefaults(configPath, {
         restore: restoreGrokDefaults(configPath), written: grokDefaultsWritten, mustWrite: () => false, ready: grokTuiReady,
       }, admitted);
     }
-    if (kind === "cursor" && openOptions.model && openOptions.cursor_harness !== "cursor-machine") {
+    if (kind === "cursor" && openOptions.model && terminalScreen) {
       const configPath = cursorUserConfigPath(realCursorHome());
       // Cursorは、既定のmodelを設定に持つ端末（selectedModel の項目がある）で、起動の --model を既定へ書く。書くのは、入力待ちになった後の事がある。
       return launchKeepingUserDefaults(configPath, {

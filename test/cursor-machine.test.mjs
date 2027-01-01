@@ -28,7 +28,6 @@ import {
   latestAcpCompletion,
   observeAcpDone,
 } from "../dist/harnesses/acp-seat.js";
-import { cursorMachineLaunchArgv, cursorMachineResumeArgv } from "../dist/harnesses/cursor-machine.js";
 import { machineSeatDriver } from "../dist/machine-seat.js";
 
 const TINY_PNG = Buffer.from(
@@ -274,7 +273,7 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
     assert.equal(driver?.vendor, "cursor");
     assert.equal(driver?.protocol, "acp");
 
-    const launchArgv = cursorMachineLaunchArgv("/usr/bin/cursor-agent", null, null, null, meta);
+    const launchArgv = driver.launchArgv("/usr/bin/cursor-agent", null, null, null, meta);
     assert.ok(launchArgv.includes("--auth-method"));
     assert.equal(launchArgv[launchArgv.indexOf("--auth-method") + 1], "cursor_login");
     assert.equal(launchArgv[launchArgv.indexOf("--initial-mode") + 1], "ask");
@@ -282,11 +281,11 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
     assert.ok(launchArgv.includes("acp"));
     assert.ok(launchArgv.includes("--steer-call"));
     assert.ok(!launchArgv.includes("--auto-approve"), "read-only never auto-approves");
-    assert.ok(cursorMachineLaunchArgv("/usr/bin/cursor-agent", null, null, null, { ...meta, write_scope: undefined, auto_approve: true }).includes("--auto-approve"));
-    assert.ok(cursorMachineResumeArgv("/usr/bin/cursor-agent", null, null, { ...meta, write_scope: undefined, auto_approve: true, vendor_session_id: "saved" }).includes("--auto-approve"));
+    assert.ok(driver.launchArgv("/usr/bin/cursor-agent", null, null, null, { ...meta, write_scope: undefined, auto_approve: true }).includes("--auto-approve"));
+    assert.ok(driver.resumeArgv("/usr/bin/cursor-agent", null, null, { ...meta, write_scope: undefined, auto_approve: true, vendor_session_id: "saved" }).includes("--auto-approve"));
 
     assert.throws(
-      () => cursorMachineResumeArgv("/usr/bin/cursor-agent", null, null, meta),
+      () => driver.resumeArgv("/usr/bin/cursor-agent", null, null, meta),
       /AGENT_RESUME_UNSUPPORTED/,
     );
 
@@ -336,7 +335,7 @@ test("cursor-machine public launch, image send, stream fence, cancel+permission,
     const [openedSid, , cursor1] = await openAgentWithInitialPrompt("cursor", {
       session_name: sid,
       cwd: dir,
-      cursor_harness: "cursor-machine",
+      harness: "cursor-machine",
       prompt: "TURN_ONE_HELLO",
     });
     assert.equal(openedSid, sid);
@@ -460,7 +459,7 @@ test("cursor-machine public read-only stream enforcement stays in force on fresh
     await openAgentWithInitialPrompt("cursor", {
       session_name: sid,
       cwd: dir,
-      cursor_harness: "cursor-machine",
+      harness: "cursor-machine",
       write_scope: "read-only",
     });
     const meta1 = loadAgentMetadata(sid);
@@ -489,7 +488,7 @@ test("cursor-machine public read-only stream enforcement stays in force on fresh
     await openAgentWithInitialPrompt("cursor", {
       session_name: sid,
       cwd: dir,
-      cursor_harness: "cursor-machine",
+      harness: "cursor-machine",
       require_existing_resume: true,
     });
     const meta2 = loadAgentMetadata(sid);
@@ -537,7 +536,7 @@ test("cursor-machine startup settings rejection fails without prompt, and startu
       () => openAgentWithInitialPrompt("cursor", {
         session_name: sidReject,
         cwd: dir,
-        cursor_harness: "cursor-machine",
+        harness: "cursor-machine",
         write_scope: "read-only",
         prompt: "MUST_NOT_BE_SENT",
       }),
@@ -554,7 +553,7 @@ test("cursor-machine startup settings rejection fails without prompt, and startu
     const launchPromise = openAgentWithInitialPrompt("cursor", {
       session_name: sidPerm,
       cwd: dir,
-      cursor_harness: "cursor-machine",
+      harness: "cursor-machine",
       write_scope: "read-only",
       prompt: "AFTER_STARTUP_PERM",
     }).then(res => { launchSettled = true; return res; });
@@ -697,7 +696,7 @@ test("cursor-machine auto_approve is saved, reaches the host, and follows the ca
   const previous = process.env.CURSOR_AGENT_BIN;
   process.env.CURSOR_AGENT_BIN = bin;
   const sid = `cursor-approve-${process.pid}`;
-  const open = extra => openAgentWithInitialPrompt("cursor", { session_name: sid, cwd: dir, cursor_harness: "cursor-machine", ...extra });
+  const open = extra => openAgentWithInitialPrompt("cursor", { session_name: sid, cwd: dir, harness: "cursor-machine", ...extra });
   const turn = async () => {
     const sent = await sendAgentMessage(sid, "TURN");
     assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: sent.event_cursor })).outcome, "done");

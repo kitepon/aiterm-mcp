@@ -7446,13 +7446,13 @@ async function assertCodexFastSupported(bin: string, codexHome: string, model: s
   }
 }
 
-/** 起動の前の確かめ。設定の誤り（対応していないmodel、IDとの食い違い）はここで断り、席を作らない。 */
 /** The environment a Claude seat's settings are read with: a config folder given on the private line counts. */
 function claudeLaunchEnv(): NodeJS.ProcessEnv {
   const dir = privateEnvValue("CLAUDE_CONFIG_DIR");
   return dir === undefined ? process.env : { ...process.env, CLAUDE_CONFIG_DIR: dir };
 }
 
+/** 起動の前の確かめ。設定の誤り（対応していないmodel、IDとの食い違い）はここで断り、席を作らない。 */
 async function planLaunchFast(
   kind: AgentKind,
   o: { model: string | null; effort: string | null; fast: boolean | null; cwd: string | null },

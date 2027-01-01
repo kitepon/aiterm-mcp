@@ -91,13 +91,22 @@ test("a change during a read is seen at the next look", { timeout: 20_000 }, asy
 });
 
 test("input that still reads idle is read at every look until the busy mark shows", { timeout: 20_000 }, async t => {
-  const w = world(t); w.add("a");
+  const w = world(t); w.polled = true; w.add("a");
   const c = w.caller(); await c.call();
   w.touch("a");
   await sleep(200);
   w.set("a", { turn: running("late-mark") }); // no further file change
   await c.call();
   assert.equal(c.held.get("a").turn.turn_id, "late-mark");
+});
+
+test("a machine seat is read once per change: its state file says busy", { timeout: 20_000 }, async t => {
+  const w = world(t); w.add("a");
+  const c = w.caller(); await c.call();
+  w.reads.length = 0;
+  w.touch("a");
+  await sleep(300);
+  assert.deepEqual(w.reads, ["a"]);
 });
 
 test("a new conversation file (first turn, /new, next day) is a reason to read", { timeout: 20_000 }, async t => {

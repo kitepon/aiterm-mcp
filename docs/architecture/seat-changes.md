@@ -48,7 +48,7 @@ One watch per process and per (`include`, `env_keys`, exclusion list). The first
 | launched, resumed, hibernated, closed | the stamp of the agents directory; then its names and the seats' records |
 | turn start or end | its state, activity or event file changed; or its conversation file changed while the held turn is not running |
 | a conversation file that is new (first turn, `/new`, next day) | the stamp of the folder where the harness makes them, for live screen seats; the seat's file is looked up again at each read |
-| input typed, or conversation written, and the turn still reads idle | every look for 15 s. Aiterm records an input before it presses Enter (up to 5 s before, on Cursor), and a screen shows busy a moment after the record |
+| input typed, or conversation written, and the turn still reads idle (screen seats and `codex-machine`; the other machine seats write busy and idle in their state file, which is a reason by itself) | every look for 15 s. Aiterm records an input before it presses Enter (up to 5 s before, on Cursor), and a screen shows busy a moment after the record |
 | turn runs (screen seats and `codex-machine`, whose turn is read from the rollout), is not readable, or contradicts the host's state file | every 5 s |
 | terminal, host or CLI ended, nothing written | signal 0 to the pane process and to the host or CLI process; one found dead is forgotten, so it is a reason once. Where psmux gives no pane process, its registry file |
 | own work | one process table every 5 s, for seats whose turn runs or whose last `own_work` is not zero or not readable, and once for every seat that was read (a turn can begin and end between two looks) |

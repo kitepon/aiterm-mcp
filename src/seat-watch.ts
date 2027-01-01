@@ -225,7 +225,8 @@ class SeatWatch<R extends WatchRow> {
         if (at === conversationAt && turn === "running") return;
         reason = true;
         // Input typed or conversation written while the turn still reads idle: the screen may show busy a moment later.
-        if (turn === "idle" && at <= conversationAt) seat.fastUntil = now + FAST_MS;
+        // A machine seat's own state file says busy, and that write is a reason by itself.
+        if (seat.files!.polled && turn === "idle" && at <= conversationAt) seat.fastUntil = now + FAST_MS;
       });
       const live = seat.pids.filter(alive);
       if (live.length < seat.pids.length) { seat.pids = live; reason = true; }

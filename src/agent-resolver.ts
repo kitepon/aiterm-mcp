@@ -107,6 +107,8 @@ function windowsControlCommand(bin: string, args: string[]): { command: string; 
 }
 
 async function startControlCommand(bin: string, args: string[], options: AgentControlOptions, gone: () => void): Promise<SpawnSyncReturns<string>> {
+  // A seat's saved path was taken before the switch.
+  if (options.kind === "cursor") bin = cursorOwnBin(bin);
   const gui = await runInMacGuiAsync(bin, args, options);
   if (gui) { gone(); return gui; }
   const { command, argv, shell } = windowsControlCommand(bin, args);
@@ -211,6 +213,20 @@ export function resolveWinPaneShell(shell: string): string {
   );
 }
 
+/** Cursor's background update relinks `cursor-agent` to the Grok Build CLI (agent-host); its own CLI stays under versions/. */
+export function cursorOwnBin(bin: string): string {
+  const versions = path.join(process.env.HOME ?? os.homedir(), ".local", "share", "cursor-agent", "versions");
+  let names: string[];
+  try {
+    if (!/^agent-host(-|$)/.test(path.basename(fs.realpathSync(bin)))) return bin;
+    names = fs.readdirSync(versions);
+  } catch {
+    return bin;
+  }
+  const own = names.sort().reverse().map(name => path.join(versions, name, "cursor-agent")).find(isUsableExecutableFile);
+  return own ?? bin;
+}
+
 export function resolveAgentBin(kind: AgentKind): string | null {
   const home = process.env.HOME ?? os.homedir();
   const [envVar, rel, name] =
@@ -246,7 +262,7 @@ export function resolveAgentBin(kind: AgentKind): string | null {
     );
   }
   for (const cand of defaultCandidates) {
-    if (isUsableAgentExecutableFile(cand)) return resolveWindowsCodexShim(kind, cand);
+    if (isUsableAgentExecutableFile(cand)) return kind === "cursor" ? cursorOwnBin(cand) : resolveWindowsCodexShim(kind, cand);
   }
   const w = spawnSync(isWin ? helperExecutable("where.exe") : "which", [name as string], {
     encoding: "utf8",
@@ -259,7 +275,7 @@ export function resolveAgentBin(kind: AgentKind): string | null {
       ? [...found.filter((p) => /\.(?:exe|com|cmd|bat)$/i.test(p)), ...found.filter((p) => !/\.(?:exe|com|cmd|bat)$/i.test(p))]
       : found;
     for (const resolved of ordered) {
-      if (isUsableAgentExecutableFile(resolved)) return resolveWindowsCodexShim(kind, resolved);
+      if (isUsableAgentExecutableFile(resolved)) return kind === "cursor" ? cursorOwnBin(resolved) : resolveWindowsCodexShim(kind, resolved);
     }
   }
   return null;

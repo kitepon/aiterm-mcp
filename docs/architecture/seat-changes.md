@@ -22,13 +22,15 @@ BellTeam reads every seat with `pty_list {include: ["turn", "own_work"]}` every 
 | `gone` | with `full: false`: names of seats that left the list |
 
 - A row is the whole row of today: `current_command` (also `hibernated`, `vanished`), `launch_id`, `turn`, `own_work`, `limit_end` and the rest. There is no second event format. A row replaces the held row of the same `session_id`.
+- Every field counts as a change except `attached`, `width` and `height`. `last_input_at` moves once per input Aiterm types, not per keystroke; `own_work` is looked at every 5 s for all seats in one pass. So the rate is one answer per turn start, turn end, input, launch or close, and at most one per 5 s for own work, however many seats work.
+- An agent seat keeps its `harness` while Aiterm has its record: also when its CLI has exited and the shell is back, and when it is `vanished`. If the record goes and the terminal stays, the row comes once more with `harness: null`. A seat that leaves the list (closed, or vanished where today's list does not show it) is in `gone`.
 - No `cursor`, or one this Aiterm process does not know (restart, reconnect, other `include`, other exclusion list, failed file watch): the whole list at once, `full: true`. That is the one full read.
 - Nothing changed until `wait_ms`: `sessions: []`, `gone: []`, `full: false`. It states that the held list is right at `observed_at`.
 - The cursor names a state, not a queue. An answer that never arrived is given again, because the caller repeats its old cursor. Changes between two calls arrive merged, latest row only: turn A ended and B began = one row with B's `turn_id`, and the caller ends A. Order cannot be wrong.
 - `unreadable_sessions` is complete in every answer, and a seat entering or leaving it ends the wait. Such a seat is neither changed nor gone.
 - There is no `_meta["aiterm/seat_turns"]`, with or without `wait_ms`: it was removed in 0.70.119. Rows carry no `route_since`; that comes from `forward_status` / `ensure_forward` (`ready_at`). Seats on a terminal are in the list of that terminal's Aiterm, read with `remote`.
 - Changes of plain terminals (no harness) are not reported.
-- Without `wait_ms` nothing changes, for any caller.
+- Without `wait_ms` nothing changes, for any caller: the seats are read at that moment, never taken from the held rows. A plain `pty_list` after `agent_launch` or `pty_close` returned shows that change, as today.
 
 **Terminals.** The same call with `remote` runs on that machine's Aiterm; the relay passes arguments and answer through. `pty_list` already has a warm connection of its own there. That connection is renewed after 10 minutes, which costs one full answer.
 
@@ -43,7 +45,7 @@ One watch per process and per (`include`, `exclusions`). The first call with `wa
 | seat launched, resumed, hibernated, closed | its record files in the agents directory | none (file events) |
 | turn of a machine seat | its state file, when `state` differs | none |
 | turn of a screen seat | its activity, event and conversation files; while it runs or is unreadable, also every 5 s | none |
-| terminal or host killed, nothing written | signal 0 to the known pane process, every 2 s | no program started |
+| terminal, host or CLI ended, nothing written | signal 0 to the known pane and harness processes, every 2 s | no program started |
 | own work | one process table every 5 s, for seats whose turn runs or whose last `own_work` is not zero or not readable, and once after a turn ends | none |
 
 Stream and input files, which grow all through a turn, are not a reason. On Windows, which does not report appends, sizes of the live seats' files are compared as `fileChanges` does today. The reads themselves are the existing ones (`readSeatTurns` on its worker, `seatOwnWork`). The two sweeps that `pty_list` runs today run at the start of each call, so at least every 30 s.
@@ -106,7 +108,7 @@ Nothing is stored on disk. A restart begins at none, and the caller's cursor is 
 
 One call open at a time per machine; on each answer, apply it and call again. On an error, call again after a pause with the same cursor.
 
-1. **Keep a table of the rows.** A row is sent only when it changes in Aiterm. What the caller drops on its own events (in BellTeam: configuration, close or launch, new session, new member) it fills again from its table, so it evaluates the whole table on every answer and on its own timer. In BellTeam the lost-route retries, the stream readers and the `exitedLaunches` override run from that table too.
+1. **Keep a table of the rows.** A row is sent only when it changes in Aiterm. What the caller drops on its own events (in BellTeam: configuration, close or launch, new session, new member) it fills again from its table, so it evaluates the whole table on every answer and on its own timer. (BellTeam's held seat list, PR 5244, is the exception: after its own launch or close it drops the list and reads one plain `pty_list`.) In BellTeam the lost-route retries, the stream readers and the `exitedLaunches` override run from that table too.
 2. **Date a row by the arrival of the answer that carried it**, in the caller's own order, never by the start of the call: a call is open for up to 30 s, and a read dated by its start would be dropped although it is never sent again. A held row keeps its date. `observed_at` is information only; a terminal's clock is another machine's.
 3. An empty answer confirms the whole table, so it renews the freshness (15 s in BellTeam).
 

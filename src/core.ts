@@ -86,7 +86,7 @@ import { isCursorMcpClient } from "aiterm-steer-delivery";
 import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
-import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readRuntimeProcessesWithin, readProcessTableAhead, type ProcessTable, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readRuntimeProcessesWithin, readProcessTableAhead, type ProcessTable, readProcessIdentities, readProcessStates, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 import { recordRuntimeError, type RuntimeErrorCode } from "./runtime-error-store.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
@@ -2162,21 +2162,10 @@ function tableRows(table?: ProcessTable): RuntimeProcess[] {
   return table ? table.rows : readRuntimeProcesses();
 }
 
-/** `table` is the macOS table read ahead by an async caller (readProcessTableAhead); without it the table is read in place. */
-function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable) {
-  assertSessionName(name);
+/** The session's first pane as tmux reports it now, or null when the session is not there. */
+function readPaneProcess(name: string): { panePid: number; dead: boolean } | null {
   // A verified frame already proved this session, and the targeted read below verifies it again.
-  const listed = hasVerifiedNativeSessionTarget(name) || nativeSessionExists(name);
-  const result: SessionObservation = {
-    schema: "aiterm.pty-observe-result.v1", session_id: name, observed_at: new Date().toISOString(),
-    exists: listed, harness: null, launch_id: null, state: "missing", reason: "session_missing",
-    pane_alive: false, harness_alive: null, pane_process: null, harness_process: null, process_identity: null,
-    token_hint: null, pending_child_deliveries: null,
-    activity: { cursor: null, output_changed: null, cpu_seconds: null, cpu_delta_seconds: null, cpu_delta_complete: null,
-      background_cpu_seconds: null, background_cpu_delta_seconds: null, background_cpu_delta_complete: null,
-      post_startup_process_count: null, background_tasks: null },
-  };
-  if (!listed) return { result, native: null };
+  if (!hasVerifiedNativeSessionTarget(name) && !nativeSessionExists(name)) return null;
   const pane = tmux("display-message", "-p", "-t", name, "#{pane_pid}\t#{pane_dead}");
   if (pane.code !== 0) throw new PaneReadFailure("Cannot get pane liveness information", 2);
   const [pidText, dead] = pane.stdout.trim().split("\t");
@@ -2187,10 +2176,30 @@ function observeSessionNative(name: string, tableUnknown = false, table?: Proces
     if (!hasVerifiedNativeSessionTarget(name)) failure.sessionGone = nativeSessionPresence(name) === false;
     throw failure;
   }
+  return { panePid, dead: dead === "1" };
+}
+
+/** `table` is a table read ahead by the caller (readProcessTableAhead, or readSeatTurns' one table); without it the table is
+ * read in place. */
+function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable) {
+  assertSessionName(name);
+  const pane = readPaneProcess(name);
+  const listed = pane !== null;
+  const result: SessionObservation = {
+    schema: "aiterm.pty-observe-result.v1", session_id: name, observed_at: new Date().toISOString(),
+    exists: listed, harness: null, launch_id: null, state: "missing", reason: "session_missing",
+    pane_alive: false, harness_alive: null, pane_process: null, harness_process: null, process_identity: null,
+    token_hint: null, pending_child_deliveries: null,
+    activity: { cursor: null, output_changed: null, cpu_seconds: null, cpu_delta_seconds: null, cpu_delta_complete: null,
+      background_cpu_seconds: null, background_cpu_delta_seconds: null, background_cpu_delta_complete: null,
+      post_startup_process_count: null, background_tasks: null },
+  };
+  if (!pane) return { result, native: null };
+  const { panePid, dead } = pane;
   const meta = tryLoadAgentMetadata(name);
   result.harness = meta ? agentHarness(meta) : null;
   result.launch_id = meta?.launch_id ?? null;
-  if (dead === "1") {
+  if (dead) {
     result.state = "dead"; result.reason = "pane_dead"; result.harness_alive = meta ? false : null;
     return { result, native: null };
   }
@@ -4865,6 +4874,12 @@ export function readSeatTurns(sessionIds: string[]): SeatTurnsResult {
     if (native.unread.includes(name)) throw new PaneReadFailure("Cannot get the session list: a session was not read", 2);
     return !native.rows.some(([listed]) => listed === name);
   };
+  // One process table for the call, read when the first seat needs it, failed or not.
+  let read: ProcessTable | undefined;
+  const table = (): ProcessTable => {
+    if (!read) try { read = { rows: readRuntimeProcesses() }; } catch (error) { read = { error }; }
+    return read;
+  };
   for (const name of sessionIds) {
     const meta = tryLoadAgentMetadata(name);
     if (!meta) continue;
@@ -4873,8 +4888,8 @@ export function readSeatTurns(sessionIds: string[]): SeatTurnsResult {
       const state = agentDormantState(meta);
       turn = state ? (state === "hibernated" && observeDormantSeat(name, meta, state, () => !vanished(name)).state === "hibernated"
           ? { state: "idle" } : null)
-        : meta.kind === "codex" ? codexSeatTurn(meta) ?? freshCodexSeatTurn(meta)
-        : meta.kind === "claude" && vanished(name) ? { state: "idle" } : readManagedSeatTurn(meta);
+        : meta.kind === "codex" ? codexSeatTurn(meta) ?? freshCodexSeatTurn(meta, () => observeSession(name, undefined, table()).state)
+        : meta.kind === "claude" && vanished(name) ? { state: "idle" } : readManagedSeatTurn(meta, table);
     } catch { /* 読めない席は、分からないまま返す */ }
     if (turn === SPAN_HELD) { unread.push(name); continue; }
     if (meta.kind !== "codex") observedAt.set(name, performance.now());
@@ -4950,14 +4965,16 @@ function managedSpanStart(meta: AgentMetadata): string | null {
   try { return interimFromToken(interimFromNow(meta, agentCompletionCursor(meta))); } catch { return null; }
 }
 
-function readManagedSeatTurn(meta: AgentMetadata): ManagedSeatTurn | null | typeof SPAN_HELD {
+function readManagedSeatTurn(meta: AgentMetadata, table: () => ProcessTable): ManagedSeatTurn | null | typeof SPAN_HELD {
   const started = performance.now();
   const result = withManagedSpan(meta, file => {
     const conversation = managedSeatConversation(meta);
     if (!conversation) return null;
     const proof = readAgentResumeNative(meta);
     if (proof) verifyAgentResumeNative(meta, proof);
-    const before = observeSessionNative(meta.aiterm_session);
+    let before = observeSessionNative(meta.aiterm_session, false, table());
+    // A pane started after the shared table was read is not in it: read again for this seat.
+    if (before.result.reason === "native_pane_process_unresolved") before = observeSessionNative(meta.aiterm_session);
     const live = before.result;
     if (live.pane_alive !== true || live.harness_alive !== true || !live.pane_process || !live.harness_process
       || before.native?.agent?.stopped === true || live.launch_id !== meta.launch_id) return null;
@@ -4966,10 +4983,10 @@ function readManagedSeatTurn(meta: AgentMetadata): ManagedSeatTurn | null | type
       if (captured.code !== 0) return null;
       const evidence = parentPaneEvidence(meta.kind, machineSeatDriver(meta)?.observerScreen(meta) ?? captured.stdout);
       const terminal = managedSeatTerminal(meta);
-      const observedAfter = observeSessionNative(meta.aiterm_session), after = observedAfter.result;
+      const after = readPaneProcess(meta.aiterm_session);
+      const [paneNow, harnessNow] = readProcessStates([live.pane_process!, live.harness_process!]);
       if (proof) verifyAgentResumeNative(meta, proof);
-      if (after.pane_alive !== true || after.harness_alive !== true || observedAfter.native?.agent?.stopped === true
-        || !isDeepStrictEqual(after.pane_process, live.pane_process) || !isDeepStrictEqual(after.harness_process, live.harness_process)
+      if (!after || after.dead || after.panePid !== live.pane_process!.pid || !paneNow || !harnessNow || harnessNow.stopped
         || !isDeepStrictEqual(loadAgentMetadata(meta.aiterm_session), meta)
         || managedSeatConversation(meta) !== conversation || agentDormantState(meta) !== null
         || performance.now() - started >= 15_000) return null;

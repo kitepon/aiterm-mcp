@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: reading the turns of the agent seats no longer starts `ps` three times for every seat. One process table serves the whole read, and the check after the screen capture reads only the pane and harness processes.
+
 ## [0.70.215] - 2027-01-01
 
 - Added: `pty_list` takes `wait_ms` (0-30000) and `cursor`. The call waits until an agent seat's row or `unreadable_sessions` changes, and answers only the changed rows with `cursor`, `full` and `gone`. A call without them answers as before.

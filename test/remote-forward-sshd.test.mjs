@@ -27,7 +27,10 @@ test("seat forward keeper, Windows: the scripts record the session above them an
   const rt = await import("../dist/remote-terminal.js");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-sshd-")), fake = path.join(dir, "sshd.exe");
   fs.copyFileSync(process.execPath, fake);
-  const env = { ...process.env, USERPROFILE: dir };
+  // The runner's PATH lacks Windows PowerShell, which a real terminal's cmd has.
+  const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === "PATH") ?? "PATH";
+  const env = { ...process.env, USERPROFILE: dir,
+    [pathKey]: `${path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0")};${process.env[pathKey]}` };
   const sessions = [];
   t.after(() => { for (const session of sessions) session.kill(); });
   const session = async command => {

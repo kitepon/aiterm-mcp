@@ -2122,8 +2122,6 @@ function observeDormantSeat(name: string, meta: AgentMetadata, state: NonNullabl
   try { confirmedAgentResumeRecipe(meta, lifecycle); }
   catch { result.reason = "resume_unconfirmed"; return result; }
   // Discard the old pane's cursor; hibernation proves absence, not an activity delta.
-  if (!isDeepStrictEqual(loadAgentMetadata(name), meta) || agentDormantState(meta) !== "hibernated"
-    || nativeExists()) return result;
   // A seat whose native vanished (container replaced) and was adopted at send/launch is not an idle seat (Kiro, 2026-11-13).
   result.state = "hibernated"; result.reason = "origin" in lifecycle && lifecycle.origin === "restart" ? "native_vanished" : "idle_timeout";
   result.pane_alive = false; result.harness_alive = false; result.pending_child_deliveries = 0;
@@ -3017,7 +3015,6 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
     const token = lockForClose();
     try {
       assertNativeAbsent();
-      if (tryLoadAgentMetadata(name) || !isTornHibernatedRecord(name)) throw refused("torn_record_changed");
       return finish(false); // only the record is left: no native session to kill
     } finally { releaseOwnedLock(agentSendLockPath(name), token); }
   }
@@ -3034,9 +3031,6 @@ function closeSessionInternal(name: string, observeDependency = true, o: { letHa
       if (lifecycle && lifecycle.socket !== SOCK) throw refused("lifecycle_socket_mismatch");
       // A failed resume is over; only a running or published one still owns the seat.
       if (attempt && attempt.state !== "failed") throw refused(`resume_attempt:${attempt.state}`);
-      if (!isDeepStrictEqual(loadAgentMetadata(name), meta)) throw refused("metadata_changed");
-      if (!isDeepStrictEqual(readAgentLifecycle(meta), lifecycle)) throw refused("lifecycle_changed");
-      if (!isDeepStrictEqual(readAgentResumeAttempt(meta), attempt)) throw refused("resume_attempt_changed");
       assertNativeAbsent();
       return finish(false);
     } finally { releaseOwnedLock(agentSendLockPath(name), token); }
@@ -3403,11 +3397,6 @@ function readClaudeOperationMarker(meta: AgentMetadata): ClaudeOperationMarker |
     throw new AitermError(`Cannot check the Claude operation marker: ${(error as Error).message}`, 2);
   }
   try {
-    // parse する入力の上限だけ残す（owner・link 数・mode・O_NOFOLLOW の検査は撤去した）。
-    const st = fs.fstatSync(fd);
-    if (st.size > 1024) {
-      throw new AitermError("The Claude operation marker is too large", 2);
-    }
     let value: any;
     try {
       value = JSON.parse(fs.readFileSync(fd, "utf8"));
@@ -8239,9 +8228,7 @@ export async function configureAgent(
         throw new ExecutionError("EXECUTION_STALE_GENERATION");
     };
     const configure = async () => {
-      checkGeneration();
       const result = await withAgentSendLock(name, async () => {
-        checkGeneration();
         const current = loadAgentMetadata(name), saved = readAgentResumeTemplate(current);
         if (readAgentLifecycle(current) || agentDormantState(current))
           throw new AitermError("AGENT_RESUME_REQUIRED: Resume the saved conversation seat with agent_launch before changing settings. Settings were not changed.", 2);
@@ -8376,14 +8363,8 @@ type ConfigureReceiptWithReadback = AgentConfigureResult & {
 async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
   beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
   if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no fast switch. Settings were not changed.");
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && state.session_id === meta.vendor_session_id ? state : null;
-  };
-  const initial = idle();
-  if (!initial) return null;
+  const initial = readAcpMachineState(meta);
+  if (!(initial?.ready && initial.state === "idle" && initial.session_id === meta.vendor_session_id)) return null;
   let options = initial.started?.config_option_ids ?? [];
   let values: { id?: unknown; currentValue?: unknown }[] | undefined;
   let confirmedFamily: string | null = null;
@@ -8392,7 +8373,6 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
     if (value === null) continue;
     if (!options.includes(configId))
       throw new AitermError(`ANTIGRAVITY_ACP_CONFIG_UNSUPPORTED: ${configId} is not among this seat's settings.`, 2);
-    if (!idle()) throw agentConfigureNotReady(name);
     const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
     beforeChange();
     beforeConfigurationEffect();
@@ -8433,13 +8413,8 @@ async function configureAntigravityMachineSeat(name: string, meta: AgentMetadata
 async function configureOpenCodeSeat(name: string, meta: AgentMetadata, model: string | null, effort: string | null, fast: boolean | null,
   beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
   if (fast === true) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "OpenCode has no fast switch. Settings were not changed.");
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && state.session_id === meta.vendor_session_id ? state : null;
-  };
-  if (!idle()) return null;
+  const state = readAcpMachineState(meta);
+  if (!(state?.ready && state.state === "idle" && state.session_id === meta.vendor_session_id)) return null;
   let values: { id?: unknown; currentValue?: unknown }[] = [];
   const current = (id: string): string | null => {
     const value = values.find(option => option?.id === id)?.currentValue;
@@ -8447,7 +8422,6 @@ async function configureOpenCodeSeat(name: string, meta: AgentMetadata, model: s
   };
   for (const [configId, value] of [["model", model], ["effort", effort]] as const) {
     if (value === null) continue;
-    if (!idle()) throw agentConfigureNotReady(name);
     const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
     beforeChange();
     beforeConfigurationEffect();
@@ -8484,20 +8458,13 @@ async function configureCursorMachineSeat(name: string, meta: AgentMetadata, mod
       }
     }
   }
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && (!meta.vendor_session_id || state.session_id === meta.vendor_session_id) ? state : null;
-  };
-  const initial = idle();
-  if (!initial) return null;
+  const initial = readAcpMachineState(meta);
+  if (!(initial?.ready && initial.state === "idle" && (!meta.vendor_session_id || initial.session_id === meta.vendor_session_id))) return null;
   const rawEffectiveModel = model ?? meta.model ?? initial.current?.model ?? initial.started?.model ?? null;
   const baseModel = rawEffectiveModel ? rawEffectiveModel.replace(/-fast$/, "") : null;
   const effectiveFast = fast ?? (meta.fast === true);
   const modelArg = baseModel ? cursorModelArgument(baseModel, effort, effectiveFast) : null;
   if (modelArg) {
-    if (!idle()) throw agentConfigureNotReady(name);
     const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
     beforeChange();
     beforeConfigurationEffect();
@@ -8540,14 +8507,8 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
       }
     }
   }
-  const idle = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id || observeSessionGeneration(name).launch_id !== meta.launch_id)
-      throw new ExecutionError("EXECUTION_STALE_GENERATION");
-    const state = readAcpMachineState(meta);
-    return state?.ready && state.state === "idle" && (!meta.vendor_session_id || state.session_id === meta.vendor_session_id) ? state : null;
-  };
-  const initial = idle();
-  if (!initial) return null;
+  const initial = readAcpMachineState(meta);
+  if (!(initial?.ready && initial.state === "idle" && (!meta.vendor_session_id || initial.session_id === meta.vendor_session_id))) return null;
   if (!model && fast !== null && bin) {
     const currentModel = meta.model ?? initial.current?.model ?? initial.started?.model ?? null;
     if (currentModel) {
@@ -8569,7 +8530,6 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
     const request: Record<string, unknown> = configIds.includes("model")
       ? { subtype: "set_config_option", configId: "model", value: nextModel }
       : { subtype: "set_model", modelId: nextModel };
-    if (!idle()) throw agentConfigureNotReady(name);
     const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
     beforeChange();
     beforeConfigurationEffect();
@@ -8588,7 +8548,6 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
   if (effort) {
     if (configIds.length > 0 && !configIds.includes("reasoning_effort"))
       throw new AitermError("GROK_ACP_CONFIG_UNSUPPORTED: reasoning_effort is not among this model's settings.", 2);
-    if (!idle()) throw agentConfigureNotReady(name);
     const offset = fs.statSync(agentAcpMachineFilePath(name, meta.launch_id, "stream")).size;
     beforeChange();
     beforeConfigurationEffect();
@@ -8642,10 +8601,6 @@ async function configureAgentInLock(
   if (meta.kind === "opencode") return configureOpenCodeSeat(name, meta, model, effort, fast, beforeChange);
   let seatEnv: NodeJS.ProcessEnv | null | undefined;
   const claudeSeatEnv = async () => seatEnv === undefined ? (seatEnv = await claudeSeatCatalogEnv(name, meta)) : seatEnv;
-  // A close or relaunch can come during an awaited vendor check: nothing is changed on another launch.
-  const sameLaunch = () => {
-    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
-  };
   // Codexは回答を流している間、動作中の行を出さない（ADR 0101）。送信と同じく記録の番の開始を見て、動いている席へ命令を打たない。
   // A running Claude turn is changed in place only for model/effort(low-max), with no goal running (model-configuration.md, b8).
   let inTurn = false;
@@ -8688,7 +8643,6 @@ async function configureAgentInLock(
     const current = antigravityCurrentModel(captureScreen(name, AGENT_TUI_READY_LINES), catalog);
     if (!current) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: Could not confirm the seat's current model", 2);
     const requested = await resolveAntigravityModel(catalog, model, effort, current, () => antigravityModelChoices(bin, cwd));
-    sameLaunch();
     const target = catalog.models.find(item => item.id === requested)!;
     if (target.id !== current) {
       const config = path.join(meta.antigravity_home!, "settings.json");
@@ -8792,7 +8746,6 @@ async function configureAgentInLock(
         }
       }
     }
-    sameLaunch();
     // Cursor TUIの `/model <base model>` はmodelを直接切り替える一方、flatten済みcatalog ID
     // （例: gpt-5.6-luna-high）を渡すとno matchesのfilter画面へ入る。effortは標準model pickerの
     // parameter editorで選び、同じsessionと会話contextを保つ。
@@ -8855,7 +8808,6 @@ async function configureAgentInLock(
         }
       }
     }
-    sameLaunch();
     if (model || effort) {
       // `/model` はGrokが利用者の既定（[models].default）へも書くので、切り替えの直前の値へ戻す。
       beforeChange();
@@ -9249,7 +9201,6 @@ async function prepareColdCodexRecovery(meta: AgentMetadata): Promise<AgentResum
   assertFailedCodexNativeAbsent(meta, await readProcessTableAhead());
   const attempt = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: meta.resumed_from })!;
   const proof = captureCodexRecoveryProof(meta);
-  assertFailedCodexNativeAbsent(meta, await readProcessTableAhead());
   if (!isDeepStrictEqual(loadAgentMetadata(meta.aiterm_session), meta) || !isDeepStrictEqual(failedCodexResumeRecipe(meta), recipe))
     throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const value: AgentResumeRecoveryOrigin = { schema: "aiterm.agent-resume-recovery-origin.v1", launch_id: meta.launch_id,
@@ -9257,7 +9208,6 @@ async function prepareColdCodexRecovery(meta: AgentMetadata): Promise<AgentResum
     recipe_digest: agentResumeRecipeDigest(readAgentResumeRecipe(meta)!), resume_proof_digest: codexResumeProofDigest(proof),
     previous_native_digest: agentResumeRecordDigest(native) };
   writeAgentResumeRecoveryOrigin(meta, value);
-  if (!isDeepStrictEqual(confirmedAgentResumeRecoveryOrigin(meta), value)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   return value;
 }
 
@@ -9403,8 +9353,6 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
     launch_id: meta.launch_id, socket: SOCK, at: new Date().toISOString(), anchor: `restart:${meta.launch_id}`,
     recipe_digest: agentResumeRecipeDigest(recipe), ...(proof ? { resume_proof_digest: codexResumeProofDigest(proof) } : {}) };
   confirmedAgentResumeRecipe(meta, lifecycle);
-  absent();
-  if (!isDeepStrictEqual(loadAgentMetadata(meta.aiterm_session), meta)) throw unavailable();
   return lifecycle;
 }
 
@@ -9858,7 +9806,6 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
       const failed = await applyLaunchFast(name, resumed);
       if (failed || resumed.fast !== true) throw uncertain();
     }
-    if (loadAgentMetadata(name).launch_id !== resumed.launch_id) throw uncertain();
     phase = "ready_save";
     saveResumeReady(previous, resumed, { ...saved, launch_id: resumed.launch_id }, attempt!);
     return resumed;
@@ -10993,8 +10940,6 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
     const unreadableBirths = (births: ProcessStart[]) =>
       `AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=creation_process_start_unreadable(${births.find(birth => !birth.start)?.detail})`;
     const create = (): [string, string] | Promise<[string, string]> => {
-      // The name can have been taken or gone dormant while the vendor check was awaited.
-      assertNoDormantSession(opts.session_name);
       if (launchOperationId !== null && sessionExists(opts.session_name as string)) {
         requireMatchingClaudeLaunch(opts.session_name as string, launchOperationId, launchRequestDigest as string);
         return existingAgentLaunchResult("claude", opts.session_name as string, model, effort);

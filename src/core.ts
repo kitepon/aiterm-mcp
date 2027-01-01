@@ -10560,7 +10560,10 @@ async function dispatchAgentTurnInLock(
     direct: pendingSend?.direct,
     ...(pendingSend && !pendingSend.direct ? { checkInput: (started: boolean, table?: ProcessTable) => assertAgentSendHarness(name, meta, started, false, table) } : {}),
     beforePaste: () => {
-      if (pendingSend?.direct && meta.kind === "claude" && readClaudeOperationMarker(meta)) throw new DirectSendMissed(true);
+      // A marker on an idle host is an ended turn's leftover: the ordered path looks at the seat, then releases it.
+      if (pendingSend?.direct && meta.kind === "claude" && readClaudeOperationMarker(meta)) {
+        throw new DirectSendMissed(readClaudeMachineState(meta)?.state !== "idle");
+      }
       captureExecutionSendBoundary({ launch: { session_id: name, launch_id: meta.launch_id }, boundary: {
         event_cursor: startOffset, operation_id: operationId, turn_id: null, steer_id: null } });
       recordInterimBoundary(meta, startOffset, operationId);

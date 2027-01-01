@@ -185,6 +185,22 @@ test("host: interrupt, goal and overrides are control lines answered on the stre
   assert.equal(JSON.parse(t.stream.at(-1)).ok, false);
 });
 
+test("host: an interrupt with end_commands terminates what that turn left running and nothing else; a plain one only interrupts", () => {
+  for (const end of [false, true]) {
+    const t = makeHost();
+    t.ready();
+    const started = (turnId, id) => t.child({ method: "item/started", params: { threadId: "T1", turnId, item: { type: "commandExecution", id } } });
+    t.input({ type: "user", message: { role: "user", content: "go" } });
+    t.reply(t.calls("turn/start")[0], { turn: { id: "TURN1" } });
+    started("TURN1", "mine");
+    t.input({ type: "control", request_id: "c", request: { subtype: "interrupt", ...(end ? { end_commands: true } : {}) } });
+    t.reply(t.calls("turn/interrupt")[0], {});
+    if (!end) { assert.equal(t.calls("thread/backgroundTerminals/list").length, 0); continue; }
+    t.reply(t.calls("thread/backgroundTerminals/list")[0], { data: [{ itemId: "earlier", processId: "1" }, { itemId: "mine", processId: "2" }] });
+    assert.deepEqual(t.calls("thread/backgroundTerminals/terminate").map(call => call.params), [{ threadId: "T1", processId: "2" }]);
+  }
+});
+
 test("host: plan mode is a per-turn collaborationMode carrying the model; it is what offers the question tool", () => {
   const t = makeHost();
   t.ready();

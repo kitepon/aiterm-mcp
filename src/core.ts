@@ -1552,17 +1552,25 @@ function readInterruptionTarget(name: string): { kind: AgentKind; launch_id: str
  * replacement from receiving the key. This never closes or clears a session. */
 export function interruptSessionNow(name: string, expectedLaunchId?: string): PtyKeyResult | { session_id: string; outcome: "idle" } {
   assertSessionName(name);
+  if (seatNotRunning(name, expectedLaunchId)) return { session_id: name, outcome: "idle" };
+  // The stop button must remain immediate, including during a normal send.
+  return withAgentNativeOperation(name, false, () => interruptSessionNowInNative(name, expectedLaunchId));
+}
+/** The one "not running" test of the stop key and the goal pause: confirmed hibernation, or a readable native list with no
+ * session of that name. It runs before the native-target checks, which refuse a saved seat whose terminal is gone. */
+function seatNotRunning(name: string, expectedLaunchId?: string): boolean {
   const meta = tryLoadAgentMetadata(name);
-  if (meta && agentDormantState(meta) === "hibernated") {
+  const state = meta && agentDormantState(meta);
+  if (meta && state === "hibernated") {
     const observed = observeSession(name);
     if (observed.state === "hibernated") {
       if (observed.launch_id !== meta.launch_id || expectedLaunchId && expectedLaunchId !== meta.launch_id)
         throw new ExecutionError("EXECUTION_STALE_GENERATION");
-      return { session_id: name, outcome: "idle" };
+      return true;
     }
   }
-  // The stop button must remain immediate, including during a normal send.
-  return withAgentNativeOperation(name, false, () => interruptSessionNowInNative(name, expectedLaunchId));
+  // A resume in progress may be about to create the session.
+  return state !== "resuming" && state !== "unknown" && nativeKnownAbsent(name);
 }
 function interruptSessionNowInNative(name: string, expectedLaunchId?: string): PtyKeyResult | { session_id: string; outcome: "idle" } {
   assertSessionName(name);
@@ -8178,6 +8186,14 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
 export async function pauseAgentGoalForStop(target: { session_id: string; launch_id?: string }): Promise<{
   status: "paused" | "already_inactive" | "no_goal" | "unsupported" | "unavailable" | "outcome_unknown"; reason?: string;
 }> {
+  const name = target.session_id;
+  // A seat that is not running has no goal loop to pause. An unreadable state is not "not running".
+  try {
+    if (seatNotRunning(name, target.launch_id)) {
+      if (target.launch_id && interruptionLaunchId(name) !== target.launch_id) return { status: "unavailable", reason: "generation_replaced" };
+      return { status: "already_inactive" };
+    }
+  } catch { return { status: "unavailable", reason: "goal_seat_state_unavailable" }; }
   if (!target.launch_id) return { status: "unavailable", reason: "goal_launch_unavailable" };
   const input = { session_id: target.session_id, launch_id: target.launch_id };
   const before = await agentGoal({ ...input, action: "inspect" });
@@ -9333,14 +9349,14 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
     if (!retained || !template || template.state !== "confirmed"
       || (meta.vendor_session_id && meta.vendor_session_id !== retained.session_id)
       || (meta.model && meta.model !== retained.model) || (template.model && template.model !== retained.model)
-      || template.reasoning_effort !== retained.effort || template.cwd !== meta.cwd || template.executable !== meta.agent_executable
+      || (template.reasoning_effort && template.reasoning_effort !== retained.effort) || template.cwd !== meta.cwd || template.executable !== meta.agent_executable
       || template.configuration_root !== meta.codex_home) throw unavailable();
     bindCodexTranscriptSession(meta);
     if (meta.vendor_session_id !== retained.session_id) throw unavailable();
     meta.model = retained.model;
     writeAgentMetadata(meta);
-    writeAgentResumeTemplate(meta, { ...template, model: retained.model,
-      ...(retained.effort === null ? { reasoning_effort_source: "vendor_default" as const } : {}) });
+    writeAgentResumeTemplate(meta, { ...template, model: retained.model, reasoning_effort: retained.effort,
+      reasoning_effort_source: retained.effort === null ? "vendor_default" as const : undefined });
   }
   if (!meta.vendor_session_id) throw unavailable();
   const recipe = refreshAgentResumeRecipe(meta);

@@ -4,10 +4,11 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as core from "./core.js";
-import { goalOriginFromHost } from "./agent-goal.js";
+import { goalOriginFromHost, GOAL_ORIGIN_PRIVATE_ENV } from "./agent-goal.js";
+import { privateEnvValue } from "./private-env.js";
 import { immediateStopInputSchema, immediateStopResultSchema, interruptKnownSessions, interruptKnownSessionsAndGoals } from "./execution-immediate-stop.js";
 import { boundTerminalTarget } from "./remote-terminal.js";
-import { acceptRemote, callRemoteTool } from "./remote.js";
+import { acceptRemote, callRemoteTool, REMOTE_CLIENT_NAME } from "./remote.js";
 import { parseCompactArgument, remoteInputSchema, type RemoteTarget } from "./remote-contract.js";
 
 /** What the stop reads and does; every piece is injectable for tests and defaults to the real one. */
@@ -17,7 +18,11 @@ export interface StopDependencies {
   sendKey?: (session: string, expectedLaunchId?: string) => unknown;
   pauseGoal?: Parameters<typeof interruptKnownSessionsAndGoals>[1]["pauseGoal"];
 }
-type Target = { session_id: string; status: "sent" | "failed" | "idle"; error?: string };
+type Target = z.infer<typeof immediateStopResultSchema>["targets"][number];
+
+/** The user's goal origin relayed by the Aiterm that holds this terminal's binding (private line only, remote-terminal.md R5). */
+export const relayedGoalOrigin = (client: string | undefined): "user" | undefined =>
+  client === REMOTE_CLIENT_NAME && privateEnvValue(GOAL_ORIGIN_PRIVATE_ENV) === "user" ? "user" : undefined;
 
 /** One stop key to a terminal seat, only while it runs a turn (an idle Claude would take C-c as input). */
 async function stopTerminalSeat(session: string, given?: RemoteTarget): Promise<Target> {
@@ -32,8 +37,23 @@ async function stopTerminalSeat(session: string, given?: RemoteTarget): Promise<
   }
 }
 
+/** A terminal seat's goal is paused by that terminal's Aiterm, by the same rules as here. A terminal that cannot answer
+ * (unreachable, or too old to take the relayed origin) still gets the stop key, and its goal stays unconfirmed. */
+async function stopTerminalSeatAndGoal(session: string, given?: RemoteTarget): Promise<Target[]> {
+  try {
+    const answered = await callRemoteTool(given ?? boundTerminalTarget(session)!, "agent_stop", { session_id: session, pause_goals: true }, 60_000,
+      { [GOAL_ORIGIN_PRIVATE_ENV]: "user" });
+    if (!answered.isError) return immediateStopResultSchema.parse(answered.structuredContent).targets;
+  } catch { /* the key below reports what this terminal can still do */ }
+  return [{ ...await stopTerminalSeat(session, given), goal_pause: "unavailable", goal_error: "TERMINAL_GOAL_UNCONFIRMED" }];
+}
+
 export function registerAgentStop(server: McpServer, options: { stop?: StopDependencies; goalOrigin?: (extra: { _meta?: unknown; requestId?: unknown }) => "user" | "automatic" } = {}): void {
   const dependencies = options.stop ?? {};
+  const goalOrigin = (extra: any): "user" | "automatic" => {
+    const client = server.server.getClientVersion()?.name;
+    return relayedGoalOrigin(client) ?? (options.goalOrigin ? options.goalOrigin(extra) : goalOriginFromHost(client, extra._meta, server.server.getClientCapabilities()));
+  };
   async function localStop(args: any, extra?: any) {
     const stop = {
       children: dependencies.children ?? core.agentSessionChildren,
@@ -41,8 +61,7 @@ export function registerAgentStop(server: McpServer, options: { stop?: StopDepen
       sendKey: dependencies.sendKey ?? core.interruptSessionNow,
     };
     const result = args.pause_goals
-      ? await interruptKnownSessionsAndGoals(args, { ...stop, pauseGoal: dependencies.pauseGoal ?? core.pauseAgentGoalForStop },
-        options.goalOrigin ? options.goalOrigin(extra) : goalOriginFromHost(server.server.getClientVersion()?.name, extra._meta, server.server.getClientCapabilities()))
+      ? await interruptKnownSessionsAndGoals(args, { ...stop, pauseGoal: dependencies.pauseGoal ?? core.pauseAgentGoalForStop }, goalOrigin(extra))
       : interruptKnownSessions(args, stop);
     return result as { targets: Target[] };
   }
@@ -56,11 +75,16 @@ export function registerAgentStop(server: McpServer, options: { stop?: StopDepen
     const given = args.remote ? acceptRemote(parseCompactArgument(remoteInputSchema, args.remote, "remote")) : undefined;
     const terminal = given ? ids : ids.filter(id => boundTerminalTarget(id));
     if (terminal.length) {
+      if (args.pause_goals && goalOrigin(extra) !== "user") throw new Error("GOAL_OWNER_ACTION_REQUIRED");
       const local = ids.filter(id => !terminal.includes(id));
       const localTargets = local.length ? (await localStop({ ...args, session_id: undefined, session_ids: local }, extra)).targets : [];
-      const targets = [...localTargets, ...await Promise.all(terminal.map(id => stopTerminalSeat(id, given)))];
+      const remoteTargets = args.pause_goals ? (await Promise.all(terminal.map(id => stopTerminalSeatAndGoal(id, given)))).flat()
+        : await Promise.all(terminal.map(id => stopTerminalSeat(id, given)));
+      const targets = [...localTargets, ...remoteTargets];
       const statuses = new Set(targets.map(target => target.status));
-      const status = statuses.size === 1 ? [...statuses][0] : statuses.has("sent") ? "partial" : statuses.has("failed") ? "failed" : "idle";
+      const goalsConfirmed = targets.every(target => target.goal_pause === undefined || ["paused", "already_inactive", "no_goal"].includes(target.goal_pause));
+      const status = !goalsConfirmed && !statuses.has("failed") ? "partial"
+        : statuses.size === 1 ? [...statuses][0] : statuses.has("sent") ? "partial" : statuses.has("failed") ? "failed" : "idle";
       const result = { ...(args.session_id !== undefined ? { session_id: args.session_id } : {}), status, targets };
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
     }

@@ -324,7 +324,7 @@ $ aiterm-wait --session codex1 --cursor <event_cursor>   # exit 0=done / 3=timeo
 
 Antigravity CLI 1.4.10は通常ユーザーの認証とproject設定を使う。公式の`agy`を導入・認証してから起動する。modelはeffortを含むcatalogの完成IDを渡す。起動中の設定変更は同じ会話を保ち、端末の既定modelは変更前へ戻す。グローバルMCP設定は`~/.gemini/config/mcp_config.json`、Aitermの完了hookは`~/.gemini/config/hooks.json`の名前付き項目へ加算する。実行中の送信には、その席だけの`queuedMessages: "send-immediately"`設定を使う。Antigravityが親の時は返りの`wait_process`と`pty_read(agent_transcript:true)`で回収する。`/boost`は多エージェント実行であり`fast`切替ではない。`agent_goal`は現在`native_goal_adapter_not_implemented`を返す（CLIの`/goal`自体が無いという意味ではない）。LinuxとmacOSでの再認証は、共有資格とキャッシュを消す公式`/logout`の実行前に個別の確認を求める。作業フォルダーの信頼確認が先に出た場合は、同じ認証セッションで対象フォルダーと公式の選択肢を表示する。フォルダーを信頼できる場合に進むと、入力欄が開いた後に個別のログアウト確認が表示される。端末が消失した`antigravity-machine`席は、有効な保存記録があれば通常の`pty_send`または`agent_launch(require_existing_resume:true)`で元の会話を開く。保存記録が秘密の環境変数を必要とする場合は、先に起動時環境から渡して厳密な再開を行う。
 
-OpenCode（`opencode-machine`）は`opencode acp`をmachine席として起動する。公式のOpenCode CLIを導入し、`agent_auth`（`allowed_providers`に提供元を1つ）で認証するか、提供元のAPI keyを`env_vars`で渡す。`model`は`<provider>/<model>`で必須、`allowed_providers`は席が使う提供元を限定する。ターン実行中の送信は`AGENT_SEND_BUSY`で断り、待ち行列には積まない。`write_scope: "read-only"`の席はprojectのOpenCode設定を読み込まない（`AGENTS.md`・`CLAUDE.md`は読む）。契約は`docs/architecture/opencode-machine-adapter.md`。
+OpenCode（`opencode-machine`）は`opencode acp`をmachine席として起動する。公式のOpenCode CLIを導入し、`agent_auth`（`allowed_providers`に提供元を1つ）で認証するか、提供元のAPI keyを`env_vars`で渡す。`model`は`<provider>/<model>`で必須、`allowed_providers`は席が使う提供元を限定する。ターン実行中の送信は、ほかのACPの席と同じくそのターンへ差し込む。`write_scope: "read-only"`の席はprojectのOpenCode設定を読み込まない（`AGENTS.md`・`CLAUDE.md`は読む）。契約は`docs/architecture/opencode-machine-adapter.md`。
 
 Antigravity の `agent_models` は、本文を送らずに開いた ACP セッションからモデル系列・系列ごとの effort・既定モデルを取得する。
 

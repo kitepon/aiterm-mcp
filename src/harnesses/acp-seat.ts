@@ -81,6 +81,8 @@ interface AcpPromptCompletedRecord {
   is_error: boolean;
   transport_error: boolean;
   superseded_prompt_ids?: string[];
+  /** The stored texts the turn was woken for (`_session/steering`): each got a turn of its own. */
+  next_turn_prompt_ids?: string[];
 }
 
 function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
@@ -100,6 +102,9 @@ function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
       transport_error: parsed.transport_error === true,
       ...(Array.isArray(parsed.superseded_prompt_ids)
         ? { superseded_prompt_ids: parsed.superseded_prompt_ids.filter((v): v is string => typeof v === "string" && v.length > 0) }
+        : {}),
+      ...(Array.isArray(parsed.next_turn_prompt_ids)
+        ? { next_turn_prompt_ids: parsed.next_turn_prompt_ids.filter((v): v is string => typeof v === "string") }
         : {}),
     };
   } catch {
@@ -343,7 +348,8 @@ export async function observeAcpDone(
               continue;
             }
             // Ids are chronological: only the prompt that started the turn has an answer of its own.
-            if (outMeta) outMeta.sameTurn = targetPromptId !== (completed.superseded_prompt_ids?.[0] ?? completed.prompt_id);
+            if (outMeta) outMeta.sameTurn = targetPromptId !== (completed.superseded_prompt_ids?.[0] ?? completed.prompt_id)
+              && !completed.next_turn_prompt_ids?.includes(targetPromptId);
           }
           if (completed.is_error) {
             if (isCursor && quotaCursor !== null && previousReplyLine !== null && completed.rpc_id !== null
@@ -550,12 +556,11 @@ export interface AcpHostLaunchOptions {
   initialConfigs?: Array<{ configId: string; value: string }>;
   verifyLoadViaList?: boolean;
   autoApprove?: boolean;
-  concurrentSteer?: boolean;
+  steerCall?: "session/prompt" | "_session/steering";
   prompt?: string | Array<Record<string, unknown>> | null;
   mcpServers?: Array<Record<string, unknown>> | null;
   childEnv?: Record<string, string>;
   childEnvUnset?: readonly string[];
-  refuseBusy?: boolean;
   confirmModel?: boolean;
 }
 
@@ -585,8 +590,7 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   }
   if (opts.verifyLoadViaList) extraFlags.push("--verify-load-list");
   if (opts.autoApprove) extraFlags.push("--auto-approve");
-  if (opts.concurrentSteer) extraFlags.push("--concurrent-steer");
-  if (opts.refuseBusy) extraFlags.push("--refuse-busy");
+  if (opts.steerCall) extraFlags.push("--steer-call", opts.steerCall);
   if (opts.confirmModel) extraFlags.push("--confirm-model");
   for (const [name, value] of Object.entries(opts.childEnv ?? {})) extraFlags.push("--child-env", `${name}=${value}`);
   for (const name of opts.childEnvUnset ?? []) extraFlags.push("--child-env-unset", name);

@@ -298,6 +298,8 @@ test("openAgentWithInitialPrompt: 終了したharnessの残画面へpromptを送
   const fakeBin = makeFakeCodexTuiBin(false, true);
   process.env.CODEX_BIN = fakeBin;
   const sid = `initial_exited_${Date.now().toString(36)}`;
+  // With one ready sample the fake CLI can still be exiting when it is read; the product's own count outlasts the exit.
+  core.__testSetAgentTuiReadyStableSamples(null);
   try {
     await withFakeCodexHome(async () => {
       await assert.rejects(core.openAgentWithInitialPrompt("codex", { session_name: sid, prompt: "SHOULD_NOT_REACH_SHELL" }), error => {
@@ -312,6 +314,7 @@ test("openAgentWithInitialPrompt: 終了したharnessの残画面へpromptを送
     if (savedBin === undefined) delete process.env.CODEX_BIN;
     else process.env.CODEX_BIN = savedBin;
     fs.rmSync(fakeBin, { force: true });
+    core.__testSetAgentTuiReadyStableSamples(1);
   }
 });
 

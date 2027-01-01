@@ -2194,28 +2194,33 @@ function tableRows(table?: ProcessTable): RuntimeProcess[] {
   return table ? table.rows : readRuntimeProcesses();
 }
 
-/** The session's first pane as tmux reports it now, or null when the session is not there. */
-function readPaneProcess(name: string): { panePid: number; dead: boolean } | null {
+/** After a failed or blank pane read: is the session gone? psmux lists a stopped session for a moment after its processes are
+ * gone and no longer answers for it, so only a second listing says which it is; unread is never absent. */
+function paneGone(name: string): boolean { return nativeSessionPresence(name) === false; }
+
+/** The session's first pane as tmux reports it now, or null when the session is not there. `admission` (input admission) keeps
+ * a session that left during the read as a refusal marked sessionGone. */
+function readPaneProcess(name: string, admission = false): { panePid: number; dead: boolean } | null {
   // A verified frame already proved this session, and the targeted read below verifies it again.
   if (!hasVerifiedNativeSessionTarget(name) && !nativeSessionExists(name)) return null;
   const pane = tmux("display-message", "-p", "-t", name, "#{pane_pid}\t#{pane_dead}");
-  if (pane.code !== 0) throw new PaneReadFailure("Cannot get pane liveness information", 2);
   const [pidText, dead] = pane.stdout.trim().split("\t");
   const panePid = Number(pidText);
-  if (!Number.isSafeInteger(panePid) || panePid < 1 || !["0", "1"].includes(dead)) {
-    const failure = new PaneReadFailure("Unrecognized format of pane liveness information", 2);
-    // A gone target reads as rc=0 blank fields. A pinned frame's verify refuses it by native id; without one only the name is known.
-    if (!hasVerifiedNativeSessionTarget(name)) failure.sessionGone = nativeSessionPresence(name) === false;
-    throw failure;
+  if (pane.code === 0 && Number.isSafeInteger(panePid) && panePid >= 1 && ["0", "1"].includes(dead)) return { panePid, dead: dead === "1" };
+  const failure = new PaneReadFailure(pane.code !== 0 ? "Cannot get pane liveness information" : "Unrecognized format of pane liveness information", 2);
+  // A pinned frame's verify refuses a gone target by its native id; without one only the name is known.
+  if (!hasVerifiedNativeSessionTarget(name) && paneGone(name)) {
+    if (!admission) return null;
+    failure.sessionGone = true;
   }
-  return { panePid, dead: dead === "1" };
+  throw failure;
 }
 
 /** `table` is a table read ahead by the caller (readProcessTableAhead, or readSeatTurns' one table); without it the table is
  * read in place. */
-function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable) {
+function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable, admission = false) {
   assertSessionName(name);
-  const pane = readPaneProcess(name);
+  const pane = readPaneProcess(name, admission);
   const listed = pane !== null;
   const result: SessionObservation = {
     schema: "aiterm.pty-observe-result.v1", session_id: name, observed_at: new Date().toISOString(),
@@ -2355,7 +2360,10 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
     const pane = tmux("display-message", "-p", "-t", isWin ? `=${name}:` : current.native_id, "#{pane_pid}\t#{session_attached}\t#{window_activity}\t#{?session_last_attached,#{session_last_attached},0}");
     const fields = pane.stdout.trim().split("\t"), pid = Number(fields[0]), attached = Number(fields[1]);
     if (pane.code !== 0 || fields.length !== 4 || !Number.isSafeInteger(pid) || pid < 1
-      || !/^\d+$/.test(fields[1]) || !Number.isSafeInteger(attached)) throw new Error("native_pane_unconfirmed");
+      || !/^\d+$/.test(fields[1]) || !Number.isSafeInteger(attached)) {
+      if (paneGone(name)) return null;
+      throw new Error("native_pane_unconfirmed");
+    }
     if (pinned && (current.native_id !== pinned.native_id || pid !== pinned.pane_pid)) throw new Error("native_pane_replaced");
     return { native_id: current.native_id, pane_pid: pid, attached: attached > 0,
       window_activity_at: /^\d+$/.test(fields[2]) ? Number(fields[2]) * 1000 : null,
@@ -2457,11 +2465,16 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
       if (remaining) {
         if (!initialNative) throw new Error("native_creation_unconfirmed");
         const proof = initialNative;
-        withNativeSessionTarget(proof, () => verifyAgentResumeNative(metadata(), proof, expected.launch_id, true), () => {
-          beforeConfigurationEffect();
-          didIssue(); effectIssued = true;
-          if (tmux("kill-session", "-t", remaining.native_id).code !== 0) throw new Error("native_close_unconfirmed");
-        }, true);
+        try {
+          withNativeSessionTarget(proof, () => verifyAgentResumeNative(metadata(), proof, expected.launch_id, true), () => {
+            beforeConfigurationEffect();
+            didIssue(); effectIssued = true;
+            if (tmux("kill-session", "-t", remaining.native_id).code !== 0) throw new Error("native_close_unconfirmed");
+          }, true);
+        } catch (error) {
+          // The session can leave on its own between the read above and here; the frame then refuses it as replaced.
+          if (!paneGone(name)) throw error;
+        }
       }
       return native() === null;
     },
@@ -10375,7 +10388,7 @@ async function sendAgentMessageInLock(
 function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted = false, waiting = false, table?: ProcessTable): boolean {
   let current;
   // An unreadable pane is unknown identity, never proof of absence: typed so the caller sees input not_sent/unknown instead of a plain error.
-  try { current = observeSessionNative(name, true, table).result; }
+  try { current = observeSessionNative(name, true, table, true).result; }
   catch (error) { throw error instanceof PaneReadFailure ? new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: ${error.message}`, error.sessionGone ? "native_replaced" : "identity_unknown") : error; }
   if (current.exists && current.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const starting = current.reason === "harness_start_unconfirmed";
@@ -11224,7 +11237,9 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
           const cmd = (meta?.fork_of ? writeBanPrefix(meta.fork_of.write_ban).map(shq).join(" ") + " " : "")
             + buildAgentCmd(kind, binForCmd, model, effort, opts.prompt ?? null, meta, cursorFast);
           const envPrefix = (!claudeRoot ? "" : claudeRoot.selector === null ? "unset CLAUDE_CONFIG_DIR && "
-            : `CLAUDE_CONFIG_DIR=${shq(claudeRoot.selector)} `) + launchEnvSource(sid, [...agentEnvEntries(null, sid, envVars), ...seatForwardEntries(envVars)]) + agentEnvPrefix(meta, sid);
+            : `CLAUDE_CONFIG_DIR=${shq(claudeRoot.selector)} `) + launchEnvSource(sid, [...agentEnvEntries(null, sid, envVars), ...seatForwardEntries(envVars)]) + agentEnvPrefix(meta, sid)
+            // Cursor's own mark: this interactive start is not handed over to the Grok Build CLI (agent-host).
+            + (kind === "cursor" ? "CURSOR_AGENT_SELF_RELAUNCH=1 " : "");
           const command = cwdForCmd ? `cd ${shq(cwdForCmd)} && ${envPrefix}${cmd}` : `${envPrefix}${cmd}`;
           // このpaneのbashはAitermが自分で選んだ。sub-agent instructionのLFを含む起動commandは、
           // 利用者のshell送信と同じknown-shell適合で1物理行にしてから打つ（sanitizeはしない）。

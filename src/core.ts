@@ -9841,9 +9841,6 @@ export function firstDispatchText(meta: AgentMetadata, body: string): string {
   return meta.kind === "cursor" ? `${cursorLineagePreface(meta)}\n\n${body}` : body;
 }
 
-// shortcut: does nothing (the execution layer is gone); delete with its call in beforePaste once the direct-send fix has landed.
-function captureExecutionSendBoundary(_point: unknown): void {}
-
 function dispatchAgentTurnInLock(name: string, text: string, o: AgentDispatchOpts): Promise<AgentDispatchReceipt>;
 function dispatchAgentTurnInLock(name: string, text: string, o: AgentDispatchOpts,
   pendingSend: { follow?: boolean; direct?: boolean }): Promise<AgentSendReceipt>;

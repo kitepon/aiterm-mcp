@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: on Windows, `agent_auth` starts the official sign-in command as the pane's process instead of typing it into a shell that is still starting. The first character could be lost, so the command failed (`bash: d: command not found`) and the sign-in never began.
+
 ## [0.70.210] - 2027-01-01
 
 - Fixed: Aiterm answers other calls while an external command runs. Sign-in checks, model lists and logouts run off the main thread, one at a time per AI CLI; `pty_observe` reads on its own worker thread and is read again when the seat was closed or relaunched meanwhile; the process list behind sends, resumes and configuration is read without blocking. Before this, one slow sign-in check held every answer, `pty_list` included. Design: `docs/architecture/main-thread-waits.md`.

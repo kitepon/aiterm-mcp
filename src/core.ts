@@ -7348,8 +7348,19 @@ function authProcessCommand(meta: AgentAuthMetadata): string {
   return `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`;
 }
 
+/** On Windows the command is started as the pane's process: input typed while MSYS2 bash is still starting loses characters. */
+function startInAuthPane(name: string, command: string): void {
+  if (!isWin) {
+    send(name, command, { enter: true, force: true, raw: true });
+    return;
+  }
+  // -i as in the shell this replaces: ~/.bashrc PATH and settings reach the official CLI.
+  if (tmux("respawn-pane", "-k", "-t", name, resolveWinPaneShell("bash"), "-ic", command).code !== 0)
+    throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not start the official CLI in the authentication pane.", 2);
+}
+
 function launchAuthProcess(name: string, meta: AgentAuthMetadata): void {
-  send(name, authProcessCommand(meta), { enter: true, force: true, raw: true });
+  startInAuthPane(name, authProcessCommand(meta));
 }
 
 /**
@@ -7457,7 +7468,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
       if (tmux("resize-window", "-t", logoutSession, "-x", "120", "-y", "60").code !== 0)
         return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: Cannot set the Antigravity screen size.");
       const cmd = `cd ${shq(paneCwdArgument(tmpDir))} && exec env ${shq(agentBinForPaneShell(bin))} --settings ${shq(settings)}`;
-      send(logoutSession, cmd, { enter: true, force: true, raw: true });
+      try { startInAuthPane(logoutSession, cmd); }
+      catch (error) { return result("failed", null, error instanceof Error ? error.message : String(error)); }
       let issued = false;
       const readyDeadline = performance.now() + 15000;
       let afterDeadline = 0;
@@ -7678,9 +7690,12 @@ export async function authenticateAgent(kind: AgentKind, options: {
         meta.phase = "onboarding";
         writeJson0600(authMetadataPath(session), meta);
       });
-      const restarted = tmux("respawn-pane", "-k", "-t", session, ...paneCommandArgs(resolveWinPaneShell("bash")));
-      if (restarted.code !== 0) return res("failed", session, "Could not start the official CLI's first-run onboarding.");
-      launchAuthProcess(session, meta);
+      // Windows needs no fresh shell first: launchAuthProcess itself replaces the pane's process.
+      const restartFailed = "Could not start the official CLI's first-run onboarding.";
+      if (!isWin && tmux("respawn-pane", "-k", "-t", session, ...paneCommandArgs(resolveWinPaneShell("bash"))).code !== 0)
+        return res("failed", session, restartFailed);
+      try { launchAuthProcess(session, meta); }
+      catch { return res("failed", session, restartFailed); }
       return res("waiting", session, "Checking the official CLI's first-run onboarding.");
     }
     if (dead !== "0") return res("failed", session, "Unrecognized format of the authentication process liveness state.");

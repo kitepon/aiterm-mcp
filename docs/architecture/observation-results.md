@@ -213,7 +213,7 @@ Affected checks: four live-frame branches, queue/hook/output false positives, lo
 
 Applies to the four managed harnesses in the A-1 table. One `readSeatTurns` call starts the whole process table at most once, plus once for each seat whose pane the table does not show.
 
-Function diagram:
+#### Function diagram: seat-turns process reads
 
 ```mermaid
 flowchart LR
@@ -227,7 +227,7 @@ seat --> after["core.readPaneProcess (tmux)"]
 seat --> states["process-runtime.readProcessStates<br/>pane and harness only"]
 ```
 
-Data flow:
+#### Data flow: seat-turns process reads
 
 ```mermaid
 flowchart LR
@@ -237,7 +237,7 @@ B --> A
 A --> R[turn or null]
 ```
 
-States of one seat inside the call:
+#### States: one seat inside a seat-turns read
 
 | state | event | next |
 |---|---|---|

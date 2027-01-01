@@ -13,6 +13,9 @@ flowchart LR
   A -->|"model, effort, MCP servers, providers"| H
   H -->|"ACP v1 stdio"| O[opencode acp]
   O -->|"own private server, ends with acp"| S[OpenCode server]
+  A -->|"agent_models / fuel check: stdin, ACP v1"| P[opencode-probe-reaper]
+  P -->|"ACP v1 stdio; kills the tree at stdin EOF"| D[disposable opencode acp]
+  D --> DS[its OpenCode server]
   H --> F[stream / input / state files]
   F --> R[observeAcpDone: answer or typed failure]
   R --> C
@@ -31,6 +34,8 @@ flowchart LR
   MCP[caller MCP] -->|"session/new, session/load mcpServers"| O
   DB[("OpenCode data dir: conversations, sign-in")] <--> O
   O -->|"sessionId, updates, stopReason or error"| H[acp-machine-host] --> OUT[receipt / answer / failure]
+  Q["cwd, providers, key names"] -->|"ACP requests through opencode-probe-reaper"| PD[disposable opencode acp]
+  PD -->|"models and efforts, or method + redacted error output"| A[opencode-machine adapter]
 ```
 
 | Port | Input | Output | State owner | Failure |
@@ -93,6 +98,18 @@ HTTP 429: OpenCode retries by itself, at most 10 times and at most 15 minutes pe
 | any | stop or child exit | exited; the conversation stays in OpenCode's data directory |
 | exited, after a restart too | resume, saved recipe | starting, with `session/load` |
 | exited | resume with a replacement set | starting, with `session/load`, the new providers, key names and model; on failure exited with the old recipe |
+
+## Disposable session states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Running: reaper starts opencode acp
+  Running --> Ending: stdin EOF (read done, failed, limit reached, or caller gone)
+  Ending --> [*]: child and descendants killed
+  Running --> [*]: child exits by itself
+```
+
+- **Disposable session** (`agent_models`, the check before a fuel replacement): `opencode acp` runs under `opencode-probe-reaper`, a small detached process. When its stdin ends it ends the child and every descendant, `opencode serve` included, on all 3 OSes. It ends only what it started. A stopped read names the ACP method it waited on and the end of the error output, with key values removed.
 
 ## To prove in the implementation
 

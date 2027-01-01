@@ -23,10 +23,11 @@ after(() => {
  * A fake official CLI as a bash script; $d is its folder. By default the CLI is the script itself, in a folder whose name
  * has a space and "&". Tests that send input use {cmd:true}: a .cmd that starts Git Bash with the script. A bare script is
  * an MSYS2 process, which "exec env" leaves without a parent, so the pane's owner check refuses its input; native CLIs
- * (.exe, .cmd) keep the chain. cmd.exe parses the path again, so that folder has no "&".
+ * (.exe, .cmd) keep the chain. cmd.exe parses the path again, so that folder has no "&" and no space: the status check
+ * runs a .cmd through a shell without quoting its own path.
  */
 function cli(envName, body, { cmd = false } = {}) {
-  const dir = path.join(fs.mkdtempSync(path.join(root, "cli-")), cmd ? "a b" : "a b&c");
+  const dir = path.join(fs.mkdtempSync(path.join(root, "cli-")), cmd ? "ab" : "a b&c");
   fs.mkdirSync(dir);
   const d = dir.replaceAll("\\", "/");
   let bin = path.join(dir, "cli");

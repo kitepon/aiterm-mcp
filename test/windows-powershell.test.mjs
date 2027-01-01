@@ -31,11 +31,11 @@ test("Windows paneのPowerShell指定は検証済みpwsh 7へ正規化する", {
 });
 
 test("Windows OS adapterはbare powershell.exeをspawnしない", async () => {
-  for (const file of ["src/agent-resolver.ts", "src/runtime-error-os.ts"]) {
-    const source = await readFile(resolve(file), "utf8");
-    assert.match(source, /resolveWindowsPowerShell7|windowsPowerShell7Command/u, file);
-    assert.doesNotMatch(source, /spawnSync\(["']powershell\.exe["']/u, file);
-  }
+  const source = await readFile(resolve("src/agent-resolver.ts"), "utf8");
+  assert.match(source, /resolveWindowsPowerShell7|windowsPowerShell7Command/u);
+  assert.doesNotMatch(source, /spawnSync\(["']powershell\.exe["']/u);
+  // the error store's DACL runs the bundled helper, no PowerShell at all
+  assert.doesNotMatch(await readFile(resolve("src/runtime-error-os.ts"), "utf8"), /windowsPowerShell|powershell\.exe|pwsh/iu);
 });
 
 const memoryCache = (stat = { size: 10, mtimeMs: 100 }) => {

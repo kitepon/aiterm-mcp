@@ -422,6 +422,7 @@ test('ordinary core hibernates only the expected idle pane, retaining its resume
  assert.equal((await core.checkAgentIdle(f.expected)).outcome,'skipped');
  assert.equal(readAgentLifecycle(f.meta).state,'hibernated');
  assert.deepEqual(core.interruptSessionNow(f.name,f.meta.launch_id),{session_id:f.name,outcome:'idle'});
+ assert.deepEqual(await core.pauseAgentGoalForStop({session_id:f.name,launch_id:f.meta.launch_id}),{status:'already_inactive'});
  assert.throws(()=>core.interruptSessionNow(f.name,'f'.repeat(32)),error=>error.code==='EXECUTION_STALE_GENERATION');
  assert.equal(readAgentLifecycle(f.meta).state,'hibernated');
  core.closeSession(f.name);assert.equal(readAgentLifecycle(f.meta),null);
@@ -1149,6 +1150,29 @@ test('restart-only resumes a killed working conversation without an idle recipe 
  assert.equal(readAgentLifecycle(idle.meta).origin,undefined);
  const idleResult=await core.openAgentWithInitialPrompt('codex',{session_name:idle.name,require_existing_resume:true,ready_timeout:3000});
  assert.equal(idleResult[5].status,'ready');assert.equal(idleResult[4].status,'not_requested');
+});
+
+test('a default model and effort seat cut during a turn resumes with the effort its transcript recorded; a different chosen effort is refused',{skip,timeout:60000},async t=>{
+ const f=await fixture(t,{recipe:false});core.openSession('default-effort-bridge');
+ const records=fs.readFileSync(f.rollout,'utf8').trim().split('\n').map(JSON.parse);
+ records[0].payload.cwd=f.meta.cwd;
+ records[2].payload={turn_id:'default-working',cwd:f.meta.cwd,model:'fixture-model',effort:'medium'};
+ records.splice(3,records.length-3,{type:'event_msg',payload:{type:'task_started',turn_id:'default-working'}});
+ fs.writeFileSync(f.rollout,records.map(JSON.stringify).join('\n')+'\n');
+ writeAgentMetadata({...f.meta,vendor_session_id:null,model:null});
+ const templateFile=agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume-template.json');
+ const template=JSON.parse(fs.readFileSync(templateFile,'utf8'));
+ assert.equal(template.reasoning_effort,null);
+ assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'kill-session','-t',f.name]).status,0);
+ const resume=()=>core.openAgentWithInitialPrompt('codex',{session_name:f.name,require_existing_resume:true,ready_timeout:3000});
+ fs.writeFileSync(templateFile,JSON.stringify({...template,reasoning_effort:'high'}));
+ await assert.rejects(resume(),error=>error.resumeUnavailable?.code==='AGENT_RESUME_UNAVAILABLE');
+ fs.writeFileSync(templateFile,JSON.stringify(template));
+ assert.equal((await resume())[5].status,'ready');
+ const next=loadAgentMetadata(f.name);
+ assert.equal(next.vendor_session_id,f.meta.vendor_session_id);
+ const saved=JSON.parse(fs.readFileSync(agentMetadataPath(f.name,next.launch_id).replace(/\.agent\.json$/,'.resume.json'),'utf8'));
+ assert.equal(saved.model,'fixture-model');assert.equal(saved.reasoning_effort,'medium');
 });
 
 // 2026-11-08 incident: a container restart emptied tmux while agent.json + resume-native.json survived without a lifecycle.

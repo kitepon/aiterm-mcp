@@ -33,6 +33,10 @@ s.setRequestHandler(CallToolRequestSchema, async request => {
   if (slow) await new Promise(done => setTimeout(done, 400));
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: request.params.name, args: request.params.arguments,
     meta: request.params._meta ?? null, client: s.getClientVersion()?.name, privateEnv, start, end: Date.now() }) + "\\n");
+  if (request.params.name === "agent_stop" && request.params.arguments.session_id !== "old_seat") {
+    const stopped = { session_id: request.params.arguments.session_id, status: "idle", targets: [{ session_id: request.params.arguments.session_id, status: "idle", goal_pause: "already_inactive" }] };
+    return { content: [{ type: "text", text: JSON.stringify(stopped) }], structuredContent: stopped };
+  }
   const result = { schema: "aiterm.agent-goal-result.v2", session_id: request.params.arguments.session_id, launch_id: request.params.arguments.launch_id,
     harness: "claude-code", binding: null, availability: "unsupported", capabilities: { inspect: false, create: false, edit: false, pause: false, resume: false, clear: false },
     outcome: "unsupported", mutation: "not_requested", readback: "not_attempted", reason: "claude_code_version_unverified:2.2.0", observed_at: "2026-11-12T00:00:00.000Z" };
@@ -88,6 +92,40 @@ test("agent_goal on a terminal seat is forwarded by session; the terminal's resu
   assert.deepEqual(calls[0].args, input, "same arguments");
   assert.equal(calls[0].meta?.["aiterm/caller"], "BellTeam", "request _meta passes through");
   assert.ok(calls.every(call => call.client === "aiterm-remote"));
+});
+
+test("agent_stop with pause_goals asks the terminal for its goal state; a terminal that cannot answer stays unconfirmed", { skip }, async t => {
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
+  t.after(() => { process.env.PATH = savedPath; });
+  bind("10.9.0.3", ["stop_seat", "old_seat"]);
+  fs.rmSync(log, { force: true });
+  const client = await connect({ goalOrigin: () => "user" });
+  try {
+    const stop = async id => (await client.callTool({ name: "agent_stop", arguments: { session_id: id, pause_goals: true } })).structuredContent;
+    assert.deepEqual(await stop("stop_seat"), { session_id: "stop_seat", status: "idle", targets: [{ session_id: "stop_seat", status: "idle", goal_pause: "already_inactive" }] });
+    assert.deepEqual(await stop("old_seat"), { session_id: "old_seat", status: "partial",
+      targets: [{ session_id: "old_seat", status: "idle", goal_pause: "unavailable", goal_error: "TERMINAL_GOAL_UNCONFIRMED" }] });
+  } finally { await client.close(); }
+  const first = JSON.parse(fs.readFileSync(log, "utf8").split("\n")[0]);
+  assert.deepEqual([first.name, first.args, first.privateEnv], ["agent_stop", { session_id: "stop_seat", pause_goals: true }, { AITERM_GOAL_ORIGIN: "user" }]);
+});
+
+test("the terminal takes the relayed user origin only from the Aiterm client on the private line", { skip }, async t => {
+  const { setPrivateEnv } = await import("../dist/private-env.js");
+  t.after(() => setPrivateEnv({}));
+  const stop = { children: () => [], currentLaunchId: () => null, pauseGoal: async () => ({ status: "already_inactive" }),
+    sendKey: session_id => ({ session_id, outcome: "idle" }) };
+  const call = async name => {
+    const server = createAitermServer({ stop }), client = new Client({ name, version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b); await client.connect(a);
+    try { return await client.callTool({ name: "agent_stop", arguments: { session_id: "local_seat", pause_goals: true } }); }
+    finally { await client.close(); }
+  };
+  setPrivateEnv({ AITERM_GOAL_ORIGIN: "user" });
+  assert.equal((await call("aiterm-remote")).structuredContent.targets[0].goal_pause, "already_inactive");
+  assert.equal((await call("someone-else")).isError, true);
 });
 
 test("goal writes forwarded from one process to one terminal seat run one at a time; reads and other seats are not queued", { skip }, async t => {

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: after an interrupt, the next `pty_send` to a `claude-machine` seat starts a new turn again, and the wait on the interrupted input ends as `input_changed` (broken in 0.70.211).
+- Changed: a `stream_read` that waits (`wait_ms`) no longer re-reads the seat ten times a second. On Linux and macOS it reads when the stream or state file changes. Windows does not report appends to a file its writer holds open, so there Aiterm compares the size and time of the two files every 100 ms and reads only when one differs. With 36 idle waits on Linux, the CPU share of one core went from 1.9–2.9% to 0.00%.
 
 ## [0.70.211] - 2027-01-01
 

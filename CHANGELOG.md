@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: a Codex seat launched without an effort goes on in the same conversation after a restart, whether it was working or idle. Codex writes no effort into its record then, and Aiterm took that for an unreadable configuration and answered `AGENT_RESUME_UNAVAILABLE`. An effort name Aiterm does not know no longer refuses the resume either.
 - Fixed: a Codex seat on a remote terminal with its own `CODEX_HOME` ends its turn and its reply arrives. Aiterm recorded `~/.codex` and looked for the conversation there; it now records the home the seat is started with. The same holds for `CLAUDE_CONFIG_DIR` and `GROK_HOME` given to a terminal seat. Launch a seat that is already stuck again.
 - Fixed: a terminal seat no longer becomes unreachable when the answer to its launch is lost. A launch that names its session is bound right before the call is sent, and a launch answered as not started restores the earlier binding. Writes to `terminal-seats.json` go through one lock, so concurrent processes no longer drop each other's bindings, and a file that cannot be read is no longer replaced by an empty one (`TERMINAL_SEATS_UNREADABLE`).
+- Fixed: `pty_close {hibernate:true}` no longer stops the server from answering other calls while it reads the computer's process list. The longest hold of one hibernate fell from about 0.4 s to about 0.1 s in a Linux measurement.
+- Fixed: reading the turns of the agent seats no longer starts `ps` three times for every seat. One process table serves the whole read, and the check after the screen capture reads only the pane and harness processes.
 
 ## [0.70.216] - 2027-01-01
 
@@ -19,8 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.70.215] - 2027-01-01
 
 - Added: `pty_list` takes `wait_ms` (0-30000) and `cursor`. The call waits until an agent seat's row or `unreadable_sessions` changes, and answers only the changed rows with `cursor`, `full` and `gone`. A call without them answers as before.
-- Fixed: `pty_close {hibernate:true}` no longer stops the server from answering other calls while it reads the computer's process list. The longest hold of one hibernate fell from about 0.4 s to about 0.1 s in a Linux measurement.
-- Fixed: reading the turns of the agent seats no longer starts `ps` three times for every seat. One process table serves the whole read, and the check after the screen capture reads only the pane and harness processes.
 - Fixed: after the server host loses power or its connection, the forward to a remote terminal is reconnected on the same port: the keeper ends its own stale sshd session there. Before, it moved to a new port and running seats lost BellTeam.
 - Fixed: a whole-app stop (`agent_stop` with `pause_goals`) no longer stays unconfirmed because of seats that are not running. A seat that was never launched, is hibernated, or has no session left (for example after a restart) answers `already_inactive`, and its stop key answers `idle` instead of `failed`. A live seat whose goal state Aiterm cannot read stays `unsupported`.
 - Fixed: `agent_stop` with `pause_goals` now reaches the goal of a terminal seat: that terminal's Aiterm pauses it by the same rules. A terminal that cannot answer still gets the stop key and stays unconfirmed (`goal_pause: "unavailable"`).

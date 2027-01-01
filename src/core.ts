@@ -3290,49 +3290,46 @@ function runAgentApprovalInNative(options: {
     throw new AitermError("inspect does not accept an approval choice or digest", 2);
   if (action === "respond" && (selected === undefined || expected === undefined))
     throw new AitermError("respond requires approval_choice and observed_prompt_digest", 2);
-  const release = action === "respond" ? acquireSessionSendFileLock(name) : () => {};
-  try {
-    const meta = loadAgentMetadata(name);
-    const result: AgentApprovalResult = {
-      schema: "aiterm.agent-approval-result.v1", action, status: "blocked", session_id: name,
-      harness: agentHarness(meta), launch_id: meta.launch_id, reason: "harness_unsupported",
-      kind: null, prompt: null, prompt_digest: null, choices: [], selected_choice: null, at: new Date().toISOString(),
-    };
-    if (meta.kind !== "codex") return result;
-    const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
-    if (captured.code !== 0) throw new AitermError("Cannot get the current approval screen", 2);
-    const screen = captured.stdout;
-    const state = codexPaneObservation(screen);
-    const dialog = codexApprovalDialog(screen);
-    if (!dialog) {
-      result.status = state.state === "blocked" || state.state === "unknown" || action === "respond" ? "blocked" : "none";
-      result.reason = state.state === "blocked" ? state.reason : state.state === "unknown" ? "unrecognized_screen" : "no_current_dialog";
-      return result;
-    }
-    result.kind = dialog.kind;
-    result.prompt = dialog.prompt;
-    result.prompt_digest = `sha256:${createHash("sha256").update(`${meta.launch_id}\n${dialog.canonical}`).digest("hex")}`;
-    result.choices = dialog.choices.map(({ decision, label }) => ({ decision, label }));
-    result.reason = "approval_required";
-    result.status = "approval_required";
-    if (dialog.selected_index === null || dialog.choices.length === 0) {
-      result.status = "blocked"; result.reason = "unsupported_choices";
-      return result;
-    }
-    if (action === "inspect") return result;
-    if (expected !== result.prompt_digest) {
-      result.status = "blocked"; result.reason = "dialog_changed";
-      return result;
-    }
-    const choice = dialog.choices.find(entry => entry.decision === selected);
-    if (!choice) { result.status = "blocked"; result.reason = "choice_unavailable"; return result; }
-    const distance = choice.index - dialog.selected_index;
-    const keys = [...Array(Math.abs(distance)).fill(distance > 0 ? "Down" : "Up"), "Enter"];
-    const sent = tmux("send-keys", "-t", name, ...keys);
-    if (sent.code !== 0) throw new AitermError("Could not send the Codex approval input", 2);
-    result.status = "submitted"; result.reason = "choice_submitted"; result.selected_choice = selected ?? null;
+  const meta = loadAgentMetadata(name);
+  const result: AgentApprovalResult = {
+    schema: "aiterm.agent-approval-result.v1", action, status: "blocked", session_id: name,
+    harness: agentHarness(meta), launch_id: meta.launch_id, reason: "harness_unsupported",
+    kind: null, prompt: null, prompt_digest: null, choices: [], selected_choice: null, at: new Date().toISOString(),
+  };
+  if (meta.kind !== "codex") return result;
+  const captured = tmux("capture-pane", "-p", "-J", "-t", name, "-S", "-200");
+  if (captured.code !== 0) throw new AitermError("Cannot get the current approval screen", 2);
+  const screen = captured.stdout;
+  const state = codexPaneObservation(screen);
+  const dialog = codexApprovalDialog(screen);
+  if (!dialog) {
+    result.status = state.state === "blocked" || state.state === "unknown" || action === "respond" ? "blocked" : "none";
+    result.reason = state.state === "blocked" ? state.reason : state.state === "unknown" ? "unrecognized_screen" : "no_current_dialog";
     return result;
-  } finally { release(); }
+  }
+  result.kind = dialog.kind;
+  result.prompt = dialog.prompt;
+  result.prompt_digest = `sha256:${createHash("sha256").update(`${meta.launch_id}\n${dialog.canonical}`).digest("hex")}`;
+  result.choices = dialog.choices.map(({ decision, label }) => ({ decision, label }));
+  result.reason = "approval_required";
+  result.status = "approval_required";
+  if (dialog.selected_index === null || dialog.choices.length === 0) {
+    result.status = "blocked"; result.reason = "unsupported_choices";
+    return result;
+  }
+  if (action === "inspect") return result;
+  if (expected !== result.prompt_digest) {
+    result.status = "blocked"; result.reason = "dialog_changed";
+    return result;
+  }
+  const choice = dialog.choices.find(entry => entry.decision === selected);
+  if (!choice) { result.status = "blocked"; result.reason = "choice_unavailable"; return result; }
+  const distance = choice.index - dialog.selected_index;
+  const keys = [...Array(Math.abs(distance)).fill(distance > 0 ? "Down" : "Up"), "Enter"];
+  const sent = tmux("send-keys", "-t", name, ...keys);
+  if (sent.code !== 0) throw new AitermError("Could not send the Codex approval input", 2);
+  result.status = "submitted"; result.reason = "choice_submitted"; result.selected_choice = selected ?? null;
+  return result;
 }
 
 export interface ClaudeApprovalChoice {
@@ -3853,38 +3850,33 @@ function runClaudeApprovalInNative({
   }
   if (isClaudeMachine(meta)) return claudeMachineApproval(meta, action, operationId, approvalChoice, observedPromptDigest);
 
-  const releaseSendLock = acquireSessionSendFileLock(name);
-  try {
-    // inspect後にoperationまたは画面が変わっていないことを、入力と同じsend lock内で再検証する。
-    assertExpectedClaudeOperation(meta, operationId);
-    const observed = parseClaudeApprovalScreen(captureScreen(name, CLAUDE_APPROVAL_SCREEN_LINES));
-    if (observed.promptDigest !== observedPromptDigest) {
-      throw new AitermError("The approval UI changed after inspect. Inspect again before deciding", 2);
-    }
-    const choice = observed.choices.find((entry) => entry.decision === approvalChoice);
-    if (!choice) throw new AitermError(`The approval UI has no safe ${approvalChoice} choice`, 2);
-    const sent = tmux("send-keys", "-t", name, String(choice.index), "Enter");
-    if (sent.code !== 0) {
-      throw new AitermError(`Could not send the Claude approval input: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
-    }
-    const at = new Date().toISOString();
-    const result: ClaudeApprovalResult = {
-      schema: "aiterm.claude-approval-result.v1",
-      action,
-      status: "submitted",
-      session_id: name,
-      operation_id: operationId,
-      prompt_digest: observed.promptDigest,
-      choices: observed.choices,
-      selected_choice: approvalChoice,
-      at,
-    };
-    // prompt本文は保存せず、相関ID・digest・選択だけをowner-only receiptへ残す。
-    writeJson0600(agentClaudeApprovalReceiptPath(name, meta.launch_id), result);
-    return result;
-  } finally {
-    releaseSendLock();
+  // inspect後にoperationまたは画面が変わっていないことを、入力の前に再検証する。
+  assertExpectedClaudeOperation(meta, operationId);
+  const observed = parseClaudeApprovalScreen(captureScreen(name, CLAUDE_APPROVAL_SCREEN_LINES));
+  if (observed.promptDigest !== observedPromptDigest) {
+    throw new AitermError("The approval UI changed after inspect. Inspect again before deciding", 2);
   }
+  const choice = observed.choices.find((entry) => entry.decision === approvalChoice);
+  if (!choice) throw new AitermError(`The approval UI has no safe ${approvalChoice} choice`, 2);
+  const sent = tmux("send-keys", "-t", name, String(choice.index), "Enter");
+  if (sent.code !== 0) {
+    throw new AitermError(`Could not send the Claude approval input: ${sent.stderr.trim() || `code=${sent.code}`}`, 2);
+  }
+  const at = new Date().toISOString();
+  const result: ClaudeApprovalResult = {
+    schema: "aiterm.claude-approval-result.v1",
+    action,
+    status: "submitted",
+    session_id: name,
+    operation_id: operationId,
+    prompt_digest: observed.promptDigest,
+    choices: observed.choices,
+    selected_choice: approvalChoice,
+    at,
+  };
+  // prompt本文は保存せず、相関ID・digest・選択だけをowner-only receiptへ残す。
+  writeJson0600(agentClaudeApprovalReceiptPath(name, meta.launch_id), result);
+  return result;
 }
 
 function hasClaudeDispatchReceipt(meta: AgentMetadata, operationId: string): boolean {
@@ -6546,7 +6538,6 @@ async function inputAgentAuth(kind: AgentKind, options: { session_id?: string; t
     throw invalid("text must be 1 to 8192 characters and cannot contain control characters. Nothing was sent.");
   if (!loadAuthMetadata(name, kind) || !authSessionExists(name))
     throw new AuthResponseError("AGENT_AUTH_SESSION_NOT_FOUND", "not_issued", "Auth session not found. Nothing was sent.");
-  const release = acquireSessionSendFileLock(name);
   let issued = false;
   try {
     // A dead pane gets nothing: the status below shows its final screen.
@@ -6571,7 +6562,7 @@ async function inputAgentAuth(kind: AgentKind, options: { session_id?: string; t
     if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the result after input. Do not automatically resend.");
     if (error instanceof AuthResponseError) throw error;
     throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec((error as Error).message)?.[0] ?? "AGENT_AUTH_INPUT_UNAVAILABLE", "not_issued", error instanceof AitermError ? error.message : "Cannot send input.");
-  } finally { release(); }
+  }
   await sleep(150);
   return authenticateAgent(kind, { action: "status", session_id: name });
 }
@@ -6605,7 +6596,6 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
   const response = authResponseSchema.safeParse(options.response);
   if (!name || !expected.success || !response.success || expected.data.session_id !== name || !/^[a-f0-9]{64}$/.test(options.expected_prompt_digest ?? ""))
     throw new AuthResponseError("AGENT_AUTH_RESPONSE_INVALID", "not_issued", "Invalid input and target specification. The input was not sent.");
-  const release = acquireSessionSendFileLock(name);
   let issued = false;
   let logout = false;
   let workspaceTrust = false;
@@ -6684,7 +6674,7 @@ async function respondAgentAuth(kind: AgentKind, options: { session_id?: string;
     if (issued) throw new AuthResponseError("AGENT_AUTH_RESPONSE_UNKNOWN", "unknown", "Cannot confirm the result after input. Do not automatically resend.");
     if (error instanceof AitermError) throw new AuthResponseError(/^AGENT_AUTH_[A-Z_]+/.exec(error.message)?.[0] ?? "AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", error.message);
     throw new AuthResponseError("AGENT_AUTH_RESPONSE_NOT_ISSUED", "not_issued", "Cannot send input.");
-  } finally { release(); }
+  }
   if (logout) {
     try {
       if (loadAuthMetadata(name, kind)?.launch_id !== expected.data.launch_id) throw new Error("auth session changed");
@@ -7176,32 +7166,28 @@ export async function authenticateAgent(kind: AgentKind, options: {
       const before = loadAuthMetadata(session, kind);
       if (!before || before.launch_id !== meta.launch_id || before.antigravity_relogin !== meta.antigravity_relogin)
         return res("waiting", session, null);
-      // Read before the file lock: another call of this process that met the lock would be told that it is stale.
       const checked = await authStatus(kind, before.bin, before.cwd, sessionEnv(session, before));
       const moved = movedRefusal();
       if (moved) return moved;
-      const release = acquireSessionSendFileLock(session);
-      try {
-        const current = loadAuthMetadata(session, kind);
-        if (!current || !isDeepStrictEqual(current, before)) return res("waiting", session, null);
-        if (checked.status !== "unauthenticated") return res("failed", session,
-          "Could not confirm the Antigravity logout. Nothing was resent.");
-        const rechecked = observePane();
-        if (!isDeepStrictEqual(loadAuthMetadata(session, kind), current) || rechecked.code !== 0 || rechecked.stdout !== observed.stdout
-          || !/^%\d+$/.test(paneId ?? ""))
-          return res("failed", null, "The authentication session generation changed.");
-        delete current.antigravity_relogin;
-        current.phase = "login";
-        writeJson0600(authMetadataPath(session), current);
-        if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
-        const reauthFailed = "Could not start the official CLI for re-authentication.";
-        if (isWin) {
-          try { launchAuthProcess(session, current); }
-          catch { return res("failed", session, reauthFailed); }
-        } else if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
-          return res("failed", session, reauthFailed);
-        return res("waiting", session, null);
-      } finally { release(); }
+      const current = loadAuthMetadata(session, kind);
+      if (!current || !isDeepStrictEqual(current, before)) return res("waiting", session, null);
+      if (checked.status !== "unauthenticated") return res("failed", session,
+        "Could not confirm the Antigravity logout. Nothing was resent.");
+      const rechecked = observePane();
+      if (!isDeepStrictEqual(loadAuthMetadata(session, kind), current) || rechecked.code !== 0 || rechecked.stdout !== observed.stdout
+        || !/^%\d+$/.test(paneId ?? ""))
+        return res("failed", null, "The authentication session generation changed.");
+      delete current.antigravity_relogin;
+      current.phase = "login";
+      writeJson0600(authMetadataPath(session), current);
+      if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
+      const reauthFailed = "Could not start the official CLI for re-authentication.";
+      if (isWin) {
+        try { launchAuthProcess(session, current); }
+        catch { return res("failed", session, reauthFailed); }
+      } else if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
+        return res("failed", session, reauthFailed);
+      return res("waiting", session, null);
     }
     if (dead === "1") {
       // tmux can close the PTY before waitpid publishes either status or signal.

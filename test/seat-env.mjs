@@ -1,9 +1,10 @@
 // npm testとCIの入口。試験processごとに、親の席から保存場所・系譜・harnessと道具の置き場・鍵を引き継がない。
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { syncBuiltinESMExports } from 'node:module';
 
 // この前処理を通す試験fileは、この作業ツリーの物だけ。引数が空の`node --test`は、file systemの根から試験fileを拾って流す
 // （2026-10-13にBellTeamの席で起きた。ADR 0087の追記）。入口から起こした走者がそうなった時、よその試験fileは動かさずに落とす。
@@ -62,6 +63,30 @@ if (process.platform === 'win32' && (!process.env.PSMUX_DATA_DIR || process.env.
   process.env.PSMUX_DATA_DIR = process.env.AITERM_TEST_PSMUX_DATA_DIR = join(root, 'psmux');
   mkdirSync(process.env.PSMUX_DATA_DIR);
 }
+// Windows runners: ESET excludes only the user's own Temp, and a PowerShell started with another TEMP takes seconds.
+// The tests keep their isolated TEMP; only the PowerShells this test process starts get the user's Temp.
+function startPowerShellIn(temp) {
+  const powershell = file => /(^|[\\/])(pwsh|powershell)(\.exe)?$/i.test(String(file));
+  const proto = childProcess.ChildProcess.prototype, start = proto.spawn;
+  proto.spawn = function (options) {
+    if (powershell(options.file)) {
+      options.envPairs = [...options.envPairs.filter(pair => !/^te?mp=/i.test(pair)), `TEMP=${temp}`, `TMP=${temp}`];
+    }
+    return start.call(this, options);
+  };
+  for (const name of ['spawnSync', 'execFileSync']) {
+    const original = childProcess[name];
+    childProcess[name] = (file, ...rest) => {
+      if (!powershell(file)) return original(file, ...rest);
+      const args = Array.isArray(rest[0]) ? rest[0] : [];
+      const options = Array.isArray(rest[0]) ? rest[1] : rest[0];
+      const env = Object.fromEntries(Object.entries(options?.env ?? process.env).filter(([key]) => !/^te?mp$/i.test(key)));
+      return original(file, args, { ...options, env: { ...env, TEMP: temp, TMP: temp } });
+    };
+  }
+  syncBuiltinESMExports();
+}
+if (process.platform === 'win32' && process.env.LOCALAPPDATA) startPowerShellIn(join(process.env.LOCALAPPDATA, 'Temp'));
 // Windowsのstate選択はTMPDIRをXDGより先に見る。個別試験がXDGだけを切り替えられるよう、
 // 既定socketはTEMPで隔離し、TMPDIRは個別試験が指定する時だけ使う。
 if (process.platform !== 'win32') process.env.TMPDIR = root;

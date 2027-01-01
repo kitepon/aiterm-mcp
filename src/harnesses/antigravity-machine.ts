@@ -34,7 +34,7 @@ export function antigravityMachineLaunchArgv(
     initialMode: meta.write_scope === "read-only" ? "plan" : null,
     initialConfigs: effort ? [{ configId: "thought_level", value: effort }] : [],
     autoApprove: meta.auto_approve === true && meta.write_scope !== "read-only",
-    concurrentSteer: true,
+    steerCall: "session/prompt",
     prompt,
   });
 }
@@ -56,7 +56,7 @@ export function antigravityMachineResumeArgv(
     initialMode: meta.write_scope === "read-only" ? "plan" : null,
     initialConfigs: effort ? [{ configId: "thought_level", value: effort }] : [],
     autoApprove: meta.auto_approve === true && meta.write_scope !== "read-only",
-    concurrentSteer: true,
+    steerCall: "session/prompt",
     verifyLoadViaList: true,
     prompt: null,
   });

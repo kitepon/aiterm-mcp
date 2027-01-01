@@ -37,7 +37,7 @@ function acp() {
   const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
   const providers = config.enabled_providers || ["fake", "google"];
   const offered = providers.flatMap(id => [id + "/m1", id + "/m2"]);
-  let model = offered[0], effort = "default", mode = "build", pending = null;
+  let model = offered[0], effort = "default", mode = "build", pending = null, approving = null;
   const options = () => [
     { id: "model", category: "model", currentValue: model, options: offered.map(value => ({ value, name: value })) },
     { id: "effort", category: "thought_level", currentValue: effort, options: ["low", "high", "default"].map(value => ({ value, name: value })) },
@@ -47,6 +47,11 @@ function acp() {
   readline.createInterface({ input: process.stdin }).on("line", raw => {
     const msg = JSON.parse(raw);
     log({ method: msg.method, params: msg.params });
+    // The answer to the approval: the step goes on, reads the steered text and ends the turn.
+    if (msg.id === "ask-1" && !msg.method) {
+      send({ method: "session/update", params: { sessionId: "ses_fake1", update: { sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "after approval" } } } });
+      return send({ id: approving, result: { stopReason: "end_turn" } });
+    }
     const reply = result => send({ id: msg.id, result });
     const fail = (code, message, data) => send({ id: msg.id, error: { code, message, data } });
     if (msg.method === "initialize") return reply({ protocolVersion: 1, agentInfo: { version: "2.7.0" },
@@ -70,10 +75,16 @@ function acp() {
       if (configId === "mode") mode = value;
       return reply({ configOptions: options() });
     }
+    if (msg.method === "_session/steering") return reply({ outcome: "injected" });
     if (msg.method === "session/cancel") { if (pending !== null) { send({ id: pending, result: { stopReason: "cancelled" } }); pending = null; } return; }
     if (msg.method === "session/prompt") {
       const text = msg.params.prompt.map(block => block.text || "").join(" ");
       if (text.includes("SLOW")) { pending = msg.id; return; }
+      if (text.includes("APPROVE")) {
+        approving = msg.id;
+        send({ method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "c1", status: "pending" } } });
+        return send({ id: "ask-1", method: "session/request_permission", params: { sessionId: msg.params.sessionId, options: [{ optionId: "once", kind: "allow_once" }] } });
+      }
       if (text.includes("RATE")) return fail(-32603, "Too many requests", { errorName: "provider.rate-limit" });
       if (text.includes("QUOTA")) return fail(-32003, "Quota exceeded", { errorName: "provider.quota" });
       send({ method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk",

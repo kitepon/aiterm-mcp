@@ -38,7 +38,7 @@ export function cursorMachineLaunchArgv(
     initialModel: modelArg,
     initialMode: meta.write_scope === "read-only" ? "ask" : null,
     autoApprove: meta.auto_approve === true && meta.write_scope !== "read-only",
-    concurrentSteer: true,
+    steerCall: "session/prompt",
     prompt: prompt ? cursorPromptWithLineage(meta, prompt) : null,
   });
 }
@@ -59,7 +59,7 @@ export function cursorMachineResumeArgv(
     initialModel: modelArg,
     initialMode: meta.write_scope === "read-only" ? "ask" : null,
     autoApprove: meta.auto_approve === true && meta.write_scope !== "read-only",
-    concurrentSteer: true,
+    steerCall: "session/prompt",
     prompt: null,
   });
 }

@@ -25,6 +25,7 @@
 | [src/runtime-path.ts](../../src/runtime-path.ts) | hookが版入りruntime folderを指さないようにし、古いruntimeを整理する | [setup-update.md](setup-update.md) |
 | [src/runtime-retire.ts](../../src/runtime-retire.ts) | runtime更新より前に起動したidleの席を休止させる | [setup-update.md](setup-update.md) |
 | [src/session-alive-cli.ts](../../src/session-alive-cli.ts) | `aiterm-session-alive`（native sessionの生存確認） | [remote-terminal.md](remote-terminal.md) |
+| [src/loop-stall-log.ts](../../src/loop-stall-log.ts) | main threadが500ms以上止まった時に、開いていたtool名を1行でstderrへ書く | [main-thread-waits.md](main-thread-waits.md) |
 | [src/spawn-collect.ts](../../src/spawn-collect.ts) | event loopを止めない子process実行（`spawnSync`と同じ形の結果） | [native-runtime.md](native-runtime.md) |
 | [src/transcript-offset.ts](../../src/transcript-offset.ts) | 会話記録の最後の完全な行の位置（Stop hookと共有、依存なし） | [remote-terminal.md](remote-terminal.md) |
 | [src/transcript-read-cli.ts](../../src/transcript-read-cli.ts) | `aiterm-transcript-read` | [remote-terminal.md](remote-terminal.md) |

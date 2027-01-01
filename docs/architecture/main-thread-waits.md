@@ -1,6 +1,6 @@
 # External commands do not hold the main thread
 
-Status: design for bellteam/bug-aiterm-main-thread-stall-20270101, base 0.70.209 (`2902d5e9`). In force from the version that contains its implementation (task k1).
+Status: current contract of the sources (bellteam/bug-aiterm-main-thread-stall-20270101), in force from the version that contains them. The measurements below are of 0.70.209 (`2902d5e9`), before the change. Tests: `test/main-thread-waits.test.mjs`, `test/main-thread-auth.test.mjs`.
 
 Aiterm answers every MCP call on one main thread. While that thread sits in `spawnSync`, it answers nothing. In production one stall lasted 13.76 s (`opencode auth list` 5.86 s, then 11 seat observations), and a plain `pty_list` waited for all of it (Enikk, `bug-bots-list-slow-20270101.md`).
 
@@ -56,7 +56,7 @@ flowchart LR
 | `runAgentControlCommand(bin, args, options)` | `agent-resolver` | same arguments and result shape as the synchronous `spawnAgentControlCommand`, which it replaces; a promise | `error` in the result: `ETIMEDOUT`, `ENOBUFS`, spawn error |
 | `spawnCollect(bin, args, options)` | `spawn-collect` | adds `cwd`, `shell`, `killSignal` | as today: settles on its own deadline |
 | `runInMacGuiAsync` | `tmux-runtime` | the launchd job of a control command outside Aqua, waiting with timers. `runAgentProtocolCommand` uses it too. The tmux server start keeps the synchronous form | null = no GUI domain, run directly |
-| `observeSessionOffLoop(name, cursor, table)` | `seat-turns-worker` (the module now serves two workers, `turns` and `observe`) | `SessionObservation` | the same message, as `AitermError`; a lost worker answers with the synchronous read |
+| `observeSessionOffLoop(name, cursor, table, fallback, limitMs?)` | `seat-turns-worker` (the module now serves two workers, `turns` and `observe`) | `SessionObservation` | the same message, as `AitermError`; a lost worker answers with the synchronous read |
 | `observeSettledSession(name, cursor, table)` | `core` | one observation of one launch | the observation's own error |
 | `readProcessTableAhead(waitMs?)` | `process-runtime` | `readDarwinProcessTable` renamed and used on every OS | `{error}` = unknown, never "exited" |
 | `watchLoopStalls` | new `loop-stall-log` | running tools in, one line out | none |
@@ -198,7 +198,7 @@ aiterm: loop stall start=2026-12-31T23:16:15.820Z ms=13760 running=pty_observe:b
 - An observation that hangs for 60 s ends as an error; before, it never ended.
 - `stderr` of a vendor CLI above the output cap is cut, no longer an `ENOBUFS` failure.
 
-## Tests (task k1)
+## Tests
 
 - A slow stand-in for a sign-in command, a model command and an observation: a plain `pty_list` in the middle answers without waiting for any of them.
 - Two commands of one CLI kind do not overlap, the Antigravity probe included; two kinds do. A command that ignores `SIGTERM`: the caller gets `ETIMEDOUT` at the limit, and the next one starts only after the old child is gone.

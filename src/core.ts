@@ -4623,12 +4623,11 @@ export class SendGate {
     });
   }
 
-  /** The macOS table for a check inside this send. Only waiting without an answer counts toward SEND_TABLE_WAIT_MS. */
-  async table(): Promise<ProcessTable | undefined> {
+  /** The process table for a check inside this send. Only waiting without an answer counts toward SEND_TABLE_WAIT_MS. */
+  async table(): Promise<ProcessTable> {
     if (this.tableUnknown) return this.tableUnknown;
     const started = performance.now();
     const table = await readProcessTableAhead(this.tableWaitMs);
-    if (!table) return table;
     if ("rows" in table) this.tableWaitMs = SEND_TABLE_WAIT_MS;
     else {
       this.tableWaitMs -= performance.now() - started;

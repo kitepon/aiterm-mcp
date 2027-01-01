@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Added: a caller MCP server in `mcp_config` takes `approve: true` on Codex seats (`codex-cli`, `codex-machine`). Its tools then run without an approval; without it a seat with approval policy `never` and a sandbox refuses them. It is refused on other harnesses and on a read-only seat, and a terminal below 0.70.220 answers `REMOTE_AITERM_TOO_OLD`.
+
+## [0.70.219] - 2027-01-01
+
+- Fixed: stopping a Codex seat with `agent_stop` also ends the command its turn was running. Codex keeps such a command running after an interrupt: a `codex-machine` seat now terminates the stopped turn's background terminals, and a TUI seat gets `/stop` typed (which ends every background terminal of that seat). A terminal seat is stopped by its terminal's own `agent_stop`, with or without `pause_goals`. `pty_key` stays only a key. The input line of Codex 0.180.0 is read correctly again when the model name in the line under it has a space: `/stop` and `/goal` commands are no longer held back as if a draft were there.
+- Fixed: Cursor seats keep starting after Cursor's background update relinked `cursor-agent` to the Grok Build CLI. Aiterm runs Cursor's own CLI while it is installed, instead of answering `AGENT_AUTH_REQUIRED` from the second launch on. Your Cursor files and links are not changed, and `CURSOR_AGENT_BIN` still wins.
+
+## [0.70.218] - 2027-01-01
+
 - Fixed: a message sent to an OpenCode seat during its turn reaches that turn, as on the other AI seats, instead of `AGENT_SEND_BUSY`. It goes in through OpenCode's own `_session/steering`; a text no step read is answered in a turn of its own, and nothing is started after a cancel. A seat started before this update keeps refusing until it is stopped and resumed.
 - Fixed: a message sent while a Cursor, Grok, Antigravity or OpenCode seat waits for an approval is accepted and held for that turn, instead of `AGENT_INPUT_NOT_READY`.
 
@@ -4243,7 +4251,9 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.217...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.219...HEAD
+[0.70.219]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.218...v0.70.219
+[0.70.218]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.217...v0.70.218
 [0.70.217]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.216...v0.70.217
 [0.70.216]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.215...v0.70.216
 [0.70.215]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.214...v0.70.215

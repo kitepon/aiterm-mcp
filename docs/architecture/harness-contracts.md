@@ -102,3 +102,38 @@ not_takenの30秒、完了後の8秒猶予、Grok error後の描画確認、各r
 
 
 Host-controller identity generalization: [function map and data flow](host-controller.md). This additive initialize capability replaces scattered client-name gates; the exact legacy BellTeam route/marker remains compatible, all native/source guards are retained.
+
+## Cursor's own CLI after the agent-host switch
+
+Cursor CLI's background update can relink `~/.local/bin/cursor-agent` to `~/.grok/bin/agent-host` (the Grok Build CLI), which does not know Cursor's login. Aiterm runs Cursor's own CLI (the newest under `~/.local/share/cursor-agent/versions`) while it is installed, and changes none of the user's files or links. `CURSOR_AGENT_BIN` wins as before. A TUI seat also carries `CURSOR_AGENT_SELF_RELAUNCH=1`, Cursor's own mark that keeps an interactive start from handing over to agent-host. Windows has no background switch; a switch made there by hand rewrites `cursor-agent.cmd` and is not followed.
+
+### Cursor binary: function diagram
+
+```mermaid
+flowchart LR
+  Resolve[resolveAgentBin cursor] --> Own[cursorOwnBin]
+  Control[runAgentControlCommand: status, login, models] --> Own
+  Machine[cursor-machine child argv] --> Own
+  Launch[POSIX TUI launch line] --> Mark[CURSOR_AGENT_SELF_RELAUNCH=1]
+```
+
+### Cursor binary: data flow
+
+```mermaid
+flowchart LR
+  Link[~/.local/bin/cursor-agent or saved agent_executable] --> Own{leads to agent-host?}
+  Own -->|no| Same[run that path]
+  Own -->|yes| Versions[~/.local/share/cursor-agent/versions]
+  Versions -->|newest cursor-agent| Run[Cursor's own CLI]
+  Versions -->|none installed| Same
+```
+
+### Cursor binary: states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Own_CLI
+  Own_CLI --> Switched: Cursor's background update relinks the command
+  Switched --> Own_CLI: the user switches back
+  Switched --> Switched: Aiterm runs versions/newest/cursor-agent
+```

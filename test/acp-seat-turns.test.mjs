@@ -34,7 +34,7 @@ test('ACP machine seats read idle/running seat turns from acp-machine-state and 
    const script=Buffer.from(args.at(-1),'base64').toString('utf16le'),si=new NativeDate(born).toISOString();
    if(script.includes('Get-CimInstance Win32_Process |'))return result(JSON.stringify([{pid:222,parent_pid:1,started_identity:si,command:'bash',cpu_seconds:0},
     {pid:333,parent_pid:222,started_identity:si,command:'native-'+metas[active].kind+' '+metas[active].launch_id,cpu_seconds:0}]));
-   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify([{pid:process.pid,started_identity:si}]));
+   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify([process.pid,222,333].map(pid=>({pid,started_identity:si}))));
    throw Error('Unexpected mocked PowerShell read');
   }
   if(bin===tmux){

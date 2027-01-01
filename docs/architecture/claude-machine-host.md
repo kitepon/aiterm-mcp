@@ -41,6 +41,44 @@ claude ─ system/hook_started·hook_response (Stop) ─> host (the set of Stop 
 
 [claude-machine-stream](claude-machine-stream.md) の「状態遷移」「失敗の扱い」。要点: idleは `result` と、今のturnで始まったStop hookの応答がそろってから（次のturnが始まったら、前のturnの未応答のStop hookは捨てる）。blockedは `can_use_tool` または MCP `elicitation` の待ち（`pending`）。host／claudeが落ちたら `exited`、次のdeliveryで同じ会話IDからwake。起動に失敗した新規launchは席を閉じて `AGENT_MACHINE_UNAVAILABLE`。
 
+## 閉じた席のfile（claude・codex・ACPの機械席共通）
+
+closeはnative席を終わらせて席のfileを消し、hostはその後でCLIの終了を受けて最後の状態を書く。消えた席のfileを書き戻さないように、closeはstreamを先に消し、hostは状態を書いた後でstreamが無ければ今書いたfileを消す。どちらが先でもfileは残らない。待ち・lock・時間は持たない。agent記録・lifecycle・resume attemptが無く、生きた席でもない名前に残った機械席のfileは、保存席の整理（`retireSavedAgentSessions`）が消す（`fork-source.json` は対象外）。
+
+### 閉じた席のfileの機能図
+
+```mermaid
+flowchart LR
+  close[core cleanupAgentState] -->|streamを先に削除| files[(agents dir)]
+  host[machine host] -->|writeMachineStateFile| files
+  sweep[core retireSavedAgentSessions] -->|記録の無い名前の機械席file| files
+```
+
+### 閉じた席のfileのデータの流れ
+
+```mermaid
+sequenceDiagram
+  participant C as close
+  participant H as host
+  participant D as agents dir
+  C->>H: native席を終了（hangup）
+  C->>D: stream、続けて他のfileを削除
+  H->>D: CLIの終了を受けてstateを書く
+  H->>D: streamが無ければstateを削除
+```
+
+### 閉じた席のfileの状態遷移
+
+```mermaid
+stateDiagram-v2
+  [*] --> live: launch（agent記録、続けてhost）
+  live --> live: 状態の書込（streamあり）
+  live --> removed: close / retire
+  removed --> removed: 遅れた状態の書込（書いて消す）
+  live --> leftover: 記録だけが失われた
+  leftover --> removed: 保存席の整理（生きた席でない）
+```
+
 ## 範囲外・未測定
 
 本物の利用上限とfast、席の実環境でMCPが繋がる様子、Mac のKeychainだけのlogin。Code Modeは `-p` に無い（`settings_env` は受けて効果だけ無視）。

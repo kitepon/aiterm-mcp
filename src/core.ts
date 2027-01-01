@@ -17,7 +17,8 @@ export { launchEchoIsLastOnScreen, __testSetAgentTuiReadyStableSamples } from ".
 export type { AgentSubmitResidueResult, CursorPromptVisibleResult } from "./agent-screen-observation.js";
 import { parseClaudeOperationMarker, type ClaudeOperationMarker } from "./claude-operation-marker.js";
 import { claudeInputUuid, claudeMachineForeignTurn, claudeMachineMarker } from "./claude-machine.js";
-import { releaseStaleMachineMarker, settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
+import { machineSettleDueAt, releaseStaleMachineMarker, settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
+import { fileChanges } from "./machine-stream-wait.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings, agentClaudeMachineFilePath, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import { agentCodexMachineFilePath, isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { isCursorMachine } from "./harnesses/cursor-machine.js";
@@ -156,7 +157,7 @@ import {
   stateRoot,
   ensureStateRoot,
   agentsDir,
-  agentFilesOf, isEmptyRecord,
+  agentFilesOf, agentFileIndex, isEmptyRecord,
   withSeatFilesListed,
   withEnsuredStateRoot,
   forgetRecord,
@@ -355,6 +356,7 @@ import { interimFromNow, interimFromToken, readInterimWords, recordInterimBounda
 import type { InterimFrom, InterimWordsResult } from "./interim-words.js";
 import { codexSeatAwaitingRollout, codexSeatTurn, grokSteerAcceptance, observeSteerDone, readSteerEntry, recordSteer } from "./steer-follow.js";
 import type { SeatTurn } from "./steer-follow.js";
+import { powershellLiteral } from "./powershell-quote.js";
 import { resolveAgentBin, runAgentControlCommand, resolveThroughlineBin, runThroughlineHandoffContext, isUsableExecutableFile, isWindowsNativeExecutable, isUsableAgentExecutableFile, agentBinForPaneShell, resolveWinPaneShell, windowsAgentArgv, windowsAgentLaunchLine, windowsLaunchIndirection } from "./agent-resolver.js";
 export { AitermError } from "./errors.js";
 export { tmuxSpawnEnv } from "./tmux-runtime.js";
@@ -705,12 +707,15 @@ function existingAgentsDir(): string | null {
   }
 }
 
+const AGENT_RECORD_RE = /^[A-Za-z0-9_-]{1,64}\.[a-f0-9]{32}\.agent\.json$/;
+const savedNames = new WeakMap<Map<string, string[]>, string[]>(); // per listing: an unchanged directory is not matched again
 function savedAgentSessionNames(): string[] {
   const dir = existingAgentsDir();
-  return dir ? [...new Set(fs.readdirSync(dir).flatMap(file => {
-    const match = /^([A-Za-z0-9_-]{1,64})\.[a-f0-9]{32}\.agent\.json$/.exec(file);
-    return match ? [match[1]] : [];
-  }))] : [];
+  if (!dir) return [];
+  const index = agentFileIndex(dir);
+  let names = savedNames.get(index);
+  if (!names) savedNames.set(index, names = [...index].flatMap(([name, files]) => files.some(file => AGENT_RECORD_RE.test(file)) ? [name] : []));
+  return names;
 }
 
 /**
@@ -804,7 +809,9 @@ function cleanupAgentState(name: string): void {
   try { saveForkSource(dir, name); } catch { /* best-effort like the cleanup below: a missing copy only refuses a later fork */ }
   const prefix = `${name}.`;
   try {
-    for (const f of fs.readdirSync(dir)) {
+    // Streams go first: a machine host still ending drops its late state write once its stream is gone.
+    const isStream = (f: string) => Number(f.endsWith("-stream.jsonl"));
+    for (const f of fs.readdirSync(dir).sort((a, b) => isStream(b) - isStream(a))) {
       if (!f.startsWith(prefix)) continue;
       const p = path.join(dir, f);
       forgetRecord(p);
@@ -2937,8 +2944,26 @@ function tornHibernatedRetirees(live: ReadonlySet<string>, now: number): { name:
     .map(([name, { launch_id }]) => ({ name, launch_id, torn: true as const }));
 }
 
+/** Machine-seat files under a name that has no record and no native seat: nothing will read them again.
+ * A launching seat has its native session and agent record before its host writes the first file. */
+function removeUnownedMachineFiles(live: ReadonlySet<string>): void {
+  const dir = existingAgentsDir();
+  if (!dir) return;
+  try {
+    const owned = new Set(live);
+    const machine: [string, string][] = [];
+    for (const file of fs.readdirSync(dir)) {
+      const name = file.slice(0, file.indexOf("."));
+      if (/\.(?:agent|lifecycle|resume-attempt)\.json$/.test(file)) owned.add(name);
+      else if (isMachineSeatArtifact(file.replace(/\.tmp$/, ""))) machine.push([name, file]);
+    }
+    for (const [name, file] of machine) if (!owned.has(name)) fs.rmSync(path.join(dir, file), { force: true });
+  } catch { /* the next sweep tries again */ }
+}
+
 /** Closes the retirees' records the way pty_close does (fork-source kept 30 days, ADR 0140), each under its seat's send lock after a recheck. */
 export async function retireSavedAgentSessions(live: ReadonlySet<string>, o: { now?: number; limit?: number } = {}): Promise<string[]> {
+  removeUnownedMachineFiles(live);
   const retired: string[] = [];
   for (const { name, launch_id, torn } of savedSessionRetirees(live, o.now).slice(0, o.limit ?? SAVED_SESSION_SWEEP_BATCH)) {
     if (torn) {
@@ -3101,7 +3126,8 @@ function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vani
     // An unreadable record, or one a close removed after the readdir, drops only that seat; the list still answers (BugHub d90f8b67).
     const meta = tryLoadAgentMetadata(name);
     if (!meta) {
-      if (savedAgentSessionNames().includes(name)) result.unreadable_sessions.push(name);
+      // Not this pass's listing: it still holds a seat closed during the pass.
+      if (fs.readdirSync(agentsDir()).some(file => file.startsWith(name + ".") && AGENT_RECORD_RE.test(file))) result.unreadable_sessions.push(name);
       continue;
     }
     try {
@@ -4950,7 +4976,8 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
   if (isClaudeMachine(meta)) {
     releaseStaleClaudeMachineTurn(meta);
     const state = readClaudeMachineState(meta);
-    if (state?.started_commands && state.state === "idle" && state.last_result && !readClaudeOperationMarker(meta) && !latestAgentDoneEvent(meta)) {
+    // An exited host can never end its startup turn, so there is nothing to wait for.
+    if (state?.exited || (state?.started_commands && state.state === "idle" && state.last_result && !readClaudeOperationMarker(meta) && !latestAgentDoneEvent(meta))) {
       setInitialPromptState(meta, "done");
       return;
     }
@@ -5875,165 +5902,171 @@ async function observeAgentDoneInternal(
       ...(certifiedQuota ? { quota_exhaustion: { source: "claude_transcript" } } : {}),
     };
   };
-  for (;;) {
-    o.signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return observation("closed");
-    if (marker && meta.kind === "claude") settleMachineTurnWithoutStop(meta, held => latestAgentDoneEvent(meta, operationId, held) !== null);
-    if (o.input_id && !marker && !boundary.own) {
-      marker = readClaudeOperationMarker(meta);
-      capturedTranscript = marker?.transcript;
-      matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
-        && marker!.operationId === operationId && marker!.eventCursor === o.cursor && marker!.inputId === o.input_id;
-      if (matchesBoundary) {
-        transcriptCursor = capturedTranscript!.cursor; transcriptBound = true; follower = null;
-        transcriptIdentity = capturedTranscript!.device === null ? null : capturedTranscript;
-        if (transcriptCursor === 0 && notBeforeMs === null) notBeforeMs = dispatchedAtMs();
+  // What no file reports is on a timer: the limit screen above and the settle of an idle machine turn.
+  const waitFiles = [metadataFile, meta.event_file, transcriptFile, meta.kind === "claude" ? agentClaudeOperationPath(meta.aiterm_session, meta.launch_id) : null,
+    isClaudeMachine(meta) ? agentClaudeMachineFilePath(meta.aiterm_session, meta.launch_id, "state") : null];
+  const changes = fileChanges(o.signal);
+  try {
+    for (;;) {
+      o.signal?.throwIfAborted();
+      if (!fs.existsSync(metadataFile)) return observation("closed");
+      if (marker && meta.kind === "claude") settleMachineTurnWithoutStop(meta, held => latestAgentDoneEvent(meta, operationId, held) !== null);
+      if (o.input_id && !marker && !boundary.own) {
+        marker = readClaudeOperationMarker(meta);
+        capturedTranscript = marker?.transcript;
+        matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
+          && marker!.operationId === operationId && marker!.eventCursor === o.cursor && marker!.inputId === o.input_id;
+        if (matchesBoundary) {
+          transcriptCursor = capturedTranscript!.cursor; transcriptBound = true; follower = null;
+          transcriptIdentity = capturedTranscript!.device === null ? null : capturedTranscript;
+          if (transcriptCursor === 0 && notBeforeMs === null) notBeforeMs = dispatchedAtMs();
+        }
       }
-    }
-    const size = safeStatSize(meta.event_file);
-    if (size < cursor) {
-      cursor = 0;
-      carry = "";
-    }
-    if (size > cursor) {
-      if (size - cursor > AGENT_EVENT_MAX_BYTES) {
-        throw new AitermError("The agent event file increment is too large. Close the session and start it again.", 2);
+      const size = safeStatSize(meta.event_file);
+      if (size < cursor) {
+        cursor = 0;
+        carry = "";
       }
-      carry += readFileRange(meta.event_file, cursor, size).toString("utf8");
-      cursor = size;
-      const parts = carry.split("\n");
-      carry = parts.pop() ?? "";
-      if (inputId) for (const line of parts) readClaudeInputLine(boundary, line, inputId);
-      const scanned = scanAgentDoneLines(parts, meta, operationId, inputId);
-      malformedEvents += scanned.malformedEvents;
-      if (scanned.ambiguousHarnessSession) {
-        throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
+      if (size > cursor) {
+        if (size - cursor > AGENT_EVENT_MAX_BYTES) {
+          throw new AitermError("The agent event file increment is too large. Close the session and start it again.", 2);
+        }
+        carry += readFileRange(meta.event_file, cursor, size).toString("utf8");
+        cursor = size;
+        const parts = carry.split("\n");
+        carry = parts.pop() ?? "";
+        if (inputId) for (const line of parts) readClaudeInputLine(boundary, line, inputId);
+        const scanned = scanAgentDoneLines(parts, meta, operationId, inputId);
+        malformedEvents += scanned.malformedEvents;
+        if (scanned.ambiguousHarnessSession) {
+          throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
+        }
+        // A machine seat also ends turns it started by itself: those carry no input_id and say nothing about this input.
+        if (inputId && !scanned.event) otherInputEnded ||= parts.some(line => {
+          const other = parseAgentDoneEvent(line, meta).event;
+          return (other !== null && (!isClaudeMachine(meta) || other.input_id !== undefined)) || isInputReleasedLine(line, inputId);
+        });
+        // 利用上限ではStopも走る。その番の最後の記録がAPIエラーなら、doneでなく誤りとして返す。
+        const ended = scanned.event && meta.kind === "claude" ? claudeApiErrorEndingTurn(meta, scanned.event.at) : null;
+        if (ended) return observation(claudeFailureCategory(ended) === "rate_limited" ? "rate_limited" : "error", null, null, ended);
+        if (scanned.event?.done_status === "turn_error") {
+          // agy ends a quota-stopped turn with ERROR; its Stop error names the limit (RESOURCE_EXHAUSTED, code 429).
+          const limited = antigravityQuotaLimit(scanned.event.error);
+          if (limited) return { ...observation("rate_limited", scanned.event, limited), failure: { category: "rate_limited", execution: "unknown",
+            boundary: null, terminal: true, future_effects: "unknown" } };
+          return { ...observation("error", scanned.event), error: `Antigravity execution ended: ${scanned.event.reason}${scanned.event.error ? `: ${scanned.event.error}` : ""}`,
+            error_kind: scanned.event.reason };
+        }
+        if (scanned.event) return observation("done", scanned.event);
       }
-      // A machine seat also ends turns it started by itself: those carry no input_id and say nothing about this input.
-      if (inputId && !scanned.event) otherInputEnded ||= parts.some(line => {
-        const other = parseAgentDoneEvent(line, meta).event;
-        return (other !== null && (!isClaudeMachine(meta) || other.input_id !== undefined)) || isInputReleasedLine(line, inputId);
-      });
-      // 利用上限ではStopも走る。その番の最後の記録がAPIエラーなら、doneでなく誤りとして返す。
-      const ended = scanned.event && meta.kind === "claude" ? claudeApiErrorEndingTurn(meta, scanned.event.at) : null;
-      if (ended) return observation(claudeFailureCategory(ended) === "rate_limited" ? "rate_limited" : "error", null, null, ended);
-      if (scanned.event?.done_status === "turn_error") {
-        // agy ends a quota-stopped turn with ERROR; its Stop error names the limit (RESOURCE_EXHAUSTED, code 429).
-        const limited = antigravityQuotaLimit(scanned.event.error);
-        if (limited) return { ...observation("rate_limited", scanned.event, limited), failure: { category: "rate_limited", execution: "unknown",
-          boundary: null, terminal: true, future_effects: "unknown" } };
-        return { ...observation("error", scanned.event), error: `Antigravity execution ended: ${scanned.event.reason}${scanned.event.error ? `: ${scanned.event.error}` : ""}`,
-          error_kind: scanned.event.reason };
+      // With the input's own reservation line, its end is read from its part of the transcript even after it was replaced.
+      const own = boundary.own && boundary.own.event_cursor === o.cursor && boundary.own.operation_id === operationId ? boundary.own : null;
+      if (own && !ownApplied) {
+        ownApplied = true;
+        capturedTranscript = own.transcript;
+        transcriptBound = !!own.transcript && own.transcript.session_id === meta.vendor_session_id
+          && (operationId !== null || o.input_id !== undefined || matchesBoundary);
+        if (own.transcript) {
+          transcriptCursor = own.transcript.cursor; follower = null; parentUuid = null;
+          transcriptIdentity = own.transcript.device === null ? null : own.transcript;
+          notBeforeMs = transcriptCursor === 0 ? Date.parse(own.at) : null;
+        }
       }
-      if (scanned.event) return observation("done", scanned.event);
-    }
-    // With the input's own reservation line, its end is read from its part of the transcript even after it was replaced.
-    const own = boundary.own && boundary.own.event_cursor === o.cursor && boundary.own.operation_id === operationId ? boundary.own : null;
-    if (own && !ownApplied) {
-      ownApplied = true;
-      capturedTranscript = own.transcript;
-      transcriptBound = !!own.transcript && own.transcript.session_id === meta.vendor_session_id
-        && (operationId !== null || o.input_id !== undefined || matchesBoundary);
-      if (own.transcript) {
-        transcriptCursor = own.transcript.cursor; follower = null; parentUuid = null;
-        transcriptIdentity = own.transcript.device === null ? null : own.transcript;
-        notBeforeMs = transcriptCursor === 0 ? Date.parse(own.at) : null;
+      let superseded = false;
+      if (inputId) {
+        const current = readClaudeOperationMarker(meta);
+        superseded = !!((current && (current.inputId !== inputId || current.eventCursor !== o.cursor)) || (!current && (marker || otherInputEnded))
+          || (own && (boundary.next || boundary.released)));
+        // A marker replaced without a reservation line of its own came from an older Aiterm: the marker rule, as for an older A.
+        if (superseded && (!own || (current && current.inputId !== inputId && !boundary.next))) {
+          // Stop saves its event before consuming the marker; capture that event
+          // if it arrived after this iteration's event-file read.
+          if (safeStatSize(meta.event_file) > cursor) continue;
+          throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
+        }
+        if (!current && !own) {
+          if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
+          await changes.next(waitFiles, Math.min(deadline, machineSettleDueAt(meta))); continue;
+        }
       }
-    }
-    let superseded = false;
-    if (inputId) {
-      const current = readClaudeOperationMarker(meta);
-      superseded = !!((current && (current.inputId !== inputId || current.eventCursor !== o.cursor)) || (!current && (marker || otherInputEnded))
-        || (own && (boundary.next || boundary.released)));
-      // A marker replaced without a reservation line of its own came from an older Aiterm: the marker rule, as for an older A.
-      if (superseded && (!own || (current && current.inputId !== inputId && !boundary.next))) {
-        // Stop saves its event before consuming the marker; capture that event
-        // if it arrived after this iteration's event-file read.
-        if (safeStatSize(meta.event_file) > cursor) continue;
-        throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
-      }
-      if (!current && !own) {
-        if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
-        await sleep(AGENT_DONE_POLL_MS); continue;
-      }
-    }
-    let behind = false;
-    if (transcriptFile && fs.existsSync(transcriptFile)) {
-      const transcriptStat = fs.statSync(transcriptFile, { bigint: true });
-      const transcriptSize = Number(transcriptStat.size);
-      if (!transcriptStat.isFile() || !Number.isSafeInteger(transcriptSize)) throw new AitermError("CLAUDE_TRANSCRIPT_INVALID: cannot read input boundary", 2);
-      if (transcriptBound && transcriptIdentity
-        && (transcriptStat.dev.toString() !== transcriptIdentity.device || transcriptStat.ino.toString() !== transcriptIdentity.inode)) {
-        transcriptBound = false; parentUuid = null; transcriptCursor = transcriptSize; follower = null;
-      }
-      if (transcriptBound && !transcriptIdentity) transcriptIdentity = { ...capturedTranscript!, device: transcriptStat.dev.toString(), inode: transcriptStat.ino.toString() };
-      if (transcriptSize < transcriptCursor) {
-        transcriptBound = false; parentUuid = null;
-        transcriptCursor = transcriptSize;
-        follower = null;
-      }
-      // A later input's line is in the event file before its turn can write here: read it before trusting these bytes.
-      if (own && safeStatSize(meta.event_file) > cursor) continue;
-      const end = own ? claudeInputTranscriptEnd(boundary, transcriptSize) : transcriptSize;
-      if (end > transcriptCursor) {
-        // One chunk per round: a wait started again on a long turn has more behind it than one string holds.
-        follower ??= new LineFollower(transcriptFile, transcriptCursor, false);
-        let at = follower.offset - follower.pending;
-        const lines = follower.read() ?? [];
-        behind = follower.offset > transcriptCursor && follower.offset < end;
-        transcriptCursor = follower.offset;
-        for (const line of lines) {
-          if (own) {
-            if (at >= end) { transcriptCursor = at; follower = null; break; }
-            at += Buffer.byteLength(line) + 1;
-          }
-          if (notBeforeMs !== null) {
-            let stamp = NaN;
-            try { stamp = Date.parse(JSON.parse(line)?.timestamp); } catch { /* not a record: the checks below ignore it too */ }
-            if (Number.isFinite(stamp) && stamp < notBeforeMs) continue;
-          }
-          if (boundary.released && !sawOwnRow) sawOwnRow = line.includes(claudeInputUuid(inputId!));
-          const apiError = claudeApiErrorFromLine(line);
-          // A released input with no row of its own never started here: the error belongs to a turn claude started by itself.
-          if (apiError && (apiError.session_id === null || apiError.session_id === meta.vendor_session_id)
-            && (!own || !boundary.released || !isClaudeMachine(meta) || sawOwnRow || sawUser && parentUuid === claudeInputUuid(inputId!)))
-            return observation(claudeFailureCategory(apiError) === "rate_limited" ? "rate_limited" : "error", null, null, apiError);
-          let record: any;
-          try { record = JSON.parse(line); } catch { transcriptBound = false; continue; }
-          if (record.isSidechain === true || (record.sessionId && record.sessionId !== meta.vendor_session_id)) continue;
-          if (record.type === "user" || record.type === "assistant") {
-            if (typeof record.uuid !== "string" || (parentUuid !== null && record.parentUuid !== parentUuid)) transcriptBound = false;
-            if (!sawUser && record.type !== "user") transcriptBound = false;
-            if (record.sessionId !== meta.vendor_session_id) transcriptBound = false;
-            if (record.type === "user") {
-              const content = record.message?.content;
-              const toolResult = Array.isArray(content) && content.length > 0 && content.every((part: any) => part?.type === "tool_result");
-              if (sawUser && !toolResult) transcriptBound = false;
-              sawUser = true;
+      let behind = false;
+      if (transcriptFile && fs.existsSync(transcriptFile)) {
+        const transcriptStat = fs.statSync(transcriptFile, { bigint: true });
+        const transcriptSize = Number(transcriptStat.size);
+        if (!transcriptStat.isFile() || !Number.isSafeInteger(transcriptSize)) throw new AitermError("CLAUDE_TRANSCRIPT_INVALID: cannot read input boundary", 2);
+        if (transcriptBound && transcriptIdentity
+          && (transcriptStat.dev.toString() !== transcriptIdentity.device || transcriptStat.ino.toString() !== transcriptIdentity.inode)) {
+          transcriptBound = false; parentUuid = null; transcriptCursor = transcriptSize; follower = null;
+        }
+        if (transcriptBound && !transcriptIdentity) transcriptIdentity = { ...capturedTranscript!, device: transcriptStat.dev.toString(), inode: transcriptStat.ino.toString() };
+        if (transcriptSize < transcriptCursor) {
+          transcriptBound = false; parentUuid = null;
+          transcriptCursor = transcriptSize;
+          follower = null;
+        }
+        // A later input's line is in the event file before its turn can write here: read it before trusting these bytes.
+        if (own && safeStatSize(meta.event_file) > cursor) continue;
+        const end = own ? claudeInputTranscriptEnd(boundary, transcriptSize) : transcriptSize;
+        if (end > transcriptCursor) {
+          // One chunk per round: a wait started again on a long turn has more behind it than one string holds.
+          follower ??= new LineFollower(transcriptFile, transcriptCursor, false);
+          let at = follower.offset - follower.pending;
+          const lines = follower.read() ?? [];
+          behind = follower.offset > transcriptCursor && follower.offset < end;
+          transcriptCursor = follower.offset;
+          for (const line of lines) {
+            if (own) {
+              if (at >= end) { transcriptCursor = at; follower = null; break; }
+              at += Buffer.byteLength(line) + 1;
             }
-            if (record.type === "assistant") sawExecution = true;
-            parentUuid = typeof record.uuid === "string" ? record.uuid : null;
+            if (notBeforeMs !== null) {
+              let stamp = NaN;
+              try { stamp = Date.parse(JSON.parse(line)?.timestamp); } catch { /* not a record: the checks below ignore it too */ }
+              if (Number.isFinite(stamp) && stamp < notBeforeMs) continue;
+            }
+            if (boundary.released && !sawOwnRow) sawOwnRow = line.includes(claudeInputUuid(inputId!));
+            const apiError = claudeApiErrorFromLine(line);
+            // A released input with no row of its own never started here: the error belongs to a turn claude started by itself.
+            if (apiError && (apiError.session_id === null || apiError.session_id === meta.vendor_session_id)
+              && (!own || !boundary.released || !isClaudeMachine(meta) || sawOwnRow || sawUser && parentUuid === claudeInputUuid(inputId!)))
+              return observation(claudeFailureCategory(apiError) === "rate_limited" ? "rate_limited" : "error", null, null, apiError);
+            let record: any;
+            try { record = JSON.parse(line); } catch { transcriptBound = false; continue; }
+            if (record.isSidechain === true || (record.sessionId && record.sessionId !== meta.vendor_session_id)) continue;
+            if (record.type === "user" || record.type === "assistant") {
+              if (typeof record.uuid !== "string" || (parentUuid !== null && record.parentUuid !== parentUuid)) transcriptBound = false;
+              if (!sawUser && record.type !== "user") transcriptBound = false;
+              if (record.sessionId !== meta.vendor_session_id) transcriptBound = false;
+              if (record.type === "user") {
+                const content = record.message?.content;
+                const toolResult = Array.isArray(content) && content.length > 0 && content.every((part: any) => part?.type === "tool_result");
+                if (sawUser && !toolResult) transcriptBound = false;
+                sawUser = true;
+              }
+              if (record.type === "assistant") sawExecution = true;
+              parentUuid = typeof record.uuid === "string" ? record.uuid : null;
+            }
           }
         }
       }
+      // Read on without sleeping while there is a backlog; a timeout=0 look answers from all of it, as before.
+      if (behind && (timeout === 0 || performance.now() < deadline)) continue;
+      if (own && superseded && !behind) {
+        if (safeStatSize(meta.event_file) > cursor) continue;
+        throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
+      }
+      // timeout=0 は「待たずに一度だけ見る」照会＝未完了は失敗ではなく running。
+      // 1秒以上を指定した待機の未完了は従来どおり timeout で、待ち方の意味は変えない。
+      // 最初の周回では必ず見る（timeout=0の照会も1回は見る）。
+      if (rateLimitDue()) {
+        const limited = detectAgentRateLimit(meta.kind, meta.aiterm_session);
+        if (limited) return { ...observation("rate_limited", null, limited), failure: { category: "rate_limited", execution: "unknown",
+          boundary: null, terminal: false, future_effects: "unknown" } };
+      }
+      if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
+      await changes.next(waitFiles, Math.min(deadline, rateLimitDue.dueAt(), machineSettleDueAt(meta)));
     }
-    // Read on without sleeping while there is a backlog; a timeout=0 look answers from all of it, as before.
-    if (behind && (timeout === 0 || performance.now() < deadline)) continue;
-    if (own && superseded && !behind) {
-      if (safeStatSize(meta.event_file) > cursor) continue;
-      throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
-    }
-    // timeout=0 は「待たずに一度だけ見る」照会＝未完了は失敗ではなく running。
-    // 1秒以上を指定した待機の未完了は従来どおり timeout で、待ち方の意味は変えない。
-    // 最初の周回では必ず見る（timeout=0の照会も1回は見る）。
-    if (rateLimitDue()) {
-      const limited = detectAgentRateLimit(meta.kind, meta.aiterm_session);
-      if (limited) return { ...observation("rate_limited", null, limited), failure: { category: "rate_limited", execution: "unknown",
-        boundary: null, terminal: false, future_effects: "unknown" } };
-    }
-    if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
-    await sleep(AGENT_DONE_POLL_MS);
-  }
+  } finally { changes.close(); }
 }
 
 // 起動コマンドはopenAgentだけが知っている。同じprocess内のready待ちが、TUI未描画の判定に使う。
@@ -6993,8 +7026,10 @@ function authSessionEnvironment(name: string, keys: string[]): NodeJS.ProcessEnv
   for (const key of keys) {
     const value = tmux("show-environment", "-t", name, key);
     if (value.code !== 0) throw new AitermError("AGENT_AUTH_ENV_UNAVAILABLE: Cannot read the authentication session environment.", 2);
+    // psmux ignores the name and lists the whole table in no fixed order; tmux answers with the one value, which may span lines.
+    const line = isWin ? value.stdout.split(/\r?\n/).find(entry => entry.startsWith(`${key}=`)) : value.stdout.replace(/\r?\n$/, "");
     if (value.stdout.trim() === `-${key}`) delete env[key];
-    else if (value.stdout.startsWith(`${key}=`)) env[key] = value.stdout.slice(key.length + 1).replace(/\r?\n$/, "");
+    else if (line?.startsWith(`${key}=`)) env[key] = line.slice(key.length + 1);
     else throw new AitermError("AGENT_AUTH_ENV_INVALID: Invalid format of the authentication session environment.", 2);
   }
   return env;
@@ -7357,8 +7392,49 @@ function authProcessCommand(meta: AgentAuthMetadata): string {
   return `cd ${shq(paneCwdArgument(meta.cwd))} && ${cmd}`;
 }
 
+type AuthPaneSize = [cols: string, rows: string, required: boolean];
+
+/** AU-02a: the ~110-character Claude token must not wrap (400x50); AGY 1.4.12 hides its OAuth code field at 80x24 (120x60); the rest get 120x40.
+ * The OpenCode sign-in address is one line of about 600 characters in a 400-column pane joined back by capture-pane -J. */
+function authPaneSize(meta: Pick<AgentAuthMetadata, "kind" | "login">): AuthPaneSize {
+  return meta.login || meta.kind === "opencode" ? ["400", "50", true] : meta.kind === "antigravity" ? ["120", "60", true] : ["120", "40", false];
+}
+
+function resizeAuthPane(session: string, [cols, rows, required]: AuthPaneSize): void {
+  if (tmux("resize-window", "-t", session, "-x", cols, "-y", rows).code !== 0 && required)
+    throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set the authentication screen size.", 2);
+}
+
+/**
+ * On Windows the command is started as a new pane's process, never typed: input typed while MSYS2 bash is still starting
+ * loses characters, and psmux 3.3.8 leaves #{pane_pid} empty after respawn-pane. psmux joins the words after "--" and
+ * starts the program directly only without shell metacharacters, so the script travels as -EncodedCommand; the command
+ * rides in a variable because bash.exe's command-line parsing would fold its backslashes.
+ */
+function startInAuthPane(session: string, command: string, size: AuthPaneSize): void {
+  if (!isWin) {
+    send(session, command, { enter: true, force: true, raw: true });
+    return;
+  }
+  const failed = () => new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not start the official CLI in the authentication pane.", 2);
+  const [oldPane, oldWindow] = tmux("display-message", "-p", "-t", session, "#{pane_id}\t#{window_index}").stdout.trim().split("\t");
+  if (!/^%\d+$/.test(oldPane ?? "") || !/^\d+$/.test(oldWindow ?? "")) throw failed();
+  // -i as in the shell this replaces: ~/.bashrc PATH and settings reach the official CLI.
+  const script = `$env:AITERM_AUTH_COMMAND = ${powershellLiteral(command)}; & ${powershellLiteral(resolveWinPaneShell("bash"))} -ic ` +
+    `${powershellLiteral('c=$AITERM_AUTH_COMMAND; unset AITERM_AUTH_COMMAND; eval "$c"')}; exit $LASTEXITCODE`;
+  const made = tmux("new-window", "-P", "-F", "#{pane_id}", "-t", session, "--", resolveWinPaneShell("pwsh"), "-NoProfile",
+    "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"));
+  // On a spawn error psmux prints the previous window, so an unchanged id means nothing started.
+  const pane = made.stdout.trim();
+  if (made.code !== 0 || !/^%\d+$/.test(pane) || pane === oldPane) throw failed();
+  resizeAuthPane(session, size);
+  // The old window holds only the old pane; psmux 3.3.8 reaches a kill-pane target only by %id.
+  tmux("kill-window", "-t", `${session}:${oldWindow}`);
+  disableAuthLogging(session);
+}
+
 function launchAuthProcess(name: string, meta: AgentAuthMetadata): void {
-  send(name, authProcessCommand(meta), { enter: true, force: true, raw: true });
+  startInAuthPane(name, authProcessCommand(meta), authPaneSize(meta));
 }
 
 /**
@@ -7466,7 +7542,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
       if (tmux("resize-window", "-t", logoutSession, "-x", "120", "-y", "60").code !== 0)
         return result("failed", null, "AGENT_AUTH_PANE_CONFIG_FAILED: Cannot set the Antigravity screen size.");
       const cmd = `cd ${shq(paneCwdArgument(tmpDir))} && exec env ${shq(agentBinForPaneShell(bin))} --settings ${shq(settings)}`;
-      send(logoutSession, cmd, { enter: true, force: true, raw: true });
+      try { startInAuthPane(logoutSession, cmd, ["120", "60", true]); }
+      catch (error) { return result("failed", null, error instanceof Error ? error.message : String(error)); }
       let issued = false;
       const readyDeadline = performance.now() + 15000;
       let afterDeadline = 0;
@@ -7544,11 +7621,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       const kept = tmux("set-option", "-t", name, "remain-on-exit", "on");
       if (kept.code !== 0) throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set up exit observation for the authentication process.", 2);
       disableAuthLogging(name);
-      // AU-02a: the ~110-character Claude token must not wrap (400x50); AGY 1.4.12 hides its OAuth code field at 80x24 (120x60); the rest get 120x40.
-      // The OpenCode sign-in address is one line of about 600 characters in a 400-column pane joined back by capture-pane -J.
-      const [cols, rows, required] = login || kind === "opencode" ? ["400", "50", true] : kind === "antigravity" ? ["120", "60", true] : ["120", "40", false];
-      if (tmux("resize-window", "-t", name, "-x", cols, "-y", rows).code !== 0 && required)
-        throw new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not set the authentication screen size.", 2);
+      resizeAuthPane(name, authPaneSize(meta));
       writeAuthActivity(name, { last_activity_at: meta.created_at });
       if (meta.codex_stage_dir) {
         fs.mkdirSync(meta.codex_stage_dir, { mode: 0o700 });
@@ -7630,7 +7703,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
       withExecutionPreparation(session, () => { meta.token_written = true; writeJson0600(authMetadataPath(session), meta); });
       // The token was only on this pane: clear its history and screen, leaving a dead pane that exited 0.
       const wiped = tmux("clear-history", "-t", session).code === 0
-        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? [helperExecutable("cmd.exe"), "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
+        && tmux("respawn-pane", "-k", "-t", session, ...(isWin ? ["--", helperExecutable("cmd.exe"), "/d", "/c", "exit 0"] : ["/bin/sh", "-c", "exit 0"])).code === 0;
       if (!wiped) closeSession(session);
       return res("authenticated", wiped ? session : null, null);
     }
@@ -7661,9 +7734,12 @@ export async function authenticateAgent(kind: AgentKind, options: {
         current.phase = "login";
         withExecutionPreparation(session, () => writeJson0600(authMetadataPath(session), current));
         if (dead === "0") return pane.input_required ? res("blocked", session, null, pane) : res("waiting", session, null, pane);
-        const respawnShell = isWin ? resolveWinPaneShell("bash") : "/bin/sh";
-        if (tmux("respawn-pane", "-t", paneId, respawnShell, "-c", authProcessCommand(current)).code !== 0)
-          return res("failed", session, "Could not start the official CLI for re-authentication.");
+        const reauthFailed = "Could not start the official CLI for re-authentication.";
+        if (isWin) {
+          try { launchAuthProcess(session, current); }
+          catch { return res("failed", session, reauthFailed); }
+        } else if (tmux("respawn-pane", "-t", paneId, "/bin/sh", "-c", authProcessCommand(current)).code !== 0)
+          return res("failed", session, reauthFailed);
         return res("waiting", session, null);
       } finally { release(); }
     }
@@ -7687,9 +7763,12 @@ export async function authenticateAgent(kind: AgentKind, options: {
         meta.phase = "onboarding";
         writeJson0600(authMetadataPath(session), meta);
       });
-      const restarted = tmux("respawn-pane", "-k", "-t", session, ...paneCommandArgs(resolveWinPaneShell("bash")));
-      if (restarted.code !== 0) return res("failed", session, "Could not start the official CLI's first-run onboarding.");
-      launchAuthProcess(session, meta);
+      // Windows needs no fresh shell first: launchAuthProcess itself replaces the pane's process.
+      const restartFailed = "Could not start the official CLI's first-run onboarding.";
+      if (!isWin && tmux("respawn-pane", "-k", "-t", session, ...paneCommandArgs(resolveWinPaneShell("bash"))).code !== 0)
+        return res("failed", session, restartFailed);
+      try { launchAuthProcess(session, meta); }
+      catch { return res("failed", session, restartFailed); }
       return res("waiting", session, "Checking the official CLI's first-run onboarding.");
     }
     if (dead !== "0") return res("failed", session, "Unrecognized format of the authentication process liveness state.");

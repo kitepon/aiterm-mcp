@@ -7374,8 +7374,8 @@ function startInAuthPane(session: string, command: string, size: AuthPaneSize): 
     return;
   }
   const failed = () => new AitermError("AGENT_AUTH_PANE_CONFIG_FAILED: Could not start the official CLI in the authentication pane.", 2);
-  const [oldPane, oldPosition] = tmux("display-message", "-p", "-t", session, "#{pane_id}\t#{window_index}.#{pane_index}").stdout.trim().split("\t");
-  if (!/^%\d+$/.test(oldPane ?? "") || !/^\d+\.\d+$/.test(oldPosition ?? "")) throw failed();
+  const [oldPane, oldWindow] = tmux("display-message", "-p", "-t", session, "#{pane_id}\t#{window_index}").stdout.trim().split("\t");
+  if (!/^%\d+$/.test(oldPane ?? "") || !/^\d+$/.test(oldWindow ?? "")) throw failed();
   // -i as in the shell this replaces: ~/.bashrc PATH and settings reach the official CLI.
   const script = `$env:AITERM_AUTH_COMMAND = ${powershellLiteral(command)}; & ${powershellLiteral(resolveWinPaneShell("bash"))} -ic ` +
     `${powershellLiteral('c=$AITERM_AUTH_COMMAND; unset AITERM_AUTH_COMMAND; eval "$c"')}; exit $LASTEXITCODE`;
@@ -7385,7 +7385,8 @@ function startInAuthPane(session: string, command: string, size: AuthPaneSize): 
   const pane = made.stdout.trim();
   if (made.code !== 0 || !/^%\d+$/.test(pane) || pane === oldPane) throw failed();
   resizeAuthPane(session, size);
-  tmux("kill-pane", "-t", `${session}:${oldPosition}`);
+  // The old window holds only the old pane; psmux 3.3.8 reaches a kill-pane target only by %id.
+  tmux("kill-window", "-t", `${session}:${oldWindow}`);
   disableAuthLogging(session);
 }
 

@@ -172,8 +172,16 @@ test("Antigravity re-authentication really runs the CLI after the logout ended i
   const start = await auth("antigravity", "start", { cwd: root, relogin: true });
   const ready = start.status === "blocked" ? start : await until("antigravity", start.session_id, out => out.status === "blocked");
   assert.ok(ready.auth_ui.binding && ready.auth_ui.choices.length, JSON.stringify(ready));
-  await auth("antigravity", "respond", { session_id: start.session_id, expected_binding: ready.auth_ui.binding,
-    expected_prompt_digest: ready.auth_ui.prompt_digest, response: { kind: "choice", id: ready.auth_ui.choices[0].id } });
+  try {
+    await auth("antigravity", "respond", { session_id: start.session_id, expected_binding: ready.auth_ui.binding,
+      expected_prompt_digest: ready.auth_ui.prompt_digest, response: { kind: "choice", id: ready.auth_ui.choices[0].id } });
+  } catch (error) {
+    const { readRuntimeProcesses } = await import("../dist/process-runtime.js");
+    const pid = ready.auth_ui.binding.pane_pid;
+    const rows = readRuntimeProcesses().filter(row => row.pid === pid || row.ppid === pid || /bash|pwsh|a b&c/.test(row.command));
+    console.log("ROWS pane_pid=" + pid + " " + JSON.stringify(rows.map(row => [row.pid, row.ppid, row.command.slice(0, 160)])));
+    throw error;
+  }
   // respond reached the CLI: it read /logout and removed the account.
   const again = await until("antigravity", start.session_id, shown(/REAUTH started/));
   assert.equal(fake.has("account"), false);

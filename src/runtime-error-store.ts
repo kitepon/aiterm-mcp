@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { createRequire } from "node:module";
 import { defaultRuntimeErrorReportPaths, runtimeErrorReportingStatus } from "./runtime-error-os.js";
 import { liveNodeExecutable } from "./live-node.js";
-import { defaultRuntimeErrorPaths, windowsPrivateDaclCommand, windowsPrivateDaclVerifyCommand, expectedHostProfiles, readBoundedFile, processStartIdentity, forceKill } from "./runtime-error-os.js";
+import { defaultRuntimeErrorPaths, windowsPrivateDaclCommand, windowsPrivateDaclVerifyCommand, expectedHostProfiles, readBoundedFile, processStartIdentity, forceKill, windowsDaclFailure } from "./runtime-error-os.js";
 export { defaultRuntimeErrorPaths, windowsPrivateDaclCommand, windowsPrivateDaclVerifyCommand } from "./runtime-error-os.js";
 import { fileURLToPath } from "node:url";
 
@@ -303,7 +303,7 @@ export class RuntimeErrorStore {
     const result = spawnSync(command.command, command.args, {
       encoding: "utf8", windowsHide: true, timeout: this.windowsAclTimeoutMs, maxBuffer: 16 * 1024, env: command.env,
     });
-    if (result.error || result.status !== 0) throw new Error("Applying/reading back the Windows private DACL failed");
+    if (result.error || result.status !== 0) throw new Error(`Applying/reading back the Windows private DACL failed (${windowsDaclFailure(result)})`);
   }
 
   private ensurePrivateDirectory(): void {
@@ -325,9 +325,10 @@ export class RuntimeErrorStore {
       fd = fs.openSync(temp, "wx", 0o600);
       fs.writeFileSync(fd, JSON.stringify(validated) + "\n", "utf8");
       fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
+      // Before the rename: a failure here must not leave the store with the directory's inherited DACL.
+      if (this.platform === "win32") this.applyWindowsDacl(temp, "file");
       fs.renameSync(temp, this.storePath);
-      if (this.platform === "win32") this.applyWindowsDacl(this.storePath, "file");
-      else fs.chmodSync(this.storePath, 0o600);
+      if (this.platform !== "win32") fs.chmodSync(this.storePath, 0o600);
     } finally {
       if (fd !== null) try { fs.closeSync(fd); } catch { /* noop */ }
       try { fs.unlinkSync(temp); } catch { /* renamed or cleanup */ }

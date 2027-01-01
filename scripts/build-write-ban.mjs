@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the fork write-ban helpers (ADR 0140): static Linux ones from native/write-ban/aiterm-write-ban.c and the
-// Windows one from native/write-ban/aiterm-write-ban-win.c, plus the Windows birth-identity helpers from
+// Windows one from native/write-ban/aiterm-write-ban-win.c, plus the Windows birth-identity and private-DACL helpers from
 // native/process-start/aiterm-process-start-win.c.
 // Toolchain: zig 0.15.2 from PyPI (`pip install ziglang==0.15.2`), so the bytes are reproducible on any machine.
 // `--check` rebuilds into a temp dir and fails when the committed binaries differ from the source.
@@ -21,8 +21,8 @@ for (const [target, dir, name, source, extra] of [
   ["x86_64-linux-musl", "write-ban/linux-x64", "aiterm-write-ban", src, ["-static"]],
   ["aarch64-linux-musl", "write-ban/linux-arm64", "aiterm-write-ban", src, ["-static"]],
   ["x86_64-windows-gnu", "write-ban/win32-x64", "aiterm-write-ban.exe", win, ["-ladvapi32", "-lshell32"]],
-  ["x86_64-windows-gnu", "process-start/win32-x64", "aiterm-process-start.exe", birth, ["-lkernel32"]],
-  ["aarch64-windows-gnu", "process-start/win32-arm64", "aiterm-process-start.exe", birth, ["-lkernel32"]],
+  ["x86_64-windows-gnu", "process-start/win32-x64", "aiterm-process-start.exe", birth, ["-lkernel32", "-ladvapi32"]],
+  ["aarch64-windows-gnu", "process-start/win32-arm64", "aiterm-process-start.exe", birth, ["-lkernel32", "-ladvapi32"]],
 ]) {
   const file = path.join(out, dir, name);
   fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -746,9 +746,24 @@ export function localSeatHoldsName(name: string): boolean {
 }
 
 /** Windows: the full PowerShell launch command goes to a private file; only the short reader line is typed (and shown). */
+// A launch line typed into a Windows pane whose PowerShell has not run it yet. The line's first act removes the file, so
+// the file's absence says the shell is up; a screen cannot (the typed echo shows while the shell is still starting).
+const pendingLaunchShells = new Map<string, { file: string; until: number }>();
+
+/** Waits for that shell before a ready clock starts, at most AGENT_TUI_READY_TIMEOUT_MS from the typing. */
+async function awaitLaunchShell(name: string): Promise<void> {
+  const pending = pendingLaunchShells.get(name);
+  if (!pending) return;
+  while (fs.existsSync(pending.file) && performance.now() < pending.until) {
+    sendGate.getStore()?.check(); // an expired send must not hold the seat lock for a shell that never starts
+    await sleep(AGENT_TUI_READY_POLL_MS);
+  }
+}
+
 export function windowsLaunchTyped(name: string, launchId: string, full: string): string {
   const file = agentMetadataPath(name, launchId) + ".launch.ps1";
   writeText0600(file, full);
+  pendingLaunchShells.set(name, { file, until: performance.now() + AGENT_TUI_READY_TIMEOUT_MS });
   return windowsLaunchIndirection(file);
 }
 
@@ -3105,6 +3120,7 @@ function removeSessionState(name: string): void {
   cleanupAgentState(name);
   authEchoed.delete(name);
   agentLaunchLines.delete(name);
+  pendingLaunchShells.delete(name);
 }
 
 function closeSessionInternal(name: string, observeDependency = true, o: { letHarnessExit?: boolean } = {}): string {
@@ -5730,6 +5746,7 @@ async function waitAgentTuiReady(
   o: { settledTurn?: boolean; codexRateLimitRecovery?: boolean; checkInput?: (table?: ProcessTable) => boolean | void;
     selectSteer?: (screen: string) => boolean } = {},
 ): Promise<AgentTuiReadyWaitResult> {
+  if (timeoutMs > 0) await awaitLaunchShell(name); // a send that follows a fresh launch meets the same shell start
   const result = await waitAgentTuiReadyImpl(
     meta.kind,
     !o.checkInput ? () => { sendGate.getStore()?.check(); return captureScreen(name, AGENT_TUI_READY_LINES); }
@@ -6179,6 +6196,8 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     ? codexPaneObservation(screen).state === "busy" && codexRunningTurn(meta) !== null
     : meta.kind === "claude" && agentPaneObservation("claude", screen).state === "busy";
   const running = (screen: string) => acceptRunning && !!meta.resumed_from && runningScreen(screen);
+  // The pane shell's own start is not the CLI's time to get ready. ready_timeout: 0 asks for no wait at all.
+  if (options.ready_timeout !== 0) await awaitLaunchShell(name);
   const budget = options.ready_timeout ?? AGENT_TUI_READY_TIMEOUT_MS, deadline = performance.now() + budget;
   const wait = (ms = budget) => waitAgentTuiReady(name, meta, ms, { selectSteer: running });
   // a442h: a caller that asked for Code Mode (settings_env, kept in the resume template) lets Aiterm answer its first-start confirm.

@@ -50,7 +50,7 @@ import { ParentDeliveryManager, deliveryKey } from "./parent-delivery.js";
 import { failureObservationSchema } from "./parent-delivery-record.js";
 import { acceptRemote, callRemoteTool, followFlagFor, REMOTE_CLIENT_NAME, observeRemoteAgentDone, remoteLabel, remoteWaitProcess, type RemoteCallResult } from "./remote.js";
 import { codexParentFromRequest, type CodexParent } from "./codex-parent-receiver.js";
-import { claudeParentFromRequest, discardClaudeHookRequest, type ClaudeParent } from "./claude-parent-receiver.js";
+import { claudeParentFromRequest, type ClaudeParent } from "./claude-parent-receiver.js";
 import { parentDeliveryDiagnostic } from "./parent-hook-diagnostic.js";
 import { defaultStateRoots, stateBasePinned } from "./state-root.js";
 import { resolveStateRootAtStartup } from "./state-migration.js";
@@ -140,8 +140,6 @@ async function answerTool(handler: (request: unknown, extra: { _meta?: unknown }
     const params = (request as { params?: { name?: string; arguments?: { session_id?: unknown } } } | null)?.params;
     if (params?.name === "pty_send") result = finalizePtySendError(result, params.arguments?.session_id,
       result?.content?.[0]?.text?.includes("Input validation error") ? "not_started" : "possible");
-    // 片付けの失敗で返りを変えない。残った置き場は、後の依頼のhookが見回って消す。
-    if (result?.isError) try { await discardClaudeHookRequest(server.server.getClientVersion()?.name, extra._meta); } catch { /* 見回りへ回す */ }
     return result;
 }
 let startupReady: Promise<void> | null = null;
@@ -359,7 +357,7 @@ function remoteResult(target: RemoteTarget, result: RemoteCallResult, local?: Re
 const remoteCursor = (value: unknown): number | null => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
 const remoteInputId = (value: unknown): string | undefined => typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : undefined;
 
-// Writes forwarded to one terminal seat leave this process one at a time, as local seats do under withAgentSendLock.
+// Sends forwarded to one terminal seat leave this process one at a time, as local seats do under withAgentSendLock.
 // Process-local only: other processes forwarding to the same seat are the caller's to order (0.63.12).
 const remoteSeatOrder = new Map<string, Promise<void>>();
 function inRemoteSeatOrder<T>(target: RemoteTarget, session: unknown, run: () => Promise<T>): Promise<T> {
@@ -406,7 +404,7 @@ function remoteToolHandler(name: string): RemoteToolHandler {
     case "agent_configure": return async (target, args, extra) => {
       // Older remote servers strip unknown input fields and could apply without tracking.
       if (args.request || args.action === "reconcile") throw new Error("REMOTE_UNSUPPORTED: tracked configuration requires the exact local connection; not issued");
-      return inRemoteSeatOrder(target, args.session_id, () => forwardRemote(target, name, args, extra));
+      return forwardRemote(target, name, args, extra);
     };
     case "stream_read": case "stream_send": return async (target, args, extra) => {
       // Check the server that will receive the write. The pty_list probe uses a different SSH lane.
@@ -1617,8 +1615,7 @@ server.registerTool("agent_goal", {
       try {
         const call = () => callRemoteTool(terminal, "agent_goal", args, undefined,
           origin === "user" ? { [GOAL_ORIGIN_PRIVATE_ENV]: "user" } : undefined, extra?._meta as Record<string, unknown> | undefined, undefined, undefined, extra?.signal);
-        // A read writes nothing and is not queued behind writes.
-        const remote = await (args.action === "inspect" ? call() : inRemoteSeatOrder(terminal, args.session_id, call));
+        const remote = await call();
         return withErrorCode(remoteResult(terminal, remote));
       } catch (e) { return withErrorCode(fail(e)); }
     }

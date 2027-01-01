@@ -200,7 +200,7 @@ Machine seats other than `opencode-machine` do not use the lock or the table rea
 
 An interrupted turn gets no Stop, so its operation marker stays while the host says idle. A direct send releases such a marker before it treats a marker as another send's turn.
 
-Function:
+##### Leftover marker function
 
 ```mermaid
 flowchart LR
@@ -209,7 +209,7 @@ flowchart LR
   C -->|no| N[reserve marker, append input]
 ```
 
-Data flow:
+##### Leftover marker data flow
 
 ```mermaid
 flowchart LR
@@ -218,7 +218,7 @@ flowchart LR
   E --> W[waiter of the old input: input_changed]
 ```
 
-State of the marker:
+##### Leftover marker state
 
 ```mermaid
 stateDiagram-v2

@@ -196,6 +196,38 @@ Machine seats other than `opencode-machine` do not use the lock or the table rea
 | the host has exited, refuses before any text is written, or does not take the line within 5 s | send | the ordered path below: check, wake if gone, send again |
 | asleep, or one of those operations is in the queue | send | the ordered path below |
 
+#### Leftover marker on a direct send (claude-machine)
+
+An interrupted turn gets no Stop, so its operation marker stays while the host says idle. A direct send releases such a marker before it treats a marker as another send's turn.
+
+##### Leftover marker function
+
+```mermaid
+flowchart LR
+  S[sendAgentMessage direct] --> D[dispatch, before writing] --> R[releaseStaleClaudeMachineTurn] --> C{marker left}
+  C -->|yes| I[inject into that turn]
+  C -->|no| N[reserve marker, append input]
+```
+
+##### Leftover marker data flow
+
+```mermaid
+flowchart LR
+  H[host state file] --> R[release] --> E[event file: input_released]
+  M[operation marker] --> R
+  E --> W[waiter of the old input: input_changed]
+```
+
+##### Leftover marker state
+
+```mermaid
+stateDiagram-v2
+  [*] --> Reserved: send
+  Reserved --> [*]: Stop
+  Reserved --> Leftover: turn interrupted, host idle
+  Leftover --> [*]: next send releases it
+```
+
 Table reads inside a send. A read that needs a real table keeps the 60 s run deadline (up to 120 s behind another run), outside the 10 s; the caller is still answered at `SEND_LIMIT_MS`.
 
 | Read | Wait | Unknown table |

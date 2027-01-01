@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.212] - 2027-01-01
+
 - Fixed: on Windows, `agent_auth` starts the official sign-in command as the pane's process instead of typing it into a shell that is still starting. The first character could be lost, so the command failed (`bash: d: command not found`) and the sign-in never began.
 - Fixed: on Windows, an `agent_auth` session started with `env_vars` could stop with `AGENT_AUTH_ENV_INVALID`, depending on the order in which psmux listed the session environment.
 - Fixed: after an interrupt, the next `pty_send` to a `claude-machine` seat starts a new turn again, and the wait on the interrupted input ends as `input_changed` (broken in 0.70.211).
@@ -4204,7 +4206,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.211...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.212...HEAD
+[0.70.212]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.211...v0.70.212
 [0.70.211]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.210...v0.70.211
 [0.70.210]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.209...v0.70.210
 [0.70.209]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.208...v0.70.209

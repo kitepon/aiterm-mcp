@@ -11,6 +11,7 @@
     "test/agent-fork.test.mjs",
     "test/darwin-async-ps.test.mjs",
     "test/darwin-creation-births.test.mjs",
+    "test/machine-stream-wait.test.mjs",
     "test/tmux-runtime.test.mjs",
     "test/tmux-utf8-flag.test.mjs",
     "test/core-tmux.test.mjs",

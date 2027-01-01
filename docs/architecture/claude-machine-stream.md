@@ -62,6 +62,62 @@ This is the only case in which a returned line differs from the stdout line. The
 
 A seat on a terminal with an older Aiterm has no limit at the source. Its oversized answer fails with `REMOTE_ANSWER_TOO_LARGE` ([remote-terminal](remote-terminal.md)), and a caller that asks again from the same cursor gets the same failure. Exit: the terminal's Aiterm reaches 0.70.198.
 
+#### Waiting (all machine harnesses)
+
+A `stream_read` with `wait_ms` reads the stream and the state file when one of them changed, not on a clock. One function (`readWhenChanged` in `machine-stream-wait.ts`) serves the Claude, Codex and ACP streams.
+
+##### Wait parts
+
+```mermaid
+flowchart TB
+  readers["readClaudeStream / readCodexStream / readAcpStream"] --> wait["readWhenChanged (machine-stream-wait.ts)"]
+  wait --> fsw["OS file and directory watchers"]
+  wait --> cmp["100 ms size and time comparison"]
+  host["claude / codex / acp machine host"] --> files["stream and state files"]
+```
+
+| Part | Does | Owns |
+| --- | --- | --- |
+| `readClaudeStream` / `readCodexStream` / `readAcpStream` | read lines and state once, and decide whether that is an answer (a new line, a state change, or the deadline) | the cursor and the answer |
+| `readWhenChanged` | calls that read again only when the stream or state file changed, or at the deadline | its watchers and timers, until it returns |
+| host | appends the stream through a handle it keeps open, and replaces the state file by rename | the two files |
+
+##### Wait data flow
+
+```mermaid
+flowchart LR
+  host["host (holds the stream open, replaces the state file)"] -- appends --> stream[(stream file)]
+  host -- renames into place --> state[(state file)]
+  readers["readClaudeStream / readCodexStream / readAcpStream"] -- read, deadline --> wait[readWhenChanged]
+  wait -- "read()" --> readers
+  readers --> stream
+  readers --> state
+  stream -- "file watcher (macOS, Linux)" --> wait
+  state -- "one shared directory watcher, filtered by file name (macOS, Linux)" --> wait
+  stream -. "size and time every 100 ms (Windows, or a failed watcher)" .-> wait
+  state -. "same" .-> wait
+```
+
+##### Wait states
+
+States of one wait:
+
+| State | Event | Next |
+| --- | --- | --- |
+| first read | new line, state change, or deadline already passed (`wait_ms` 0) | answered; nothing is watched |
+| first read | nothing new | arming (watchers set, or the 100 ms comparison) |
+| arming | two event loop turns passed | reading |
+| reading | new line, state change, or deadline passed | answered, watchers closed |
+| reading | the stream watcher could only now be set (file just created) | arming |
+| reading | nothing new | waiting |
+| waiting | one of the two files changed, or the deadline came | reading |
+| waiting | a watcher failed | reading, and from then on the 100 ms comparison |
+| arming, reading, waiting | the read throws (for example `STREAM_CURSOR_INVALID`) | error to the caller, watchers closed |
+
+Every wait ends by its own deadline (at most 30 s). Nothing is saved, so a restart leaves nothing behind.
+
+Why each OS differs (measured 2027-01-01, Node 24 and 26): Linux reports a held-open append to a directory watcher; macOS reports it only to a watcher on the file itself; Windows did not report the second and later appends to either. libuv registers a macOS file watcher at its next poll and re-arms it after its callback, which is why a wait reads again two turns after arming and one turn after an event.
+
 別の起動のcursorは `STREAM_CURSOR_STALE`（現在の `launch_id` を添える。呼び手は先頭から読み直す）。machine席でない席は `STREAM_UNSUPPORTED`。
 
 `launch_id` identifies the returned lines and pending requests. `vendor` and `harness` are resolved from that launch's metadata, including when a retained cursor reads an older launch. `current_launch_id` identifies the current seat generation separately. An old remote runtime can omit the two new identity fields.

@@ -1,6 +1,6 @@
 # Seat changes: `pty_list` that waits
 
-Status: design, audited (Eternity, a1: 6 findings, settled below), built in `src/seat-watch.ts`; cost figures not yet measured (chart bellteam/aiterm-turn-notices-20270101). Owner of the port: Aiterm (Elegg). First consumer: BellTeam execution (Kilo; code by Bell). Nothing in it is special to BellTeam.
+Status: design, audited (Eternity, a1: 6 findings, settled below), built in `src/seat-watch.ts`, measured (chart bellteam/aiterm-turn-notices-20270101). Owner of the port: Aiterm (Elegg). First consumer: BellTeam execution (Kilo; code by Bell). Nothing in it is special to BellTeam.
 
 ## Why
 
@@ -60,7 +60,7 @@ One watch per process and per (`include`, `env_keys`, exclusion list). The first
 
 Why a look every 2 s and not file events: 300 stamps take 0.25 ms (main-server, 2027-01-01), 0.01 % of one CPU. File events would need the same comparison on Windows, one watcher per file on macOS, a second way for folders that do not exist yet, a path for a failed watcher, and a mark for events during a read.
 
-Known limits: a screen seat that starts a turn by itself and writes nothing yet is seen at its first record. A start or end is seen up to 2 s late, and up to 5 s late where only the screen or the rollout shows it.
+Known limits: a screen seat that starts a turn by itself and writes nothing yet is seen at its first record. A start or end is seen up to 2 s late, and up to 5 s late where only the screen or the rollout shows it; the read itself comes on top. Reading the end of one managed turn takes about 0.6 s (0.3 s of it is the settle pause of `readManagedSeatTurn`), one seat after another, so when 7 turns end within a few seconds the last is seen up to 10 s late.
 
 ### Function
 
@@ -141,4 +141,15 @@ One call open at a time per machine; on each answer, apply it and call again. On
 - Same name closed and launched between two calls; an unreadable seat that is closed.
 - An answer lost on the way is given again. Aiterm restarted: full list. Old Aiterm: no `cursor`.
 - A killed host without a last write becomes `vanished` or gone.
-- Cost with about 330 saved seats, none working, and with about 20 working: CPU share and programs started, before and after.
+- Cost with about 330 saved seats, none working, and with about 20 working, before and after:
+
+Measured 2027-01-01 on main-server (32 threads, load 11 to 17): one server process, 310 hibernated and 20 live stand-in `claude-machine` seats, `include: ["turn", "own_work"]`, 90 s each. Working = turns of 45 s, 20 s apart. CPU is the share of one core.
+
+| | every 5 s, no `wait_ms` | `wait_ms: 30000` with `cursor` |
+|---|---|---|
+| nobody works: server / programs it starts | 23.9 % / 62.9 % | 1.1 % / 0.7 % |
+| 20 work: server / programs it starts | 20.6 % / 49.8 % | 5.1 % / 10.5 % |
+| one call, median / longest (20 work) | 3.9 s / 8.2 s | waits |
+| turn start or end to the answer, median / longest | 6.4 s / 10.3 s | 3.0 s / 9.5 s |
+
+No event loop stall of 500 ms or more was logged in the measured server. The 500-700 ms stalls seen in `test/pty-list-wait.test.mjs` come with launches and closes that the test runs in the same process as the server.

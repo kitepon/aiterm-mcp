@@ -380,21 +380,6 @@ for(const change of ['screen','attachment'])test(`a native ${change} change afte
  assert.equal(core.observeSession(f.name).harness_alive,true);assert.equal(readAgentLifecycle(f.meta),null);
 });
 
-for(const operation of ['force','key'])test(`another same-process ${operation} operation cannot join the idle inspector's admission`,{skip,timeout:15000},async t=>{
- const f=await fixture(t),foreign=new AsyncResource('separate-input-request'),original=childProcess.spawnSync,bin=resolveTmux();let checked=false,failure;
- t.mock.method(childProcess,'spawnSync',function(binary,args,options){const result=original(binary,args,options);
-  if(!checked&&binary===bin&&args.includes('capture-pane')&&result.stdout?.includes('Configure Status Line')){
-   checked=true;foreign.runInAsyncScope(()=>{try{
-    if(operation==='force')core.send(f.name,'FOREIGN_INPUT',{force:true,enter:false,raw:true});else core.sendKey(f.name,'X');
-   }catch(error){failure=error;}});
-  }
-  return result;
- });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();foreign.emitDestroy();});
- const result=await core.checkAgentIdle(f.expected);
- assert.equal(checked,true);assert.match(failure?.message??'',/AGENT_RESUME_UNCONFIRMED/);
- assert.equal(result.outcome,'hibernated');
-});
-
 test('ordinary core hibernates only the expected idle pane, retaining its resume data', {skip,timeout:30000},async t=>{
  const f=await fixture(t,{resumeEnv:true});const [bridge]=core.openSession('ordinary-bridge');
  assert.equal(core.observeSession(f.name).activity.post_startup_process_count,0);

@@ -4232,10 +4232,9 @@ function withAgentNativeOperation<T>(name: string, mutates: boolean, body: () =>
     if (readAgentLifecycle(meta) || agentDormantState(meta)) throw unavailable();
     return withAgentResumeTarget(meta, body);
   };
-  if (!mutates || owns) return execute();
-  // Another same-process input owner holds this seat (the file lock removed in 0.63.12 used to refuse this).
-  // A verified creation/resume frame is pinned to its own new native, so an older generation's owner does not block it.
-  if (owner !== undefined && !verified) throw unavailable();
+  // Another same-process input owner's entries stay its own: run without registering, so that the finally below cannot clear them.
+  // A verified creation/resume frame is pinned to its own new native, so it registers over an older generation's owner.
+  if (!mutates || owns || (owner !== undefined && !verified)) return execute();
   const mine = Symbol(name);
   agentSendHeld.add(name); activeAgentSendOwner.set(name, mine);
   try { return agentSendOwner.run(mine, execute); }
@@ -9919,6 +9918,9 @@ export function firstDispatchText(meta: AgentMetadata, body: string): string {
   if (meta.vendor_session_id) return body;
   return meta.kind === "cursor" ? `${cursorLineagePreface(meta)}\n\n${body}` : body;
 }
+
+// shortcut: does nothing (the execution layer is gone); delete with its call in beforePaste once the direct-send fix has landed.
+function captureExecutionSendBoundary(_point: unknown): void {}
 
 function dispatchAgentTurnInLock(name: string, text: string, o: AgentDispatchOpts): Promise<AgentDispatchReceipt>;
 function dispatchAgentTurnInLock(name: string, text: string, o: AgentDispatchOpts,

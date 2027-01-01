@@ -81,7 +81,7 @@ test('edit passes only explicit fields and reads the native result',async()=>{
  const f=fixture();const result=await f.run('edit',{objective:'Changed'});assert.equal(result.outcome,'applied');assert.deepEqual(f.calls[1].params,{threadId:thread,origin:'user',objective:'Changed'});
 });
 test('generation replacement before mutation issues no mutation',async()=>{
- const f=fixture();f.runtime.connect=async(_target,run)=>{f.setTarget({...target,launch_id:'33333333-3333-4333-8333-333333333333'});return run(()=>{throw new Error('must not request');});};
+ const f=fixture();f.runtime.connect=async(_target,run)=>{f.setTarget({...target,launch_id:'33333333-3333-4333-8333-333333333333'});return run(async method=>{assert.equal(method,'thread/goal/get');return {goal:goal()};});};
  const result=await f.run('clear');assert.equal(result.reason,'generation_replaced');assert.equal(result.mutation,'not_issued');
 });
 test('expected thread is a comparison and cannot select a different target',async()=>{

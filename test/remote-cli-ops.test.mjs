@@ -126,11 +126,6 @@ test("cli_auth_status classification: logged_in only, never the CLI's output, an
   // Not installed (exit 127 from the fixed script) is not "not logged in"; an ssh failure is not either.
   await assert.rejects(fake({ answer: () => ({ code: 127, stdout: "", stderr: "" }) }).command("cli_auth_status", undefined, "cursor-cli"), code("CLI_NOT_INSTALLED"));
   await assert.rejects(fake({ answer: () => ({ code: 255, stdout: "", stderr: "ssh: connect to host h port 22: Connection refused" }) }).command("cli_auth_status", undefined, "codex-cli"), code("CONNECTION_REFUSED"));
-  // Grok may answer "not authenticated" once while it refreshes a live token: asked again, the second answer decides.
-  let n = 0;
-  const flaky = fake({ answer: () => (++n === 1 ? { code: 1, stdout: "", stderr: "You are not authenticated." } : { code: 0, stdout: "Available models:", stderr: "" }) });
-  assert.equal((await flaky.command("cli_auth_status", undefined, "grok-cli")).logged_in, true);
-  assert.equal(n, 2);
 });
 
 test("cli_auth_status script (POSIX): runs the CLI from PATH, else from its installer's place, else exits 127", { skip: !posix }, async () => {

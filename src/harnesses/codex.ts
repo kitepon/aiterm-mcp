@@ -772,16 +772,6 @@ export function codexWorkingResumeConfiguration(meta: AgentMetadata): { session_
   } catch { return null; }
 }
 
-export function codexInterruptionRecord(meta: AgentMetadata): {
-  session_id: string; file: { device: number; inode: number };
-  event_cursor: number;
-  boundary: { type: "task_started" | "task_complete" | "turn_aborted"; turn_id: string; reason: string | null };
-} | null {
-  const value = codexNativeRootRecord(meta, true);
-  if (!value || !value.boundary || value.event_cursor === null) return null;
-  return { session_id: value.session_id, file: value.file, event_cursor: value.event_cursor, boundary: value.boundary };
-}
-
 /**
  * この起動のroot rolloutで、最後のturnが終わっていて、次のturnが始まっていないか。
  * 末尾から見て最初の境界が、task_completeか、止めた時のturn_abortedの時だけtrue。

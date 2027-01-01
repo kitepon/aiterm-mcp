@@ -85,8 +85,8 @@ export function parseStreamCursor(seat: Seat, cursor: string | undefined): numbe
 export interface ClaudeStreamRead { lines: string[]; cursor: string; at_end: boolean; state: ClaudeMachineView }
 
 /** The stream bytes from `start`: up to 8 MiB, widened (doubling, to the file end) only while that window holds no newline, so one line longer than 8 MiB (an echoed user message with a large base64 image) is still returned whole instead of stalling the cursor. */
-export function readStreamWindow(fd: number, start: number, size: number): { buffer: Buffer; n: number } {
-  let cap = Math.min(size - start, STREAM_READ_MAX_BYTES);
+export function readStreamWindow(fd: number, start: number, size: number, first = STREAM_READ_MAX_BYTES): { buffer: Buffer; n: number } {
+  let cap = Math.min(size - start, first);
   for (;;) {
     const buffer = Buffer.alloc(cap);
     const n = fs.readSync(fd, buffer, 0, cap, start);
@@ -146,7 +146,8 @@ export function readStreamLines(file: string, start: number, size: number, maxLi
   if (size <= start) return { lines: [], offset: start, more: false };
   const fd = fs.openSync(file, "r");
   try {
-    const { buffer, n } = readStreamWindow(fd, start, size);
+    // BellTeam asks for one line on every interim read; 8 MiB on the main thread for it stalls other seats.
+    const { buffer, n } = readStreamWindow(fd, start, size, maxLines === 1 ? 64 * 1024 : STREAM_READ_MAX_BYTES);
     const lines: string[] = [];
     let at = 0, next: number, total = 0, full = false;
     while (lines.length < maxLines && (next = buffer.indexOf(10, at)) >= 0 && next < n) {

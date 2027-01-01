@@ -6,7 +6,7 @@ capacity等のtyped failure（category: capacity / rate_limited / transient / au
 
 Claudeの入力IDはbefore_send→保存boundary→watch/beforeChange/再構築→bound waitへ通す。watchはmarker作成前に始まり得るため、observerが出現を待つ。Stopの入力IDを照合して、同cursorの後続入力の成功を古い要求へ採用しない。分類・turn終端は未実行や旧producer停止の証明ではなく、親配送managerは新しい本文再送・harness切替・回復queueを所有しない。継続の方針はconsumerが既停止/設定条件に従って決める。
 
-基準Aiterm ce575ce8、Steer6734ee86。図は [親配送](parent-delivery.svg) / [PNG](parent-delivery.png)、[vendor受信](../../../steer-refactor-20261102/docs/architecture/steer-receivers.svg) / [PNG](../../../steer-refactor-20261102/docs/architecture/steer-receivers.png)。`parent-delivery.ts` とSteer全25実装fileを全文初読した。private execution adapter内部も後続初読を完了した。全caller/test/fixtureの独立照合と実機配送は未確認である。
+基準Aiterm ce575ce8、Steer6734ee86。図は [親配送](parent-delivery.svg) / [PNG](parent-delivery.png)、[vendor受信](../../../steer-refactor-20261102/docs/architecture/steer-receivers.svg) / [PNG](../../../steer-refactor-20261102/docs/architecture/steer-receivers.png)。`parent-delivery.ts` とSteer全25実装fileを全文初読した。全caller/test/fixtureの独立照合と実機配送は未確認である。
 
 ## 所有と窓口
 
@@ -16,15 +16,22 @@ Claudeの入力IDはbefore_send→保存boundary→watch/beforeChange/再構築�
 | Aiterm `observeAnywhere/answerAnywhere` | 固定された子のsession/launch/operation/cursorから完了と本文を読む | managerがwatchする。別launchの完了、running/timeout/not_takenは完了として受けない。remoteは別key・保存rootで区別する |
 | Steer receiver | 親とのbinding、queue/hookの所有record、出力、起床 | profileと親endpoint・delivery ID・確定本文を受ける。下表のvendorごとの到達点を返す |
 | vendor harness | 実際の親の会話/turn、hook起動、公式queue、表示と業務処理 | Steerの出力・受付だけでは最終回答/表示を証明できない |
-| private execution adapter | 元MCP要求/graph/source evidence、作用admissionとcheckpoint契約 | managerの既存callbackから呼ぶ。各adapter/graph実装はprivate基盤・受付・配送・停止図へ接続。public配送へ意味を混ぜない |
+
+```mermaid
+flowchart LR
+  caller[pty_send / 起動の呼出し] --> manager[ParentDeliveryManager]
+  manager --> observe[observeAnywhere / answerAnywhere]
+  manager --> receiver[Steer receiver]
+  receiver --> harness[親の vendor harness]
+```
 
 ## 保存と予約
 
-managerは親kindごとの `parent-deliveries` / `claude-parent-deliveries` / `cursor-parent-deliveries`、remoteは `remote-` 付きrootを使う。root下は `active/<pid-startdigest-uuid>/owner.json` と配送record、`results/<delivery>.json`。公開statusは同local/remote内の3kindを横断する。予約は通常共通 `parent-deliveries/claims/<child-key>.json`、privateの明示rootは独立する。
+managerは親kindごとの `parent-deliveries` / `claude-parent-deliveries` / `cursor-parent-deliveries`、remoteは `remote-` 付きrootを使う。root下は `active/<pid-startdigest-uuid>/owner.json` と配送record、`results/<delivery>.json`。公開statusは同local/remote内の3kindを横断する。予約は共通の `parent-deliveries/claims/<child-key>.json`（rootを明示した時はその下）。
 
 ownerはPIDと出生identityが取得できなければ構築を拒否する。heartbeatは15秒間隔でmtimeを更新し、60秒以内ならaliveと読む。5秒ごとの回復はまずPID存在とheartbeatを見て、必要な時だけ出生identityをまとめて照合する。PID存在だけを同一processの証明にしない。
 
-`request` は親とprivate要求/evidenceをfreezeする。`before_send` は子keyの同process登録FIFOで `beforeChange(key,true)` → 元record保存 → hard-link予約 → vendor/private binding → watchの順。publicはwaitingから、privateはunknown/preparingから始め、bind/admissionが済んでwaitingへ変える。private checkpoint/bind応答が失われた場合はunknownの元参照を残し、本文再送やwatchの再開で補わない。作用前拒否だけが元予約/recordを除去できる。
+`request` は親をfreezeする。`before_send` は子keyの同process登録FIFOで `beforeChange(key,true)` → 元record保存 → hard-link予約 → vendor binding → watchの順。記録はwaitingから始め、bindingに失敗した時は元の予約と記録を除く。
 
 ## 子の完了から親へ
 
@@ -32,17 +39,38 @@ watchは期限なしで固定境界をobserveする。doneならraw回答を読�
 
 **親の席への数え方**（`pendingChildResultsFor`、pty_observeの `pending_child_deliveries` とseat_turnsの `own_work.child_results`、0.70.42）：activeにある記録を、子のmetadataの `parent_session_id` が名指す席に数える。名指す席がこの端末のAitermの席でない時、子が別端末の時、子のmetadataを読めない時だけ、今までどおり持ち主processが席の中に居る記録を数える。回復で記録を引き取ったmanagerの席（例：execution-native-serverを抱える席）には数えない。0.70.41までは持ち主processで数えたので、引き取った席がいつまでも子を待つと数えられ、休止も閉じもできなかった（キロ、11/13）。
 
-本文保存でreadyとなり、子の予約を解放する。親の出力を待たず次の子入力へ進めるのが現在の責任分界である。private graphへの完了記録失敗だけで保存済みの本物の回答を捨てない。`deliver` はsendingを保存してからvendor receiverを一度呼ぶ。成功はsubmitted、既知の未作用拒否はfailed、受付が不明な失敗はunknown。`failed` callbackは子dispatchが不明になったwaitingをabortしてunknownへ移す。
+本文保存でreadyとなり、子の予約を解放する。親の出力を待たず次の子入力へ進めるのが現在の責任分界である。`deliver` はsendingを保存してからvendor receiverを一度呼ぶ。成功はsubmitted、既知の未作用拒否はfailed、受付が不明な失敗はunknown。`failed` callbackは子dispatchが不明になったwaitingをabortしてunknownへ移す。
 
-`finish` は結果rootへ移しjobsから除く。publicはclaim解放→save→move、privateはsave/move→claim解放で、checkpoint不明ではclaimを保持する。この順序の違いを整理ついでに統一しない。保存/rename/link/unlink/fsync失敗はprivateの診断参照を保護する。`diagnoseClaim` は本文なしで元参照・元processと回収後storage ownerを別に返し、clearance=retained/retry=none。読むだけで復旧許可を与えない。
+`finish` はclaim解放→save→結果rootへの移動の順で、jobsから除く。
+
+```mermaid
+flowchart LR
+  child[子の固定したturn境界] -->|完了または失敗| record[回答本文を持つ配送記録]
+  record -->|delivery ID と本文| submit[vendor receiver へ一度渡す]
+  submit --> result[results に receipt を保存]
+```
 
 ## 停止・取消・回復
 
 `close()` は新規prepareとtimerを止め、回復/登録を待ち、waiting watchだけabortし、進行中capture/deliveryを待ってowner.closedを書き込む。子のnative席や親会話を停止する操作ではない。未完recordは他managerの回復対象として保持する。通常 `status` は読取だが、manager構築/prepareには回復副作用があるため、API全体を一律「読取のみ」としない。
 
-回復はownerがclosed/gone/reused/vanished/unverifiedかを区別する。aliveと新規未判定ownerは引き取らない。既存コードはidentity未確認のownerのrecordも回収経路へ入り得るため、「明示的なPID不在だけで回収」とは図示しない。元recordのrenameを競合点として引き取り、sendingはunknownへ変更し自動再送しない。waiting/readyはprivateなら元source/graphの回復admissionを待つ。publicのreadyは親verify後だけ一度配送する。失敗はpublic failed/private unknown。checkpoint不明のclaimは再構築だけでは解放しない。
+回復はownerがclosed/gone/reused/vanished/unverifiedかを区別する。aliveと新規未判定ownerは引き取らない。既存コードはidentity未確認のownerのrecordも回収経路へ入り得るため、「明示的なPID不在だけで回収」とは図示しない。元recordのrenameを競合点として引き取る。waitingはwatchを再開し、readyとsendingは親verify後に配送する（送る途中で終了した持ち主の本文は送り直す。親へ同じ回答が2回届く事がある）。読めない持ち主・記録はstderrへ記録してその場に残し、ほかの回収は続ける。失敗はfailed。`execution` 欄を持つ古い未完の記録（0.70.104より前の実行追跡が書いた物）は、`PARENT_EXECUTION_ADAPTER_UNAVAILABLE` のunknownにして配送しない。
 
 旧版のremoval_safe印がない生存ownerがある間はdirectory削除を抑制する。回収済みownerのclosed保存と、空/終了directoryのbest-effort掃除を分ける。削除失敗は次の回へ回すが配送本文の再送にはしない。
+
+```mermaid
+stateDiagram-v2
+  [*] --> waiting
+  waiting --> ready: 本文を保存
+  waiting --> unknown: dispatch不明
+  ready --> sending
+  sending --> submitted: 受付成功
+  sending --> failed: 未作用と分かる拒否
+  sending --> unknown: 受付不明、または二重配送の拒否（CODEX_DELIVERY_DUPLICATE）
+  sending --> sending: 持ち主が終了し、次の持ち主が送り直す
+```
+
+送り直しが `CODEX_DELIVERY_DUPLICATE` で断られた記録は unknown にする。最初の送信が受け付けられたか確かめられていない時にも同じ拒否が返るので、submittedとも failed とも言えない。
 
 ## vendorごとの受付・出力・起床
 
@@ -61,7 +89,7 @@ Codex receiverはstdio App Serverを所有し、finallyでstdin終了、2秒後S
 
 ## 確認範囲と既知の制限
 
-図は現在の作用順序である。private execution・remote内部も初読を完了した。[採用設計](refactor-rationale.md)に従い、A4bでrecord契約、S1でchannel状態を分離した。変更窓口は関連試験と型/保存契約を照合済み。全caller/test/fixtureの独立照合、BellTeamの実consumer、3OSでの動作受入は未確認。Windows73failの根因は未確定である。
+図は現在の作用順序である。remote内部も初読を完了した。[採用設計](refactor-rationale.md)に従い、A4bでrecord契約、S1でchannel状態を分離した。変更窓口は関連試験と型/保存契約を照合済み。全caller/test/fixtureの独立照合、BellTeamの実consumer、3OSでの動作受入は未確認。Windows73failの根因は未確定である。
 
 ## A4b候補の所有者
 
@@ -75,12 +103,12 @@ Codex receiverはstdio App Serverを所有し、finallyでstdin終了、2秒後S
 
 | 実ファイル・関数 | 所有するもの |
 | --- | --- |
-| `parent-delivery-record.ts`: recordSchema / DeliveryRecord | 既存strict保存形式、private source/request/origin owner一致、remote契約正本への参照 |
+| `parent-delivery-record.ts`: recordSchema / DeliveryRecord | 既存strict保存形式（古い記録の `execution` 欄も読める）、remote契約正本への参照 |
 | 同: readRecord | JSONとschema・filename/delivery ID検証。ENOENTを元のまま返し、その他は従来のPARENT_DELIVERY_STATE_INVALIDへ包む |
 | 同: answerMessage | 既存の子回答の先頭文、ID/harness/launch/turn/outcomeと本文。本文欠測・turn不明の既存投影 |
-| `parent-delivery.ts`: ParentDeliveryManager | 予約、owner/heartbeat、claim、watch/capture、checkpoint、ready/sending/unknown、回収、終了とcleanup |
+| `parent-delivery.ts`: ParentDeliveryManager | 予約、owner/heartbeat、claim、watch/capture、ready/sending/unknown、回収、終了とcleanup |
 | 同: receipt | Codex hook stateを伴うreceipt投影。記録moduleへ移動しない |
 
-記録moduleからcore/SSH transportへのruntime importはない。managerの公開type/クラス/exportと通常・private入口は保持する。記録読取を汎用store/queueに変えず、元schemaの検証順・例外・保存fieldと本文をそのまま維持する。
+記録moduleからcore/SSH transportへのruntime importはない。managerの公開type/クラス/exportは保持する。記録読取を汎用store/queueに変えず、元schemaの検証順・例外・保存fieldと本文をそのまま維持する。
 
-停止・取消・途中失敗・結果不明は従来のmanagerが進行を持つ。checkpoint喪失は元claimと回答を保持し、不明を再送しない。送信receiptは親の業務完了や画面反映ではない。旧形式にprivate execution情報を補完しない。
+停止・取消・途中失敗・結果不明は従来のmanagerが進行を持つ。受付結果が不明（unknown）の配送は再送しない。送信receiptは親の業務完了や画面反映ではない。

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: on Windows, reading the seats no longer starts PowerShell. The process table and the identity reads come from the bundled native helper, so a computer where every PowerShell start takes seconds (a security product holding it) still answers `pty_list`.
+- Fixed: stopping a Codex seat with `agent_stop` also ends the command its turn was running. Codex keeps such a command running after an interrupt: a `codex-machine` seat now terminates the stopped turn's background terminals, and a TUI seat gets `/stop` typed (which ends every background terminal of that seat). A terminal seat is stopped by its terminal's own `agent_stop`, with or without `pause_goals`. `pty_key` stays only a key. The input line of Codex 0.180.0 is read correctly again when the model name in the line under it has a space: `/stop` and `/goal` commands are no longer held back as if a draft were there.
+
+## [0.70.217] - 2027-01-01
+
 - Fixed: a Codex seat launched without an effort goes on in the same conversation after a restart, whether it was working or idle. Codex writes no effort into its record then, and Aiterm took that for an unreadable configuration and answered `AGENT_RESUME_UNAVAILABLE`. An effort name Aiterm does not know no longer refuses the resume either.
 - Fixed: a Codex seat on a remote terminal with its own `CODEX_HOME` ends its turn and its reply arrives. Aiterm recorded `~/.codex` and looked for the conversation there; it now records the home the seat is started with. The same holds for `CLAUDE_CONFIG_DIR` and `GROK_HOME` given to a terminal seat. Launch a seat that is already stuck again.
 - Fixed: a terminal seat no longer becomes unreachable when the answer to its launch is lost. A launch that names its session is bound right before the call is sent, and a launch answered as not started restores the earlier binding. Writes to `terminal-seats.json` go through one lock, so concurrent processes no longer drop each other's bindings, and a file that cannot be read is no longer replaced by an empty one (`TERMINAL_SEATS_UNREADABLE`).
@@ -4238,7 +4242,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.216...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.217...HEAD
+[0.70.217]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.216...v0.70.217
 [0.70.216]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.215...v0.70.216
 [0.70.215]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.214...v0.70.215
 [0.70.214]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.213...v0.70.214

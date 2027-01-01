@@ -31,6 +31,8 @@ s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
 s.setRequestHandler(CallToolRequestSchema, async request => {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: request.params.name, args: request.params.arguments,
     meta: request.params._meta ?? null, client: s.getClientVersion()?.name, privateEnv }) + "\\n");
+  if (request.params.name === "pty_observe" && request.params.arguments.session_id === "busy_seat")
+    return { content: [{ type: "text", text: "busy" }], structuredContent: { state: "busy" } };
   if (request.params.name === "agent_stop" && request.params.arguments.session_id !== "old_seat") {
     const stopped = { session_id: request.params.arguments.session_id, status: "idle", targets: [{ session_id: request.params.arguments.session_id, status: "idle", goal_pause: "already_inactive" }] };
     return { content: [{ type: "text", text: JSON.stringify(stopped) }], structuredContent: stopped };
@@ -107,6 +109,19 @@ test("agent_stop with pause_goals asks the terminal for its goal state; a termin
   } finally { await client.close(); }
   const first = JSON.parse(fs.readFileSync(log, "utf8").split("\n")[0]);
   assert.deepEqual([first.name, first.args, first.privateEnv], ["agent_stop", { session_id: "stop_seat", pause_goals: true }, { AITERM_GOAL_ORIGIN: "user" }]);
+});
+
+test("agent_stop without pause_goals stops a busy terminal seat through the terminal's agent_stop, not by a key", { skip }, async t => {
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
+  t.after(() => { process.env.PATH = savedPath; });
+  bind("10.9.0.4", ["busy_seat"]);
+  fs.rmSync(log, { force: true });
+  const client = await connect();
+  try { await client.callTool({ name: "agent_stop", arguments: { session_id: "busy_seat" } }); } finally { await client.close(); }
+  const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(calls.map(call => [call.name, call.args, call.privateEnv]),
+    [["pty_observe", { session_id: "busy_seat" }, null], ["agent_stop", { session_id: "busy_seat" }, null]]);
 });
 
 test("the terminal takes the relayed user origin only from the Aiterm client on the private line", { skip }, async t => {

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added: a caller MCP server in `mcp_config` takes `approve: true` on Codex seats (`codex-cli`, `codex-machine`). Its tools then run without an approval; without it a seat with approval policy `never` and a sandbox refuses them. It is refused on other harnesses and on a read-only seat, and a terminal below 0.70.220 answers `REMOTE_AITERM_TOO_OLD`.
 - Fixed: a message sent to an OpenCode seat during its turn reaches that turn, as on the other AI seats, instead of `AGENT_SEND_BUSY`. It goes in through OpenCode's own `_session/steering`; a text no step read is answered in a turn of its own, and nothing is started after a cancel. A seat started before this update keeps refusing until it is stopped and resumed.
 - Fixed: a message sent while a Cursor, Grok, Antigravity or OpenCode seat waits for an approval is accepted and held for that turn, instead of `AGENT_INPUT_NOT_READY`.
 

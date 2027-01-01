@@ -61,7 +61,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { launchEnvValue, privateEnvValue } from "./private-env.js";
-import { applyCallerPrecedence, assertCallerEnv, jsonMcpServerNames, mergeResumeCallerServers, stdioEnvRefs, tomlMcpServerNames, type CallerMcpPrecedence } from "./harnesses/caller-mcp.js";
+import { applyCallerPrecedence, assertCallerEnv, checkCallerApprove, jsonMcpServerNames, mergeResumeCallerServers, stdioEnvRefs, tomlMcpServerNames, type CallerMcpPrecedence } from "./harnesses/caller-mcp.js";
 import { fileURLToPath } from "node:url";
 import * as rtk from "./rtk.js";
 import { manageClaudeAgentGoal, manageGrokAgentGoal, type AgentGoalWireResult } from "./agent-goal-native-result.js";
@@ -11422,6 +11422,8 @@ function refuseCallerInput(kind: AgentKind, opts: { append_system_prompt?: strin
     if (kind !== "claude") throw launchInputRefusal(harness, "settings_env can only be used with the Claude (claude-code, claude-machine) harnesses. Remove it");
     try { checkSettingsEnv(opts.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
   }
+  try { checkCallerApprove(opts.mcp_config, harness, opts.write_scope); }
+  catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
   const namedValue = (name: string) => opts.env_vars?.includes(name) ? launchEnvValue(name) : undefined;
   if (kind === "codex") return refuseCodexCallerInput(opts.append_system_prompt, opts.mcp_config, namedValue);
   if (kind === "claude" && opts.mcp_config != null) {
@@ -11565,6 +11567,9 @@ export async function openAgentWithInitialPrompt(
           throw opts.require_existing_resume ? new AgentResumeUnavailableError(name) : new AitermError("AGENT_RESUME_CONFLICT: A hibernated seat of the same name resumes with its saved harness, settings, project, and explicit env. Make changes after resuming.", 2);
         if (opts.auto_approve === true && previous.write_scope === "read-only")
           throw launchInputRefusal(recipe.harness ?? agentHarness(previous), "auto_approve:true cannot be specified for a read-only seat.");
+        // The resume's own entries, against the seat's saved write scope (refuseCallerInput saw only this call's).
+        try { checkCallerApprove(opts.mcp_config, recipe.harness ?? agentHarness(previous), previous.write_scope); }
+        catch (e) { throw e instanceof AitermError ? launchInputRefusal(recipe.harness ?? agentHarness(previous), e.message) : e; }
         // A Claude root can change when it holds this conversation's transcript.
         const rootChange = claudeRoot && (claudeRoot.root !== recipe.configuration_root
           || (recipe.environment.CLAUDE_CONFIG_DIR ?? null) !== claudeRoot.selector) ? claudeRoot : undefined;

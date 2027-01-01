@@ -1017,12 +1017,13 @@ const tomlTable = (values: Record<string, string>): string => `{${Object.entries
 export function codexMcpOverrides(mcp: unknown, user: ReadonlyMap<string, "stdio" | "http"> = new Map(), cwd?: string): string[] {
   return parseCallerMcp(mcp, "CODEX").flatMap(server => {
     const name = server.name;
+    const approval = server.approve ? `,default_tools_approval_mode="approve"` : "";
     if (server.transport === "stdio") {
       if (user.get(name) === "http") return [];
       const refs = stdioEnvRefs(server);
       const literals = Object.fromEntries(Object.entries(server.env).filter(([key]) => !refs.includes(key)));
       return [`mcp_servers.${name}={command=${toml(server.command)},args=[${server.args.map(toml).join(",")}],env=${tomlTable(literals)},env_vars=[${refs.map(toml).join(",")}],`
-        + `${user.get(name) === "stdio" && cwd ? `cwd=${toml(cwd)},` : ""}enabled=true,disabled_tools=[]}`];
+        + `${user.get(name) === "stdio" && cwd ? `cwd=${toml(cwd)},` : ""}enabled=true,disabled_tools=[]${approval}}`];
     }
     const fields = [`url=${toml(server.url)}`];
     const envHeaders: Record<string, string> = {}, literalHeaders: Record<string, string> = {}, bridgeArgs: string[] = [], envNames: string[] = [];
@@ -1035,12 +1036,12 @@ export function codexMcpOverrides(mcp: unknown, user: ReadonlyMap<string, "stdio
     }
     if (user.get(name) === "stdio") {
       const args = [fileURLToPath(new URL("../mcp-http-bridge.js", import.meta.url)), server.url, ...bridgeArgs];
-      return [`mcp_servers.${name}={command=${toml(setupNodeExecutable(process.execPath))},args=[${args.map(toml).join(",")}],env_vars=[${envNames.map(toml).join(",")}],enabled=true,disabled_tools=[]}`];
+      return [`mcp_servers.${name}={command=${toml(setupNodeExecutable(process.execPath))},args=[${args.map(toml).join(",")}],env_vars=[${envNames.map(toml).join(",")}],enabled=true,disabled_tools=[]${approval}}`];
     }
     if (bearer !== null) fields.push(`bearer_token_env_var=${toml(bearer)}`);
     if (Object.keys(envHeaders).length) fields.push(`env_http_headers=${tomlTable(envHeaders)}`);
     if (Object.keys(literalHeaders).length) fields.push(`http_headers=${tomlTable(literalHeaders)}`);
-    return [`mcp_servers.${name}={${fields.join(",")}}`];
+    return [`mcp_servers.${name}={${fields.join(",")}${approval}}`];
   });
 }
 

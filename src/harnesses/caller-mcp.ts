@@ -8,9 +8,10 @@ import { writeJson0600 } from "../agent-shared.js";
 export type CallerLabel = "CODEX" | "GROK" | "CURSOR" | "ANTIGRAVITY" | "OPENCODE";
 /** `bearer`: Authorization 'Bearer ${NAME}'. `env`: a header whose whole value is '${NAME}'. `literal`: the value as written. */
 export interface CallerHeader { name: string; kind: "bearer" | "env" | "literal"; value: string }
-export interface CallerHttpServer { transport: "http"; name: string; url: string; headers: CallerHeader[]; replace: boolean }
+/** `approve`: Codex only, its tools run without an approval (launch-identity-input.md "Pre-approved caller servers"). */
+export interface CallerHttpServer { transport: "http"; name: string; url: string; headers: CallerHeader[]; replace: boolean; approve?: true }
 /** An env value is a literal or exactly `${NAME}` with the key equal to NAME (a harness that forwards by name, Codex, can carry no other). */
-export interface CallerStdioServer { transport: "stdio"; name: string; command: string; args: string[]; env: Record<string, string>; replace: boolean }
+export interface CallerStdioServer { transport: "stdio"; name: string; command: string; args: string[]; env: Record<string, string>; replace: boolean; approve?: true }
 export type CallerServer = CallerHttpServer | CallerStdioServer;
 
 // The text travels in one argv element (Linux caps one at 128 KiB) or the typed first prompt.
@@ -30,12 +31,14 @@ export function parseCallerMcp(mcp: unknown, label: CallerLabel): CallerServer[]
     return refuse("mcp_config must be {mcpServers: {...}}");
   return Object.entries(servers as Record<string, unknown>).map(([name, server]) => {
     if (!MCP_SERVER_NAME.test(name)) return refuse(`server name '${name}' must be letters, digits, '_' or '-'`);
-    const spec = server as { type?: unknown; url?: unknown; headers?: unknown; command?: unknown; args?: unknown; env?: unknown; replace?: unknown } | null;
+    const spec = server as { type?: unknown; url?: unknown; headers?: unknown; command?: unknown; args?: unknown; env?: unknown; replace?: unknown; approve?: unknown } | null;
     if (!spec || typeof spec !== "object" || Array.isArray(spec)) return refuse(`server '${name}' must be an object`);
     if (spec.command !== undefined && spec.url !== undefined) return refuse(`server '${name}' has both command and url`);
     const stdio = spec.command !== undefined;
-    const allowed = stdio ? ["type", "command", "args", "env", "replace"] : ["type", "url", "headers", "replace"];
+    const allowed = [...(stdio ? ["type", "command", "args", "env"] : ["type", "url", "headers"]), ...(label === "CODEX" ? ["approve"] : []), "replace"];
     if (Object.keys(spec).some(key => !allowed.includes(key))) return refuse(`server '${name}' may only have ${allowed.slice(0, -1).join(", ")} and replace`);
+    if (spec.approve !== undefined && typeof spec.approve !== "boolean") return refuse(`server '${name}': approve must be true or false`);
+    const approve = spec.approve === true ? { approve: true as const } : {};
     if (spec.replace !== undefined && typeof spec.replace !== "boolean") return refuse(`server '${name}': replace must be true or false`);
     const transport = stdio ? "stdio" : "http";
     if (spec.type !== undefined && spec.type !== transport) return refuse(`server '${name}': type must be '${transport}' or omitted (got '${String(spec.type)}')`);
@@ -50,7 +53,7 @@ export function parseCallerMcp(mcp: unknown, label: CallerLabel): CallerServer[]
         if (!ENV_NAME.test(key) || typeof value !== "string") return refuse(`server '${name}': env '${key}' must be an environment variable name with a string value`);
         if (value.includes("${") && value !== `\${${key}}`) return refuse(`server '${name}': env '${key}' must be a literal or exactly \${${key}} (same name)`);
       }
-      return { transport: "stdio", name, command, args: args as string[], env: env as Record<string, string>, replace };
+      return { transport: "stdio", name, command, args: args as string[], env: env as Record<string, string>, replace, ...approve };
     }
     let url: URL | null = null;
     try { url = typeof spec.url === "string" ? new URL(spec.url) : null; } catch { /* refused below */ }
@@ -71,8 +74,20 @@ export function parseCallerMcp(mcp: unknown, label: CallerLabel): CallerServer[]
       if (value.includes("${")) return refuse(`server '${name}': header '${header}' mixes text with \${NAME}; only the whole value or 'Bearer \${NAME}' can be given`);
       return { name: header, kind: "literal", value };
     });
-    return { transport: "http", name, url: spec.url as string, headers, replace };
+    return { transport: "http", name, url: spec.url as string, headers, replace, ...approve };
   });
+}
+
+/** The `approve` key, refused from the arguments alone for a local and a terminal launch. True when any entry has it. */
+export function checkCallerApprove(mcp: unknown, harness: string, writeScope: string | null | undefined): boolean {
+  const entries = Object.entries((mcp as { mcpServers?: Record<string, { approve?: unknown } | null> } | null)?.mcpServers ?? {})
+    .filter(([, server]) => server?.approve !== undefined);
+  for (const [name, server] of entries) {
+    if (harness !== "codex-cli" && harness !== "codex-machine") throw new AitermError(`mcp_config server '${name}': approve can only be used with the codex-cli and codex-machine harnesses. Remove it`, 2);
+    if (typeof server!.approve !== "boolean") throw new AitermError(`CODEX_MCP_CONFIG_UNSUPPORTED: server '${name}': approve must be true or false`, 2);
+    if (server!.approve && writeScope === "read-only") throw new AitermError(`mcp_config server '${name}': approve:true cannot be specified for a read-only seat.`, 2);
+  }
+  return entries.length > 0;
 }
 
 /** The text and servers of a caller input, or the refusal. `null` mcp -> no servers. */

@@ -137,6 +137,43 @@ Forward keeper states (per id; the lock `terminal-forward-<id>.lock` holds the o
 
 Stale session (a server host that lost power or its connection): the terminal's sshd may keep the dead connection's session, which still holds P. The keeper's remote command records its own sshd session (pid and start time) on the terminal in `~/.aiterm/forward-<id>`, one file per forward id, found by walking up from the remote shell to the first `sshd*` process. When ssh answers refused, the keeper runs one ssh command that ends exactly that recorded session if the pid is still an `sshd*` process with the same start time, then asks for the same P again. No other session is ever ended. No record, a record that no longer matches, or P held by something else: nothing is ended and the refusal counts toward the new P.
 
+### Stale session: function diagram
+
+```mermaid
+flowchart LR
+  keeper["keep()"] -->|"-R 127.0.0.1:P, remote command"| hold["keeperCommand(shell, id)"]
+  hold -->|"pid, start time of its sshd session"| file[("terminal ~/.aiterm/forward-id")]
+  keeper -->|"ssh refused P"| stop["endStaleSessionCommand(shell, id)"]
+  file --> stop
+  stop -->|"same pid, start time, sshd*"| old["dead connection's sshd session"]
+```
+
+### Stale session: data flow
+
+```mermaid
+sequenceDiagram
+  participant K as forward keeper
+  participant T as terminal
+  K->>T: ssh -R P + keeperCommand
+  T-->>K: refused (P still held)
+  K->>T: ssh endStaleSessionCommand (reads the record)
+  T-->>K: AITERM_FORWARD_ENDED or nothing
+  K->>T: 15 s later: ssh -R same P
+  T-->>K: AITERM_FORWARD_READY (new record written)
+```
+
+### Stale session: states
+
+```mermaid
+stateDiagram-v2
+  starting --> ready: mark printed, record written
+  starting --> ending: P refused
+  ending --> restarting: recorded session ended (refusal not counted)
+  ending --> restarting: nothing ended (counted, 4th in a row takes a new P)
+  restarting --> starting: after 15 s
+  ready --> restarting: ssh ends
+```
+
 Self-exit of every guard: none is added. `ensure_forward` refuses only a malformed id, a non-loopback `to.host`, a missing `remote` or `to` for an unbound id, and a pinned ssh that is incomplete (named protection: LAN exposure of the route, connecting with the wrong or a default identity). An unreachable terminal is the existing `SEAT_FORWARD_UNAVAILABLE` after 30 s and the keeper keeps retrying.
 
 ## Errors and exits (guards)

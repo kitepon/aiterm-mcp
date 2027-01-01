@@ -73,6 +73,10 @@ test("sends at the same moment all arrive; one starts the turn and the others ar
 test("a seat that is gone is looked at only then, woken, and gets the message", { skip, timeout: 60000 }, async () => {
   const sid = await seat("direct_gone", "FIRST-GONE");
   spawnSync("tmux", ["-S", (await import("../dist/tmux-runtime.js")).SOCK, "kill-session", "-t", sid]);
+  // The host records its exit on the way down; a send before that takes another path.
+  const exited = () => fs.readdirSync(root, { recursive: true }).map(String).filter(f => f.includes(sid) && f.endsWith("-state.json")).some(f => JSON.parse(fs.readFileSync(path.join(root, f), "utf8")).exited);
+  for (let i = 0; i < 100 && !exited(); i++) await sleep(50);
+  assert.ok(exited(), "the host recorded its exit");
   await core.sendAgentMessage(sid, "AFTER-GONE");
   await arrived("AFTER-GONE");
 });

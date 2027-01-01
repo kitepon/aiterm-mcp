@@ -4955,7 +4955,8 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
   if (isClaudeMachine(meta)) {
     releaseStaleClaudeMachineTurn(meta);
     const state = readClaudeMachineState(meta);
-    if (state?.started_commands && state.state === "idle" && state.last_result && !readClaudeOperationMarker(meta) && !latestAgentDoneEvent(meta)) {
+    // An exited host can never end its startup turn, so there is nothing to wait for.
+    if (state?.exited || (state?.started_commands && state.state === "idle" && state.last_result && !readClaudeOperationMarker(meta) && !latestAgentDoneEvent(meta))) {
       setInitialPromptState(meta, "done");
       return;
     }

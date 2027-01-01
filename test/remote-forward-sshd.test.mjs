@@ -1,5 +1,6 @@
 // The forward keeper against a real sshd on loopback (remote-terminal.md "Stale session").
 // A server host that lost power is a frozen ssh client (SIGSTOP): its TCP stays open, so sshd keeps P.
+import "./seat-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";

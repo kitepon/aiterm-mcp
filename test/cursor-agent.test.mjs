@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
-import { resolveAgentBin } from "../dist/agent-resolver.js";
+import { resolveAgentBin, runAgentControlCommand } from "../dist/agent-resolver.js";
+import { cursorMachineLaunchArgv } from "../dist/harnesses/cursor-machine.js";
 import {
   bindCursorTranscriptSession,
   buildCursorAgentCmd,
@@ -381,4 +382,37 @@ test("Cursor adapter: 誤りの文は1行にしてURLを伏せ、長さを切る
   assert.equal(cursorTurnError(ended("x".repeat(500))).message.length, 200);
   assert.equal(cursorTurnError(ended(undefined)).message, "The Cursor turn ended in error (the record has no reason text)");
   assert.equal(cursorTurnError(ended("You've hit your usage limit")).limit, true);
+});
+
+test("Cursor resolver: after the agent-host switch Cursor's own newest CLI is run, also for a path saved before it", { skip: process.platform === "win32" }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-cursor-switch-"));
+  const script = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, `#!/bin/sh\necho ${text}\n`, { mode: 0o700 }); return file; };
+  const versions = path.join(root, ".local", "share", "cursor-agent", "versions");
+  const newest = path.join(versions, "2027.01.01-bbbbbbb", "cursor-agent");
+  const link = path.join(root, ".local", "bin", "cursor-agent");
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  const relink = target => { fs.rmSync(link, { force: true }); fs.symlinkSync(target, link); };
+  const host = script(path.join(root, ".grok", "downloads", "agent-host-2.0.25-linux-x86_64"), "grok");
+  const previous = { HOME: process.env.HOME, PATH: process.env.PATH, CURSOR_AGENT_BIN: process.env.CURSOR_AGENT_BIN };
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  process.env.HOME = root;
+  process.env.PATH = path.dirname(link);
+  delete process.env.CURSOR_AGENT_BIN;
+
+  relink(host);
+  assert.equal(resolveAgentBin("cursor"), link, "only agent-host installed: as before");
+  script(path.join(versions, "2026.12.29-aaaaaaa", "cursor-agent"), "old");
+  script(newest, "own");
+  assert.equal(resolveAgentBin("cursor"), newest);
+  assert.equal(fs.readlinkSync(link), host, "the user's link is left alone");
+  const status = await runAgentControlCommand(link, ["status"], { kind: "cursor", cwd: root, timeout: 10_000, maxBuffer: 1024 });
+  assert.equal(status.stdout.trim(), "own");
+  assert.ok(cursorMachineLaunchArgv(link, null, null, null, createCursorAgentMetadata("switched_seat", root, "none", undefined, { agentRole: "subagent", parentSessionId: "host-root", delegationDepth: 1, lineage: "host-root>cursor:switched_seat", delegationAllowed: false })).includes(newest));
+  relink(newest);
+  assert.equal(resolveAgentBin("cursor"), link, "not switched: the command as before");
+  process.env.CURSOR_AGENT_BIN = host;
+  assert.equal(resolveAgentBin("cursor"), host, "CURSOR_AGENT_BIN wins");
 });

@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { acpMachineMarker, acpMachineMarkerLine } from "../dist/acp-machine.js";
 import { AcpMachineHost, parseAcpHostArgs, resolveAcpChildSpawn } from "../dist/acp-machine-host.js";
-import { agentMetadataPath, writeAgentMetadata } from "../dist/agent-shared.js";
+import { agentEventPath, agentMetadataPath, writeAgentMetadata } from "../dist/agent-shared.js";
 import { observeAcpDone } from "../dist/harnesses/acp-seat.js";
 import {
   agentAcpMachineFilePath,
@@ -20,6 +20,7 @@ import {
   readAcpStreamLine,
   waitAcpInputConsumed,
 } from "../dist/acp-machine-stream.js";
+import { sendAgentMessage, streamSend } from "../dist/core.js";
 
 function harness(options = { mode: "new", cwd: "/work" }, extraPorts = {}) {
   const sent = [];
@@ -1650,7 +1651,7 @@ test("host: steers during a turn run one at a time as next_turn without an idle 
 });
 
 // Concurrent steer (agy acp, cursor-agent acp): a user line during a turn is sent at once.
-function steerSeat(t, name, kind = "antigravity") {
+function steerSeat(t, name, kind = "antigravity", steerCall = "session/prompt") {
   const meta = {
     aiterm_session: `${name}-${process.pid}`,
     launch_id: "e1f2031425364758697a8b9cadbecfd0",
@@ -1662,7 +1663,7 @@ function steerSeat(t, name, kind = "antigravity") {
   fs.mkdirSync(path.dirname(streamFile), { recursive: true });
   fs.writeFileSync(streamFile, "");
   writeAgentMetadata(meta);
-  const h = harness({ mode: "new", cwd: "/work", concurrentSteer: true },
+  const h = harness({ mode: "new", cwd: "/work", steerCall },
     { appendStream: line => fs.appendFileSync(streamFile, `${line}\n`) });
   h.host.start();
   h.reply(h.calls("initialize")[0], { protocolVersion: 1, agentCapabilities: {} });
@@ -1800,4 +1801,175 @@ test("steer host: replies out of order, cancel and child exit each end a steer c
   exit.send("p3");
   exit.host.onChildExit();
   assert.deepEqual(exit.completions(), [["p1", []], ["p3", ["p2"]]]);
+});
+
+// opencode acp: a user line during a turn goes through _session/steering, whose reply is a receipt only.
+function steeringSeat(t, name) {
+  const seat = steerSeat(t, name, "opencode", "_session/steering");
+  const steers = () => seat.calls("_session/steering");
+  return {
+    ...seat,
+    steers,
+    injected: n => seat.reply(steers()[n], { outcome: "injected" }),
+    chunk: (messageId, kind = "agent_message_chunk") => seat.update({ sessionUpdate: kind, messageId, content: { type: "text", text: "x" } }),
+    records: () => fs.readFileSync(agentAcpMachineFilePath(seat.meta.aiterm_session, seat.meta.launch_id, "stream"), "utf8")
+      .split("\n").filter(l => l.includes('"prompt_completed"')).map(JSON.parse),
+  };
+}
+
+test("opencode steer: held until the step shows something, one call at a time, read by a later step", t => {
+  const seat = steeringSeat(t, "oc-read");
+  seat.send("p1");
+  seat.send("s1");
+  seat.send("s2");
+  assert.equal(seat.steers().length, 0, "nothing shown yet");
+  seat.update({ sessionUpdate: "tool_call", toolCallId: "c1", status: "pending" });
+  assert.equal(seat.steers().length, 1);
+  assert.equal(seat.steers()[0].params.prompt[0].text, "s1");
+  seat.injected(0);
+  assert.equal(seat.steers()[1].params.prompt[0].text, "s2");
+  seat.injected(1);
+  assert.equal(seat.lastState().active_prompt_id, "s2");
+  seat.update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" });
+  seat.chunk("m2");
+  seat.answer(0);
+  assert.deepEqual(seat.completions(), [["s2", ["p1", "s1"]]]);
+  assert.equal(seat.calls("session/prompt").length, 1);
+  assert.equal(seat.lastState().state, "idle");
+});
+
+test("opencode steer: a thought of the step known at the injection does not count as read; unread texts are woken once", t => {
+  const seat = steeringSeat(t, "oc-woken");
+  seat.send("p1");
+  seat.chunk("m1:reasoning:1", "agent_thought_chunk");
+  seat.send("s1");
+  seat.injected(0);
+  seat.send("s2");
+  seat.injected(1);
+  seat.chunk("m1");
+  const written = seat.states.length;
+  seat.answer(0);
+  assert.equal(seat.states.slice(written).some(s => s.state === "idle"), false);
+  assert.deepEqual(seat.calls("session/prompt")[1].params.prompt, []);
+  assert.deepEqual(seat.completions(), [["p1", []]]);
+  seat.answer(1);
+  assert.deepEqual(seat.completions(), [["p1", []], ["s2", ["s1"]]]);
+  assert.deepEqual(seat.records()[1].next_turn_prompt_ids, ["s1", "s2"]);
+});
+
+test("opencode steer: a rejected approval wakes the unread text, the caller's cancel starts nothing", t => {
+  const rejected = steeringSeat(t, "oc-rejected");
+  rejected.send("p1");
+  rejected.update({ sessionUpdate: "tool_call", toolCallId: "c1", status: "pending" });
+  rejected.child({ jsonrpc: "2.0", id: "ask", method: "session/request_permission", params: {} });
+  rejected.send("s1");
+  assert.equal(rejected.steers().length, 0, "the line waits while the approval is open");
+  rejected.input({ type: "response", request_id: "ask", result: { outcome: { outcome: "selected", optionId: "reject" } } });
+  rejected.injected(0);
+  rejected.answer(0, "cancelled");
+  assert.deepEqual(rejected.calls("session/prompt")[1].params.prompt, []);
+  assert.deepEqual(rejected.completions(), [["p1", []]]);
+  rejected.answer(1);
+  assert.deepEqual(rejected.completions(), [["p1", []], ["s1", []]]);
+
+  const cancelled = steeringSeat(t, "oc-cancelled");
+  cancelled.send("p1");
+  cancelled.chunk("m1");
+  cancelled.send("s1");
+  cancelled.injected(0);
+  cancelled.input({ type: "control", request_id: "stop", request: { subtype: "cancel" } });
+  cancelled.answer(0, "cancelled");
+  assert.deepEqual(cancelled.completions(), [["s1", ["p1"]]]);
+  assert.equal(cancelled.calls("session/prompt").length, 1);
+  assert.equal(cancelled.lastState().state, "idle");
+});
+
+test("opencode steer: a turn that ends while the call is out stays busy until the call answers", t => {
+  for (const outcome of ["injected", "promptRequired", "cancelled"]) {
+    const seat = steeringSeat(t, `oc-late-${outcome}`);
+    seat.send("p1");
+    seat.chunk("m1");
+    seat.send("s1");
+    if (outcome === "cancelled") seat.input({ type: "control", request_id: "stop", request: { subtype: "cancel" } });
+    seat.answer(0, outcome === "cancelled" ? "cancelled" : "end_turn");
+    assert.equal(seat.lastState().state, "busy");
+    seat.reply(seat.steers()[0], { outcome: outcome === "injected" ? "injected" : "promptRequired" });
+    if (outcome === "cancelled") {
+      assert.equal(seat.calls("session/prompt").length, 1);
+      assert.equal(seat.records()[1].stop_reason, "cancelled");
+      assert.equal(seat.lastState().state, "idle");
+      continue;
+    }
+    assert.deepEqual(seat.calls("session/prompt")[1].params.prompt, outcome === "injected" ? [] : [{ type: "text", text: "s1" }]);
+    seat.answer(1);
+    assert.deepEqual(seat.completions(), [["p1", []], ["s1", []]]);
+    assert.equal(seat.lastState().state, "idle");
+  }
+});
+
+test("opencode steer: a refused call is not repeated, and child exit ends every held line once", t => {
+  const refused = steeringSeat(t, "oc-refused");
+  refused.send("p1");
+  refused.chunk("m1");
+  refused.send("s1");
+  refused.replyError(refused.steers()[0], { code: -32602, message: "bad block" });
+  refused.chunk("m1");
+  assert.equal(refused.steers().length, 1);
+  refused.answer(0);
+  assert.equal(refused.calls("session/prompt")[1].params.prompt[0].text, "s1");
+
+  const exit = steeringSeat(t, "oc-exit");
+  exit.send("p1");
+  exit.chunk("m1");
+  exit.send("s1");
+  exit.send("s2");
+  exit.host.onChildExit();
+  assert.deepEqual(exit.records().map(r => [r.prompt_id, r.transport_error]), [["p1", true], ["s1", true], ["s2", true]]);
+});
+
+// A hand-written seat without a host: the test answers for it, so what an older host wrote can be replayed.
+function hostlessSeat(t, name, state) {
+  const meta = { aiterm_session: `${name}-${process.pid}`, launch_id: "a2f2031425364758697a8b9cadbecfd0", kind: "opencode",
+    opencode_providers: ["fake"], vendor_session_id: "S-OLD", hook_route: "opencode_acp_stream",
+    agent_role: "subagent", parent_session_id: "host-root", delegation_depth: 1, lineage: "host-root>opencode:old-host", delegation_allowed: true };
+  meta.event_file = agentEventPath(meta.aiterm_session, meta.launch_id);
+  const [streamFile, inputFile, stateFile] = ["stream", "input", "state"].map(kind => agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, kind));
+  fs.mkdirSync(path.dirname(streamFile), { recursive: true });
+  fs.writeFileSync(streamFile, "");
+  fs.writeFileSync(inputFile, "");
+  const write = consumed => fs.writeFileSync(stateFile, JSON.stringify({ schema: "aiterm.acp-machine-state.v1", state, reason: state === "blocked" ? "tool_approval" : null,
+    pending: [], input_bytes_consumed: consumed, session_id: "S-OLD", active_prompt_id: null, loading: false, ready: true, last_result: null, exited: false, at: new Date().toISOString() }));
+  write(0);
+  writeAgentMetadata(meta);
+  t.after(() => { for (const file of [streamFile, inputFile, stateFile, agentMetadataPath(meta.aiterm_session, meta.launch_id)]) fs.rmSync(file, { force: true }); });
+  /** Take the input as an older host did: refuse every user line, then report it consumed. */
+  const refuse = () => {
+    const text = fs.readFileSync(inputFile, "utf8");
+    if (!text) return false;
+    for (const line of text.trim().split("\n")) fs.appendFileSync(streamFile, `${JSON.stringify({ aiterm: "send_refused", prompt_id: JSON.parse(line).uuid })}\n`);
+    write(Buffer.byteLength(text));
+    return true;
+  };
+  return { meta, inputFile, write, refuse };
+}
+
+test("send path: an open approval is a running turn, and an older host's refusal is not_started and releases the send", async t => {
+  // blocked: the line is steered (no AGENT_INPUT_NOT_READY). idle: a new turn that loses the race, whose claim is released.
+  for (const [state, expected] of [["blocked", []], ["idle", ["before_send", "unsent"]]]) {
+    const seat = hostlessSeat(t, `old-host-pty-${state}`, state);
+    const events = [];
+    const timer = setInterval(() => { if (seat.refuse()) clearInterval(timer); }, 5);
+    t.after(() => clearInterval(timer));
+    await assert.rejects(() => sendAgentMessage(seat.meta.aiterm_session, "hello", {
+      before_send: () => { events.push("before_send"); }, unsent: () => { events.push("unsent"); },
+    }), error => /AGENT_SEND_BUSY/.test(error.message) && error.sendEffect === "not_started");
+    assert.deepEqual(events, expected);
+  }
+});
+
+test("send path: stream_send reads an older host's refusal on any ACP seat", async t => {
+  const seat = hostlessSeat(t, "old-host-stream", "busy");
+  const sent = streamSend(seat.meta.aiterm_session, [{ type: "user", message: { role: "user", content: "one" } }]);
+  assert.equal(seat.refuse(), true);
+  await assert.rejects(() => sent, error => /AGENT_SEND_BUSY/.test(error.message) && error.sendEffect === "not_started");
 });

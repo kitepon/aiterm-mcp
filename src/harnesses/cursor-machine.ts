@@ -2,6 +2,7 @@
 // under the shared acp-machine-host. Shares with cursor.ts only the binary, Cursor subscription login (`cursor_login`),
 // and caller plugin MCP wiring; launch, stream, wait, transcript, and resume run through ACP v1 data contracts.
 // Contract: docs/architecture/cursor-machine-adapter.md and docs/architecture/acp-machine-stream.md.
+import { cursorOwnBin } from "../agent-resolver.js";
 import type { AgentMetadata } from "../agent-shared.js";
 import { buildAcpMachineHostArgv, formatAcpHostLaunchCmd } from "./acp-seat.js";
 import { cursorModelArgument, cursorPromptWithLineage, validateCursorModelEffort } from "./cursor.js";
@@ -14,7 +15,7 @@ export const isCursorMachine = (meta: Pick<AgentMetadata, "kind" | "cursor_harne
 function cursorAcpChildArgv(bin: string, meta: AgentMetadata): string[] {
   // Pass Cursor's non-interactive MCP/workspace trust flags and caller plugin dir before the `acp` subcommand.
   // Model and mode are applied through ACP session/set_model and session/set_mode (CLI --model/--mode are ignored by `acp`).
-  const argv = [bin, "--approve-mcps", "--trust"];
+  const argv = [cursorOwnBin(bin), "--approve-mcps", "--trust"];
   if (meta.cursor_caller_mcp_dir) argv.push("--plugin-dir", meta.cursor_caller_mcp_dir);
   argv.push("acp");
   return argv;
@@ -37,7 +38,7 @@ export function cursorMachineLaunchArgv(
     initialModel: modelArg,
     initialMode: meta.write_scope === "read-only" ? "ask" : null,
     autoApprove: meta.auto_approve === true && meta.write_scope !== "read-only",
-    concurrentSteer: true,
+    steerCall: "session/prompt",
     prompt: prompt ? cursorPromptWithLineage(meta, prompt) : null,
   });
 }
@@ -58,7 +59,7 @@ export function cursorMachineResumeArgv(
     initialModel: modelArg,
     initialMode: meta.write_scope === "read-only" ? "ask" : null,
     autoApprove: meta.auto_approve === true && meta.write_scope !== "read-only",
-    concurrentSteer: true,
+    steerCall: "session/prompt",
     prompt: null,
   });
 }

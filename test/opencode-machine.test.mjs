@@ -73,17 +73,20 @@ test("launch, turn, configure: providers, model and effort reach OpenCode, and a
     await assert.rejects(() => configureAgent(sid, { model: "other/m9" }), /OPENCODE_ACP_CONFIG_REFUSED/);
   }));
 
-test("a send during a turn is refused with nothing sent, and the refused text never runs later", () =>
-  withFake("busy", async ({ dir, sid, prompts }) => {
+test("a send during a turn is steered into it, and an open approval is part of the turn", () =>
+  withFake("steer", async ({ dir, sid, events, prompts }) => {
     await launch(sid, dir);
-    await sendAgentMessage(sid, "SLOW one");
-    const refused = error => /AGENT_SEND_BUSY/.test(error.message) && error.sendEffect === "not_started";
-    await assert.rejects(() => sendAgentMessage(sid, "REFUSED_BY_PTY_SEND"), refused);
-    await assert.rejects(() => streamSend(sid, [{ type: "user", message: { role: "user", content: "REFUSED_BY_STREAM_SEND" } }]), refused);
-    await streamSend(sid, [{ type: "control", request: { subtype: "cancel" } }]);
-    await observeAgentDone(sid, { timeout: 15, cursor: 0 });
-    assert.equal((await turn(sid, "AFTER")).outcome, "done");
-    assert.deepEqual(prompts().filter(text => /REFUSED/.test(text)), []);
+    const first = await sendAgentMessage(sid, "APPROVE one");
+    for (const deadline = Date.now() + 15_000; observeSession(sid).state !== "blocked";) {
+      assert.ok(Date.now() < deadline, "the approval opens");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const sent = await sendAgentMessage(sid, "STEERED");
+    assert.equal(sent.schema, "aiterm.agent-steer.v1");
+    await streamSend(sid, [{ type: "response", request_id: "ask-1", result: { outcome: { outcome: "selected", optionId: "once" } } }]);
+    assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: first.event_cursor })).outcome, "done");
+    assert.deepEqual(events().filter(e => e.method === "_session/steering").map(e => e.params.prompt[0].text), ["STEERED"]);
+    assert.deepEqual(prompts().filter(text => /STEERED/.test(text)), []);
   }));
 
 test("provider failures carry the reason", () =>

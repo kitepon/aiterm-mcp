@@ -280,7 +280,7 @@ test("cursor-machine driver argv, read-only mode enforcement, resume guard, and 
     assert.equal(launchArgv[launchArgv.indexOf("--initial-mode") + 1], "ask");
     assert.equal(launchArgv[launchArgv.indexOf("--mode") + 1], "new");
     assert.ok(launchArgv.includes("acp"));
-    assert.ok(launchArgv.includes("--concurrent-steer"));
+    assert.ok(launchArgv.includes("--steer-call"));
     assert.ok(!launchArgv.includes("--auto-approve"), "read-only never auto-approves");
     assert.ok(cursorMachineLaunchArgv("/usr/bin/cursor-agent", null, null, null, { ...meta, write_scope: undefined, auto_approve: true }).includes("--auto-approve"));
     assert.ok(cursorMachineResumeArgv("/usr/bin/cursor-agent", null, null, { ...meta, write_scope: undefined, auto_approve: true, vendor_session_id: "saved" }).includes("--auto-approve"));

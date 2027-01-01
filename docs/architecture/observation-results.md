@@ -267,3 +267,44 @@ Claude Code 2.1.322 ends a turn that hits a usage limit with an API-error record
 
 DFD: Claude transcript (limit record, notices) + activity last_input_at -> claudeLimitEnd -> pty_list row `limit_end` -> Kiro (continuation: the member's newest last_input_at seat with limit_end && !continued; Escape on armed holds). Same record -> pendingClaudeOperation -> pty_key admits keys; -> readManagedSeatTurn -> span closed; -> observeAgentDone -> rate_limited + reset_at.
 Other harnesses: Codex records its limit in the turn (existing rate_limited), Grok's limit dialog and Antigravity's quota Stop are existing ends; Cursor has no hold. None keeps a turn open past its limit, so the new fields are Claude only. The code is OS-neutral (transcript files and Intl time zones).
+
+## own_work の1回の読み（機能図・データフロー・状態）
+
+`core.seatOwnWork`（`pty_list` の `include: ["own_work"]`）は、process表とペインの一覧を1回ずつ読んで、全席の行を作る。
+
+### own_work の機能図
+
+```mermaid
+flowchart LR
+  list["pty_list include own_work"] --> work["core.seatOwnWork"]
+  work --> table["process-runtime: process表を1回"]
+  work --> panes["tmux-runtime.sessionPaneAsync: 全席の分を同時に頼む"]
+  panes -->|"POSIX"| all["tmux list-panes -a を1回"]
+  panes -->|"Windows psmux / native target frame"| each["席ごとの display-message"]
+  work --> select["core.selectHarnessProcesses: launch_id を含む行だけ照合する"]
+  work --> exec["core.ownExecProcesses"]
+```
+
+### own_work のデータの流れ
+
+```mermaid
+flowchart LR
+  ps[("OS process表")] --> rows["rows"]
+  mux[("tmux: 全ペイン")] --> pane["席ごとの pane_pid と pane_dead"]
+  record[("席のmetadata・lifecycle")] --> seat["席の行"]
+  rows --> seat
+  pane --> seat
+  seat --> out["OwnWork: processes, child_results, tasks"]
+```
+
+### own_work の状態遷移（1回の読み）
+
+保存する状態はない。
+
+| 状態 | 事象 | 次の状態と答え |
+|---|---|---|
+| process表の読み | 読めた | ペインの読みを始める |
+| process表の読み | 読めない | ペインは読まず、動いている席の `processes` は null |
+| 席の判定 | 休止している | `processes` 0（ペインの答えは使わない） |
+| 席の判定 | ペインが生きていてharnessが1つに決まる | 件数を数える |
+| 席の判定 | ペインが無い・死んでいる・読めない・harnessが決まらない | その席の値は null |

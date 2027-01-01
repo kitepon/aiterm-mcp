@@ -134,6 +134,16 @@ test("a turn not readable on a new launch of the same name is not filled from th
   assert.deepEqual([c.held.get("a").launch_id, c.held.get("a").turn], ["l2", null]);
 });
 
+test("a change first found by another caller's full read ends the wait", { timeout: 20_000 }, async t => {
+  const w = world(t); w.add("a");
+  const c = w.caller(); await c.call();
+  const waiting = c.call(5000), from = performance.now();
+  w.set("a", { current_command: "bash" }); // no file changes: only a full read shows it
+  await w.caller().call();
+  assert.deepEqual(names(await waiting), ["a"]);
+  assert.ok(performance.now() - from < 2000);
+});
+
 test("own work that changes without a file is found, and a process that ends is a reason once", { timeout: 30_000 }, async t => {
   const w = world(t); w.add("a", { turn: running("A"), own_work: { processes: 0, child_results: 0, tasks: 0 } });
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);

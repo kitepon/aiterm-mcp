@@ -144,6 +144,7 @@ class SeatWatch<R extends WatchRow> {
     this.recordsStamp = stamp; this.records = records;
     const names = new Set([...this.seats.keys(), ...this.unreadable, ...result.sessions.filter(row => row.harness !== null).map(row => row.session_id), ...result.unreadable_sessions]);
     const fresh = await this.apply(names, result, before);
+    this.wake(); // another caller may be waiting on this watch with an older cursor
     return { observed_at: result.observed_at, unreadable_sessions: result.unreadable_sessions,
       sessions: result.sessions.map(row => fresh.get(row.session_id)?.row ?? row) };
   }

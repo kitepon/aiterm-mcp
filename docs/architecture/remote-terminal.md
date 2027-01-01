@@ -91,6 +91,47 @@ A terminal seat is launched by the same agent tool as a local seat. There is no 
 
 Instructions and the MCP config are not secrets. They live in Aiterm's own 0700 launch state on the terminal (needed for exact resume) and are removed with the launch; nothing is written to the user's home config or the project. Secret values reach the remote only through R5, are held in the remote MCP process memory, enter the seat through the existing tmux session environment and the 0600 launch env file (deleted after sourcing). The resume recipe keeps only their names (`secret_environment`, 0.70.41); a resume takes the values from its own private line again.
 
+### Harness home of a launch (a bound terminal's private `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`)
+
+A terminal launch hands `env_vars` values over on the private line, so they are not in `process.env`. The seat is started with them, so Aiterm reads the same value when it records and reads the harness home: `realCodexHome()`, `claudeConfigDir()` and `realGrokHome()` read `launchEnvValue` (the private value first, then `process.env`). On the server and in a launch without a private value nothing changes. A seat recorded with the wrong home before this keeps that record; launching it again records the right one.
+
+#### Harness home: functions
+
+```mermaid
+flowchart LR
+  L[openAgent] --> M[create agent metadata]
+  L --> C[launch checks: fast, own MCP names]
+  M --> H[realCodexHome / claudeConfigDir / realGrokHome]
+  C --> H
+  H --> V[launchEnvValue]
+  L --> S[agentEnvEntries: the seat's environment]
+  S --> V
+```
+
+#### Harness home: data flow
+
+```mermaid
+flowchart LR
+  P[private line] --> V[private values]
+  E[process.env] --> G[launchEnvValue]
+  V --> G
+  G --> S[seat process environment]
+  G --> R[metadata codex_home / claude_home / grok_home]
+  R --> T[resume template configuration_root]
+  R --> W[wait reads the rollout or transcript there]
+```
+
+#### Harness home: states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Private: the private line holds the name
+  [*] --> Process: it does not
+  Private --> Recorded: home = private value
+  Process --> Recorded: home = process env or the default folder
+  Recorded --> [*]
+```
+
 ## Generic remote surface (stage 1 of a532b4, 0.70.101; Crust's plan, Tronie's ruling)
 
 Aiterm keeps what a standalone user of a machine's mouth would use, under neutral names; the terminal binding registry, trust confirm, credential agent, seat route and Japanese wording move to BellTeam `terminals` in later stages. Stage 1 only adds; `terminal`, the bindings, `aiterm-remote-terminal` and every result above are unchanged, and a remote seat is never touched. BellTeam sends the new input only when the container's Aiterm and the terminal's Aiterm both carry 0.70.101 (an older Aiterm drops an unknown field silently).

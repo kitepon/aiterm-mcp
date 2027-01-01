@@ -216,6 +216,18 @@ A call with no `session_name` is bound after the answer, which names the session
 
 ### Session binding: states
 
+One session name.
+
+```mermaid
+stateDiagram-v2
+  unbound --> early: launch call about to be sent
+  earlier --> early: launch call about to be sent
+  early --> unbound: not started, nothing was bound before
+  early --> earlier: not started
+  early --> bound: any other answer, or none
+  bound --> unbound: pty_close ended the seat
+```
+
 | State of one session name | Event | Next |
 | --- | --- | --- |
 | unbound, or bound to an earlier ref | launch call about to be sent | bound to this launch's ref |

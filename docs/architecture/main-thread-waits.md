@@ -186,6 +186,8 @@ Left synchronous: `runtime-retire`, `agent_stop`, the setup commands: they are n
 
 The seat's send lock is held over the whole stop, as before. What the lock does not cover can change during an awaited read: the launch, the lifecycle record, the last input and the pane. So each table is followed, without an await, by the check of all four and then by the signal.
 
+Measured on the Linux container (about 450 processes, one stand-in Codex seat, three runs): the longest hold of one hibernate was 391-426 ms before and 81-105 ms after. What is left are single tmux commands.
+
 #### Hibernate parts
 
 ```mermaid
@@ -257,6 +259,7 @@ aiterm: loop stall start=2026-12-31T23:16:15.820Z ms=13760 running=pty_observe:b
 - A launch whose name is taken during the vendor check is refused, and no seat remains.
 - An error of the observation has the same text from the worker as from the direct call.
 - Linux send: no synchronous whole-table `ps` on the main thread; a harness that exited before the paste is still refused.
+- A hibernate makes no synchronous whole-table `ps`, and a plain `pty_list` answers while its `ps` is slow (`test/agent-idle-core.test.mjs`). A seat that gets input while the table is read gets no signal.
 - A blocked main thread writes one stall line with the tool's name; a quiet one writes none.
 
 ## Completion waits

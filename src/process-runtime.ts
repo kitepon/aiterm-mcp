@@ -172,6 +172,12 @@ export const readRuntimeProcessesShared = freshShared(() => {
   return spawnCollect(bin, args, { timeout: 60_000, ...options }).then(result => parseRuntimeTable(result, false));
 });
 
+/** The same with the session column (process-tree-stop needs it). */
+export const readSessionTableShared = freshShared(() => {
+  const [bin, args, options] = isWin ? windowsTableRun() : posixTableRun(true);
+  return spawnCollect(bin, args, { timeout: 60_000, ...options }).then(result => parseRuntimeTable(result, true));
+});
+
 /** The process table was not read in time: unknown, never "exited". */
 export function tableTimeoutError(): ProcessProbeError {
   return new ProcessProbeError(`Cannot get the OS process list {"probe":"table","code":"ETIMEDOUT"}`,

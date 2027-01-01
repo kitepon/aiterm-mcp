@@ -16,7 +16,7 @@ import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
 import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
 import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
 import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
-import {readAgentActivity} from '../dist/agent-activity.js';
+import {readAgentActivity,recordAgentInput} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
 import {SOCK,SOCKDIR,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
 import {spawn} from 'node:child_process';
@@ -1174,6 +1174,42 @@ test('pty_close hibernate stops an idle seat now, before its idle deadline, and 
  assert.deepEqual(await core.hibernateAgentSession(f.name),{schema:'aiterm.pty-close-result.v1',session_id:f.name,outcome:'hibernated'});
  assert.equal(fs.readFileSync(lifecycleFile,'utf8'),record);
 });
+// Stands in for /bin/ps: whole-table reads on the main thread are counted, the others can be made slow and watched.
+function watchTableReads(t,{delay=0,onRead}={}){
+ const seen={sync:0,reads:[]};const run=childProcess.spawnSync,start=childProcess.spawn;
+ const table=(bin,args)=>bin==='/bin/ps'&&args?.[0]==='-axww';
+ const restore=()=>{childProcess.spawnSync=run;childProcess.spawn=start;syncBuiltinESMExports();};
+ childProcess.spawnSync=function(bin,args,options){if(table(bin,args))seen.sync++;return run.call(this,bin,args,options);};
+ childProcess.spawn=function(bin,args,options){
+  if(!table(bin,args))return start.call(this,bin,args,options);
+  seen.reads.push(args[2]);onRead?.(args[2]);
+  return start.call(this,'/bin/sh',['-c',`sleep ${delay}; exec /bin/ps "$@"`,'ps',...args],options);
+ };
+ syncBuiltinESMExports();t.after(restore);return {seen,restore};
+}
+test('a hibernate reads no whole process table on the main thread, and pty_list answers while ps is slow',{skip,timeout:90000},async t=>{
+ const f=await fixture(t);
+ const server=createAitermServer(),client=new Client({name:'hibernate-off-thread',version:'1'}),[a,b]=InMemoryTransport.createLinkedPair();
+ await server.connect(b);await client.connect(a);t.after(()=>client.close());
+ const {seen,restore}=watchTableReads(t,{delay:0.5});
+ let closed=false;
+ const close=client.callTool({name:'pty_close',arguments:{session_id:f.name,hibernate:true}}).then(result=>{closed=true;return result;});
+ await sleep(700);
+ const list=await client.callTool({name:'pty_list',arguments:{}});
+ assert.equal(list.isError,undefined);assert.equal(closed,false,'the list answered while the hibernate was still reading');
+ const result=await close;restore();
+ assert.equal(result.structuredContent?.outcome,'hibernated',JSON.stringify(result));
+ assert.equal(seen.sync,0,'no whole-table ps on the main thread');assert.ok(seen.reads.length>0);
+});
+test('a seat that changes while the table is read gets no signal',{skip,timeout:90000},async t=>{
+ const f=await fixture(t);let typed=false;
+ // The first session-column read is the one the stop starts from.
+ const {restore}=watchTableReads(t,{onRead:columns=>{if(!typed&&columns.includes('sess=')){typed=true;recordAgentInput(f.meta);}}});
+ const result=await core.checkAgentIdle(f.expected);restore();
+ assert.equal(typed,true);assert.notEqual(result.outcome,'hibernated',JSON.stringify(result));
+ assert.equal(core.observeSession(f.name).harness_alive,true);
+});
+
 // a412: a caller that gives up and asks again while the first stop runs must neither fail nor make the first one fail.
 test('pty_close hibernate asked again while the first call runs: both succeed',{skip,timeout:30000},async t=>{
  const saved=process.env.AITERM_IDLE_MINUTES;process.env.AITERM_IDLE_MINUTES='100000';

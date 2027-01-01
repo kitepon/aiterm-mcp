@@ -136,7 +136,6 @@ export class ParentDeliveryManager {
   private recovering: Promise<void> | null = null;
   // 他の持ち主の開始時刻を最後に照合した時刻と結果（持ち主の保存場所ごと）。照合できなかった結果も覚える。
   private readonly verifiedOwners = new Map<string, { pid: number; started_identity: string; at: number; alive: boolean }>();
-  private serviceError: Error | null = null;
   private closing = false;
   private lastHeartbeat = Number.NEGATIVE_INFINITY;
 
@@ -196,19 +195,17 @@ export class ParentDeliveryManager {
       release?.();
     }
     // MCPの再接続と旧process終了の順序が前後しても、終了したownerの記録を回収する。
-    this.timer = setInterval(() => { void this.recover().catch((error) => this.reportServiceError(error)); }, 5_000);
+    this.timer = setInterval(() => { void this.recover().catch(() => this.reportServiceError()); }, 5_000);
     this.timer.unref();
-    void this.recover().catch((error) => this.reportServiceError(error));
+    void this.recover().catch(() => this.reportServiceError());
   }
 
-  private reportServiceError(error: unknown): void {
-    this.serviceError = error instanceof Error ? error : new Error(String(error));
+  private reportServiceError(): void {
     process.stderr.write("aiterm: PARENT_DELIVERY_STATE_UNAVAILABLE (check the delivery state)\n");
   }
 
   async prepare(parent: Parent): Promise<void> {
     if (this.closing) throw new AitermError("PARENT_DELIVERY_CLOSED: The MCP connection is closed", 2);
-    if (this.serviceError) throw this.serviceError;
     await this.recover();
     await this.deps.verify(parent);
   }
@@ -323,7 +320,7 @@ export class ParentDeliveryManager {
         if (job.controller.signal.aborted) return;
         await this.captureFailure(job, gone ? new AitermError(`PARENT_DELIVERY_CHILD_GONE: ${gone}`, 2) : error);
       } finally { clearInterval(check); }
-    })().catch((error) => this.reportServiceError(error));
+    })().catch(() => this.reportServiceError());
   }
 
   private async capture(job: OwnedRecord, completion: AgentWaitObservation): Promise<void> {
@@ -358,7 +355,7 @@ export class ParentDeliveryManager {
       this.save(job);
       this.releaseClaim(job);
       // 次の依頼へ進める時点は本文保存まで。親の受付を待たせない。
-      job.delivery = this.deliver(job).catch((error) => this.reportServiceError(error));
+      job.delivery = this.deliver(job).catch(() => this.reportServiceError());
     })();
     return job.capture;
   }
@@ -391,7 +388,6 @@ export class ParentDeliveryManager {
 
   /** 次の入力・closeより先に、既に完了した前の本文を確保する。keyは`deliveryKey`（この端末の子はsession名）。 */
   async beforeChange(key: string, requireCaptured = false): Promise<void> {
-    if (this.serviceError) throw this.serviceError;
     for (const job of this.jobs.values()) {
       if (boundaryKey(job.record.boundary) !== key || job.record.state !== "waiting") continue;
       const boundary = job.record.boundary;
@@ -435,13 +431,12 @@ export class ParentDeliveryManager {
     const records: DeliveryRecord[] = [];
     for (const file of this.files()) {
       try { records.push(readRecord(file)); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.reportServiceError(); }
     }
     return records;
   }
 
   status(key: string): ParentDeliveryReceipt[] {
-    if (this.serviceError) throw this.serviceError;
     return this.records().filter((record) => boundaryKey(record.boundary) === key)
       .sort((a, b) => a.created_at.localeCompare(b.created_at)).map(receipt);
   }
@@ -449,7 +444,6 @@ export class ParentDeliveryManager {
   recover(): Promise<void> {
     if (this.recovering) return this.recovering;
     if (this.closing) return Promise.resolve();
-    if (this.serviceError) return Promise.reject(this.serviceError);
     this.recovering = this.recoverOrphans().finally(() => { this.recovering = null; });
     return this.recovering;
   }
@@ -539,14 +533,17 @@ export class ParentDeliveryManager {
       let owner: Owner;
       try { owner = JSON.parse(fs.readFileSync(ownerFile, "utf8")); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new AitermError("PARENT_DELIVERY_OWNER_INVALID: Cannot read the delivery owner record", 2);
+        // One unreadable owner or record is logged and left in place; the others are still recovered.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") { this.reportServiceError(); removalBlocked = true; continue; }
         // 作っている途中の持ち主は版が分からない。
         if (ownerSetupInProgress(oldDir)) removalBlocked = true;
         else abandoned.push(oldDir);
         continue;
       }
       if (!Number.isSafeInteger(owner.pid) || typeof owner.started_identity !== "string" || typeof owner.closed !== "boolean") {
-        throw new AitermError("PARENT_DELIVERY_OWNER_INVALID: Invalid format of the delivery owner", 2);
+        this.reportServiceError();
+        removalBlocked = true;
+        continue;
       }
       const state = fate.get(directory.name);
       // 生死を確かめた後に現れた持ち主は、次の回で扱う。生きている持ち主の記録は引き取らない。
@@ -558,13 +555,14 @@ export class ParentDeliveryManager {
       let names: string[];
       try { names = fs.readdirSync(oldDir); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+      let unreadable = false;
       for (const name of names.filter((name) => name !== "owner.json" && name.endsWith(".json"))) {
         const oldFile = path.join(oldDir, name);
         const file = path.join(this.ownerDir, name);
         // 元のpathが消えるrenameを使うため、同じ旧recordを二つのprocessで回収できない。
         let record: DeliveryRecord;
         try { record = readRecord(oldFile); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") { unreadable = true; this.reportServiceError(); } continue; }
         const job: OwnedRecord = { record, file: oldFile, controller: new AbortController() };
         try { this.moveRecord(job, file); }
         catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
@@ -574,17 +572,13 @@ export class ParentDeliveryManager {
           record.state = "unknown";
           record.error = "PARENT_EXECUTION_ADAPTER_UNAVAILABLE";
           this.finish(job);
-        } else if (record.state === "sending") {
-          record.state = "unknown";
-          record.error = "PARENT_DELIVERY_INTERRUPTED: The MCP process exited while sending the answer. No automatic resend was performed";
-          this.finish(job);
-        } else if (record.state === "waiting" || record.state === "ready") {
+        } else if (record.state === "waiting" || record.state === "ready" || record.state === "sending") {
           try {
             this.jobs.set(record.delivery_id, job);
             if (record.state === "waiting") this.watch(job);
             else {
               await this.deps.verify(record.parent);
-              job.delivery = this.deliver(job).catch((error) => this.reportServiceError(error));
+              job.delivery = this.deliver(job).catch(() => this.reportServiceError());
             }
           } catch (error) {
             record.state = "failed";
@@ -604,7 +598,7 @@ export class ParentDeliveryManager {
       // 持ち主が自分で閉じた保存場所と、pidがもう無い持ち主の保存場所だけを消す。
       // 回収側が閉じた保存場所は、そのpidが空くまで残す。
       const ended = owner.closed ? owner.closed_reason === undefined || !this.deps.exists(owner.pid) : state === "gone";
-      if (ended) finished.push(oldDir);
+      if (ended && !unreadable) finished.push(oldDir);
       if (!owner.closed && state === "gone") goneOwners.push({ file: ownerFile, owner });
     }
     if (removalBlocked) {

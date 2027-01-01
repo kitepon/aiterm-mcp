@@ -315,13 +315,6 @@ args = [${JSON.stringify(probe)}]
     // 受け付けた直後（親の番はまだ止めてある）: 公式キューに残っていて、hookはまだ入れていない。届いたとは言わない。
     assert.deepEqual(await call.detail(), { state: null, hook: mode === 'running' ? 'pending' : null, turn_id: null, queued: true });
   }
-  if (mode !== 'queue-only') {
-    // 同じ配送idをもう一度頼むと、送らずに断る（Aitermのhookの置き場に所有記録がある）。
-    const again = await call.submit(`${marker}_AGAIN`);
-    assert.equal(again.refused, 'PARENT_DELIVERY_DUPLICATE', JSON.stringify(again));
-    assert.match(again.message, /No string was sent/);
-    assert.equal(again.outcome_unknown, false);
-  }
   releaseFirst();
   if (mode !== 'idle') await parent.event('turn/completed', p => p.turn.id === first.turn.id);
   if (mode !== 'running') await parent.event('turn/completed', p => p.turn.id !== first.turn.id);

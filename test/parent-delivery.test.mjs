@@ -337,16 +337,31 @@ test("MCP再起動後は保存した未送信回答を同じ親へ配送し、�
   assert.match(h.submitted[0].text, /保存済みの本文$/);
 });
 
-test("キュー送信中のMCP終了はunknownにし、本文を保持して自動再送しない", async (t) => {
+test("キュー送信中のMCP終了は、本文を保持して次の持ち主が送り直す", async (t) => {
   const h = setup(t); const manager = h.create();
   await manager.request(parent()).before_send(boundary()); await manager.close();
   const stored = records(h.root)[0];
   Object.assign(stored.value, { state: "sending", text: "失ってはいけない本文", child_outcome: "done" });
   fs.writeFileSync(stored.file, JSON.stringify(stored.value));
   const resumed = h.create(); await resumed.recover();
-  assert.equal(resumed.status("child")[0].state, "unknown");
-  assert.equal(h.submitted.length, 0);
-  assert.equal(records(h.root)[0].value.text, "失ってはいけない本文");
+  await until(() => resumed.status("child")[0]?.state === "submitted");
+  assert.equal(h.submitted.length, 1);
+  assert.match(h.submitted[0].text, /失ってはいけない本文$/);
+});
+
+test("読めない記録が1件あっても、他の記録は回収し、読めない記録は残す", async (t) => {
+  const h = setup(t); const manager = h.create();
+  await manager.request(parent()).before_send(boundary()); await manager.close();
+  const stored = records(h.root)[0];
+  Object.assign(stored.value, { state: "ready", text: "本文", child_outcome: "done" });
+  fs.writeFileSync(stored.file, JSON.stringify(stored.value));
+  const bad = path.join(path.dirname(stored.file), "00000000-0000-4000-8000-000000000000.json");
+  fs.writeFileSync(bad, "{");
+  const resumed = h.create(); await resumed.recover();
+  await until(() => resumed.status("child")[0]?.state === "submitted");
+  assert.equal(h.submitted.length, 1);
+  assert.equal(fs.readFileSync(bad, "utf8"), "{");
+  await resumed.prepare(parent());
 });
 
 test("MCP切断中も子の依頼を失わず、再接続後に同じ完了境界から回収する", async (t) => {

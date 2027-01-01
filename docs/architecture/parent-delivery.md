@@ -39,7 +39,7 @@ watchは期限なしで固定境界をobserveする。doneならraw回答を読�
 
 `close()` は新規prepareとtimerを止め、回復/登録を待ち、waiting watchだけabortし、進行中capture/deliveryを待ってowner.closedを書き込む。子のnative席や親会話を停止する操作ではない。未完recordは他managerの回復対象として保持する。通常 `status` は読取だが、manager構築/prepareには回復副作用があるため、API全体を一律「読取のみ」としない。
 
-回復はownerがclosed/gone/reused/vanished/unverifiedかを区別する。aliveと新規未判定ownerは引き取らない。既存コードはidentity未確認のownerのrecordも回収経路へ入り得るため、「明示的なPID不在だけで回収」とは図示しない。元recordのrenameを競合点として引き取り、sendingはunknownへ変更し自動再送しない。waitingはwatchを再開し、readyは親verify後だけ一度配送する。失敗はfailed。`execution` 欄を持つ古い未完の記録（0.70.104より前の実行追跡が書いた物）は、`PARENT_EXECUTION_ADAPTER_UNAVAILABLE` のunknownにして配送しない。
+回復はownerがclosed/gone/reused/vanished/unverifiedかを区別する。aliveと新規未判定ownerは引き取らない。既存コードはidentity未確認のownerのrecordも回収経路へ入り得るため、「明示的なPID不在だけで回収」とは図示しない。元recordのrenameを競合点として引き取る。waitingはwatchを再開し、readyとsendingは親verify後に配送する（送る途中で終了した持ち主の本文は送り直す。親へ同じ回答が2回届く事がある）。読めない持ち主・記録はstderrへ記録してその場に残し、ほかの回収は続ける。失敗はfailed。`execution` 欄を持つ古い未完の記録（0.70.104より前の実行追跡が書いた物）は、`PARENT_EXECUTION_ADAPTER_UNAVAILABLE` のunknownにして配送しない。
 
 旧版のremoval_safe印がない生存ownerがある間はdirectory削除を抑制する。回収済みownerのclosed保存と、空/終了directoryのbest-effort掃除を分ける。削除失敗は次の回へ回すが配送本文の再送にはしない。
 
@@ -82,4 +82,4 @@ Codex receiverはstdio App Serverを所有し、finallyでstdin終了、2秒後S
 
 記録moduleからcore/SSH transportへのruntime importはない。managerの公開type/クラス/exportは保持する。記録読取を汎用store/queueに変えず、元schemaの検証順・例外・保存fieldと本文をそのまま維持する。
 
-停止・取消・途中失敗・結果不明は従来のmanagerが進行を持つ。不明を再送しない。送信receiptは親の業務完了や画面反映ではない。
+停止・取消・途中失敗・結果不明は従来のmanagerが進行を持つ。受付結果が不明（unknown）の配送は再送しない。送信receiptは親の業務完了や画面反映ではない。

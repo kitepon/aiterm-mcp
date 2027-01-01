@@ -12,12 +12,12 @@ digraph parent {
  unknown [label="Dispatch uncertain / old execution record\nretain original diagnosis; no body replay",fillcolor="#fff0d8"];
  close [label="manager close: stop timer / new prepare\nawait registration; abort waiting observers\nawait in-flight capture / delivery; owner.closed"];
  recover [label="Other owner: heartbeat + PID + birth identity\nalive/new unjudged skipped; ended/unverified paths\nrename original record to one recovery owner"];
- route [label="Recovered sending → unknown, no resend\nwaiting → watch; ready → verify then deliver\nrecord with old execution field → unknown"];
+ route [label="waiting → watch; ready / sending → verify then deliver\nrecord with old execution field → unknown\nunreadable owner / record: logged, kept, others continue"];
  retain [label="Old owner directory removal separately guarded\nbest-effort cleanup is not delivery replay"];
  record [label="parent-delivery-record.ts\nstrict schema (old execution field still parses)\nfilename + ID / ENOENT vs invalid / answer framing\nfailure retained in status and parent notice; no replay authority"];
  before -> record [label="schema"];recover -> record [label="read / same rejection"];sending -> record [label="answerMessage"];
  request -> before;before -> bind;bind -> watch;watch -> ready;ready -> sending;sending -> result;
  watch -> ready [label="observe failure saved as error notice",style=dashed];watch -> unknown [label="dispatch failed callback aborts",style=dashed];
  sending -> unknown [label="unknown receipt",style=dashed];unknown -> retain;
- request -> close [style=dashed,label="MCP shutdown"];close -> recover [label="unfinished records retained"];recover -> route;route -> watch [label="waiting"];route -> sending [label="ready"];route -> result [label="terminal / failure / interrupted sending"];result -> retain [style=dashed];
+ request -> close [style=dashed,label="MCP shutdown"];close -> recover [label="unfinished records retained"];recover -> route;route -> watch [label="waiting"];route -> sending [label="ready / interrupted sending"];route -> result [label="terminal / failure"];result -> retain [style=dashed];
 }

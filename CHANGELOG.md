@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed: when the OS user has no free inotify instance, OpenCode sign-in, `auth list` and the model list answer instead of hanging (seats are unchanged). The model list limit is 50 s, so its error reaches a caller that gives up at 60 s.
 - Fixed: reading the OpenCode model list leaves no `opencode` process behind, also when the read reaches its limit or the Aiterm process that asked is ended. A read that stops answering now names the step and shows OpenCode's error output, without keys.
+- Fixed: a terminal seat no longer becomes unreachable when the answer to its launch is lost. A launch that names its session is bound right before the call is sent, and a launch answered as not started restores the earlier binding. Writes to `terminal-seats.json` go through one lock, so concurrent processes no longer drop each other's bindings, and a file that cannot be read is no longer replaced by an empty one (`TERMINAL_SEATS_UNREADABLE`).
 
 ## [0.70.215] - 2027-01-01
 
@@ -17,7 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: a whole-app stop (`agent_stop` with `pause_goals`) no longer stays unconfirmed because of seats that are not running. A seat that was never launched, is hibernated, or has no session left (for example after a restart) answers `already_inactive`, and its stop key answers `idle` instead of `failed`. A live seat whose goal state Aiterm cannot read stays `unsupported`.
 - Fixed: `agent_stop` with `pause_goals` now reaches the goal of a terminal seat: that terminal's Aiterm pauses it by the same rules. A terminal that cannot answer still gets the stop key and stays unconfirmed (`goal_pause: "unavailable"`).
 - Fixed: a Codex seat launched with the default model and effort, stopped in the middle of a turn, resumes its conversation after a restart. The effort the session really used is kept for the next resume; a different chosen effort is still refused.
-- Fixed: a terminal seat no longer becomes unreachable when the answer to its launch is lost. A launch that names its session is bound right before the call is sent, and a launch answered as not started restores the earlier binding. Writes to `terminal-seats.json` go through one lock, so concurrent processes no longer drop each other's bindings, and a file that cannot be read is no longer replaced by an empty one (`TERMINAL_SEATS_UNREADABLE`).
 
 ## [0.70.214] - 2027-01-01
 

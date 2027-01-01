@@ -68,6 +68,14 @@ A `stream_read` with `wait_ms` reads the stream and the state file when one of t
 
 ##### Wait parts
 
+```mermaid
+flowchart TB
+  readers["readClaudeStream / readCodexStream / readAcpStream"] --> wait["readWhenChanged (machine-stream-wait.ts)"]
+  wait --> fsw["OS file and directory watchers"]
+  wait --> cmp["100 ms size and time comparison"]
+  host["claude / codex / acp machine host"] --> files["stream and state files"]
+```
+
 | Part | Does | Owns |
 | --- | --- | --- |
 | `readClaudeStream` / `readCodexStream` / `readAcpStream` | read lines and state once, and decide whether that is an answer (a new line, a state change, or the deadline) | the cursor and the answer |

@@ -41,6 +41,14 @@ flowchart LR
 
 ### Codex stop: states
 
+```mermaid
+stateDiagram-v2
+  [*] --> TurnRunning
+  TurnRunning --> LeftRunning: interrupt / 停止キー
+  LeftRunning --> Ended: terminate / /stop
+  LeftRunning --> Ended: コマンドが自分で終わる
+```
+
 | 状態 | 出来事 | 次 |
 |---|---|---|
 | 番が動いている（コマンドあり） | interrupt／停止キー | 番は中断、コマンドは動作中 |

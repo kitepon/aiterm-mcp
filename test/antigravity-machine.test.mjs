@@ -226,8 +226,8 @@ test("antigravity-machine driver argv wires oauth-personal, thought_level, sandb
     const resumeArgv = antigravityMachineResumeArgv("/usr/bin/agy", "gemini-3.5-pro", "high", resumeMeta);
     assert.equal(resumeArgv[resumeArgv.indexOf("--session") + 1], "saved-session-uuid");
     assert.ok(resumeArgv.includes("--verify-load-list"));
-    assert.ok(launchArgv.includes("--concurrent-steer"));
-    assert.ok(resumeArgv.includes("--concurrent-steer"));
+    assert.ok(launchArgv.includes("--steer-call"));
+    assert.ok(resumeArgv.includes("--steer-call"));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

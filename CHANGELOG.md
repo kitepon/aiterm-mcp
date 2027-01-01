@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: on Windows, reading the seats no longer starts PowerShell. The process table and the identity reads come from the bundled native helper, so a computer where every PowerShell start takes seconds (a security product holding it) still answers `pty_list`.
+- Fixed: a message sent to an OpenCode seat during its turn reaches that turn, as on the other AI seats, instead of `AGENT_SEND_BUSY`. It goes in through OpenCode's own `_session/steering`; a text no step read is answered in a turn of its own, and nothing is started after a cancel. A seat started before this update keeps refusing until it is stopped and resumed.
+- Fixed: a message sent while a Cursor, Grok, Antigravity or OpenCode seat waits for an approval is accepted and held for that turn, instead of `AGENT_INPUT_NOT_READY`.
 
 ## [0.70.217] - 2027-01-01
 

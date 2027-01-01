@@ -174,7 +174,7 @@ The macOS table is still read ahead on the main thread with its 30 s wait, and h
 
 The table is now older than the pane read that follows it. That is safe here: these callers hold the seat's send lock, and a launch or resume in the same send ends before the table is begun. `pty_observe` has no lock and is excluded above.
 
-`readProcessIdentitiesAsync` runs its existing commands through `spawnCollect` on every OS (Windows: the same PowerShell script and 15 s).
+`readProcessIdentitiesAsync` runs its existing commands through `spawnCollect` on every OS (Windows: the native helper of [native-runtime.md](native-runtime.md#windows-process-reads), 15 s).
 
 `agent_configure` awaits the same table in its two places: the seat environment of a Claude catalog read, and the observation of a Codex seat in a turn.
 

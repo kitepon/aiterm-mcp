@@ -64,19 +64,16 @@ test('real metadata producer projects four original rows from mocked live native
  const result=stdout=>({status:0,signal:null,stdout,stderr:'',pid:0,output:[null,stdout,'']});
  childProcess.spawnSync=(bin,args)=>{
   calls.push([bin,args]);
-  if(bin==='where.exe')return result('C:\\Program Files\\PowerShell\\7\\pwsh.exe\n');
-  if(bin.toLowerCase().endsWith('pwsh.exe')){
-   if(args.at(-1).includes('$PSVersionTable'))return result('{"edition":"Core","major":7}');
-   const script=Buffer.from(args.at(-1),'base64').toString('utf16le');
+  if(bin.endsWith('aiterm-process-start.exe')){
    const started_identity=new NativeDate(born).toISOString();
-   if(script.includes('Get-CimInstance Win32_Process |'))return result(JSON.stringify(kinds.flatMap(kind=>[
+   if(args[0]==='--table')return result(JSON.stringify(kinds.flatMap(kind=>[
     {pid:panePid(kind),parent_pid:1,started_identity,command:'bash',cpu_seconds:0},
     ...dead.has(kind)?[]:[{pid:harnessPid(kind),parent_pid:panePid(kind),started_identity:changed(harnessPid(kind))?'2026-11-07T06:00:01.000Z':started_identity,
      command:`native-${kind} ${metas[kind].launch_id}`,cpu_seconds:0}]
    ])));
-   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify(/foreach \(\$id in @\(([\d,]+)\)\)/.exec(script)[1].split(',').map(Number)
+   if(args[0]==='--identities')return result(JSON.stringify(args.slice(1).map(Number)
     .filter(alive).map(id=>({pid:id,started_identity:changed(id)?'2026-11-07T06:00:01.000Z':started_identity}))));
-   throw Error('Unexpected mocked PowerShell read');
+   throw Error('Unexpected mocked process read');
   }
   if(bin===tmux){
    if(args.includes('-V'))return result(process.platform==='win32'?'psmux 3.3.9\n':'tmux 3.5\n');
@@ -140,7 +137,7 @@ test('real metadata producer projects four original rows from mocked live native
  assert.equal(batch.seats.at(-1).turn.state,'running');readCost=0;
  // One process table serves every seat of a read, and this server's own start is not read again.
  const names=Object.values(metas).map(meta=>meta.aiterm_session);
- const tables=()=>calls.filter(([,args])=>process.platform==='win32'?args.includes('-EncodedCommand')&&Buffer.from(args.at(-1),'base64').toString('utf16le').includes('Get-CimInstance Win32_Process |')
+ const tables=()=>calls.filter(([,args])=>process.platform==='win32'?args[0]==='--table'
   :args.includes('pid=,ppid=,pgid=,stat=,lstart=,time=,command=')).length;
  calls.length=0;
  assert.deepEqual(core.readSeatTurns(names).seats.map(seat=>seat.turn?.state),names.map(()=>'running'));
@@ -156,7 +153,7 @@ test('real metadata producer projects four original rows from mocked live native
  fs.mkdirSync(lockDir);fs.writeFileSync(path.join(lockDir,'owner.json'),JSON.stringify({pid:2147483000,started_identity:born,token:'dead'}));
  assert.equal(withManagedSpan(meta,()=>42),42,'Dead observer lock recovers by retained inode quarantine');
  assert.ok(fs.readdirSync(managedSpanDirectory(meta)).some(name=>name.startsWith('retired-')));
- assert.ok(calls.every(([bin])=>bin===tmux||bin==='/bin/ps'||bin==='where.exe'||bin.toLowerCase().endsWith('pwsh.exe')));
+ assert.ok(calls.every(([bin])=>bin===tmux||bin==='/bin/ps'||bin.endsWith('aiterm-process-start.exe')));
 });
 
 test('closeManagedSpan ends a running span on a recorded end without a Stop; the next busy frame opens a new span',()=>{

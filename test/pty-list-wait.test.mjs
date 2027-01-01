@@ -34,7 +34,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 const core = await import("../dist/core.js");
 const { createAitermServer } = await import("../dist/index.js");
 const { SOCK } = await import("../dist/tmux-runtime.js");
-after(() => { try { core.killAll(); } catch { /* nothing left */ } fs.rmSync(root, { recursive: true, force: true }); });
+after(() => { try { core.killAll(); } catch { /* nothing left */ } fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 async function caller(t) {
   const server = createAitermServer(), client = new Client({ name: "pty-list-wait", version: "1" });

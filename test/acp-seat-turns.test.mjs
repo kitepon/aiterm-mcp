@@ -28,14 +28,12 @@ test('ACP machine seats read idle/running seat turns from acp-machine-state and 
  const result=stdout=>({status:0,signal:null,stdout,stderr:'',pid:0,output:[null,stdout,'']});
  const oldSpawn=childProcess.spawnSync,oldKill=process.kill;
  childProcess.spawnSync=(bin,args)=>{
-  if(bin==='where.exe')return result('C:\\Program Files\\PowerShell\\7\\pwsh.exe\n');
-  if(bin.toLowerCase().endsWith('pwsh.exe')){
-   if(args.at(-1).includes('$PSVersionTable'))return result('{"edition":"Core","major":7}');
-   const script=Buffer.from(args.at(-1),'base64').toString('utf16le'),si=new NativeDate(born).toISOString();
-   if(script.includes('Get-CimInstance Win32_Process |'))return result(JSON.stringify([{pid:222,parent_pid:1,started_identity:si,command:'bash',cpu_seconds:0},
+  if(bin.endsWith('aiterm-process-start.exe')){
+   const si=new NativeDate(born).toISOString();
+   if(args[0]==='--table')return result(JSON.stringify([{pid:222,parent_pid:1,started_identity:si,command:'bash',cpu_seconds:0},
     {pid:333,parent_pid:222,started_identity:si,command:'native-'+metas[active].kind+' '+metas[active].launch_id,cpu_seconds:0}]));
-   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify([process.pid,222,333].map(pid=>({pid,started_identity:si}))));
-   throw Error('Unexpected mocked PowerShell read');
+   if(args[0]==='--identities')return result(JSON.stringify([process.pid,222,333].map(pid=>({pid,started_identity:si}))));
+   throw Error('Unexpected mocked process read');
   }
   if(bin===tmux){
    if(args.includes('-V'))return result(process.platform==='win32'?'psmux 3.3.9\n':'tmux 3.5\n');

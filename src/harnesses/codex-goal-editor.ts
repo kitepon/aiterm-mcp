@@ -26,7 +26,7 @@ export function codexGoalUiState(raw: string): { kind: 'composer' | 'editor' | '
   const end = body.findIndex(line => {
     const value = plain(line);
     return line.some(c => c.decorated && c.text.trim())
-      && (/^\s*\? for shortcuts|^\s*⚠\s*\d+ warnings|^\s*\S+\s+(?:default|minimal|low|medium|high|xhigh|ultra)(?:[ \t]+[Ff]ast)?\s*·\s/u.test(value));
+      && (/^\s*─{10,}\s*$|^\s*\? for shortcuts|^\s*⚠\s*\d+ warnings|^\s*\S+\s+(?:default|minimal|low|medium|high|xhigh|ultra)(?:[ \t]+[Ff]ast)?\s*·\s/u.test(value));
   });
   const content = (end < 0 ? body : body.slice(0, end));
   const cells = content.flat().filter(c => c.text.trim());
@@ -40,11 +40,16 @@ async function wait(ui: CodexGoalUi, predicate: (s: ReturnType<typeof codexGoalU
   return false;
 }
 export async function submitCodexGoalCommand(ui: CodexGoalUi, command: string): Promise<void> {
+  await submitCodexSlashCommand(ui, '/goal ' + command);
+}
+/** One slash command into an empty composer; a draft is never typed over. */
+export async function submitCodexSlashCommand(ui: CodexGoalUi, command: string): Promise<void> {
   const before = codexGoalUiState(ui.read());
   if (before.kind !== 'composer' || !before.empty) throw new AgentGoalNotIssuedError('goal_input_not_empty_or_ready');
-  await ui.paste('/goal ' + command);
-  if (!await wait(ui, s => s.kind === 'composer' && s.text === '/goal ' + command))
-    throw new Error('Goal command input unconfirmed');
+  await ui.paste(command);
+  // The slash menu under the composer may list the command below the typed line.
+  if (!await wait(ui, s => s.kind === 'composer' && s.text.split('\n')[0] === command))
+    throw new Error('Codex command input unconfirmed');
   await ui.keys(['Enter']);
 }
 export function editableCodexGoal(goal: NativeGoal | null): boolean {

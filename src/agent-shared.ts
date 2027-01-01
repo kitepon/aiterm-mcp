@@ -298,12 +298,12 @@ export function* fileLines(file: string, from = 0): Generator<string> {
 
 // pty_list reads several record files of every dormant seat on each call; a parsed record is reused while its file is the same one.
 const parsedRecords = new Map<string, { stamp: string; value: unknown }>();
-export function cachedRecord<T>(file: string, stat: fs.Stats, parse: () => T): T {
+export function cachedRecord<T>(file: string, stat: fs.Stats, parse: () => T, copy: (value: T) => T = structuredClone): T {
   const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
   const hit = parsedRecords.get(file);
-  if (hit?.stamp === stamp) return structuredClone(hit.value) as T; // callers may change what they get
+  if (hit?.stamp === stamp) return copy(hit.value as T); // callers may change what they get
   const value = parse();
-  parsedRecords.set(file, { stamp, value: structuredClone(value) });
+  parsedRecords.set(file, { stamp, value: copy(value) });
   return value;
 }
 export function forgetRecord(file: string): void { parsedRecords.delete(file); }
@@ -374,14 +374,14 @@ export const AGENT_RATE_LIMIT_POLL_MS = 2_000;
 export const CURSOR_SCREEN_POLL_MS = 1_000;
 
 /** 最初の呼び出しと、前にtrueを返してから間隔が空いた呼び出しだけtrueを返す。 */
-export function pollGate(intervalMs: number, now: () => number = () => performance.now()): () => boolean {
+export function pollGate(intervalMs: number, now: () => number = () => performance.now()): (() => boolean) & { dueAt(): number } {
   let last = -Infinity;
-  return () => {
+  return Object.assign(() => {
     const at = now();
     if (at - last < intervalMs) return false;
     last = at;
     return true;
-  };
+  }, { dueAt: () => last + intervalMs });
 }
 export const AGENT_EVENT_MAX_BYTES = 1024 * 1024;
 export const AGENT_EVENT_TAIL_BYTES = 64 * 1024;
@@ -423,7 +423,7 @@ let ensuredRoot: string | null = null;
 export function withEnsuredStateRoot<T>(body: () => T): T {
   if (ensuredRoot !== null) return body();
   ensuredRoot = ensureStateRoot();
-  try { return body(); } finally { ensuredRoot = null; }
+  try { return body(); } finally { ensuredRoot = null; passIndex = null; }
 }
 
 export function ensureStateRoot(): string {
@@ -453,6 +453,8 @@ export function agentsDir(): string {
 // main thread run at ~80% (a496e). One listing, indexed by session name, is reused while the directory is unchanged.
 const FILE_INDEX_QUIET_MS = 50; // a directory changed less than this ago may still change within the same timestamp tick: not cached
 let fileIndex: { dir: string; stamp: string; names: Map<string, string[]> } | null = null;
+// The listing one withEnsuredStateRoot pass works from: a write by another seat does not make each later seat of the pass list again.
+let passIndex: { dir: string; names: Map<string, string[]> } | null = null;
 const seatListing = new AsyncLocalStorage<{ dir: string; name: string; files: readonly string[] }>();
 /**
  * Runs `body` with one seat's files already listed, for everything it awaits too and for nothing else, so a sweep over many seats reads the
@@ -466,16 +468,31 @@ export function withSeatFilesListed<T>(dir: string, name: string, files: readonl
 export function agentFilesOf(dir: string, name: string): string[] {
   const listed = seatListing.getStore();
   if (listed?.dir === dir && listed.name === name) return [...listed.files];
+  return agentFileIndex(dir).get(name) ?? [];
+}
+/** Inside a pass, its listing already tells that a record file does not exist: a saved seat's absent records cost no system call. */
+export function passLacks(file: string): boolean {
+  if (passIndex?.dir !== path.dirname(file)) return false;
+  const base = path.basename(file);
+  return !passIndex.names.get(base.slice(0, base.indexOf(".")))?.includes(base);
+}
+/** Every file in `dir`, keyed by the session name before its first dot, in readdirSync order. */
+export function agentFileIndex(dir: string): Map<string, string[]> {
+  if (passIndex?.dir === dir) return passIndex.names;
   const stat = () => { const s = fs.statSync(dir, { bigint: true }); return `${s.mtimeNs}:${s.ctimeNs}:${s.mtimeMs}`; };
   const before = stat();
-  if (fileIndex?.dir === dir && fileIndex.stamp === before) return fileIndex.names.get(name) ?? [];
+  if (fileIndex?.dir === dir && fileIndex.stamp === before) {
+    if (ensuredRoot !== null) passIndex = fileIndex;
+    return fileIndex.names;
+  }
   const names = new Map<string, string[]>();
   for (const file of fs.readdirSync(dir)) {
     const dot = file.indexOf(".");
     if (dot > 0) { const key = file.slice(0, dot), list = names.get(key); if (list) list.push(file); else names.set(key, [file]); }
   }
   fileIndex = Date.now() - Number(before.split(":")[2]) > FILE_INDEX_QUIET_MS && stat() === before ? { dir, stamp: before, names } : null;
-  return names.get(name) ?? [];
+  if (ensuredRoot !== null) passIndex = { dir, names };
+  return names;
 }
 
 /** directory内の状態変化を待つ。inspectが値を返した時点でresolveする。timeoutMsを省くと期限なし。 */
@@ -527,8 +544,10 @@ const generationPath = (name: string) => {
   return path.join(agentsDir(), `${name}.active-launch.json`);
 };
 export function readAgentGeneration(name: string): AgentGeneration | null {
+  const file = generationPath(name);
+  if (passLacks(file)) return null;
   let body: string;
-  try { body = fs.readFileSync(generationPath(name), "utf8"); }
+  try { body = fs.readFileSync(file, "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
   if (isEmptyRecord(body)) return null;
   try {

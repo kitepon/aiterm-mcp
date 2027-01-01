@@ -7,12 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a Claude machine seat whose process exited after its first turn takes the next message, instead of refusing it for good as "waiting for the startup prompt".
+- Changed: a `pty_list` pass over unchanged saved seats reads no record file and lists the agents directory no more than once, also right after another seat wrote. With 330 saved seats and 12,800 files one pass went from about 50 ms to 14 ms, and right after a write from 86 ms to 31 ms.
+- Fixed: closing a machine seat no longer leaves its state file behind. The host ended after the close and wrote the file again, so the state directory kept growing. The saved-session sweep removes the files already left under names without a record.
+
+## [0.70.212] - 2027-01-01
+
 - Fixed: on Windows, `agent_auth` starts the official sign-in command as the pane's process instead of typing it into a shell that is still starting. The first character could be lost, so the command failed (`bash: d: command not found`) and the sign-in never began.
 - Fixed: on Windows, an `agent_auth` session started with `env_vars` could stop with `AGENT_AUTH_ENV_INVALID`, depending on the order in which psmux listed the session environment.
 - Changed: guards that protected nothing are removed. `pty_close` and killAll no longer refuse because another caller is sending or waiting; pty approval and agent auth answers no longer take the send lock; a second input operation in the same process is no longer refused; an interrupted parent delivery is sent again (it can arrive twice); `PARENT_DELIVERY_DUPLICATE` is gone; one unreadable delivery record no longer stops the others; Grok auth status over SSH is asked once. The dormant execution layer is deleted.
 - Fixed: after an interrupt, the next `pty_send` to a `claude-machine` seat starts a new turn again, and the wait on the interrupted input ends as `input_changed` (broken in 0.70.211).
 - Fixed: `pty_list` no longer reads every Claude seat's transcript again on each call. The cache of usage-limit answers was emptied whenever it held 256 entries, so with more saved Claude seats than that nearly every transcript was read on every call. `pty_list` also reads a seat's resume record only when `env_keys` is given, and a seat's activity record once per row.
 - Changed: `pty_list` with `include: ["own_work"]` starts one tmux process for the panes of all seats instead of one per seat (Linux, macOS; Windows reads each seat as before), and matches a process to a seat's launch id before the command pattern.
+- Changed: `agent_wait`, the parent-delivery watch and the wait on a steered text read a seat's records when they change, not every 100 ms. The usage-limit screen is still looked at every 2 seconds.
 - Changed: a `stream_read` that waits (`wait_ms`) no longer re-reads the seat ten times a second. On Linux and macOS it reads when the stream or state file changes. Windows does not report appends to a file its writer holds open, so there Aiterm compares the size and time of the two files every 100 ms and reads only when one differs. With 36 idle waits on Linux, the CPU share of one core went from 1.9–2.9% to 0.00%.
 
 ## [0.70.211] - 2027-01-01
@@ -4205,7 +4212,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.211...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.212...HEAD
+[0.70.212]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.211...v0.70.212
 [0.70.211]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.210...v0.70.211
 [0.70.210]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.209...v0.70.210
 [0.70.209]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.208...v0.70.209

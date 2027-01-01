@@ -40,6 +40,7 @@ import {
   assertSessionName,
   agentsDir,
 } from "../agent-shared.js";
+import { fileChanges } from "../machine-stream-wait.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 import { confirmedAgentResumeRecoveryOrigin, readAgentLifecycle, readAgentResumeRecipe, agentResumeRecipeDigest } from "../agent-lifecycle.js";
 
@@ -874,112 +875,117 @@ export async function observeCodexDone(
     error_kind: failed?.info ?? null,
   });
 
-  for (;;) {
-    signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return observation("closed");
-    let behind = false;
-    transcript ??= anchored();
-    const floor = transcript ? codexResumeCursor(meta, transcript) : 0;
-    if (cursor < floor) {
-      cursor = startOffset = floor;
-      carry = Buffer.alloc(0); initializedBoundary = false; discardLeadingFragment = false;
-    }
-    if (!pinned && transcript && meta.vendor_session_id && cursor === startOffset && performance.now() >= switchCheckAt) {
-      switchCheckAt = performance.now() + CODEX_SWITCH_CHECK_MS;
-      let current: string | null = null;
-      try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今のrolloutを見続ける */ }
-      if (current && current !== transcript && safeStatSize(transcript) === cursor) {
-        // 送った後に、同じprocessの新しい会話へ移っていた。送る時に無かった会話なので、前の会話の最後の書き込みより後の記録が今回の分。
-        // 読み位置を指定せずに待ち始めた時は、今までどおり、今より後の完了を待つ。
-        const size = safeStatSize(current);
-        if (requestedCursor == null) {
-          cursor = size;
-        } else {
-          try { completedAfter = fs.statSync(transcript).mtimeMs; } catch { completedAfter = null; }
-          cursor = Math.max(0, size - CODEX_TRANSCRIPT_INCREMENT_MAX_BYTES);
-        }
-        transcript = current;
-        startOffset = cursor;
-        carry = Buffer.alloc(0);
-        initializedBoundary = false;
-        discardLeadingFragment = false;
+  const changes = fileChanges(signal);
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      if (!fs.existsSync(metadataFile)) return observation("closed");
+      let behind = false;
+      transcript ??= anchored();
+      const floor = transcript ? codexResumeCursor(meta, transcript) : 0;
+      if (cursor < floor) {
+        cursor = startOffset = floor;
+        carry = Buffer.alloc(0); initializedBoundary = false; discardLeadingFragment = false;
       }
-    }
-    if (transcript) {
-      if (!initializedBoundary) {
-        if (cursor > 0) {
-          const previous = readFileRange(transcript, cursor - 1, cursor).toString("utf8");
-          discardLeadingFragment = previous !== "\n";
-        }
-        initializedBoundary = true;
-      }
-      const size = safeStatSize(transcript);
-      if (size < cursor) {
-        throw new AitermError("The Codex transcript got shorter while waiting for completion. Close that session and launch again.", 2);
-      }
-      if (size > cursor) {
-        // 1回に読むのは決めた大きさまで。番の大きさには上限を置かない。前は、読み始めから16MiBを超えて書いた番で、待ちが誤りで止まった。
-        // 席の今の番（ADR 0122）から待つ呼び手は、長く続いた番を頭から読む。
-        const chunk = readFileRange(transcript, cursor, Math.min(size, cursor + CODEX_TRANSCRIPT_READ_CHUNK_BYTES));
-        cursor += chunk.length;
-        behind = chunk.length > 0 && cursor < size;
-        const joined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
-        const last = joined.lastIndexOf(0x0a);
-        const parts = last < 0 ? [] : joined.subarray(0, last).toString("utf8").split("\n");
-        carry = last < 0 ? joined : joined.subarray(last + 1);
-        if (discardLeadingFragment && parts.length > 0) {
-          parts.shift();
+      if (!pinned && transcript && meta.vendor_session_id && cursor === startOffset && performance.now() >= switchCheckAt) {
+        switchCheckAt = performance.now() + CODEX_SWITCH_CHECK_MS;
+        let current: string | null = null;
+        try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今のrolloutを見続ける */ }
+        if (current && current !== transcript && safeStatSize(transcript) === cursor) {
+          // 送った後に、同じprocessの新しい会話へ移っていた。送る時に無かった会話なので、前の会話の最後の書き込みより後の記録が今回の分。
+          // 読み位置を指定せずに待ち始めた時は、今までどおり、今より後の完了を待つ。
+          const size = safeStatSize(current);
+          if (requestedCursor == null) {
+            cursor = size;
+          } else {
+            try { completedAfter = fs.statSync(transcript).mtimeMs; } catch { completedAfter = null; }
+            cursor = Math.max(0, size - CODEX_TRANSCRIPT_INCREMENT_MAX_BYTES);
+          }
+          transcript = current;
+          startOffset = cursor;
+          carry = Buffer.alloc(0);
+          initializedBoundary = false;
           discardLeadingFragment = false;
         }
-        // 改行が来ないまま上限を超えた行は、番の境界の行ではない。持たずに、その行の終わりまで読み飛ばす。
-        if (carry.length > CODEX_TRANSCRIPT_INCREMENT_MAX_BYTES) {
-          carry = Buffer.alloc(0);
-          discardLeadingFragment = true;
-          malformedEvents++;
-        }
-        const harnessSessionId = meta.vendor_session_id ? codexRolloutSessionId(meta, transcript) : codexTranscriptSessionId(transcript);
-        for (const line of parts) {
-          if (!line.trim()) continue;
-          if (Buffer.byteLength(line, "utf8") > AGENT_EVENT_MAX_BYTES) {
-            malformedEvents++;
-            continue;
+      }
+      if (transcript) {
+        if (!initializedBoundary) {
+          if (cursor > 0) {
+            const previous = readFileRange(transcript, cursor - 1, cursor).toString("utf8");
+            discardLeadingFragment = previous !== "\n";
           }
-          try {
-            const record = JSON.parse(line);
-            if (record.type === "response_item" && (record.payload?.role === "assistant"
-              || ["function_call", "custom_tool_call", "local_shell_call", "reasoning"].includes(record.payload?.type))) sawExecution = true;
-            const done = codexCompletionEvent(meta, harnessSessionId, record);
-            if (done && completedAfter !== null) {
-              const at = Date.parse(record.timestamp);
-              if (Number.isFinite(at) && at <= completedAfter) continue;
-            }
-            if (done) {
-              // 上限の知らせはこのturnの終わりにだけ書かれる。画面やpane logの文字は、上限が明けた後も
-              // 残り、道具の出力や依頼文にも現れるので見ない（2026-09-28）。
-              const limited = codexUsageLimit(record);
-              const category = codexFailureCategory(record);
-              const failure = category ? { category, execution: sawExecution ? "started" as const : "unknown" as const,
-                boundary: requestedCursor == null || completedAfter !== null ? null : {
-                  event_cursor: requestedCursor, operation_id: null, turn_id: done.turn_id },
-                terminal: true, future_effects: "unknown" as const } : undefined;
-              if (limited) return { ...observation("rate_limited", done, limited), failure,
-                ...(failure?.boundary && done.vendor_session_id && done.turn_id ? { quota_exhaustion: { source: "codex_rollout" } } : {}) };
-              // サービスの誤りや通信の失敗で終わったturnも、Codexはtask_completeを書く（errorつき、回答は無い）。
-              // 完了として返すと、失敗が空の回答に見える。Claude CodeのAPIエラーと同じく、typedな終了として返す（ADR 0103）。
-              const failed = codexTurnError(record);
-              return failed ? { ...observation("error", done, null, failed), failure } : observation("done", done);
-            }
-          } catch {
+          initializedBoundary = true;
+        }
+        const size = safeStatSize(transcript);
+        if (size < cursor) {
+          throw new AitermError("The Codex transcript got shorter while waiting for completion. Close that session and launch again.", 2);
+        }
+        if (size > cursor) {
+          // 1回に読むのは決めた大きさまで。番の大きさには上限を置かない。前は、読み始めから16MiBを超えて書いた番で、待ちが誤りで止まった。
+          // 席の今の番（ADR 0122）から待つ呼び手は、長く続いた番を頭から読む。
+          const chunk = readFileRange(transcript, cursor, Math.min(size, cursor + CODEX_TRANSCRIPT_READ_CHUNK_BYTES));
+          cursor += chunk.length;
+          behind = chunk.length > 0 && cursor < size;
+          const joined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+          const last = joined.lastIndexOf(0x0a);
+          const parts = last < 0 ? [] : joined.subarray(0, last).toString("utf8").split("\n");
+          carry = last < 0 ? joined : joined.subarray(last + 1);
+          if (discardLeadingFragment && parts.length > 0) {
+            parts.shift();
+            discardLeadingFragment = false;
+          }
+          // 改行が来ないまま上限を超えた行は、番の境界の行ではない。持たずに、その行の終わりまで読み飛ばす。
+          if (carry.length > CODEX_TRANSCRIPT_INCREMENT_MAX_BYTES) {
+            carry = Buffer.alloc(0);
+            discardLeadingFragment = true;
             malformedEvents++;
+          }
+          const harnessSessionId = meta.vendor_session_id ? codexRolloutSessionId(meta, transcript) : codexTranscriptSessionId(transcript);
+          for (const line of parts) {
+            if (!line.trim()) continue;
+            if (Buffer.byteLength(line, "utf8") > AGENT_EVENT_MAX_BYTES) {
+              malformedEvents++;
+              continue;
+            }
+            try {
+              const record = JSON.parse(line);
+              if (record.type === "response_item" && (record.payload?.role === "assistant"
+                || ["function_call", "custom_tool_call", "local_shell_call", "reasoning"].includes(record.payload?.type))) sawExecution = true;
+              const done = codexCompletionEvent(meta, harnessSessionId, record);
+              if (done && completedAfter !== null) {
+                const at = Date.parse(record.timestamp);
+                if (Number.isFinite(at) && at <= completedAfter) continue;
+              }
+              if (done) {
+                // 上限の知らせはこのturnの終わりにだけ書かれる。画面やpane logの文字は、上限が明けた後も
+                // 残り、道具の出力や依頼文にも現れるので見ない（2026-09-28）。
+                const limited = codexUsageLimit(record);
+                const category = codexFailureCategory(record);
+                const failure = category ? { category, execution: sawExecution ? "started" as const : "unknown" as const,
+                  boundary: requestedCursor == null || completedAfter !== null ? null : {
+                    event_cursor: requestedCursor, operation_id: null, turn_id: done.turn_id },
+                  terminal: true, future_effects: "unknown" as const } : undefined;
+                if (limited) return { ...observation("rate_limited", done, limited), failure,
+                  ...(failure?.boundary && done.vendor_session_id && done.turn_id ? { quota_exhaustion: { source: "codex_rollout" } } : {}) };
+                // サービスの誤りや通信の失敗で終わったturnも、Codexはtask_completeを書く（errorつき、回答は無い）。
+                // 完了として返すと、失敗が空の回答に見える。Claude CodeのAPIエラーと同じく、typedな終了として返す（ADR 0103）。
+                const failed = codexTurnError(record);
+                return failed ? { ...observation("error", done, null, failed), failure } : observation("done", done);
+              }
+            } catch {
+              malformedEvents++;
+            }
           }
         }
       }
+      // まだ読んでいない分が在る間は、待たずに読み進める（一度だけ見る照会も、今在る分は全部読んでから答える）。
+      if (behind) continue;
+      if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
+      // Until the rollout of the seat is known there is no file to watch.
+      const switchDue = !pinned && meta.vendor_session_id && cursor === startOffset ? switchCheckAt : Infinity;
+      await changes.next([metadataFile, transcript], Math.min(deadline, transcript ? switchDue : performance.now() + AGENT_DONE_POLL_MS));
     }
-    // まだ読んでいない分が在る間は、待たずに読み進める（一度だけ見る照会も、今在る分は全部読んでから答える）。
-    if (behind) continue;
-    if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
-    await sleep(AGENT_DONE_POLL_MS);
-  }
+  } finally { changes.close(); }
 }
 
 // ---- Caller launch fields (launch-identity-input.md "Caller launch fields"): Codex has no file flags, so the two kept

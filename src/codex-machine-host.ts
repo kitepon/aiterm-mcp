@@ -412,7 +412,7 @@ async function main(): Promise<void> {
   const host = new CodexMachineHost({
     toCodex: line => { child.stdin!.write(`${line}\n`); },
     appendStream: line => { fs.writeSync(streamFd, `${line}\n`); },
-    writeState: state => writeMachineStateFile(stateFile, state),
+    writeState: state => writeMachineStateFile(stateFile, state, streamFile!),
   }, { mode, thread: args.flag("--thread"), model: args.flag("--model"), cwd: args.flag("--cwd") ?? process.cwd(), sandbox: args.flag("--sandbox"), developerInstructions });
   const firstPrompt = args.flag("--first-prompt-file");
   if (firstPrompt) { host.firstPrompt = fs.readFileSync(firstPrompt, "utf8"); try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ } }

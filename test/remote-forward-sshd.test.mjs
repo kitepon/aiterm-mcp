@@ -32,11 +32,13 @@ test("seat forward keeper, Windows: the scripts record the session above them an
   t.after(() => { for (const session of sessions) session.kill(); });
   const session = async command => {
     const child = spawn(fake, ["-e", "require('node:child_process').spawn(process.argv[1], { shell: true, stdio: 'inherit' }); setInterval(() => {}, 1000)", command],
-      { env, stdio: ["pipe", "pipe", "inherit"] });
+      { env, stdio: ["pipe", "pipe", "pipe"] });
     sessions.push(child);
-    let out = "";
+    let out = "", err = "";
     child.stdout.on("data", chunk => { out += chunk; });
-    await waitFor(() => out.includes(rt.FORWARD_READY_MARK), 60_000);
+    child.stderr.on("data", chunk => { err += chunk; });
+    await waitFor(() => out.includes(rt.FORWARD_READY_MARK), 60_000)
+      .catch(error => assert.fail(`${error.message}; exit ${child.exitCode}; stdout ${JSON.stringify(out)}; stderr ${JSON.stringify(err.slice(-2000))}`));
     return child;
   };
   const end = () => spawnSync(rt.endStaleSessionCommand("cmd", "sshd-test"), { shell: true, env, encoding: "utf8", timeout: 60_000 }).stdout;

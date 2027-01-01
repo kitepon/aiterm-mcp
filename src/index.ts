@@ -31,7 +31,7 @@ import { consumedPrivateNames, postLaunchSchema, runPostLaunch, type PostLaunchR
 import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
 import { withTerminalLaunchAction, withErrorCode, launchNeverStarted, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
 import { distrustRemoteSendEffect, finalizePtySendError, type SendEffect } from "./send-effect.js";
-import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
+import { watchSendIssuance, markNativeInputIssued, unsettledNativeCreations } from "./tmux-runtime.js";
 import { watchLoopStalls } from "./loop-stall-log.js";
 import { readSeatTurnsOffLoop, observeSessionOffLoop } from "./seat-turns-worker.js";
 import { createSeatWatches, type SeatWatchDeps } from "./seat-watch.js";
@@ -2476,7 +2476,13 @@ async function main(): Promise<void> {
   const closeNow = () => {
     if (stopping) return;
     stopping = true;
-    setTimeout(() => process.exit(0), 2000).unref();
+    // A creation left half done is an empty shell on this machine: it is typed into or rolled back before the exit.
+    const exit = (): void => {
+      const creations = unsettledNativeCreations();
+      if (creations.length) void Promise.allSettled(creations).then(exit);
+      else process.exit(0);
+    };
+    setTimeout(exit, 2000).unref();
     void server.close().catch(() => {});
   };
   const origOnMessage = transport.onmessage;
@@ -2499,7 +2505,9 @@ async function main(): Promise<void> {
   process.stdin.once("end", onStdinEnd);
   process.stdin.once("close", onStdinEnd);
   process.stdout.once("close", closeNow);
-  process.stdout.once("error", closeNow);
+  process.stdout.on("error", closeNow);
+  // A lost connection breaks stderr too; an unhandled write error there would end the process in the middle of a launch.
+  process.stderr.on("error", () => {});
   // 受け口がまだ受け取っていない実行時エラーがあれば、別processで送る（明示して有効にした端末だけ。既定では何も起動しない）。
   triggerRuntimeErrorReport();
 }

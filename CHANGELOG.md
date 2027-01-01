@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a terminal no longer keeps an empty shell when the connection drops in the middle of a launch. The process waits until the CLI is typed into the created terminal or the creation is rolled back, then exits.
+
 ## [0.70.217] - 2027-01-01
 
 - Fixed: a Codex seat launched without an effort goes on in the same conversation after a restart, whether it was working or idle. Codex writes no effort into its record then, and Aiterm took that for an unreadable configuration and answered `AGENT_RESUME_UNAVAILABLE`. An effort name Aiterm does not know no longer refuses the resume either.

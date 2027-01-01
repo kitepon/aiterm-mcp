@@ -101,6 +101,57 @@ A wait bound to input A (`input_id`, or a machine seat's dispatch cursor) reads 
 
 A terminal seat has no uuid per input, so attribution inside A's part is by byte range. Its Stop hook ignores the marker when the transcript has not grown since that input was reserved (an earlier input's late Stop). Everything is read from disk, so a restarted waiter answers the same.
 
+## Whole-app stop and the goal pause
+
+`agent_stop(pause_goals)` answers each seat's stop key and, separately, what is known about its goal. The caller treats only `paused`, `already_inactive` and `no_goal` as a confirmed stop, so a stop that was not seen is never one of these.
+
+- Not running uses the same test as the stop key: confirmed hibernation, or a readable native session list with no session of that name. It answers `already_inactive` for every harness, including a seat that was never launched.
+- `no_goal` only when the native goal state was read and is empty.
+- A live seat whose goal state Aiterm cannot read (opencode, cursor, grok-machine, antigravity: each CLI has its own goal command) and a running goal that cannot be paused stay `unsupported`.
+- An unreadable state, a replaced launch or a failed read stays `unavailable`.
+- A terminal seat is paused by that terminal's Aiterm, by these same rules; the user origin travels only on the private line. A terminal that cannot answer still gets the stop key and stays unconfirmed.
+
+### Function diagram: goal pause
+
+```mermaid
+flowchart LR
+  stop[agent-stop: agent_stop] --> graph[execution-immediate-stop: order and result]
+  graph --> pause[core: pauseAgentGoalForStop]
+  graph --> key[core: interruptSessionNow]
+  pause --> running[core: not-running test]
+  key --> running
+  pause --> goal[core: agentGoal inspect and pause]
+  stop -- terminal seat --> remote[remote: agent_stop on that terminal]
+```
+
+### Data flow: goal pause
+
+```mermaid
+flowchart LR
+  records[launch record and lifecycle] --> running[not-running test]
+  native[native session list] --> running
+  vendor[vendor goal state] --> goal[goal inspect]
+  running --> status[goal_pause]
+  goal --> status
+  status --> result[agent_stop result]
+  terminal[terminal Aiterm result] --> result
+```
+
+### Seat states: goal pause
+
+```mermaid
+stateDiagram-v2
+  [*] --> NotRunning: hibernated, or no native session
+  [*] --> Live: native session present
+  [*] --> Unknown: list or record unreadable, launch replaced
+  NotRunning --> already_inactive
+  Live --> no_goal: goal read, empty
+  Live --> already_inactive: goal paused or complete
+  Live --> paused: active goal paused and read back
+  Live --> unsupported: goal cannot be read or paused
+  Unknown --> unavailable
+```
+
 ## dispatch・差し込み・取消・close
 
 [入力受付SVG](send-admission.svg) / [PNG](send-admission.png)、[取消/closeSVG](close-interrupt.svg) / [PNG](close-interrupt.png)。

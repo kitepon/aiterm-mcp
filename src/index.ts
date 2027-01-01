@@ -8,7 +8,7 @@ import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHead
 import { isAcpMachineSeat } from "./machine-seat.js";
 import { terminalCwdFits } from "./remote-path.js";
 import { launchEnvValue } from "./private-env.js";
-import { registerAgentStop, type StopDependencies } from "./agent-stop.js";
+import { registerAgentStop, relayedGoalOrigin, type StopDependencies } from "./agent-stop.js";
 import { checkSettingsEnv } from "./settings-env.js";
 import { AuthResponseError, authUiSchema, authBindingSchema, authResponseSchema } from "./agent-auth-ui.js";
 import { configurationRequestSchema, configurationToolOutputSchema, applyConfigurationRequest, reconcileConfigurationRequest } from "./configure-request.js";
@@ -26,7 +26,7 @@ import { AitermError, AgentResumeUnavailableError, AgentResumeError, AgentResume
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { readPrivateEnvLine, setPrivateEnv, privateEnvValue } from "./private-env.js";
+import { readPrivateEnvLine, setPrivateEnv } from "./private-env.js";
 import { consumedPrivateNames, postLaunchSchema, runPostLaunch, type PostLaunchResult } from "./post-launch.js";
 import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
 import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
@@ -48,7 +48,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ParentDeliveryManager, deliveryKey } from "./parent-delivery.js";
 import { failureObservationSchema } from "./parent-delivery-record.js";
-import { acceptRemote, callRemoteTool, followFlagFor, REMOTE_CLIENT_NAME, observeRemoteAgentDone, remoteLabel, remoteWaitProcess, type RemoteCallResult } from "./remote.js";
+import { acceptRemote, callRemoteTool, followFlagFor, observeRemoteAgentDone, remoteLabel, remoteWaitProcess, type RemoteCallResult } from "./remote.js";
 import { codexParentFromRequest, type CodexParent } from "./codex-parent-receiver.js";
 import { claudeParentFromRequest, type ClaudeParent } from "./claude-parent-receiver.js";
 import { parentDeliveryDiagnostic } from "./parent-hook-diagnostic.js";
@@ -1605,8 +1605,7 @@ server.registerTool("agent_goal", {
     const client = server.server.getClientVersion()?.name;
     // A terminal's goal call from the Aiterm that holds its binding carries the caller's origin on the private line,
     // which only that Aiterm can send (remote-terminal.md R5).
-    const relayed = client === REMOTE_CLIENT_NAME && privateEnvValue(GOAL_ORIGIN_PRIVATE_ENV) === "user" ? "user" : undefined;
-    const origin = relayed ?? (goalOrigin ? goalOrigin(extra) : goalOriginFromHost(client, extra._meta, server.server.getClientCapabilities()));
+    const origin = relayedGoalOrigin(client) ?? (goalOrigin ? goalOrigin(extra) : goalOriginFromHost(client, extra._meta, server.server.getClientCapabilities()));
     if (origin !== "user" && origin !== "automatic") throw new Error("Invalid trusted goal provenance");
     // A terminal seat is addressed by session alone, like agent_configure (remote-terminal.md T2).
     const terminal = boundTerminalTarget(args.session_id);

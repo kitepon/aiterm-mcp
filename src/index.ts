@@ -29,7 +29,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { readPrivateEnvLine, setPrivateEnv, privateEnvValue } from "./private-env.js";
 import { consumedPrivateNames, postLaunchSchema, runPostLaunch, type PostLaunchResult } from "./post-launch.js";
 import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
-import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
+import { withTerminalLaunchAction, withErrorCode, launchNeverStarted, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
 import { distrustRemoteSendEffect, finalizePtySendError, type SendEffect } from "./send-effect.js";
 import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
 import { watchLoopStalls } from "./loop-stall-log.js";
@@ -48,7 +48,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ParentDeliveryManager, deliveryKey } from "./parent-delivery.js";
 import { failureObservationSchema } from "./parent-delivery-record.js";
-import { acceptRemote, callRemoteTool, followFlagFor, REMOTE_CLIENT_NAME, observeRemoteAgentDone, remoteLabel, remoteWaitProcess, type RemoteCallResult } from "./remote.js";
+import { acceptRemote, callRemoteTool, followFlagFor, REMOTE_CLIENT_NAME, observeRemoteAgentDone, remoteLabel, remoteWaitProcess, type BeforeIssue, type RemoteCallResult } from "./remote.js";
 import { codexParentFromRequest, type CodexParent } from "./codex-parent-receiver.js";
 import { claudeParentFromRequest, type ClaudeParent } from "./claude-parent-receiver.js";
 import { parentDeliveryDiagnostic } from "./parent-hook-diagnostic.js";
@@ -387,7 +387,11 @@ function registerRemoteAwareTool(name: string, config: any, handler: (args: any,
           const target = remote ? acceptRemote(parseCompactArgument(remoteInputSchema, remote, "remote")) : boundTerminalTarget(args.session_id);
           if (!target) return await handler(args, extra);
           const result = await remoteHandler(target, args, extra);
-          if (name === "pty_close" && !remote && closeEndsTerminalSeat(args, result)) unbindTerminalSession(args.session_id);
+          if (name === "pty_close" && !remote && closeEndsTerminalSeat(args, result)) {
+            // The seat is closed whatever happens to the map: the answer stays the close's.
+            try { unbindTerminalSession(args.session_id); }
+            catch (e) { process.stderr.write(`aiterm: the binding of the closed session was not removed: ${(e as Error).message}\n`); }
+          }
           return answer(remote ? result : withErrorCode(result), "possible");
         } catch (e) {
           return answer(fail(e), (e as AitermError | null)?.sendEffect ?? (sending.issued ? "possible" : "not_started"));
@@ -1782,7 +1786,7 @@ const initialPromptDeliverySchema = z.object({
 });
 const agentStartupSchema = z.object({ status: z.enum(["ready", "not_checked", "blocked", "pending"]), reason: z.string() });
 
-async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown; signal?: AbortSignal }, privateEnv?: Record<string, string>): Promise<any> {
+async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarness, args: any, extra: { _meta?: unknown; signal?: AbortSignal }, privateEnv?: Record<string, string>, beforeIssue?: BeforeIssue): Promise<any> {
   if (args.image && args.image.length > 0) throw new core.AitermError("REMOTE_IMAGE_UNSUPPORTED: attaching images to another machine is not supported", 2);
   const acpAutoApprove = harness === "cursor-machine" || harness === "grok-machine" || harness === "opencode-machine";
   if (args.allowed_providers !== undefined && harness !== "opencode-machine")
@@ -1837,8 +1841,8 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   // A terminal's claude_agent takes append_system_prompt / mcp_config since 0.65.0; its agent_launch drops them until this release.
   // claude_agent has no fork_from, so a fork always goes through agent_launch.
   const result = (target.trusted_ref || target.ssh) && harness === "claude-code" && !args.fork_from && args.post_launch === undefined && args.seat_role === undefined
-    ? await callRemoteTool(target, "claude_agent", args, 600_000, privateEnv, undefined, undefined, undefined, extra.signal)
-    : await callRemoteTool(target, "agent_launch", { harness, ...args }, 600_000, privateEnv, undefined, undefined, undefined, extra.signal);
+    ? await callRemoteTool(target, "claude_agent", args, 600_000, privateEnv, undefined, undefined, undefined, extra.signal, beforeIssue)
+    : await callRemoteTool(target, "agent_launch", { harness, ...args }, 600_000, privateEnv, undefined, undefined, undefined, extra.signal, beforeIssue);
   const structured = result.structuredContent ? withoutRemoteCommands(result.structuredContent) : undefined;
   const meta = remoteMeta(result);
   // The terminal's own launch refusal (e.g. Claude authentication preflight) keeps its structure and stays an error.
@@ -1973,12 +1977,25 @@ async function launchTerminalAgent(harness: core.AgentHarness, terminal: Termina
     const envVars = [...new Set([...(args.env_vars ?? []), ...Object.keys(privateEnv)])];
     // After envVars: the port goes on the private line only, so the terminal never saves it in the resume recipe.
     const port = await terminalForwardPort(target.trusted_ref);
+    // A named seat is bound right before the launch call is sent: an answer that never comes must not lose the seat. A name a
+    // seat here holds waits for the answer (which refuses it), so its calls keep reaching this computer meanwhile.
+    const name: unknown = args.session_name;
+    let undo: (() => void) | undefined;
+    const bindEarly = typeof name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(name) && !core.localSeatHoldsName(name)
+      ? () => { undo = bindTerminalSession(name, target.trusted_ref); return {}; } : undefined;
     const result = await launchRemoteAgent(target, harness,
       { ...args, ...(envVars.length ? { env_vars: envVars } : {}), ...(mcpConfig ? { mcp_config: mcpConfig } : {}) }, extra,
-      port === undefined ? privateEnv : { ...privateEnv, AITERM_SEAT_FORWARD_PORT: String(port) });
+      port === undefined ? privateEnv : { ...privateEnv, AITERM_SEAT_FORWARD_PORT: String(port) }, bindEarly);
+    const answered = withTerminalLaunchAction(result, harness);
     const session = result?.structuredContent?.session_id;
-    if (typeof session === "string") bindTerminalSession(session, target.trusted_ref);
-    return withErrorCode(withTerminalLaunchAction(result, harness));
+    // The answer is the caller's whatever happens to the map: a failed write is said, never swapped for the answer.
+    try {
+      if (undo && launchNeverStarted(answered)) undo();
+      else if (typeof session === "string") bindTerminalSession(session, target.trusted_ref);
+    } catch (e) {
+      return withErrorCode({ ...answered, content: [...answered.content, { type: "text", text: `aiterm: the terminal binding of this session was not updated: ${(e as Error).message}` }] });
+    }
+    return withErrorCode(answered);
   } catch (e) { return withErrorCode(withTerminalLaunchAction(fail(e), harness)); }
 }
 

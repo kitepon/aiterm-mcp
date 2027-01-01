@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: after the server host loses power or its connection, the forward to a remote terminal is reconnected on the same port: the keeper ends its own stale sshd session there. Before, it moved to a new port and running seats lost BellTeam.
+- Fixed: a terminal seat no longer becomes unreachable when the answer to its launch is lost. A launch that names its session is bound right before the call is sent, and a launch answered as not started restores the earlier binding. Writes to `terminal-seats.json` go through one lock, so concurrent processes no longer drop each other's bindings, and a file that cannot be read is no longer replaced by an empty one (`TERMINAL_SEATS_UNREADABLE`).
 
 ## [0.70.214] - 2027-01-01
 

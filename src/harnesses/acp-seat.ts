@@ -19,6 +19,7 @@ import {
   type AgentWaitObservation,
   type HarnessPaneObservation,
 } from "../agent-shared.js";
+import { fileChanges } from "../machine-stream-wait.js";
 import { acpMachineMarker } from "../acp-machine.js";
 import { agentAcpMachineFilePath, readAcpMachineState } from "../acp-machine-stream.js";
 import { resolveWinPaneShell, windowsAgentArgv } from "../agent-resolver.js";
@@ -278,82 +279,129 @@ export async function observeAcpDone(
     error_kind: errorKindOverride ?? (record?.is_error ? (record.transport_error ? "transport_error" : "acp_error") : null),
   });
 
-  for (;;) {
-    signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return makeObservation("closed");
-    const size = safeStatSize(streamFile);
-    if (size < offset) {
-      offset = 0;
-      carry = Buffer.alloc(0);
-      quotaCursor = null;
-      previousQuotaLine = null;
-      previousReplyLine = null;
-      agyText = "";
-      agyDisqualified = false;
-    }
-    if (size > offset) {
-      const chunk = readFileRange(streamFile, offset, size);
-      offset += chunk.length;
-      const joined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
-      let start = 0;
-      let nl: number;
-      while ((nl = joined.indexOf(0x0a, start)) >= 0) {
-        const line = joined.subarray(start, nl).toString("utf8");
-        start = nl + 1;
-        const completed = parsePromptCompleted(line);
-        if (!completed) {
-          if (isOpenCode && line.includes('"error"')) errorReplyLine = line;
-          if (quotaCursor !== null) {
-            if (isGrok) previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
-            if (isCursor) previousReplyLine = line;
-            if (isAntigravity) {
-              previousReplyLine = line;
-              if (!agyDisqualified && line.includes("session/update")) {
-                try {
-                  const msg = JSON.parse(line);
-                  if (msg?.method === "session/update" && msg.params?.sessionId === meta.vendor_session_id) {
-                    const update = msg.params.update;
-                    if (update?.sessionUpdate === "agent_message_chunk") {
-                      if (update.content?.type === "text" && typeof update.content.text === "string") {
-                        agyText += update.content.text;
-                        if (agyText.length > 512) agyDisqualified = true;
-                      } else {
+  const changes = fileChanges(signal);
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      if (!fs.existsSync(metadataFile)) return makeObservation("closed");
+      const size = safeStatSize(streamFile);
+      if (size < offset) {
+        offset = 0;
+        carry = Buffer.alloc(0);
+        quotaCursor = null;
+        previousQuotaLine = null;
+        previousReplyLine = null;
+        agyText = "";
+        agyDisqualified = false;
+      }
+      if (size > offset) {
+        const chunk = readFileRange(streamFile, offset, size);
+        offset += chunk.length;
+        const joined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+        let start = 0;
+        let nl: number;
+        while ((nl = joined.indexOf(0x0a, start)) >= 0) {
+          const line = joined.subarray(start, nl).toString("utf8");
+          start = nl + 1;
+          const completed = parsePromptCompleted(line);
+          if (!completed) {
+            if (isOpenCode && line.includes('"error"')) errorReplyLine = line;
+            if (quotaCursor !== null) {
+              if (isGrok) previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
+              if (isCursor) previousReplyLine = line;
+              if (isAntigravity) {
+                previousReplyLine = line;
+                if (!agyDisqualified && line.includes("session/update")) {
+                  try {
+                    const msg = JSON.parse(line);
+                    if (msg?.method === "session/update" && msg.params?.sessionId === meta.vendor_session_id) {
+                      const update = msg.params.update;
+                      if (update?.sessionUpdate === "agent_message_chunk") {
+                        if (update.content?.type === "text" && typeof update.content.text === "string") {
+                          agyText += update.content.text;
+                          if (agyText.length > 512) agyDisqualified = true;
+                        } else {
+                          agyDisqualified = true;
+                        }
+                      } else if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update" || update?.sessionUpdate === "agent_thought_chunk") {
                         agyDisqualified = true;
                       }
-                    } else if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update" || update?.sessionUpdate === "agent_thought_chunk") {
-                      agyDisqualified = true;
                     }
-                  }
-                } catch { /* ignore malformed update */ }
+                  } catch { /* ignore malformed update */ }
+                }
               }
             }
-          }
-          continue;
-        }
-        // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
-        if (targetPromptId != null) {
-          if (completed.prompt_id !== targetPromptId && !completed.superseded_prompt_ids?.includes(targetPromptId)) {
-            previousQuotaLine = null;
-            previousReplyLine = null;
-            agyText = "";
-            agyDisqualified = false;
             continue;
           }
-          // Ids are chronological: only the prompt that started the turn has an answer of its own.
-          if (outMeta) outMeta.sameTurn = targetPromptId !== (completed.superseded_prompt_ids?.[0] ?? completed.prompt_id);
-        }
-        if (completed.is_error) {
-          if (isCursor && quotaCursor !== null && previousReplyLine !== null && completed.rpc_id !== null
-              && !completed.transport_error && completed.prompt_id && completed.session_id
-              && completed.session_id === meta.vendor_session_id) {
-            const matched = matchCursorAcpQuota(previousReplyLine, completed.rpc_id);
+          // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
+          if (targetPromptId != null) {
+            if (completed.prompt_id !== targetPromptId && !completed.superseded_prompt_ids?.includes(targetPromptId)) {
+              previousQuotaLine = null;
+              previousReplyLine = null;
+              agyText = "";
+              agyDisqualified = false;
+              continue;
+            }
+            // Ids are chronological: only the prompt that started the turn has an answer of its own.
+            if (outMeta) outMeta.sameTurn = targetPromptId !== (completed.superseded_prompt_ids?.[0] ?? completed.prompt_id);
+          }
+          if (completed.is_error) {
+            if (isCursor && quotaCursor !== null && previousReplyLine !== null && completed.rpc_id !== null
+                && !completed.transport_error && completed.prompt_id && completed.session_id
+                && completed.session_id === meta.vendor_session_id) {
+              const matched = matchCursorAcpQuota(previousReplyLine, completed.rpc_id);
+              if (matched) {
+                const observation = makeObservation("rate_limited", completed, null, null);
+                observation.rate_limit = matched.message;
+                observation.quota_exhaustion = {
+                  source: "cursor_acp",
+                  ...(matched.otherModels ? { group: "Other Models" } : {}),
+                };
+                observation.failure = {
+                  category: "rate_limited",
+                  execution: "unknown",
+                  terminal: true,
+                  future_effects: "unknown",
+                  boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
+                };
+                return observation;
+              }
+            }
+            const observation = makeObservation("error", completed);
+            if (isOpenCode && !completed.transport_error) applyOpenCodeFailure(observation, completed, errorReplyLine, cursor ?? null);
+            if (isGrok && quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
+                && !completed.transport_error && completed.prompt_id && completed.session_id
+                && completed.session_id === meta.vendor_session_id && isGrokFreeQuotaReply(previousQuotaLine, completed.rpc_id)) {
+              observation.quota_exhaustion = { source: "grok_acp", reason: "subscription:free-usage-exhausted" };
+              observation.failure = {
+                category: "rate_limited",
+                execution: "unknown",
+                terminal: true,
+                future_effects: "unknown",
+                boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
+              };
+            }
+            return observation;
+          }
+          if (completed.stop_reason === "cancelled") {
+            return makeObservation("error", completed, "ACP turn cancelled", "cancelled");
+          }
+          if (isAntigravity && quotaCursor !== null && !agyDisqualified && previousReplyLine !== null
+              && completed.rpc_id !== null && !completed.transport_error && completed.stop_reason === "end_turn"
+              && completed.prompt_id && completed.session_id && completed.session_id === meta.vendor_session_id
+              && isAcpEndTurnReply(previousReplyLine, completed.rpc_id)) {
+            const matched = matchAntigravityQuota(agyText);
             if (matched) {
+              const atMs = completed.at ? Date.parse(completed.at) : Number.NaN;
+              const resetAt = matched.resetDurationMs !== null && Number.isFinite(atMs)
+                ? new Date(atMs + matched.resetDurationMs).toISOString()
+                : null;
               const observation = makeObservation("rate_limited", completed, null, null);
               observation.rate_limit = matched.message;
-              observation.quota_exhaustion = {
-                source: "cursor_acp",
-                ...(matched.otherModels ? { group: "Other Models" } : {}),
-              };
+              observation.reset_at = resetAt;
+              observation.quota_exhaustion = matched.individual
+                ? { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" }
+                : { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" };
               observation.failure = {
                 category: "rate_limited",
                 execution: "unknown",
@@ -364,59 +412,15 @@ export async function observeAcpDone(
               return observation;
             }
           }
-          const observation = makeObservation("error", completed);
-          if (isOpenCode && !completed.transport_error) applyOpenCodeFailure(observation, completed, errorReplyLine, cursor ?? null);
-          if (isGrok && quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
-              && !completed.transport_error && completed.prompt_id && completed.session_id
-              && completed.session_id === meta.vendor_session_id && isGrokFreeQuotaReply(previousQuotaLine, completed.rpc_id)) {
-            observation.quota_exhaustion = { source: "grok_acp", reason: "subscription:free-usage-exhausted" };
-            observation.failure = {
-              category: "rate_limited",
-              execution: "unknown",
-              terminal: true,
-              future_effects: "unknown",
-              boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
-            };
-          }
-          return observation;
+          return makeObservation("done", completed);
         }
-        if (completed.stop_reason === "cancelled") {
-          return makeObservation("error", completed, "ACP turn cancelled", "cancelled");
-        }
-        if (isAntigravity && quotaCursor !== null && !agyDisqualified && previousReplyLine !== null
-            && completed.rpc_id !== null && !completed.transport_error && completed.stop_reason === "end_turn"
-            && completed.prompt_id && completed.session_id && completed.session_id === meta.vendor_session_id
-            && isAcpEndTurnReply(previousReplyLine, completed.rpc_id)) {
-          const matched = matchAntigravityQuota(agyText);
-          if (matched) {
-            const atMs = completed.at ? Date.parse(completed.at) : Number.NaN;
-            const resetAt = matched.resetDurationMs !== null && Number.isFinite(atMs)
-              ? new Date(atMs + matched.resetDurationMs).toISOString()
-              : null;
-            const observation = makeObservation("rate_limited", completed, null, null);
-            observation.rate_limit = matched.message;
-            observation.reset_at = resetAt;
-            observation.quota_exhaustion = matched.individual
-              ? { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" }
-              : { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" };
-            observation.failure = {
-              category: "rate_limited",
-              execution: "unknown",
-              terminal: true,
-              future_effects: "unknown",
-              boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
-            };
-            return observation;
-          }
-        }
-        return makeObservation("done", completed);
+        carry = joined.subarray(start);
       }
-      carry = joined.subarray(start);
+      if (timeoutSeconds === 0) return makeObservation("running");
+      if (performance.now() >= deadline) return makeObservation("timeout");
+      await changes.next([metadataFile, streamFile], deadline);
     }
-    if (timeoutSeconds === 0) return makeObservation("running");
-    if (performance.now() >= deadline) return makeObservation("timeout");
-    await sleep(100);
-  }
+  } finally { changes.close(); }
 }
 
 /**

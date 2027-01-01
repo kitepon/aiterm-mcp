@@ -17,7 +17,8 @@ export { launchEchoIsLastOnScreen, __testSetAgentTuiReadyStableSamples } from ".
 export type { AgentSubmitResidueResult, CursorPromptVisibleResult } from "./agent-screen-observation.js";
 import { parseClaudeOperationMarker, type ClaudeOperationMarker } from "./claude-operation-marker.js";
 import { claudeInputUuid, claudeMachineForeignTurn, claudeMachineMarker } from "./claude-machine.js";
-import { releaseStaleMachineMarker, settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
+import { machineSettleDueAt, releaseStaleMachineMarker, settleMachineTurnWithoutStop } from "./claude-machine-settle.js";
+import { fileChanges } from "./machine-stream-wait.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings, agentClaudeMachineFilePath, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import { agentCodexMachineFilePath, isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { isCursorMachine } from "./harnesses/cursor-machine.js";
@@ -5901,165 +5902,171 @@ async function observeAgentDoneInternal(
       ...(certifiedQuota ? { quota_exhaustion: { source: "claude_transcript" } } : {}),
     };
   };
-  for (;;) {
-    o.signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return observation("closed");
-    if (marker && meta.kind === "claude") settleMachineTurnWithoutStop(meta, held => latestAgentDoneEvent(meta, operationId, held) !== null);
-    if (o.input_id && !marker && !boundary.own) {
-      marker = readClaudeOperationMarker(meta);
-      capturedTranscript = marker?.transcript;
-      matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
-        && marker!.operationId === operationId && marker!.eventCursor === o.cursor && marker!.inputId === o.input_id;
-      if (matchesBoundary) {
-        transcriptCursor = capturedTranscript!.cursor; transcriptBound = true; follower = null;
-        transcriptIdentity = capturedTranscript!.device === null ? null : capturedTranscript;
-        if (transcriptCursor === 0 && notBeforeMs === null) notBeforeMs = dispatchedAtMs();
+  // What no file reports is on a timer: the limit screen above and the settle of an idle machine turn.
+  const waitFiles = [metadataFile, meta.event_file, transcriptFile, meta.kind === "claude" ? agentClaudeOperationPath(meta.aiterm_session, meta.launch_id) : null,
+    isClaudeMachine(meta) ? agentClaudeMachineFilePath(meta.aiterm_session, meta.launch_id, "state") : null];
+  const changes = fileChanges(o.signal);
+  try {
+    for (;;) {
+      o.signal?.throwIfAborted();
+      if (!fs.existsSync(metadataFile)) return observation("closed");
+      if (marker && meta.kind === "claude") settleMachineTurnWithoutStop(meta, held => latestAgentDoneEvent(meta, operationId, held) !== null);
+      if (o.input_id && !marker && !boundary.own) {
+        marker = readClaudeOperationMarker(meta);
+        capturedTranscript = marker?.transcript;
+        matchesBoundary = !!capturedTranscript && capturedTranscript.session_id === meta.vendor_session_id
+          && marker!.operationId === operationId && marker!.eventCursor === o.cursor && marker!.inputId === o.input_id;
+        if (matchesBoundary) {
+          transcriptCursor = capturedTranscript!.cursor; transcriptBound = true; follower = null;
+          transcriptIdentity = capturedTranscript!.device === null ? null : capturedTranscript;
+          if (transcriptCursor === 0 && notBeforeMs === null) notBeforeMs = dispatchedAtMs();
+        }
       }
-    }
-    const size = safeStatSize(meta.event_file);
-    if (size < cursor) {
-      cursor = 0;
-      carry = "";
-    }
-    if (size > cursor) {
-      if (size - cursor > AGENT_EVENT_MAX_BYTES) {
-        throw new AitermError("The agent event file increment is too large. Close the session and start it again.", 2);
+      const size = safeStatSize(meta.event_file);
+      if (size < cursor) {
+        cursor = 0;
+        carry = "";
       }
-      carry += readFileRange(meta.event_file, cursor, size).toString("utf8");
-      cursor = size;
-      const parts = carry.split("\n");
-      carry = parts.pop() ?? "";
-      if (inputId) for (const line of parts) readClaudeInputLine(boundary, line, inputId);
-      const scanned = scanAgentDoneLines(parts, meta, operationId, inputId);
-      malformedEvents += scanned.malformedEvents;
-      if (scanned.ambiguousHarnessSession) {
-        throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
+      if (size > cursor) {
+        if (size - cursor > AGENT_EVENT_MAX_BYTES) {
+          throw new AitermError("The agent event file increment is too large. Close the session and start it again.", 2);
+        }
+        carry += readFileRange(meta.event_file, cursor, size).toString("utf8");
+        cursor = size;
+        const parts = carry.split("\n");
+        carry = parts.pop() ?? "";
+        if (inputId) for (const line of parts) readClaudeInputLine(boundary, line, inputId);
+        const scanned = scanAgentDoneLines(parts, meta, operationId, inputId);
+        malformedEvents += scanned.malformedEvents;
+        if (scanned.ambiguousHarnessSession) {
+          throw new AitermError("The agent event file mixes multiple vendor_session_id values. Close the session and start it again.", 2);
+        }
+        // A machine seat also ends turns it started by itself: those carry no input_id and say nothing about this input.
+        if (inputId && !scanned.event) otherInputEnded ||= parts.some(line => {
+          const other = parseAgentDoneEvent(line, meta).event;
+          return (other !== null && (!isClaudeMachine(meta) || other.input_id !== undefined)) || isInputReleasedLine(line, inputId);
+        });
+        // 利用上限ではStopも走る。その番の最後の記録がAPIエラーなら、doneでなく誤りとして返す。
+        const ended = scanned.event && meta.kind === "claude" ? claudeApiErrorEndingTurn(meta, scanned.event.at) : null;
+        if (ended) return observation(claudeFailureCategory(ended) === "rate_limited" ? "rate_limited" : "error", null, null, ended);
+        if (scanned.event?.done_status === "turn_error") {
+          // agy ends a quota-stopped turn with ERROR; its Stop error names the limit (RESOURCE_EXHAUSTED, code 429).
+          const limited = antigravityQuotaLimit(scanned.event.error);
+          if (limited) return { ...observation("rate_limited", scanned.event, limited), failure: { category: "rate_limited", execution: "unknown",
+            boundary: null, terminal: true, future_effects: "unknown" } };
+          return { ...observation("error", scanned.event), error: `Antigravity execution ended: ${scanned.event.reason}${scanned.event.error ? `: ${scanned.event.error}` : ""}`,
+            error_kind: scanned.event.reason };
+        }
+        if (scanned.event) return observation("done", scanned.event);
       }
-      // A machine seat also ends turns it started by itself: those carry no input_id and say nothing about this input.
-      if (inputId && !scanned.event) otherInputEnded ||= parts.some(line => {
-        const other = parseAgentDoneEvent(line, meta).event;
-        return (other !== null && (!isClaudeMachine(meta) || other.input_id !== undefined)) || isInputReleasedLine(line, inputId);
-      });
-      // 利用上限ではStopも走る。その番の最後の記録がAPIエラーなら、doneでなく誤りとして返す。
-      const ended = scanned.event && meta.kind === "claude" ? claudeApiErrorEndingTurn(meta, scanned.event.at) : null;
-      if (ended) return observation(claudeFailureCategory(ended) === "rate_limited" ? "rate_limited" : "error", null, null, ended);
-      if (scanned.event?.done_status === "turn_error") {
-        // agy ends a quota-stopped turn with ERROR; its Stop error names the limit (RESOURCE_EXHAUSTED, code 429).
-        const limited = antigravityQuotaLimit(scanned.event.error);
-        if (limited) return { ...observation("rate_limited", scanned.event, limited), failure: { category: "rate_limited", execution: "unknown",
-          boundary: null, terminal: true, future_effects: "unknown" } };
-        return { ...observation("error", scanned.event), error: `Antigravity execution ended: ${scanned.event.reason}${scanned.event.error ? `: ${scanned.event.error}` : ""}`,
-          error_kind: scanned.event.reason };
+      // With the input's own reservation line, its end is read from its part of the transcript even after it was replaced.
+      const own = boundary.own && boundary.own.event_cursor === o.cursor && boundary.own.operation_id === operationId ? boundary.own : null;
+      if (own && !ownApplied) {
+        ownApplied = true;
+        capturedTranscript = own.transcript;
+        transcriptBound = !!own.transcript && own.transcript.session_id === meta.vendor_session_id
+          && (operationId !== null || o.input_id !== undefined || matchesBoundary);
+        if (own.transcript) {
+          transcriptCursor = own.transcript.cursor; follower = null; parentUuid = null;
+          transcriptIdentity = own.transcript.device === null ? null : own.transcript;
+          notBeforeMs = transcriptCursor === 0 ? Date.parse(own.at) : null;
+        }
       }
-      if (scanned.event) return observation("done", scanned.event);
-    }
-    // With the input's own reservation line, its end is read from its part of the transcript even after it was replaced.
-    const own = boundary.own && boundary.own.event_cursor === o.cursor && boundary.own.operation_id === operationId ? boundary.own : null;
-    if (own && !ownApplied) {
-      ownApplied = true;
-      capturedTranscript = own.transcript;
-      transcriptBound = !!own.transcript && own.transcript.session_id === meta.vendor_session_id
-        && (operationId !== null || o.input_id !== undefined || matchesBoundary);
-      if (own.transcript) {
-        transcriptCursor = own.transcript.cursor; follower = null; parentUuid = null;
-        transcriptIdentity = own.transcript.device === null ? null : own.transcript;
-        notBeforeMs = transcriptCursor === 0 ? Date.parse(own.at) : null;
+      let superseded = false;
+      if (inputId) {
+        const current = readClaudeOperationMarker(meta);
+        superseded = !!((current && (current.inputId !== inputId || current.eventCursor !== o.cursor)) || (!current && (marker || otherInputEnded))
+          || (own && (boundary.next || boundary.released)));
+        // A marker replaced without a reservation line of its own came from an older Aiterm: the marker rule, as for an older A.
+        if (superseded && (!own || (current && current.inputId !== inputId && !boundary.next))) {
+          // Stop saves its event before consuming the marker; capture that event
+          // if it arrived after this iteration's event-file read.
+          if (safeStatSize(meta.event_file) > cursor) continue;
+          throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
+        }
+        if (!current && !own) {
+          if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
+          await changes.next(waitFiles, Math.min(deadline, machineSettleDueAt(meta))); continue;
+        }
       }
-    }
-    let superseded = false;
-    if (inputId) {
-      const current = readClaudeOperationMarker(meta);
-      superseded = !!((current && (current.inputId !== inputId || current.eventCursor !== o.cursor)) || (!current && (marker || otherInputEnded))
-        || (own && (boundary.next || boundary.released)));
-      // A marker replaced without a reservation line of its own came from an older Aiterm: the marker rule, as for an older A.
-      if (superseded && (!own || (current && current.inputId !== inputId && !boundary.next))) {
-        // Stop saves its event before consuming the marker; capture that event
-        // if it arrived after this iteration's event-file read.
-        if (safeStatSize(meta.event_file) > cursor) continue;
-        throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
-      }
-      if (!current && !own) {
-        if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
-        await sleep(AGENT_DONE_POLL_MS); continue;
-      }
-    }
-    let behind = false;
-    if (transcriptFile && fs.existsSync(transcriptFile)) {
-      const transcriptStat = fs.statSync(transcriptFile, { bigint: true });
-      const transcriptSize = Number(transcriptStat.size);
-      if (!transcriptStat.isFile() || !Number.isSafeInteger(transcriptSize)) throw new AitermError("CLAUDE_TRANSCRIPT_INVALID: cannot read input boundary", 2);
-      if (transcriptBound && transcriptIdentity
-        && (transcriptStat.dev.toString() !== transcriptIdentity.device || transcriptStat.ino.toString() !== transcriptIdentity.inode)) {
-        transcriptBound = false; parentUuid = null; transcriptCursor = transcriptSize; follower = null;
-      }
-      if (transcriptBound && !transcriptIdentity) transcriptIdentity = { ...capturedTranscript!, device: transcriptStat.dev.toString(), inode: transcriptStat.ino.toString() };
-      if (transcriptSize < transcriptCursor) {
-        transcriptBound = false; parentUuid = null;
-        transcriptCursor = transcriptSize;
-        follower = null;
-      }
-      // A later input's line is in the event file before its turn can write here: read it before trusting these bytes.
-      if (own && safeStatSize(meta.event_file) > cursor) continue;
-      const end = own ? claudeInputTranscriptEnd(boundary, transcriptSize) : transcriptSize;
-      if (end > transcriptCursor) {
-        // One chunk per round: a wait started again on a long turn has more behind it than one string holds.
-        follower ??= new LineFollower(transcriptFile, transcriptCursor, false);
-        let at = follower.offset - follower.pending;
-        const lines = follower.read() ?? [];
-        behind = follower.offset > transcriptCursor && follower.offset < end;
-        transcriptCursor = follower.offset;
-        for (const line of lines) {
-          if (own) {
-            if (at >= end) { transcriptCursor = at; follower = null; break; }
-            at += Buffer.byteLength(line) + 1;
-          }
-          if (notBeforeMs !== null) {
-            let stamp = NaN;
-            try { stamp = Date.parse(JSON.parse(line)?.timestamp); } catch { /* not a record: the checks below ignore it too */ }
-            if (Number.isFinite(stamp) && stamp < notBeforeMs) continue;
-          }
-          if (boundary.released && !sawOwnRow) sawOwnRow = line.includes(claudeInputUuid(inputId!));
-          const apiError = claudeApiErrorFromLine(line);
-          // A released input with no row of its own never started here: the error belongs to a turn claude started by itself.
-          if (apiError && (apiError.session_id === null || apiError.session_id === meta.vendor_session_id)
-            && (!own || !boundary.released || !isClaudeMachine(meta) || sawOwnRow || sawUser && parentUuid === claudeInputUuid(inputId!)))
-            return observation(claudeFailureCategory(apiError) === "rate_limited" ? "rate_limited" : "error", null, null, apiError);
-          let record: any;
-          try { record = JSON.parse(line); } catch { transcriptBound = false; continue; }
-          if (record.isSidechain === true || (record.sessionId && record.sessionId !== meta.vendor_session_id)) continue;
-          if (record.type === "user" || record.type === "assistant") {
-            if (typeof record.uuid !== "string" || (parentUuid !== null && record.parentUuid !== parentUuid)) transcriptBound = false;
-            if (!sawUser && record.type !== "user") transcriptBound = false;
-            if (record.sessionId !== meta.vendor_session_id) transcriptBound = false;
-            if (record.type === "user") {
-              const content = record.message?.content;
-              const toolResult = Array.isArray(content) && content.length > 0 && content.every((part: any) => part?.type === "tool_result");
-              if (sawUser && !toolResult) transcriptBound = false;
-              sawUser = true;
+      let behind = false;
+      if (transcriptFile && fs.existsSync(transcriptFile)) {
+        const transcriptStat = fs.statSync(transcriptFile, { bigint: true });
+        const transcriptSize = Number(transcriptStat.size);
+        if (!transcriptStat.isFile() || !Number.isSafeInteger(transcriptSize)) throw new AitermError("CLAUDE_TRANSCRIPT_INVALID: cannot read input boundary", 2);
+        if (transcriptBound && transcriptIdentity
+          && (transcriptStat.dev.toString() !== transcriptIdentity.device || transcriptStat.ino.toString() !== transcriptIdentity.inode)) {
+          transcriptBound = false; parentUuid = null; transcriptCursor = transcriptSize; follower = null;
+        }
+        if (transcriptBound && !transcriptIdentity) transcriptIdentity = { ...capturedTranscript!, device: transcriptStat.dev.toString(), inode: transcriptStat.ino.toString() };
+        if (transcriptSize < transcriptCursor) {
+          transcriptBound = false; parentUuid = null;
+          transcriptCursor = transcriptSize;
+          follower = null;
+        }
+        // A later input's line is in the event file before its turn can write here: read it before trusting these bytes.
+        if (own && safeStatSize(meta.event_file) > cursor) continue;
+        const end = own ? claudeInputTranscriptEnd(boundary, transcriptSize) : transcriptSize;
+        if (end > transcriptCursor) {
+          // One chunk per round: a wait started again on a long turn has more behind it than one string holds.
+          follower ??= new LineFollower(transcriptFile, transcriptCursor, false);
+          let at = follower.offset - follower.pending;
+          const lines = follower.read() ?? [];
+          behind = follower.offset > transcriptCursor && follower.offset < end;
+          transcriptCursor = follower.offset;
+          for (const line of lines) {
+            if (own) {
+              if (at >= end) { transcriptCursor = at; follower = null; break; }
+              at += Buffer.byteLength(line) + 1;
             }
-            if (record.type === "assistant") sawExecution = true;
-            parentUuid = typeof record.uuid === "string" ? record.uuid : null;
+            if (notBeforeMs !== null) {
+              let stamp = NaN;
+              try { stamp = Date.parse(JSON.parse(line)?.timestamp); } catch { /* not a record: the checks below ignore it too */ }
+              if (Number.isFinite(stamp) && stamp < notBeforeMs) continue;
+            }
+            if (boundary.released && !sawOwnRow) sawOwnRow = line.includes(claudeInputUuid(inputId!));
+            const apiError = claudeApiErrorFromLine(line);
+            // A released input with no row of its own never started here: the error belongs to a turn claude started by itself.
+            if (apiError && (apiError.session_id === null || apiError.session_id === meta.vendor_session_id)
+              && (!own || !boundary.released || !isClaudeMachine(meta) || sawOwnRow || sawUser && parentUuid === claudeInputUuid(inputId!)))
+              return observation(claudeFailureCategory(apiError) === "rate_limited" ? "rate_limited" : "error", null, null, apiError);
+            let record: any;
+            try { record = JSON.parse(line); } catch { transcriptBound = false; continue; }
+            if (record.isSidechain === true || (record.sessionId && record.sessionId !== meta.vendor_session_id)) continue;
+            if (record.type === "user" || record.type === "assistant") {
+              if (typeof record.uuid !== "string" || (parentUuid !== null && record.parentUuid !== parentUuid)) transcriptBound = false;
+              if (!sawUser && record.type !== "user") transcriptBound = false;
+              if (record.sessionId !== meta.vendor_session_id) transcriptBound = false;
+              if (record.type === "user") {
+                const content = record.message?.content;
+                const toolResult = Array.isArray(content) && content.length > 0 && content.every((part: any) => part?.type === "tool_result");
+                if (sawUser && !toolResult) transcriptBound = false;
+                sawUser = true;
+              }
+              if (record.type === "assistant") sawExecution = true;
+              parentUuid = typeof record.uuid === "string" ? record.uuid : null;
+            }
           }
         }
       }
+      // Read on without sleeping while there is a backlog; a timeout=0 look answers from all of it, as before.
+      if (behind && (timeout === 0 || performance.now() < deadline)) continue;
+      if (own && superseded && !behind) {
+        if (safeStatSize(meta.event_file) > cursor) continue;
+        throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
+      }
+      // timeout=0 は「待たずに一度だけ見る」照会＝未完了は失敗ではなく running。
+      // 1秒以上を指定した待機の未完了は従来どおり timeout で、待ち方の意味は変えない。
+      // 最初の周回では必ず見る（timeout=0の照会も1回は見る）。
+      if (rateLimitDue()) {
+        const limited = detectAgentRateLimit(meta.kind, meta.aiterm_session);
+        if (limited) return { ...observation("rate_limited", null, limited), failure: { category: "rate_limited", execution: "unknown",
+          boundary: null, terminal: false, future_effects: "unknown" } };
+      }
+      if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
+      await changes.next(waitFiles, Math.min(deadline, rateLimitDue.dueAt(), machineSettleDueAt(meta)));
     }
-    // Read on without sleeping while there is a backlog; a timeout=0 look answers from all of it, as before.
-    if (behind && (timeout === 0 || performance.now() < deadline)) continue;
-    if (own && superseded && !behind) {
-      if (safeStatSize(meta.event_file) > cursor) continue;
-      throw new AgentWaitInputChangedError("AGENT_WAIT_INPUT_CHANGED: original input marker was replaced or released", 2);
-    }
-    // timeout=0 は「待たずに一度だけ見る」照会＝未完了は失敗ではなく running。
-    // 1秒以上を指定した待機の未完了は従来どおり timeout で、待ち方の意味は変えない。
-    // 最初の周回では必ず見る（timeout=0の照会も1回は見る）。
-    if (rateLimitDue()) {
-      const limited = detectAgentRateLimit(meta.kind, meta.aiterm_session);
-      if (limited) return { ...observation("rate_limited", null, limited), failure: { category: "rate_limited", execution: "unknown",
-        boundary: null, terminal: false, future_effects: "unknown" } };
-    }
-    if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
-    await sleep(AGENT_DONE_POLL_MS);
-  }
+  } finally { changes.close(); }
 }
 
 // 起動コマンドはopenAgentだけが知っている。同じprocess内のready待ちが、TUI未描画の判定に使う。

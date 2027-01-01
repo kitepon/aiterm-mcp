@@ -30,6 +30,7 @@ import {
   writeScopeLaunchNote,
   writeText0600,
 } from "../agent-shared.js";
+import { fileChanges, fileStamp } from "../machine-stream-wait.js";
 import { assertCallerEnv, checkCallerInput, readCallerText, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 import type {
   AgentDoneEvent,
@@ -281,49 +282,57 @@ export async function observeCursorDone(
     error_kind: errorKind,
   });
 
-  for (;;) {
-    signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return observation("closed");
-    transcript ??= cursorTranscript(meta);
-    if (transcript) {
-      const state = cursorTranscriptState(transcript);
-      malformedEvents = state.malformedEvents;
-      if (state.userTurns > startBoundary && state.terminalRecord) {
-        const harnessSessionId = meta.vendor_session_id ?? cursorTranscriptSessionId(transcript);
-        const done = cursorCompletionEvent(meta, harnessSessionId, state.terminalRecord, `cursor:${state.userTurns}`);
-        if (done) {
-          // 誤りで終わったturnを完了として返すと、失敗が空の回答に見える。Codexと同じく、typedな終了として返す（ADR 0106）。
-          const failed = cursorTurnError(state.terminalRecord);
-          if (failed?.limit) {
-            const observed = observation("rate_limited", done, failed.message);
-            const otherModels = /^Other Models usage limit reached\b/.test(failed.message);
-            const explicitQuota = otherModels || /^You've hit your usage limit(?:[ .·]|$)/.test(failed.message);
-            if (explicitQuota && requestedCursor != null && state.userTurns === requestedCursor + 1 && harnessSessionId) {
-              observed.quota_exhaustion = { source: "cursor_transcript", ...(otherModels ? { group: "Other Models" } : {}) };
-              observed.failure = { category: "rate_limited", execution: "unknown",
-                boundary: { event_cursor: requestedCursor, operation_id: null, turn_id: done.turn_id },
-                terminal: true, future_effects: "unknown" };
+  const changes = fileChanges(signal);
+  let read: { stamp: string; state: CursorTranscriptState } | undefined;
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      if (!fs.existsSync(metadataFile)) return observation("closed");
+      transcript ??= cursorTranscript(meta);
+      if (transcript) {
+        // The whole transcript is parsed: only again when it changed, not at each look at the screen.
+        const stamp = fileStamp(transcript);
+        if (read?.stamp !== stamp) read = { stamp, state: cursorTranscriptState(transcript) };
+        const state = read.state;
+        malformedEvents = state.malformedEvents;
+        if (state.userTurns > startBoundary && state.terminalRecord) {
+          const harnessSessionId = meta.vendor_session_id ?? cursorTranscriptSessionId(transcript);
+          const done = cursorCompletionEvent(meta, harnessSessionId, state.terminalRecord, `cursor:${state.userTurns}`);
+          if (done) {
+            // 誤りで終わったturnを完了として返すと、失敗が空の回答に見える。Codexと同じく、typedな終了として返す（ADR 0106）。
+            const failed = cursorTurnError(state.terminalRecord);
+            if (failed?.limit) {
+              const observed = observation("rate_limited", done, failed.message);
+              const otherModels = /^Other Models usage limit reached\b/.test(failed.message);
+              const explicitQuota = otherModels || /^You've hit your usage limit(?:[ .·]|$)/.test(failed.message);
+              if (explicitQuota && requestedCursor != null && state.userTurns === requestedCursor + 1 && harnessSessionId) {
+                observed.quota_exhaustion = { source: "cursor_transcript", ...(otherModels ? { group: "Other Models" } : {}) };
+                observed.failure = { category: "rate_limited", execution: "unknown",
+                  boundary: { event_cursor: requestedCursor, operation_id: null, turn_id: done.turn_id },
+                  terminal: true, future_effects: "unknown" };
+              }
+              return observed;
             }
-            return observed;
+            return failed ? observation("error", done, null, failed.message, failed.kind) : observation("done", done);
           }
-          return failed ? observation("error", done, null, failed.message, failed.kind) : observation("done", done);
         }
       }
+      // 最初の周回では必ず読む（timeout=0の照会も1回は読む）。
+      if (screenDue()) {
+        const screen = readScreen(meta.aiterm_session);
+        const providerFailure = cursorProviderFailure(screen);
+        if (providerFailure) return observation("error", null, null, providerFailure.message, providerFailure.kind);
+        const limited = cursorUsageLimit(screen)?.message ?? null;
+        if (limited) return observation("rate_limited", null, limited);
+        // 拒否されたpromptのturnは始まらず、完了も来ない。拒否の表示は数秒で消えるので、見えている間に終わらせる。
+        const hookBlocked = cursorHookBlocked(screen);
+        if (hookBlocked) return observation("error", null, null, `USER_HOOK_BLOCKED: ${hookBlocked.message}`);
+      }
+      if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
+      // Until the transcript of the seat is known there is no file to watch.
+      await changes.next([metadataFile, transcript], Math.min(deadline, transcript ? screenDue.dueAt() : performance.now() + AGENT_DONE_POLL_MS));
     }
-    // 最初の周回では必ず読む（timeout=0の照会も1回は読む）。
-    if (screenDue()) {
-      const screen = readScreen(meta.aiterm_session);
-      const providerFailure = cursorProviderFailure(screen);
-      if (providerFailure) return observation("error", null, null, providerFailure.message, providerFailure.kind);
-      const limited = cursorUsageLimit(screen)?.message ?? null;
-      if (limited) return observation("rate_limited", null, limited);
-      // 拒否されたpromptのturnは始まらず、完了も来ない。拒否の表示は数秒で消えるので、見えている間に終わらせる。
-      const hookBlocked = cursorHookBlocked(screen);
-      if (hookBlocked) return observation("error", null, null, `USER_HOOK_BLOCKED: ${hookBlocked.message}`);
-    }
-    if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
-    await sleep(AGENT_DONE_POLL_MS);
-  }
+  } finally { changes.close(); }
 }
 
 export function cursorTranscriptText(

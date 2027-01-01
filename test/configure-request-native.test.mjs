@@ -21,7 +21,7 @@ test('tracked MCP configure binds expected launch and persists success/unknown w
     let session;
     try {
       await withFakeCodexHome(async () => {
-        [session] = core.openAgent('codex', { session_name: `tracked_${randomUUID().slice(0, 8)}`, agent_done: true });
+        [session] = await core.openAgent('codex', { session_name: `tracked_${randomUUID().slice(0, 8)}`, agent_done: true });
         const launch = core.observeSession(session).launch_id;
         const settings = { model: mode === 'recover' ? 'gpt-5.6-sol' : 'account-model-42', reasoning_effort: 'low' };
         const request = { id: randomUUID(), launch_id: launch, digest: configurationRequestDigest(settings) };

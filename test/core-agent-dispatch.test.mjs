@@ -25,7 +25,7 @@ import {
 
 test("dispatch/observe: Codex task_complete 到着まで transcript 正本を待つ", { skip: skipAgentDone }, async (t) => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const metaFile = fs.readdirSync(agentStateDir()).find((f) => f.startsWith(`${sid}.`) && f.endsWith(".agent.json"));
       assert.ok(metaFile);
@@ -63,7 +63,7 @@ test("dispatch/observe: Codex task_complete 到着まで transcript 正本を待
 // 起動直後のための11回の確かめ（ADR 0014）を、2通目以降にも毎回通していた（ADR 0097）。
 test("dispatch: この起動でturnを1つ終えたCodexの席は11回の確かめを待たずに送り、記録でturnが動いている間は待つ", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     // 11回の確かめを、時間内には通らない回数にする。送れたなら、短い道を通っている。
     core.__testSetAgentTuiReadyStableSamples(1000);
     const refused = /入力受付状態になりません。文字列は送信していません。/;
@@ -101,7 +101,7 @@ test("dispatch/observe: Grok vendor event も待って suffix に vendor=grok �
   process.env.GROK_BIN = "/bin/echo";
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
         const metaFile = fs.readdirSync(agentStateDir()).find((f) => f.startsWith(`${sid}.`) && f.endsWith(".agent.json"));
         assert.ok(metaFile);
@@ -126,7 +126,7 @@ test("dispatch/observe: Grok vendor event も待って suffix に vendor=grok �
 });
 
 test("dispatch/observe: Claudeの同一PTY follow-upをStop resultと相関して回収する", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     await markFakeAgentReady(sid, "claude");
@@ -151,7 +151,7 @@ test("dispatch/observe: Claudeの同一PTY follow-upをStop resultと相関し�
 });
 
 test("dispatch/observe: Claude timeout後は再送せず後着resultを同一sessionから回収する", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     await markFakeAgentReady(sid, "claude");
@@ -173,7 +173,7 @@ test("dispatch/observe: Claude timeout後は再送せず後着resultを同一ses
 });
 
 test("Claude operation回収: 古いR1を新しいO2へ誤帰属せずO2だけを返す", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operation1 = `sha256:${"1".repeat(64)}`;
   const operation2 = `sha256:${"2".repeat(64)}`;
   try {
@@ -202,7 +202,7 @@ test("Claude operation回収: 古いR1を新しいO2へ誤帰属せずO2だけ�
 });
 
 test("dispatch/observe: Claude operation_idをmarker・完了suffix・timeout後回収へ通す", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operationId = `sha256:${"3".repeat(64)}`;
   try {
     const meta = readAgentMeta(sid);
@@ -235,7 +235,7 @@ test("dispatch/observe: Claude operation_idをmarker・完了suffix・timeout後
 });
 
 test("runClaudeOperation: timeoutしたissueはaccepted、同じoperationだけをpendingからexact resultへ回収する", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operationId = `sha256:${"b".repeat(64)}`;
   try {
     const meta = readAgentMeta(sid);
@@ -289,7 +289,7 @@ test("runClaudeOperation: timeoutしたissueはaccepted、同じoperationだけ�
 });
 
 test("runClaudeOperation: 未dispatchとreceiptだけのoperationをunknown理由別に固定する", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const undispatched = `sha256:${"0".repeat(64)}`;
   const receiptOnly = `sha256:${"f".repeat(64)}`;
   try {
@@ -331,7 +331,7 @@ test("runClaudeOperation: 未dispatchとreceiptだけのoperationをunknown理�
 });
 
 test("runClaudeOperation: 別active operationとmalformed markerをstructured結果へ降格しない", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const active = `sha256:${"6".repeat(64)}`;
   const other = `sha256:${"7".repeat(64)}`;
   try {
@@ -367,7 +367,7 @@ test("runClaudeOperation: 別active operationとmalformed markerをstructured結
 });
 
 test("Claude operation E2E fixture: core dispatch markerを実Stop hookが消費し同じIDで回収する", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operationId = `sha256:${"c".repeat(64)}`;
   try {
     const meta = readAgentMeta(sid);
@@ -389,7 +389,7 @@ test("Claude operation E2E fixture: core dispatch markerを実Stop hookが消費
 });
 
 test("dispatch/observe: 別operationのStop eventを期待operationの完了にしない", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const expected = `sha256:${"4".repeat(64)}`;
   const other = `sha256:${"5".repeat(64)}`;
   try {
@@ -416,7 +416,7 @@ test("dispatch/observe: 別operationのStop eventを期待operationの完了に�
 test("Claude operation interrupt: active中の通常入力を拒否しC-c後もStopまでmarkerを保持する", { skip: skipAgentDone }, async () => {
   const operationId = `sha256:${"6".repeat(64)}`;
   const operation2 = `sha256:${"7".repeat(64)}`;
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     await markFakeAgentReady(sid, "claude");
@@ -465,7 +465,7 @@ test("claude_approval: active operationと画面digestを結合して単発承�
   const savedBin = process.env.CLAUDE_BIN;
   const fakeBin = makeFakeClaudeTuiBin({ run: true });
   process.env.CLAUDE_BIN = fakeBin;
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operationId = `sha256:${"7".repeat(64)}`;
   try {
     const meta = readAgentMeta(sid);
@@ -532,7 +532,7 @@ test("claude_approval: 恒久許可だけの選択肢を拒否する", { skip: s
   const savedBin = process.env.CLAUDE_BIN;
   const fakeBin = makeFakeClaudeTuiBin({ run: true });
   process.env.CLAUDE_BIN = fakeBin;
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     // The running fake TUI is the receiver, rather than the owned startup shell.
     await core.readOutput(sid, { wait: true, until: "ready", timeout: 5, raw: true });
@@ -552,7 +552,7 @@ test("claude_approval: 恒久許可だけの選択肢を拒否する", { skip: s
 
 test("Claude anonymous turn: timeout中はdurable operationを開始せず遅延Stopを匿名turnへ保持する", { skip: skipAgentDone }, async () => {
   const operationId = `sha256:${"a".repeat(64)}`;
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     await markFakeAgentReady(sid, "claude");
@@ -588,7 +588,7 @@ test("Claude anonymous turn: timeout中はdurable operationを開始せず遅延
 });
 
 test("Claude operation_id: malformed値と非Claude sessionは送信前に拒否する", { skip: skipAgentDone }, async () => {
-  const [claude] = core.openAgent("claude", { agent_done: true });
+  const [claude] = await core.openAgent("claude", { agent_done: true });
   try {
     await assert.rejects(
       () => core.dispatchAgentTurn(claude, "MUST_NOT_SEND", { operation_id: "bad" }),
@@ -600,7 +600,7 @@ test("Claude operation_id: malformed値と非Claude sessionは送信前に拒否
   }
 
   await withFakeCodexHome(async () => {
-    const [codex] = core.openAgent("codex", { agent_done: true });
+    const [codex] = await core.openAgent("codex", { agent_done: true });
     try {
       await assert.rejects(
         () => core.dispatchAgentTurn(codex, "MUST_NOT_SEND_CODEX", { operation_id: `sha256:${"f".repeat(64)}` }),
@@ -614,7 +614,7 @@ test("Claude operation_id: malformed値と非Claude sessionは送信前に拒否
 });
 
 test("Claude operation dispatch: timeout後の同一ID再送と未解決中の別ID送信を拒否する", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operation1 = `sha256:${"8".repeat(64)}`;
   const operation2 = `sha256:${"9".repeat(64)}`;
   try {
@@ -641,7 +641,7 @@ test("Claude operation dispatch: timeout後の同一ID再送と未解決中の�
 });
 
 test("Claude operation dispatch: prompt内容を危険判定せず相関を開始する", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operation1 = `sha256:${"d".repeat(64)}`;
   const operation2 = `sha256:${"e".repeat(64)}`;
   try {
@@ -662,7 +662,7 @@ test("Claude operation dispatch: prompt内容を危険判定せず相関を開�
 });
 
 test("dispatch/observe: Claudeは既知vendor_session_idと一致しないeventを完了扱いしない", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     await markFakeAgentReady(sid, "claude");
@@ -683,7 +683,7 @@ test("dispatch/observe: Claudeは既知vendor_session_idと一致しないevent�
 
 test("dispatch/observe: 起動時 prompt が未完了なら follow-up を送信前に拒否する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true, prompt: "Reply READY." });
+    const [sid] = await core.openAgent("codex", { agent_done: true, prompt: "Reply READY." });
     try {
       await assert.rejects(
         () => core.dispatchAgentTurn(sid, "echo SHOULD_NOT_BE_SENT"),

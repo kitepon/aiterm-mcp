@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { readDarwinProcessTable, readProcessIdentitiesAsync } from "./process-runtime.js";
+import { readProcessTableAhead, readProcessIdentitiesAsync } from "./process-runtime.js";
 import { loadAgentMetadata } from "./agent-metadata-reader.js";
 import { FORWARD_ID, forwardRemoteSchema, parseCompactArgument, remoteInputDescription, remoteInputSchema, terminalArgumentDescription, terminalArgumentSchema, type RemoteTarget, type TerminalArgument } from "./remote-contract.js";
 import { boundTerminalTarget, bindTerminalSession, ensureForward, extractMcpHeaders, forwardStatus, storedIngress, ensureSeatForward, releaseForward, maintainSeatForwards, REMOTE_MINIMUM_VERSION, REMOTE_CLI_OPS_VERSION, ANTIGRAVITY_REMOTE_MINIMUM_VERSION,
@@ -32,7 +32,8 @@ import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, imageReadRoots, putImage, readImage
 import { withTerminalLaunchAction, withErrorCode, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
 import { distrustRemoteSendEffect, finalizePtySendError, type SendEffect } from "./send-effect.js";
 import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
-import { readSeatTurnsOffLoop } from "./seat-turns-worker.js";
+import { watchLoopStalls } from "./loop-stall-log.js";
+import { readSeatTurnsOffLoop, observeSessionOffLoop } from "./seat-turns-worker.js";
 import { parseCallerMcp, withoutReplaceKeys, type CallerLabel } from "./harnesses/caller-mcp.js";
 import { CallToolRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -125,7 +126,13 @@ server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown,
     }
     return await handleTool(handler, request, extra);
   })) as typeof server.server.setRequestHandler;
+const stalls = watchLoopStalls();
 async function handleTool(handler: (request: unknown, extra: { _meta?: unknown }) => unknown, request: unknown, extra: { _meta?: unknown }) {
+    const called = (request as { params?: { name?: unknown; arguments?: { session_id?: unknown; session_name?: unknown } } } | null)?.params;
+    const ended = stalls.note(called?.name, called?.arguments?.session_id ?? called?.arguments?.session_name);
+    try { return await answerTool(handler, request, extra); } finally { ended(); }
+}
+async function answerTool(handler: (request: unknown, extra: { _meta?: unknown }) => unknown, request: unknown, extra: { _meta?: unknown }) {
     // Every tool reads or writes state, so it waits for the startup to settle the state root; initialize, tools/list and ping do not.
     const ready = ensureStartup?.() ?? startupReady;
     if (ready && (request as { params?: { name?: unknown } })?.params?.name !== RUNTIME_ADOPTION_TOOL) await ready;
@@ -1202,7 +1209,9 @@ registerRemoteAwareTool(
   },
   async ({ session_id, cursor }, extra) => {
     try {
-      const observation = core.observeSession(session_id, cursor, await readDarwinProcessTable(core.OBSERVE_TABLE_WAIT_MS));
+      // macOS reads the table ahead here; Linux and Windows read it on the worker, after the pane.
+      const table = process.platform === "darwin" ? await readProcessTableAhead(core.OBSERVE_TABLE_WAIT_MS) : undefined;
+      const observation = await observeSessionOffLoop(session_id, cursor, table, core.observeSession);
       const result = { ...observation, ...(parentDelivery ? { parent_deliveries: parentDelivery.status(session_id) } : {}) };
       return { ...ok(JSON.stringify(result)), structuredContent: { ...result }, ...interimWordsMeta(session_id, extra._meta) };
     } catch (e) { return fail(e); }
@@ -2345,6 +2354,7 @@ registerAgentTool(
     .catch(error => { process.stderr.write(`aiterm: startup failed: ${error instanceof Error ? error.message : String(error)}\n`); });
   ensureStartup = () => (!adoption || adoption.state === "active") && server.server.getClientVersion() ? startUp() : null;
   server.server.oninitialized = () => {
+    stalls.start();
     core.setParentClient(server.server.getClientVersion()?.name ?? null);
     // Standby must not start recovery/heartbeat timers or claim records; activation starts them.
     if (!adoption || adoption.state === "active") void startUp();
@@ -2355,6 +2365,7 @@ registerAgentTool(
   // A shutdown during the startup waits for it, so that no timer or owner record is left behind.
   const closeParentManagers = () => { closing = true; return managersClosed ??= startupReady ? startupReady.then(closeAll) : closeAll(); };
   server.server.onclose = () => {
+    stalls.stop();
     void closeParentManagers().catch(() => process.stderr.write("aiterm: PARENT_DELIVERY_CLOSE_FAILED\n"));
   };
   if (options.runtimeAdoption) {

@@ -80,7 +80,7 @@ setInterval(()=>{if(delayed&&fs.existsSync(${JSON.stringify(keys+'-allow-ready')
  process.env.CODEX_BIN=bin;core.__testSetAgentTuiReadyStableSamples(1);
  t.after(()=>{core.__testSetAgentTuiReadyStableSamples(null);core.killAll();});
  if(resumeEnv){process.env.PEERTABLE_ROOM="saved room ' $() ; #{pane_id} \\ literal";process.env.PEERTABLE_MEMBER=';';delete process.env.AITERM_TEST_UNSET;}
- const [name]=core.openAgent('codex',{session_name:seatName??tag,agent_done:true,cwd:process.env.HOME,
+ const [name]=await core.openAgent('codex',{session_name:seatName??tag,agent_done:true,cwd:process.env.HOME,
   ...(resumeEnv?{env_vars:['PEERTABLE_ROOM','PEERTABLE_MEMBER','AITERM_TEST_UNSET']} : {}),...(recipe?{model:'fixture-model',reasoning_effort:'high'}:{})});
  // Exercise service accounts with a noninteractive login shell, independently of the test runner's account.
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'set-option','-g','default-shell','/usr/bin/false'],{encoding:'utf8'}).status,0);
@@ -153,7 +153,7 @@ for(const phase of ['created','metadata'])test(`a fresh launch never types into 
   return result;
  });
  syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
- assert.throws(()=>core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/AGENT_LAUNCH_UNCONFIRMED: /);
+ await assert.rejects(async () => core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/AGENT_LAUNCH_UNCONFIRMED: /);
  assert.equal(replaced,true);assert.equal(original(bin,[...prefix,'has-session','-t',f.name]).status,0);
  assert.equal(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length,1);
 });
@@ -279,7 +279,7 @@ test('an automatically named fresh launch retries a real name collision without 
   }
   return original(binary,args,options);
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
- const result=core.openAgent('codex',{agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME});
+ const result=await core.openAgent('codex',{agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME});
  assert.equal(result.length,2);assert.equal(collided,true);assert.notEqual(result[0],'t1');
  assert.equal(original(bin,[...prefix,'has-session','-t','t1']).status,0);
  for(const until=Date.now()+2000;Date.now()<until;await sleep(30))if(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length===2)break;
@@ -291,7 +291,7 @@ test('failure to save an initial receipt refuses CLI input and cleans only its a
  const f=await fixture(t);core.openSession('initial-storage-guard');core.closeSession(f.name);const rename=fs.renameSync;
  t.mock.method(fs,'renameSync',function(from,to){if(to.endsWith('.resume-native.json'))throw Object.assign(new Error('fixture ENOSPC'),{code:'ENOSPC'});return rename(from,to);});
  syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
- assert.throws(()=>core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/ENOSPC/);
+ await assert.rejects(async () => core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/ENOSPC/);
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'has-session','-t',f.name]).status,1);
  assert.equal(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length,1);
 });
@@ -304,7 +304,7 @@ test('a missing actual create receipt never adopts the current same-name native 
   original(bin,['-S',SOCK,'new-session','-d','-s','keeper','sleep','60']); // the server must outlive the replaced terminal
   original(bin,['-S',SOCK,'kill-session','-t',f.name]);original(bin,['-S',SOCK,'new-session','-d','-s',f.name,'sleep','60']);return{...result,stdout:''};
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
- assert.throws(()=>core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/AGENT_LAUNCH_UNCONFIRMED: /);
+ await assert.rejects(async () => core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/AGENT_LAUNCH_UNCONFIRMED: /);
  assert.equal(original(bin,['-S',SOCK,'has-session','-t',f.name]).status,0);
  assert.equal(fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').length,1);
 });
@@ -321,7 +321,7 @@ test('initial creation preserves old state when lifecycle changes after native c
   }
   return result;
  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
- assert.throws(()=>core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/AGENT_RESUME_REQUIRED/);
+ await assert.rejects(async () => core.openAgent('codex',{session_name:f.name,agent_done:true,model:'fixture-model',reasoning_effort:'high',cwd:process.env.HOME}),/AGENT_RESUME_REQUIRED/);
  assert.equal(injected,true);assert.equal(fs.readFileSync(agentMetadataPath(f.name,f.meta.launch_id),'utf8'),savedMeta);
  assert.equal(fs.readFileSync(f.lifecycle,'utf8'),saved);
  assert.equal(original(bin,['-S',SOCK,'has-session','-t',f.name]).status,1);
@@ -714,7 +714,7 @@ test('same-name resume accepts the saved project folder through a symlink (Rapi,
 test('a conflicting same-name launch cannot replace the saved conversation or its environment',{skip,timeout:15000},async t=>{
  const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  assert.throws(()=>core.openSession(f.name),/AGENT_RESUME_REQUIRED/);
- assert.throws(()=>core.openAgent('codex',{session_name:f.name,agent_done:true}),/AGENT_RESUME_REQUIRED/);
+ await assert.rejects(async () => core.openAgent('codex',{session_name:f.name,agent_done:true}),/AGENT_RESUME_REQUIRED/);
  await assert.rejects(core.configureAgent(f.name,{model:'other-model'}),error=>{
   assert.match(error.message,/AGENT_RESUME_REQUIRED/);assert.equal(error.configurationFailure.outcome,'not_applied');
   assert.equal(error.configurationFailure.effect,'not_started');return true;
@@ -1171,7 +1171,7 @@ test('ordinary send cold-resumes a seat whose native vanished and answers AGENT_
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'kill-session','-t',lost.name]).status,0);
  await assert.rejects(core.sendAgentMessage(lost.name,'never-body',{raw:true}),/^Error: AGENT_SESSION_REQUIRED|AGENT_SESSION_REQUIRED/);
  assert.equal(readAgentLifecycle(lost.meta),null);assert.equal(fs.existsSync(lost.keys),false);
- const [fresh]=core.openAgent('codex',{session_name:lost.name,agent_done:true,cwd:process.env.HOME,model:'fixture-model',reasoning_effort:'high'});
+ const [fresh]=await core.openAgent('codex',{session_name:lost.name,agent_done:true,cwd:process.env.HOME,model:'fixture-model',reasoning_effort:'high'});
  assert.equal(fresh,lost.name);assert.notEqual(loadAgentMetadata(lost.name).launch_id,lost.meta.launch_id);
 });
 test('pty_close hibernate stops an idle seat now, before its idle deadline, and keeps it resumable',{skip,timeout:30000},async t=>{

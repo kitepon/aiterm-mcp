@@ -1,12 +1,13 @@
 // エージェント CLI（claude / codex / grok / cursor-agent）・Throughline・pane shell（Windows は PowerShell / Git Bash）の
 // 実行ファイルをどう見つけ、どう起動するかの所有者（OS 分岐の所有者。tmux とは独立）。
-import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { AitermError } from "./errors.js";
 import { resolveWindowsPowerShell7 } from "./windows-powershell.js";
-import { isWin, spawnInMacGuiWhenOutsideAqua } from "./tmux-runtime.js";
+import { isWin, runInMacGuiAsync } from "./tmux-runtime.js";
+import { spawnCollect } from "./spawn-collect.js";
 import type { AgentKind } from "./core.js";
 import { powershellLiteral } from "./powershell-quote.js";
 import { helperExecutable, whereOptions } from "./windows-exec.js";
@@ -72,26 +73,48 @@ export function agentBinForPaneShell(bin: string): string {
   return isWin && isWindowsDrivePath(bin) ? bin.replace(/\\/g, "/") : bin;
 }
 
-export function spawnAgentControlCommand(
-  bin: string,
-  args: string[],
-  _cwd: string,
-  options: SpawnSyncOptionsWithStringEncoding,
-): SpawnSyncReturns<string> {
-  // 受入（isUsableAgentExecutableFile）が「使える」と判定した bin は、control command
-  //（`claude auth status --json`／`grok models`）でも同じく実行できなければならない。
-  if (isWin && !/\.(?:exe|com)$/i.test(bin)) {
-    if (/\.(?:cmd|bat)$/i.test(bin)) {
-      // Node は CVE-2024-27980 対処以降、.cmd/.bat の直接 spawn を EINVAL で拒否する。
-      // 受入が .cmd/.bat を許す以上、control 経路は shell 経由で実行する（args は固定語彙とAiterm所有の一時path）。
-      return spawnSync(bin, windowsControlArgs(bin, args), { ...options, shell: true });
-    }
-    // 受入は pane shell（Git Bash）が shebang で実行できる script も許す。Windows の
-    // CreateProcess は shebang を解さないため、control command も同じ Git Bash で実行する。
-    // これを直接 spawn すると常に失敗し、「受入が通した bin で起動が必ず失敗する」矛盾になる。
-    return spawnSync(resolveWinPaneShell("bash"), [bin, ...args], options);
-  }
-  return spawnInMacGuiWhenOutsideAqua(bin, args, options) ?? spawnSync(bin, args, options);
+export type AgentControlOptions = {
+  /** Commands of one kind run one after another: two at once can lose a stored login (main-thread-waits.md). */
+  kind: AgentKind;
+  cwd: string; env?: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; windowsHide?: boolean; killSignal?: NodeJS.Signals;
+};
+
+const controlQueues = new Map<AgentKind, Promise<void>>();
+
+export function runAgentControlCommand(bin: string, args: string[], options: AgentControlOptions): Promise<SpawnSyncReturns<string>> {
+  const turn = (controlQueues.get(options.kind) ?? Promise.resolve()).then(() => {
+    let gone!: () => void;
+    const exited = new Promise<void>(done => { gone = done; });
+    const result = startControlCommand(bin, args, options, gone);
+    result.catch(gone);
+    return { result, exited };
+  });
+  controlQueues.set(options.kind, turn.then(run => run.exited, () => {}));
+  return turn.then(run => run.result);
+}
+
+// 受入（isUsableAgentExecutableFile）が「使える」と判定した bin は、control command
+//（`claude auth status --json`／`grok models`）でも同じく実行できなければならない。
+function windowsControlCommand(bin: string, args: string[]): { command: string; argv: string[]; shell: boolean } {
+  if (!isWin || /\.(?:exe|com)$/i.test(bin)) return { command: bin, argv: args, shell: false };
+  // Node は CVE-2024-27980 対処以降、.cmd/.bat の直接 spawn を EINVAL で拒否する。
+  // 受入が .cmd/.bat を許す以上、control 経路は shell 経由で実行する（args は固定語彙とAiterm所有の一時path）。
+  if (/\.(?:cmd|bat)$/i.test(bin)) return { command: bin, argv: windowsControlArgs(bin, args), shell: true };
+  // 受入は pane shell（Git Bash）が shebang で実行できる script も許す。Windows の
+  // CreateProcess は shebang を解さないため、control command も同じ Git Bash で実行する。
+  // これを直接 spawn すると常に失敗し、「受入が通した bin で起動が必ず失敗する」矛盾になる。
+  return { command: resolveWinPaneShell("bash"), argv: [bin, ...args], shell: false };
+}
+
+async function startControlCommand(bin: string, args: string[], options: AgentControlOptions, gone: () => void): Promise<SpawnSyncReturns<string>> {
+  const gui = await runInMacGuiAsync(bin, args, options);
+  if (gui) { gone(); return gui; }
+  const { command, argv, shell } = windowsControlCommand(bin, args);
+  const result = await spawnCollect(command, argv, { env: options.env, cwd: options.cwd, shell, timeout: options.timeout,
+    maxBuffer: options.maxBuffer, windowsHide: options.windowsHide, killSignal: options.killSignal ?? "SIGTERM", onGone: gone });
+  // Callers put error.message into their answers: keep the words the synchronous run gave.
+  if (result.error) result.error.message = `spawnSync ${command} ${(result.error as NodeJS.ErrnoException).code}`;
+  return result;
 }
 
 function windowsControlArgs(bin: string, args: string[]): string[] {
@@ -114,27 +137,16 @@ export interface AgentProtocolResult {
  * 標準入出力で要求と応答をやりとりするcontrol command（`claude -p --input-format stream-json`、`grok agent stdio`）。
  * inputを書いた後、untilの文字列がstdoutに現れるまで標準入力を開けておき、現れたら閉じて終了を待つ。
  * 応答前に標準入力を閉じると、応答せずに正常終了するCLIがある（grok 1.0.41で実測）。
- * 起動方法のOS差はspawnAgentControlCommandと同じ。macOSのAqua外はlaunchdの仕事の中で同じ待ち方をする。
+ * 起動方法のOS差はrunAgentControlCommandと同じ。macOSのAqua外はlaunchdの仕事の中で同じ待ち方をする。
  */
 export async function runAgentProtocolCommand(
   bin: string,
   args: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv; input: string; until: string; timeout: number; maxBuffer: number },
 ): Promise<AgentProtocolResult> {
-  const gui = spawnInMacGuiWhenOutsideAqua(bin, args, options);
+  const gui = await runInMacGuiAsync(bin, args, options);
   if (gui) return { status: gui.status, signal: gui.signal, stdout: gui.stdout, stderr: gui.stderr, ...(gui.error ? { error: gui.error } : {}) };
-  let command = bin;
-  let argv = args;
-  let shell = false;
-  if (isWin && !/\.(?:exe|com)$/i.test(bin)) {
-    if (/\.(?:cmd|bat)$/i.test(bin)) {
-      argv = windowsControlArgs(bin, args);
-      shell = true;
-    } else {
-      command = resolveWinPaneShell("bash");
-      argv = [bin, ...args];
-    }
-  }
+  const { command, argv, shell } = windowsControlCommand(bin, args);
   return new Promise((resolve) => {
     const child = spawn(command, argv, { cwd: options.cwd, env: options.env, shell, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";

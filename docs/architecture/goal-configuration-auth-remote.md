@@ -43,6 +43,8 @@ configure成功receiptのmodel/effortは要求値（未指定null）であり、
 
 ## 認証
 
+The official status, model and logout commands do not hold the main thread. Their order, and what is checked again after a status before the auth session is changed: [main-thread-waits.md](main-thread-waits.md).
+
 資格情報はvendor CLIだけが保存する。coreはauth metadata、native pane、表示可能なURL/code/choicesとbinding/digestを持つ。startは公式status確認→未認証なら専用PTYを作りremain-on-exit・ログ無効化・metadata保存→公式login起動。Other relogin flows start the official login without relying on the old status. An authenticated Antigravity relogin waits for a dedicated auth pane to display its idle composer, then exposes an explicit sign-out choice. The official command clears shared Antigravity credentials and cache. Cancel stops only this auth pane. The original login cannot be restored once the official CLI signs out.
 
 ```mermaid

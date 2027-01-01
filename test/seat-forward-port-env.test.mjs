@@ -35,7 +35,7 @@ async function launchAndResume(t, session, { envVars, ports }) {
   const recipes = [];
   const [first, ...later] = ports;
   if (first !== undefined) setPrivateEnv({ [NAME]: first });
-  core.openAgent("claude", { session_name: session, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
+  await core.openAgent("claude", { session_name: session, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
     ...(envVars ? { env_vars: envVars } : {}), claude_root: resolveClaudeConfigurationRoot(path.join(process.env.HOME, ".claude")) });
   try {
     await waitFor(1);

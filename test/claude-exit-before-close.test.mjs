@@ -145,7 +145,7 @@ test("入力待ちに戻らない席でも、上限まで待ったら2回送り�
 test("席を閉じる時、Claude Codeは止められる前に自分で終わる（入力待ちの席）", { skip }, async () => {
   process.env.CLAUDE_BIN = fakeClaude("idle", "idle");
   core.__testSetClaudeExitBeforeClose(true);
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     for (let waited = 0; waited < 30000 && core.observeSession(sid).state !== "idle"; waited += 100) await sleep(100);
     assert.equal(core.observeSession(sid).state, "idle");
@@ -159,7 +159,7 @@ test("席を閉じる時、Claude Codeは止められる前に自分で終わる
 test("動いている番の席も、番を止めてから自分で終わる", { skip }, async () => {
   process.env.CLAUDE_BIN = fakeClaude("busy", "busy");
   core.__testSetClaudeExitBeforeClose(true);
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     for (let waited = 0; waited < 30000 && core.observeSession(sid).state !== "busy"; waited += 100) await sleep(100);
     assert.equal(core.observeSession(sid).state, "busy");
@@ -176,7 +176,7 @@ test("動いている番の席も、番を止めてから自分で終わる", { 
 test("鍵で終わらない席は、待った後に今までどおり止める", { skip }, async () => {
   process.env.CLAUDE_BIN = fakeClaude("deaf", "deaf");
   core.__testSetClaudeExitBeforeClose(true);
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     for (let waited = 0; waited < 30000 && core.observeSession(sid).state !== "idle"; waited += 100) await sleep(100);
     assert.equal(core.observeSession(sid).state, "idle");
@@ -191,7 +191,7 @@ test("鍵で終わらない席は、待った後に今までどおり止める",
 
 test("既定では、POSIXの席へ鍵を送らない（tmuxが切断の合図を送る）", { skip }, async () => {
   process.env.CLAUDE_BIN = fakeClaude("posix", "idle");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     for (let waited = 0; waited < 30000 && core.observeSession(sid).state !== "idle"; waited += 100) await sleep(100);
     assert.equal(core.observeSession(sid).state, "idle");

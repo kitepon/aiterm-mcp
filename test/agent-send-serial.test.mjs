@@ -144,7 +144,7 @@ after(() => {
 });
 
 test("起動直後のClaudeへ2通が重なっても、後の1通は断られず差し込みで届く", { skip }, async (t) => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const failures = [];
   const send = text => core.sendAgentMessage(sid, text).catch(error => {
     failures.push({ at: Date.now(), message: error.message, native_start: claudeStart() }); throw error;
@@ -178,7 +178,7 @@ test("起動直後のClaudeへ2通が重なっても、後の1通は断られず
 
 
 test("入力受付のCodexへ2通が重なっても、1通ずつ別の行で届く", { skip }, async () => {
-  const [sid] = core.openAgent("codex", { agent_done: true });
+  const [sid] = await core.openAgent("codex", { agent_done: true });
   try {
     const results = await Promise.allSettled([
       core.sendAgentMessage(sid, "CODEX_OVERLAP_ONE"),
@@ -221,7 +221,7 @@ test("起動時promptの準備中に届いた1通は、起動時promptを送り�
   );
   fs.chmodSync(slowClaudeBin, 0o700);
   process.env.CLAUDE_BIN = slowClaudeBin;
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const [initial, follow] = await Promise.allSettled([
       core.sendInitialAgentPrompt(sid, "INITIAL_BODY"),
@@ -255,7 +255,7 @@ test("起動時promptの準備中に届いた1通は、起動時promptを送り�
 
 
 test("同じprocessの前の1通が上限を越えて続く時も、後の1通は打たずに断り、その次の1通は順番を保つ", { skip }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     core.__testSetAgentSendLockWaitMs(400);
     // 1通目は入力受付待ちで止まる。2通目は上限で断る。3通目は1通目の後で通る。
@@ -280,7 +280,7 @@ test("同じprocessの前の1通が上限を越えて続く時も、後の1通�
 });
 
 test("順番待ちの送信は、同名で作り直したagentへ移らない", { skip }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   let release;
   const held = new Promise(resolve => { release = resolve; });
   let entered;
@@ -297,7 +297,7 @@ test("順番待ちの送信は、同名で作り直したagentへ移らない", 
     const queued = core.sendAgentMessage(sid, "echo OLD_QUEUED");
     settled = Promise.allSettled([first, queued]);
     core.closeSession(sid);
-    core.openAgent("claude", { agent_done: true, session_name: sid });
+    await core.openAgent("claude", { agent_done: true, session_name: sid });
     assert.notEqual(readAgentMeta(sid).launch_id, original);
     release();
     const results = await settled;
@@ -317,7 +317,7 @@ test("順番待ちの送信は、同名で作り直したagentへ移らない", 
 
 // 0.63.12からAgentへの送信はfileのlockを持たない（native-runtime.md「Managed-agent first-input ownership」）。
 test("送信が入力受付待ちの間もsessionは閉じられ、その送信は打たずに終わってlockを作らない", { skip }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const sending = core.dispatchAgentTurn(sid, "echo MUST_NOT_ARRIVE", { ready_timeout: 3000 });
     const settled = sending.then(() => null, (error) => error);
@@ -335,7 +335,7 @@ test("送信が入力受付待ちの間もsessionは閉じられ、その送信�
 
 
 test("画面が無くなった席も閉じられ、残った印とlockが片付く", { skip }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const lock = agentSendLockPath(sid);
   core.closeSession(sid);
   writeLock(lock, deadPid());
@@ -349,7 +349,7 @@ test("画面が無くなった席も閉じられ、残った印とlockが片付�
 
 
 test("pidを使い回されたlockと古い片付けの印は、生きて見えてもpty_closeで片付く", { skip }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const lock = agentSendLockPath(sid);
   const unrelated = spawnIdle();
   try {
@@ -379,7 +379,7 @@ test("socketの置き場が無くなった席への送信は、lockの作成失�
     "const core = await import(process.argv[2]);",
     "core.__testSetAgentTuiReadyStableSamples(1);",
     'const socketDir = path.join(process.env.TMPDIR, "claude-tmux-sockets");',
-    'const [sid] = core.openAgent("claude", { agent_done: true });',
+    'const [sid] = await core.openAgent("claude", { agent_done: true });',
     'spawnSync("tmux", ["-S", path.join(socketDir, "claude.sock"), "kill-server"]);',
     "fs.rmSync(socketDir, { recursive: true, force: true });",
     "let message = null;",

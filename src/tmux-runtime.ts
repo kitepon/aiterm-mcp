@@ -846,14 +846,33 @@ function startTmuxInMacGui(bin: string, argv: string[], env: NodeJS.ProcessEnv):
 
 // 起動前の認証確認（`claude auth status`・`agent status` 等）も keychain を読むので、tmux server と同じく
 // Aqua の外では gui domain で実行する。gui domain が無ければ null を返し、呼び出し側が直接実行する。
-export function spawnInMacGuiWhenOutsideAqua(bin: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string | URL; timeout?: number; input?: string | NodeJS.ArrayBufferView; until?: string }): SpawnSyncReturns<string> | null {
+export async function runInMacGuiAsync(bin: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string | URL; timeout?: number; input?: string | NodeJS.ArrayBufferView; until?: string }): Promise<SpawnSyncReturns<string> | null> {
   if (!macOutsideAqua()) return null;
   const timeout = options.timeout ?? 30_000;
   const input = options.input === undefined ? undefined : typeof options.input === "string" ? options.input : Buffer.from(options.input.buffer, options.input.byteOffset, options.input.byteLength);
-  return runInMacGui([bin, ...args], options.env ?? process.env, String(options.cwd ?? process.cwd()), timeout, `${path.basename(bin)} ${args.join(" ")} via launchd did not finish within ${timeout}ms`, input, options.until);
+  const job = startMacGuiJob([bin, ...args], options.env ?? process.env, String(options.cwd ?? process.cwd()), input, options.until);
+  if (!job) return null;
+  try {
+    const deadline = Date.now() + timeout;
+    while (!job.done() && Date.now() < deadline) await new Promise(wake => setTimeout(wake, 50));
+    return job.finish(`${path.basename(bin)} ${args.join(" ")} via launchd did not finish within ${timeout}ms`);
+  } finally { job.drop(); }
 }
 
-function runInMacGui(argv: string[], env: NodeJS.ProcessEnv, cwd: string, timeoutMs: number, timeoutMessage: string, input?: string | Buffer, until?: string): SpawnSyncReturns<string> | null {
+/** The tmux server start waits in place: nothing may come between it and the session it creates. */
+function runInMacGui(argv: string[], env: NodeJS.ProcessEnv, cwd: string, timeoutMs: number, timeoutMessage: string): SpawnSyncReturns<string> | null {
+  const job = startMacGuiJob(argv, env, cwd);
+  if (!job) return null;
+  try {
+    const deadline = Date.now() + timeoutMs;
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    while (!job.done() && Date.now() < deadline) Atomics.wait(pause, 0, 0, 50);
+    return job.finish(timeoutMessage);
+  } finally { job.drop(); }
+}
+
+function startMacGuiJob(argv: string[], env: NodeJS.ProcessEnv, cwd: string, input?: string | Buffer, until?: string):
+  { done(): boolean; finish(timeoutMessage: string): SpawnSyncReturns<string>; drop(): void } | null {
   const uid = process.getuid?.();
   if (uid === undefined) return null;
   let dir: string;
@@ -865,6 +884,7 @@ function runInMacGui(argv: string[], env: NodeJS.ProcessEnv, cwd: string, timeou
   }
   const label = `dev.aiterm.gui-job.${process.pid}.${path.basename(dir)}`;
   const plist = path.join(dir, "job.plist");
+  const drop = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
     // launchdの仕事は標準入力を持たない。入力を渡す時はファイルに書き、同じ仕事の中でつなぐ。
     // untilを渡した時は、その文字列が出力に現れるまで標準入力を開けておく（閉じると応答前に終わるCLIがある）。
@@ -880,11 +900,10 @@ function runInMacGui(argv: string[], env: NodeJS.ProcessEnv, cwd: string, timeou
     fs.writeFileSync(plist, macGuiTmuxPlist(label, dir, argv, env, cwd));
     const boot = spawnSync("launchctl", ["bootstrap", `gui/${uid}`, plist], { encoding: "utf8", timeout: 10000 });
     // 画面にログインしていない等で gui domain が無ければ、今までどおり直接実行する。
-    if (boot.status !== 0) return null;
-    const statusFile = path.join(dir, "status");
-    const deadline = Date.now() + timeoutMs;
-    const pause = new Int32Array(new SharedArrayBuffer(4));
-    while (!fs.existsSync(statusFile) && Date.now() < deadline) Atomics.wait(pause, 0, 0, 50);
+    if (boot.status !== 0) { drop(); return null; }
+  } catch (error) { drop(); throw error; }
+  const statusFile = path.join(dir, "status");
+  const finish = (timeoutMessage: string): SpawnSyncReturns<string> => {
     spawnSync("launchctl", ["bootout", `gui/${uid}/${label}`], { encoding: "utf8", timeout: 10000 });
     if (!fs.existsSync(statusFile)) {
       const error = Object.assign(new Error(timeoutMessage), { code: "ETIMEDOUT" });
@@ -894,9 +913,8 @@ function runInMacGui(argv: string[], env: NodeJS.ProcessEnv, cwd: string, timeou
     const stdout = read("out");
     const stderr = read("err");
     return { pid: 0, output: [null, stdout, stderr], stdout, stderr, status: Number(read("status").trim()), signal: null };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  };
+  return { done: () => fs.existsSync(statusFile), finish, drop };
 }
 
 export function tmuxCommand(observe: boolean, ...args: string[]): { code: number; stdout: string; stderr: string } {

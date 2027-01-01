@@ -386,7 +386,7 @@ test("claude launch: env values, caller instructions and MCP config stay out of 
   const prompt = "CALLER_RULE_MARKER do the work";
   const mcp = { mcpServers: { bt: { type: "http", url: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer ${AITERM_PRIV_FIXTURE}" } } } };
   try {
-    const [sid] = core.openAgent("claude", { agent_done: true, env_vars: ["AITERM_PRIV_FIXTURE"], append_system_prompt: prompt, mcp_config: mcp });
+    const [sid] = await core.openAgent("claude", { agent_done: true, env_vars: ["AITERM_PRIV_FIXTURE"], append_system_prompt: prompt, mcp_config: mcp });
     try {
       await readArgvFixture(sid, t, `${argvOut}.args`);
       const argv = fs.readFileSync(`${argvOut}.args`, "utf8").split("\0");
@@ -413,8 +413,8 @@ test("claude launch: env values, caller instructions and MCP config stay out of 
   }
 });
 
-test("launch refuses a missing cwd with CWD_UNAVAILABLE before any session exists", () => {
-  assert.throws(() => core.openAgent("claude", { agent_done: true, session_name: "cwd_missing_fixture", cwd: path.join(tmp, "nope") }),
+test("launch refuses a missing cwd with CWD_UNAVAILABLE before any session exists", async () => {
+  await assert.rejects(async () => core.openAgent("claude", { agent_done: true, session_name: "cwd_missing_fixture", cwd: path.join(tmp, "nope") }),
     error => /^CWD_UNAVAILABLE:/.test(error.message));
   assert.equal(fs.existsSync(path.join(runtime.SOCKDIR, "cwd_missing_fixture.log")), false);
 });

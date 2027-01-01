@@ -47,10 +47,10 @@ const count = body => lines().split(body).length - 1;
 const delivered = async body => { for (let i = 0; i < 100 && !count(body); i++) await sleep(50); assert.equal(count(body), 1, lines()); };
 const notStarted = error => /^AGENT_SEND_BUSY: agent session '.+' は/.test(error.message) && error.message.includes("文字列は送信していません。") && error.sendEffect === "not_started";
 
-function seat(t, ready = true) {
+async function seat(t, ready = true) {
   fs.rmSync(screen, { force: true }); fs.rmSync(received, { force: true });
   if (ready) fs.writeFileSync(screen, IDLE);
-  const [sid] = core.openAgent("codex", { agent_done: true });
+  const [sid] = await core.openAgent("codex", { agent_done: true });
   t.after(() => { try { core.closeSession(sid); } catch { /* a darwin-named seat closes with killAll */ } });
   return sid;
 }
@@ -75,7 +75,7 @@ function darwin(t, table) {
 
 for (const how of ["limit", "cancel"]) {
   test(how + " during the queue and the ready wait: not_started, nothing written, the next send once", { skip, timeout: 60000 }, async t => {
-    const sid = seat(t, false);
+    const sid = await seat(t, false);
     const stops = [new AbortController(), new AbortController()];
     const options = (i, ms) => how === "limit" ? { limit_ms: ms } : { signal: stops[i].signal };
     const waiting = assert.rejects(core.sendAgentMessage(sid, "WAITING-BODY", options(0, 2500)), notStarted);
@@ -94,7 +94,7 @@ for (const how of ["limit", "cancel"]) {
   });
 
   test(how + " during before_send: unsent runs before the seat lock opens and the resend claims the child", { skip, timeout: 60000 }, async t => {
-    const sid = seat(t), events = [];
+    const sid = await seat(t), events = [];
     const root = fs.mkdtempSync(path.join(tmp, "delivery-"));
     const manager = new ParentDeliveryManager({ root, dependencies: {
       processes: () => [{ pid: process.pid, started_identity: "fixture-parent" }], verify: async () => {},
@@ -123,14 +123,14 @@ for (const how of ["limit", "cancel"]) {
 }
 
 test("the event loop blocked past the limit right before the last gate: nothing is written", { skip }, async t => {
-  const sid = seat(t);
+  const sid = await seat(t);
   await assert.rejects(core.sendAgentMessage(sid, "BLOCKED-BODY", { limit_ms: 2000, before_send: async () => block(2100) }), notStarted);
   await sleep(300);
   assert.equal(count("BLOCKED-BODY"), 0);
 });
 
 test("the limit and a cancel after the first text are ignored: the submit is finished", { skip }, async t => {
-  const sid = seat(t), stop = new AbortController();
+  const sid = await seat(t), stop = new AbortController();
   const spawnSync_ = childProcess.spawnSync; let pasted = 0;
   t.mock.method(childProcess, "spawnSync", function (binary, args, options) {
     const out = spawnSync_(binary, args, options);
@@ -148,7 +148,7 @@ test("pty_send reads aiterm/send_limit_ms; a missing or invalid value keeps its 
   assert.equal(core.sendLimitMs(undefined), core.SEND_LIMIT_MS);
   for (const bad of [0, -1, 1.5, "5", core.SEND_LIMIT_MS * 2]) assert.equal(core.sendLimitMs(bad), core.SEND_LIMIT_MS);
   assert.equal(core.sendLimitMs(5), 5);
-  const sid = seat(t, false), client = await mcp(t);
+  const sid = await seat(t, false), client = await mcp(t);
   const result = await client.callTool({ name: "pty_send", arguments: { session_id: sid, text: "META-BODY" }, _meta: { "aiterm/send_limit_ms": 500 } });
   assert.equal(result.isError, true);
   assert.equal(result._meta["aiterm/send_effect"].effect, "not_started");
@@ -157,7 +157,7 @@ test("pty_send reads aiterm/send_limit_ms; a missing or invalid value keeps its 
 
 test("a ps that never answers costs one 10 s wait and the send succeeds", { skip, timeout: 60000 }, async t => {
   darwin(t, "exec sleep 90"); // named before the launch: the seat's identities are macOS ones
-  const sid = seat(t);
+  const sid = await seat(t);
   const at = performance.now();
   await core.sendAgentMessage(sid, "SLOW-PS-BODY");
   const took = performance.now() - at;
@@ -168,11 +168,11 @@ test("a ps that never answers costs one 10 s wait and the send succeeds", { skip
 // Regression (BugHub 8c23f7cd, probe.mjs): each read queued behind another caller's run, so 0.70.198 wrote the text minutes later.
 test("a slow process table with other readers does not push a send past the caller's limit", { skip, timeout: 300000 }, async t => {
   darwin(t, "exec sleep 90");
-  const sid = seat(t), client = await mcp(t);
-  const { readDarwinProcessTable } = await import("../dist/process-runtime.js");
+  const sid = await seat(t), client = await mcp(t);
+  const { readProcessTableAhead } = await import("../dist/process-runtime.js");
   let observing = true;
   t.after(() => { observing = false; });
-  void (async () => { while (observing) { void readDarwinProcessTable(); await sleep(500); } })();
+  void (async () => { while (observing) { void readProcessTableAhead(); await sleep(500); } })();
   await sleep(1000);
   const at = performance.now();
   const result = await client.callTool({ name: "pty_send", arguments: { session_id: sid, text: "PROBE-BODY" } }, undefined, { timeout: 280000 });
@@ -188,7 +188,7 @@ test("an unknown table at a limit dialog refuses with AGENT_SEND_BUSY and presse
     "  Press enter to confirm or esc to go back", ""].join("\n");
   assert.ok(codexRateLimitModelSwitchDialog(dialog));
   darwin(t, "exec sleep 90");
-  const sid = seat(t, false);
+  const sid = await seat(t, false);
   fs.writeFileSync(screen, dialog);
   await sleep(500);
   await assert.rejects(core.sendAgentMessage(sid, "DIALOG-BODY"), notStarted);
@@ -197,7 +197,7 @@ test("an unknown table at a limit dialog refuses with AGENT_SEND_BUSY and presse
 
 test("many fast table reads, then a harness that exits before the paste: refused", { skip, timeout: 60000 }, async t => {
   darwin(t);
-  const sid = seat(t, false);
+  const sid = await seat(t, false);
   setTimeout(() => fs.writeFileSync(screen, IDLE), 2000); // several ready samples, each with a fast table read
   await assert.rejects(core.sendAgentMessage(sid, "DEAD-BODY", { before_send: async () => {
     assert.equal(tmuxCommand(true, "send-keys", "-t", sid, "C-d").code, 0);
@@ -208,7 +208,7 @@ test("many fast table reads, then a harness that exits before the paste: refused
 
 test("pty_observe answers with the process-list error and own_work with null within 30 s", { skip, timeout: 60000 }, async t => {
   darwin(t, "exec sleep 90");
-  const sid = seat(t), client = await mcp(t);
+  const sid = await seat(t), client = await mcp(t);
   const at = performance.now();
   const [observed, work] = await Promise.all([client.callTool({ name: "pty_observe", arguments: { session_id: sid } }), core.seatOwnWork([sid], null)]);
   assert.ok(performance.now() - at < 35000);

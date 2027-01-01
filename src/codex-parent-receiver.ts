@@ -9,7 +9,7 @@ import { AITERM_PROFILE } from "./steer-profile.js";
 import { findCodexMachineSeat, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { appendCodexInput, waitCodexInputConsumed } from "./codex-machine-stream.js";
 import type { AgentMetadata } from "./agent-shared.js";
-import { readDarwinProcessTable } from "./process-runtime.js";
+import { readProcessTableAhead } from "./process-runtime.js";
 export { CodexDeliveryError };
 
 export type CodexParent = steer.CodexParent;
@@ -34,7 +34,7 @@ async function relaySocket(runtime?: CodexReceiverRuntime): Promise<string | nul
   if (readCodexHookConfig()?.enabled) return null;
   const config = readRelayConfig();
   if (!config?.enabled) return null;
-  const table = await readDarwinProcessTable();
+  const table = await readProcessTableAhead();
   if (table && "error" in table) throw table.error;
   return parentRelaySocket(config, table?.rows);
 }

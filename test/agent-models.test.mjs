@@ -93,14 +93,14 @@ else require("node:readline").createInterface({ input: process.stdin }).once("li
   const catalog = await grokModelChoices(grok, dir);
   assert.equal(catalog.models[0].id, "account-native-42");
   assert.equal(catalog.models[0].display_name, "Custom Model Label");
-  assert.doesNotThrow(() => assertGrokModelAvailable(grok, dir, "account-native-42"));
-  assert.throws(() => assertGrokModelAvailable(grok, dir, "Custom Model Label"), /model catalog/);
+  await assert.doesNotReject(async () => assertGrokModelAvailable(grok, dir, "account-native-42"));
+  await assert.rejects(async () => assertGrokModelAvailable(grok, dir, "Custom Model Label"), /model catalog/);
   const cursor = fakeCli(dir, "cursor", 'console.log("Available models\\naccount-native-high - Custom Model Label High\\naccount-native-pro - Another Model")');
-  assert.doesNotThrow(() => assertCursorModelAvailable(cursor, dir, "account-native", "high"));
-  assert.doesNotThrow(() => assertCursorModelAvailable(cursor, dir, "account-native", null));
-  assert.doesNotThrow(() => assertCursorModelAvailable(cursor, dir, "account-native-pro", null));
-  assert.throws(() => assertCursorModelAvailable(cursor, dir, "account", null), /No canonical ID built from model and reasoning_effort exists/);
-  assert.throws(() => assertCursorModelAvailable(cursor, dir, "Custom Model Label", null), /No canonical ID built from model and reasoning_effort exists/);
+  await assert.doesNotReject(async () => assertCursorModelAvailable(cursor, dir, "account-native", "high"));
+  await assert.doesNotReject(async () => assertCursorModelAvailable(cursor, dir, "account-native", null));
+  await assert.doesNotReject(async () => assertCursorModelAvailable(cursor, dir, "account-native-pro", null));
+  await assert.rejects(async () => assertCursorModelAvailable(cursor, dir, "account", null), /No canonical ID built from model and reasoning_effort exists/);
+  await assert.rejects(async () => assertCursorModelAvailable(cursor, dir, "Custom Model Label", null), /No canonical ID built from model and reasoning_effort exists/);
 });
 
 test("Grokはinitializeの_meta.modelStateからmodelごとのeffortを読む", () => {

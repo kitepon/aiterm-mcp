@@ -19,7 +19,7 @@ test('configureAgent pauses a live goal and waits for native completion even whe
 if(process.stdin.isTTY)process.stdin.setRawMode(true);process.stdin.resume();setInterval(()=>{},60000);`);
   process.env.CODEX_BIN=bin;core.__testSetAgentTuiReadyStableSamples(1);
   t.after(()=>{core.__testSetAgentTuiReadyStableSamples(null);core.killAll();});
-  const [session]=core.openAgent('codex',{agent_done:true,cwd:process.env.HOME});
+  const [session]=await core.openAgent('codex',{agent_done:true,cwd:process.env.HOME});
   let observed;
   for(const until=Date.now()+5000;Date.now()<until;await sleep(50)){
     observed=core.observeSession(session);if(observed.state==='idle'&&observed.harness_alive)break;

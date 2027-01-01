@@ -68,9 +68,9 @@ test('a terminal still opens when tmux loses an option name once', { skip }, () 
   core.closeSession(sid);
 });
 
-test('an agent terminal still opens when the creation receipt comes back blank once', { skip }, () => {
+test('an agent terminal still opens when the creation receipt comes back blank once', { skip }, async () => {
   fs.writeFileSync(fault, 'receipt');
-  const [sid] = core.openAgent('claude', { session_name: 'stall_receipt', agent_done: true });
+  const [sid] = await core.openAgent('claude', { session_name: 'stall_receipt', agent_done: true });
   core.closeSession(sid);
 });
 
@@ -83,9 +83,9 @@ for (const kind of ['closing-name', 'session-name', 'env-keys']) {
   });
 }
 
-test('an agent terminal whose name expands to nothing is replaced, not left behind', { skip }, () => {
+test('an agent terminal whose name expands to nothing is replaced, not left behind', { skip }, async () => {
   fs.writeFileSync(fault, 'session-name');
-  const [sid] = core.openAgent('claude', { session_name: 'stall_nameless', agent_done: true });
+  const [sid] = await core.openAgent('claude', { session_name: 'stall_nameless', agent_done: true });
   assert.deepEqual(core.observeExecutionNativeSessions().sessions.map(row => row.session_id), [sid]);
   core.closeSession(sid);
 });

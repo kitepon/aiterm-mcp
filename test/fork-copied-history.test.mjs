@@ -9,7 +9,7 @@ import { core, skipAgentDone, markFakeAgentReady, readAgentMeta } from "./core-a
 test("Claude fork: a copied API error and copied interim words never end or colour the fork's turn; the fork's own error still does", { skip: skipAgentDone }, async () => {
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
   const { readInterimWords } = await import("../dist/interim-words.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const meta = readAgentMeta(sid), transcript = claudeSessionTranscriptPath(meta);

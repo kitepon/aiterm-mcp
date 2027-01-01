@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { AitermError } from "../errors.js";
 import { checkedCatalog, catalogInvalid, catalogUnavailable, type AgentModelCatalog } from "../model-catalog.js";
-import { spawnAgentControlCommand } from "../agent-resolver.js";
+import { runAgentControlCommand } from "../agent-resolver.js";
 import { liveNodeExecutable } from "../live-node.js";
 import { powershellInvocation } from "../windows-powershell.js";
 import { agentEventPath, agentLineageFields, agentsDir, assertSessionName, createEmpty0600, writeText0600, readFileRange, safeStatSize, shq, writeAgentMetadata, writeJson0600, type AgentMetadata, type AgentLineageContext, type InitialPromptState, type HarnessPaneObservation, type AgentDoneEvent, type StartupAction } from "../agent-shared.js";
@@ -38,8 +38,8 @@ const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
  * Turns a requested model (row ID or ACP family) and effort into the `agy models` row the TUI takes.
  * `current` is the seat's row on configure and null on launch; `families` is read only when the rows cannot answer.
  */
-export function resolveAntigravityModel(rows: AgentModelCatalog, model: string | null, effort: string | null, current: string | null,
-  families: () => AgentModelCatalog): string | null {
+export async function resolveAntigravityModel(rows: AgentModelCatalog, model: string | null, effort: string | null, current: string | null,
+  families: () => Promise<AgentModelCatalog>): Promise<string | null> {
   const row = (id: string) => rows.models.find(item => item.id === id);
   const found = (id: string) => {
     if (!row(id)) throw new AitermError("The combination of Antigravity model and effort is not in the catalog. Settings were not changed.", 2);
@@ -51,11 +51,11 @@ export function resolveAntigravityModel(rows: AgentModelCatalog, model: string |
     if (effort) return found(`${model}-${effort}`);
     const level = current === null ? null : row(current)?.default_effort ?? null;
     if (level && row(`${model}-${level}`)) return `${model}-${level}`;
-    const fallback = families().models.find(item => item.id === model)?.default_effort;
+    const fallback = (await families()).models.find(item => item.id === model)?.default_effort;
     return found(fallback ? `${model}-${fallback}` : model);
   }
   if (!effort) return current;
-  const base = current !== null ? current.replace(EFFORT_SUFFIX, "") : families().default_model;
+  const base = current !== null ? current.replace(EFFORT_SUFFIX, "") : (await families()).default_model;
   return found(`${base}-${effort}`);
 }
 
@@ -63,34 +63,34 @@ export function realAntigravityHome(): string {
   return path.join(process.env.HOME ?? os.homedir(), ".gemini", "antigravity-cli");
 }
 
-const controlOptions = (cwd: string) => ({ cwd, env: process.env, encoding: "utf8" as const, timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true });
+const controlOptions = (cwd: string) => ({ kind: "antigravity" as const, cwd, env: process.env, timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true });
 
-function runAgy(bin: string, cwd: string, args: string[]): string {
-  const r = spawnAgentControlCommand(bin, args, cwd, controlOptions(cwd));
+async function runAgy(bin: string, cwd: string, args: string[]): Promise<string> {
+  const r = await runAgentControlCommand(bin, args, controlOptions(cwd));
   if (r.error || r.status !== 0) throw catalogUnavailable("Antigravity", r.error?.message ?? r.stderr?.trim() ?? `exit=${r.status}`);
   return r.stdout;
 }
 
-export function antigravityModelRows(bin: string, cwd: string): AgentModelCatalog {
-  return antigravityCatalog(runAgy(bin, cwd, ["models"]));
+export async function antigravityModelRows(bin: string, cwd: string): Promise<AgentModelCatalog> {
+  return antigravityCatalog(await runAgy(bin, cwd, ["models"]));
 }
 
 /** The model families and their thought_level choices, read from the official ACP. */
-export function antigravityModelChoices(bin: string, cwd: string): AgentModelCatalog {
-  // The worker completes the sequential ACP handshake within the synchronous legacy launcher boundary.
+export async function antigravityModelChoices(bin: string, cwd: string): Promise<AgentModelCatalog> {
+  // The worker completes the sequential ACP handshake.
   const probe = fileURLToPath(new URL("../antigravity-catalog-probe.js", import.meta.url));
-  const result = spawnAgentControlCommand(liveNodeExecutable(), [probe, bin], cwd, { ...controlOptions(cwd), killSignal: "SIGKILL" });
+  const result = await runAgentControlCommand(liveNodeExecutable(), [probe, bin], { ...controlOptions(cwd), killSignal: "SIGKILL" });
   if (result.error || result.status !== 0) throw catalogUnavailable("Antigravity", "Cannot get the model list from agy acp");
   const { version, default_model, models } = JSON.parse(result.stdout) as
     { version: string | null; default_model: string | null; models: Pick<AgentModelCatalog["models"][number], "id" | "display_name" | "efforts" | "default_effort">[] };
   return checkedCatalog("Antigravity", {
-    source: "agy acp", harness_version: version ?? runAgy(bin, cwd, ["--version"]).trim(), default_model,
+    source: "agy acp", harness_version: version ?? (await runAgy(bin, cwd, ["--version"])).trim(), default_model,
     models: models.map(model => ({ ...model, hidden: false, fast: false })), adapter_efforts: {},
   });
 }
 
-export function antigravityAuthStatus(bin: string, cwd: string, env = process.env): AgentAuthStatus {
-  const r = spawnAgentControlCommand(bin, ["models"], cwd, { cwd, env, encoding: "utf8", timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
+export async function antigravityAuthStatus(bin: string, cwd: string, env = process.env): Promise<AgentAuthStatus> {
+  const r = await runAgentControlCommand(bin, ["models"], { kind: "antigravity", cwd, env, timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
   if (!r.error && r.status === 0 && /^\S+\t.+/m.test(r.stdout)) return { status: "authenticated", message: null };
   if (/Please sign in to view available models/.test(r.stderr)) return { status: "unauthenticated", message: "Antigravity CLI requires Google sign-in" };
   return { status: "failed", message: "Cannot confirm the Antigravity CLI authentication status" };

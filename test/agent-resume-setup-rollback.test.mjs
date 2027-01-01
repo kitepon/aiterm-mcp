@@ -17,7 +17,7 @@ test('managed resume removes a native whose synchronous log setup fails while re
  {skip,timeout:15000},async t=>{
   const name='resume_setup_rollback';
   core.openSession('resume_setup_anchor');
-  core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME,
+  await core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME,
     model:'claude-sonnet-4-5',reasoning_effort:'high'});
   t.after(()=>core.closeSession('resume_setup_anchor'));
   const previous=readAgentMeta(name);
@@ -54,7 +54,7 @@ test('managed resume removes a native whose synchronous log setup fails while re
 test('a resume whose birth read fails names the cause and sends nothing',{skip,timeout:15000},async t=>{
   const name='resume_birth_unreadable';
   core.openSession('resume_birth_anchor');
-  core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME,
+  await core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME,
     model:'claude-sonnet-4-5',reasoning_effort:'high'});
   t.after(()=>core.closeSession('resume_birth_anchor'));
   const previous=readAgentMeta(name);

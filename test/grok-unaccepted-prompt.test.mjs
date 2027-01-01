@@ -144,7 +144,7 @@ process.stdin.on('data', data => {
   process.env.GROK_HOME = home;
   let sid;
   try {
-    [sid] = core.openAgent("grok", { agent_done: true, cwd: dir });
+    [sid] = await core.openAgent("grok", { agent_done: true, cwd: dir });
     await core.readOutput(sid, { wait: true, until: "always-approve", timeout: 5, raw: true });
     const inputs = () => fs.readFileSync(inputFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse).join("").replace(/\x1b\[20[01]~/g, "");
     await run({ sid, inputs, release: () => fs.writeFileSync(release, "") });

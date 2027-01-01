@@ -88,7 +88,7 @@ function rollout(launchId, lines) {
 /** 偽の席を起こし、入力待ちと読めるまで待つ。 */
 async function openSeat(name, mode) {
   process.env.CODEX_BIN = fakeCodex(name, mode);
-  const [sid] = core.openAgent("codex", { agent_done: true });
+  const [sid] = await core.openAgent("codex", { agent_done: true });
   let seen = core.observeSession(sid);
   for (let waited = 0; waited < 8000 && !(seen.state === "idle" && seen.harness_alive === true); waited += 100) { await sleep(100); seen = core.observeSession(sid); }
   assert.equal(seen.state, "idle", "画面は入力待ちと読める（動作中の行は出ていない）");

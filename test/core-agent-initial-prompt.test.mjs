@@ -683,7 +683,7 @@ test("openAgentWithInitialPrompt: 起動後 error でも session_id を失わな
 
 test("sendInitialAgentPrompt: 初回 prompt の内容を評価せず専用 boundary で送信する", { skip: skipAgentDone }, async t => {
   await withFakeCodexTuiHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       const out = await core.sendInitialAgentPrompt(sid, "explain what rm -rf / does").catch(async error => {
@@ -715,7 +715,7 @@ test("sendInitialAgentPrompt: 初回 prompt の内容を評価せず専用 bound
 
 test("sendInitialAgentPrompt: 送信後は pending にし follow-up を送信前に拒否する", { skip: skipAgentDone }, async () => {
   await withFakeCodexTuiHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const hint = await core.sendInitialAgentPrompt(sid, "Reply READY.");
       assert.match(hint.text, /initial_prompt=pending/, `pending hint: ${hint.text}`);
@@ -739,7 +739,7 @@ test("sendInitialAgentPrompt: 送信後は pending にし follow-up を送信前
 
 test("readOutput: agent event は補助 metadata に出すが completion には昇格しない", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       await markFakeAgentReady(sid);
       const meta = readAgentMeta(sid);
@@ -758,7 +758,7 @@ test("readOutput: agent event は補助 metadata に出すが completion には�
 
 test("readOutput: 1MB 超の agent event tail でも最新 metadata を表示する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       await markFakeAgentReady(sid);
       const meta = readAgentMeta(sid);
@@ -786,7 +786,7 @@ test("readOutput: 非 agent metadata negative-cache は close/openAgent で無�
     assert.doesNotMatch(second, /\[agent /, "非 agent read に agent suffix は付かない（cache 中）");
     core.closeSession(session);
 
-    const [sid] = core.openAgent("codex", { session_name: session, agent_done: true });
+    const [sid] = await core.openAgent("codex", { session_name: session, agent_done: true });
     try {
       await markFakeAgentReady(sid);
       const meta = readAgentMeta(sid);
@@ -802,7 +802,7 @@ test("readOutput: 非 agent metadata negative-cache は close/openAgent で無�
 
 test("dispatchAgentTurn: agent TUI ready 前は送信前に拒否し文字を流さない", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       await assert.rejects(
         () => core.dispatchAgentTurn(sid, "echo SHOULD_NOT_BE_SENT", { ready_timeout: 0 }),
@@ -817,7 +817,7 @@ test("dispatchAgentTurn: agent TUI ready 前は送信前に拒否し文字を流
 });
 
 test("dispatchAgentTurn: 起動直後のClaudeはcomposer描画前に送信せず、初回dispatchもready gateを通す", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await assert.rejects(
       () => core.dispatchAgentTurn(sid, "CLAUDE_COLD_START_PROMPT", { ready_timeout: 0 }),
@@ -835,7 +835,7 @@ test("dispatchAgentTurn: 起動直後のClaudeはcomposer描画前に送信せ�
 });
 
 test("sendAgentMessage: 完了eventも印も無いのに実行中と画面が示すClaudeへは、入力受付待ちで断らず差し込む", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     // The fake CLI's shell must own the pane first: on Windows it boots slower than the frame wait below.
     await markFakeAgentReady(sid, "claude");
@@ -853,7 +853,7 @@ test("sendAgentMessage: 完了eventも印も無いのに実行中と画面が示
 
 test("sendAgentMessage: 実行中のCodexへは現在ターンへ差し込む", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       // The fake CLI must be up before anything is typed at it.
       await core.readOutput(sid, { wait: true, until: "AITERM_FAKE_ARGV_DONE", timeout: 30, raw: true });
@@ -880,7 +880,7 @@ test("sendAgentMessage: 実行中のCodexへは現在ターンへ差し込む", 
 // BellTeamのため（ADR 0122）。待ちが記録の中から文を見つける所は test/steer-follow.test.mjs が持つ。ここは、送信の道が控えを取って返す所。
 test("sendAgentMessage: followを頼んだ差し込みは、打つ直前の位置と控えのIDを返し、その控えで待てる", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     let closed = false;
     try {
       // The fake CLI must be up before anything is typed at it.
@@ -921,7 +921,7 @@ test("sendAgentMessage: followを頼んだ差し込みは、打つ直前の位�
 });
 
 test("sendAgentMessage: 実行中のClaudeへはturn相関を変えずに差し込む", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     core.send(sid, agentFixturePrint("Claude Code\n* Herding… (3s · esc to interrupt)\n"), {
       force: true,
@@ -947,7 +947,7 @@ test("sendAgentMessage: 実行中のClaudeへはturn相関を変えずに差し�
 });
 
 test("sendAgentMessage: Claudeのtool処理中に画面のbusy表示が消えても同じturnへ差し込む", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     core.send(sid, agentFixturePrint("Claude Code\n❯\n"), {
       force: true,
@@ -968,7 +968,7 @@ test("sendAgentMessage: Claudeのtool処理中に画面のbusy表示が消えて
 
 test("sendAgentMessage: ClaudeのAPIエラー終了後は古いturnの印を消して次のturnを送る", { skip: skipAgentDone }, async () => {
   const claudeHarness = await import("../dist/harnesses/claude.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const meta = readAgentMeta(sid);
@@ -993,7 +993,7 @@ test("sendAgentMessage: ClaudeのAPIエラー終了後は古いturnの印を消�
 });
 
 test("sendAgentMessage: Claudeが実行中の表示でもturnの印が無ければ新しいturnとして送る", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     // Stop hookの実行中はturnの印が消えた後も実行中の表示が残る。
     core.send(sid, agentFixturePrint("Claude Code\n* Running stop hooks… (esc to interrupt)\n"), {
@@ -1065,7 +1065,7 @@ for (const race of ["accepted", "unknown", "delivery-failure"]) test(`Grok busy/
   process.env.GROK_BIN = fake.bin;
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
         await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 5, raw: true });
         if (race === "accepted") {
@@ -1131,7 +1131,7 @@ test("sendAgentMessage: 実行中のGrokへは待ち行列へ入れた後にsend
   process.env.GROK_BIN = fake.bin;
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
         await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 5, raw: true });
         const receipt = await core.sendAgentMessage(sid, "GROK_STEER_BODY");
@@ -1156,7 +1156,7 @@ test("sendAgentMessage: 待ち行列の表示が5秒より遅くても、子のt
   process.env.GROK_BIN = fake.bin;
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
         await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 5, raw: true });
         const started = Date.now();
@@ -1178,7 +1178,7 @@ test("sendAgentMessage: 待ち行列の表示が5秒より遅くても、子のt
 
 test("sendAgentMessage: idle中は新しいターンとしてdispatchする", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       await markFakeAgentReady(sid, "codex");
       const receipt = await core.sendAgentMessage(sid, "echo IDLE_DISPATCH_BODY");
@@ -1198,7 +1198,7 @@ test("dispatchAgentTurn: Grokは現在のidle composerが見えればtranscript�
   process.env.GROK_BIN = fakeBin;
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
         await core.readOutput(sid, { wait: true, until: "ready", timeout: 5, raw: true });
         const receipt = await core.dispatchAgentTurn(sid, "SEND_WITH_VISIBLE_IDLE_COMPOSER");

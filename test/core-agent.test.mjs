@@ -48,7 +48,7 @@ test("Grokの応答中表示はcomposerが残っていてもidle readyにしな�
 
 test("target contract: Grokは対話TUIへreasoning_effortを渡す", { skip: skipGrokFakeBin }, async () => {
   for (const kind of ["grok"]) {
-    const [sid] = core.openAgent(kind, { reasoning_effort: "high" });
+    const [sid] = await core.openAgent(kind, { reasoning_effort: "high" });
     try {
       const out = await core.readOutput(sid, {
         wait: true,
@@ -64,11 +64,10 @@ test("target contract: Grokは対話TUIへreasoning_effortを渡す", { skip: sk
   }
 });
 
-test("target contract: catalogにないGrok modelはsession作成前に拒否する", { skip: skipGrokFakeBin }, () => {
+test("target contract: catalogにないGrok modelはsession作成前に拒否する", { skip: skipGrokFakeBin }, async () => {
   for (const kind of ["grok"]) {
     const sessionName = `missing_${kind}_model`;
-    assert.throws(
-      () => core.openAgent(kind, { session_name: sessionName, model: "not-in-live-catalog" }),
+    await assert.rejects(async () => core.openAgent(kind, { session_name: sessionName, model: "not-in-live-catalog" }),
       (error) => error.code === 2 && /model catalog/.test(error.message) && /not-in-live-catalog/.test(error.message) && !/cursor-cli/.test(error.message),
     );
     assert.doesNotMatch(core.listSessions(), new RegExp(`(^|\\n)${sessionName}\\t`));
@@ -78,14 +77,13 @@ test("target contract: catalogにないGrok modelはsession作成前に拒否す
 test(
   "target contract: Grok catalogにComposer modelを指定するとCursorを案内してsession作成前に拒否する",
   { skip: process.platform === "win32" ? "POSIX shell fixture" : undefined },
-  () => {
+  async () => {
     const savedBin = process.env.GROK_BIN;
     const catalogBin = makeGrokCatalogBin(["grok-4.6", "grok-4.5"]);
     process.env.GROK_BIN = catalogBin;
     try {
       const sessionName = "missing_composer_model";
-      assert.throws(
-        () => core.openAgent("grok", { session_name: sessionName, model: "grok-composer-2.5-fast" }),
+      await assert.rejects(async () => core.openAgent("grok", { session_name: sessionName, model: "grok-composer-2.5-fast" }),
         (error) => error.code === 2 && /grok-composer-2\.5-fast/.test(error.message) && /model catalog/.test(error.message) && /harness=cursor-cli, model=composer-2\.5-fast/.test(error.message),
       );
       assert.doesNotMatch(core.listSessions(), new RegExp(`(^|\\n)${sessionName}\\t`));
@@ -100,13 +98,12 @@ test(
 test(
   "target contract: Grok model catalog取得失敗はexit付きでsession作成前に拒否する",
   { skip: process.platform === "win32" ? "POSIX shell fixture" : undefined },
-  () => {
+  async () => {
     const savedBin = process.env.GROK_BIN;
     const failingBin = makeFailingGrokCatalogBin();
     process.env.GROK_BIN = failingBin;
     try {
-      assert.throws(
-        () => core.openAgent("grok", { session_name: "catalog_failure", model: "grok-4.6" }),
+      await assert.rejects(async () => core.openAgent("grok", { session_name: "catalog_failure", model: "grok-4.6" }),
         (error) => error.code === 2 && /Cannot get the Grok model catalog/.test(error.message) && /exit=17/.test(error.message),
       );
       assert.doesNotMatch(core.listSessions(), /(^|\n)catalog_failure\t/);
@@ -118,9 +115,9 @@ test(
   },
 );
 
-test("openAgent: codex の effort は縛らない（CLI 版差があるため送信まで到達する）", { skip }, () => {
+test("openAgent: codex の effort は縛らない（CLI 版差があるため送信まで到達する）", { skip }, async () => {
   // 偽 bin(/bin/echo) なので実起動はしない。effort が事前拒否されないことだけ確認。
-  const [sid] = core.openAgent("codex", { reasoning_effort: "minimal" });
+  const [sid] = await core.openAgent("codex", { reasoning_effort: "minimal" });
   core.closeSession(sid);
 });
 
@@ -162,7 +159,7 @@ test("Codex上限接近modal: 版とcursor位置を問わず一時keepだけで�
       process.env.CODEX_BIN = fake.bin;
       try {
         await withFakeCodexHome(async () => {
-          const [actualSid] = core.openAgent("codex", { session_name: sid, agent_done: true });
+          const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
           // 待ちは上限で、入力待ちへ戻ればすぐ進む。2秒では、混んだWindowsの端末で模擬のTUIの描き直しが間に合わず、
           // 「入力受付状態になりません」「RECOVERY_FAILED」で落ちた（2026-10-12、CPU 68%・node 233個のfoxで2回続けて）。
           const receipt = await core.dispatchAgentTurn(actualSid, "RATE_LIMIT_BODY", { ready_timeout: 10_000 });
@@ -194,7 +191,7 @@ test("Codex上限接近modal: agent_approvalはreasonだけを返し選択肢を
   process.env.CODEX_BIN = fake.bin;
   try {
     await withFakeCodexHome(async () => {
-      const [actualSid] = core.openAgent("codex", { session_name: sid, agent_done: true });
+      const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
       await core.readOutput(actualSid, { wait: true, until: "Approaching rate limits", timeout: 5, raw: true });
       const inspected = core.runAgentApproval({ action: "inspect", session_id: actualSid });
       assert.deepEqual(inspected, {
@@ -230,7 +227,7 @@ test("Codex上限接近modal: readyへ戻らなければ本文を送らずtyped 
   process.env.CODEX_BIN = fake.bin;
   try {
     await withFakeCodexHome(async () => {
-      const [actualSid] = core.openAgent("codex", { session_name: sid, agent_done: true });
+      const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
       // 復帰失敗の150msには偽TUIの起動時間を含めない。modalの表示を先に確かめる。
       const initial = await core.readOutput(actualSid, { wait: true, until: "Approaching rate limits", timeout: 5, raw: true });
       assert.match(initial, /Approaching rate limits/);
@@ -261,7 +258,7 @@ test("agent_configure: Codex上限接近modalを一時keep後に同じsessionで
     const model = mode === "catalog-label" ? "account-model-42" : "gpt-5.6-sol";
     try {
       await withFakeCodexHome(async () => {
-        const [actualSid] = core.openAgent("codex", { session_name: sid, agent_done: true });
+        const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
         const result = await core.configureAgent(actualSid, { model, reasoning_effort: "low" });
         assert.deepEqual(result, {
           schema: "aiterm.agent-configure-result.v1",
@@ -297,7 +294,7 @@ test("agent_configure: Codex modelのみ変更は現在highを保持する", { s
     const model = mode === "catalog-label" ? "account-model-42" : "gpt-5.6-sol";
     try {
       await withFakeCodexHome(async () => {
-        const [actualSid] = core.openAgent("codex", { session_name: sid, agent_done: true });
+        const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
         const result = await core.configureAgent(actualSid, { model });
         assert.deepEqual(result, {
           schema: "aiterm.agent-configure-result.v1",
@@ -333,7 +330,7 @@ test("agent_configure: Codex modelのみ変更は保持不能と通知不一致�
     const model = mode === "catalog-label" ? "account-model-42" : "gpt-5.6-sol";
     try {
       await withFakeCodexHome(async () => {
-        const [actualSid] = core.openAgent("codex", { session_name: sid, agent_done: true });
+        const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
         await assert.rejects(core.configureAgent(actualSid, { model }), error => {
           assert.match(error.message, mode.endsWith("unknown") ? /CURRENT_EFFORT_UNKNOWN/ : mode.endsWith("unsupported") ? /reasoning_effort=high/ : /SWITCH_UNCONFIRMED/);
           assert.equal(error.configurationFailure.outcome, mode.endsWith("wrong") ? "outcome_unknown" : "not_applied");
@@ -356,7 +353,7 @@ test("agent_configure: Codexが別modelの通知を返した時は変更後unkno
   let sid;
   try {
     await withFakeCodexHome(async () => {
-      [sid] = core.openAgent("codex", { agent_done: true });
+      [sid] = await core.openAgent("codex", { agent_done: true });
       await assert.rejects(core.configureAgent(sid, { model: "account-model-42", reasoning_effort: "low" }), error => {
         assert.match(error.message, /CODEX_MODEL_SWITCH_UNCONFIRMED/);
         assert.deepEqual(error.configurationFailure, { schema: "aiterm.agent-configure-error.v1", session_id: sid, outcome: "outcome_unknown", effect: "possible" });
@@ -380,7 +377,7 @@ test("target contract: Grokへ/modelと/effortを同じsessionのまま送る", 
     process.env.GROK_BIN = fakeBin;
     try {
       for (const kind of ["grok"]) {
-        const [sid] = core.openAgent(kind, { agent_done: true });
+        const [sid] = await core.openAgent(kind, { agent_done: true });
         try {
           await markFakeAgentReady(sid, kind);
           const model = "grok-4.6";
@@ -429,7 +426,7 @@ test("target contract: Grokの成功通知が消えても変更後footerで設�
     const savedBin = process.env.GROK_BIN;
     const fakeBin = makeFakeGrokFooterOnlyTuiBin();
     process.env.GROK_BIN = fakeBin;
-    const [sid] = core.openAgent("grok", { agent_done: true });
+    const [sid] = await core.openAgent("grok", { agent_done: true });
     try {
       await markFakeAgentReady(sid, "grok");
       const result = await core.configureAgent(sid, { model: "grok-4.6", reasoning_effort: "high" });
@@ -444,18 +441,17 @@ test("target contract: Grokの成功通知が消えても変更後footerで設�
   });
 });
 
-test("openAgent: 実在しない cwd は session を作る前に拒否", () => {
-  assert.throws(
-    () => core.openAgent("codex", { cwd: "/no/such/dir-aiterm-agent-test" }),
+test("openAgent: 実在しない cwd は session を作る前に拒否", async () => {
+  await assert.rejects(async () => core.openAgent("codex", { cwd: "/no/such/dir-aiterm-agent-test" }),
     (e) => e.code === 2 && /cwd/.test(e.message),
   );
 });
 
-test("openAgent: 破壊語を含む prompt は誤検知で拒否しない（引用符付き引数ゆえ安全・A4）", { skip }, () => {
+test("openAgent: 破壊語を含む prompt は誤検知で拒否しない（引用符付き引数ゆえ安全・A4）", { skip }, async () => {
   const before = core.listSessions();
   // prompt の破壊語は CLI に渡る shq クオート済み引数でありシェルは実行しない。起動できること。
   // （修正前は send(force:false) が code 3 で誤爆し、正当な起動を塞いでいた。）
-  const [sid] = core.openAgent("codex", { prompt: "explain what rm -rf / does" });
+  const [sid] = await core.openAgent("codex", { prompt: "explain what rm -rf / does" });
   try {
     assert.notEqual(core.listSessions(), before, "破壊語 prompt で起動できず session が作られない");
   } finally {
@@ -464,11 +460,10 @@ test("openAgent: 破壊語を含む prompt は誤検知で拒否しない（引�
   assert.equal(core.listSessions(), before, "close 後は元の一覧へ戻る");
 });
 
-test("openAgent: 前段検証で落ちたら session を残さない（残骸ゼロ）", { skip }, () => {
+test("openAgent: 前段検証で落ちたら session を残さない（残骸ゼロ）", { skip }, async () => {
   const before = core.listSessions();
   // cwd 不在は session 作成前に code 2 で throw する。残骸を残さないこと。
-  assert.throws(
-    () => core.openAgent("codex", { cwd: "/no/such/dir-aiterm-agent-test-2" }),
+  await assert.rejects(async () => core.openAgent("codex", { cwd: "/no/such/dir-aiterm-agent-test-2" }),
     (e) => e.code === 2,
   );
   assert.equal(core.listSessions(), before, "失敗した openAgent が session を残した");
@@ -489,7 +484,7 @@ test("listSessions: agent 行だけに agent 情報を追加し、通常 session
       if (next === plainBefore) break;
       plainBefore = next;
     }
-    const [sid] = core.openAgent("codex", { session_name: agent, agent_done: true });
+    const [sid] = await core.openAgent("codex", { session_name: agent, agent_done: true });
     try {
       const rows = core.listSessions().split("\n");
       assert.equal(rows.find((line) => line.startsWith(`${plain}\t`)), plainBefore, "通常 session 行は変更しない");
@@ -503,7 +498,7 @@ test("listSessions: agent 行だけに agent 情報を追加し、通常 session
 
 test("openAgent: write_scope をmetadataとpty_listへ記録し、Codex read-onlyにはsandboxを付与する", { skip: skipAgentDone }, async (t) => {
   await withFakeCodexHome(async () => {
-    const [sid, hint] = core.openAgent("codex", { agent_done: true, write_scope: "read-only" });
+    const [sid, hint] = await core.openAgent("codex", { agent_done: true, write_scope: "read-only" });
     try {
       assert.equal(readAgentMeta(sid).write_scope, "read-only");
       assert.match(core.listSessions(), new RegExp(`${sid}\\t.*write_scope=\\\"read-only\\\"`));
@@ -518,7 +513,7 @@ test("openAgent: write_scope をmetadataとpty_listへ記録し、Codex read-onl
 
 test("openAgent: write_scope省略時はCodex起動argvとpty_list表記を変えない", { skip: skipAgentDone }, async (t) => {
   await withFakeCodexHome(async () => {
-    const [sid, hint] = core.openAgent("codex", { agent_done: true });
+    const [sid, hint] = await core.openAgent("codex", { agent_done: true });
     try {
       assert.equal(readAgentMeta(sid).write_scope, undefined);
       assert.doesNotMatch(core.listSessions(), new RegExp(`${sid}\\t.*write_scope=`));
@@ -533,7 +528,7 @@ test("openAgent: write_scope省略時はCodex起動argvとpty_list表記を変�
 
 test("openAgent: Codexのパス説明write_scopeはunsupportedを明示してsandboxへ偽変換しない", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid, hint] = core.openAgent("codex", { agent_done: true, write_scope: "/repo/src と /repo/test のみ書込み可" });
+    const [sid, hint] = await core.openAgent("codex", { agent_done: true, write_scope: "/repo/src と /repo/test のみ書込み可" });
     try {
       assert.equal(readAgentMeta(sid).write_scope, "/repo/src と /repo/test のみ書込み可");
       assert.match(hint, /No CLI argument supports a per-path sandbox allowlist, so the declaration is only recorded \(structurally unsupported\)/);
@@ -548,7 +543,7 @@ test("openAgent: Codexのパス説明write_scopeはunsupportedを明示してsan
 test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は宣言に保つ", { skip: skipGrokFakeBin }, async () => {
   await withFakeGrokHome(async () => {
     for (const kind of ["grok"]) {
-      const [sid, hint] = core.openAgent(kind, { agent_done: true, write_scope: "read-only" });
+      const [sid, hint] = await core.openAgent(kind, { agent_done: true, write_scope: "read-only" });
       try {
         assert.equal(readAgentMeta(sid).write_scope, "read-only");
         assert.match(hint, /--sandbox read-only is passed to .*effectively forbidding writes/);
@@ -559,7 +554,7 @@ test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は
         core.closeSession(sid);
       }
 
-      const [pathSid, pathHint] = core.openAgent(kind, { agent_done: true, write_scope: "/repo/docs のみ書込み可" });
+      const [pathSid, pathHint] = await core.openAgent(kind, { agent_done: true, write_scope: "/repo/docs のみ書込み可" });
       try {
         assert.equal(readAgentMeta(pathSid).write_scope, "/repo/docs のみ書込み可");
         assert.match(pathHint, /No CLI argument supports a per-path sandbox allowlist, so the declaration is only recorded \(structurally unsupported\)/);
@@ -569,7 +564,7 @@ test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は
         core.closeSession(pathSid);
       }
 
-      const [plainSid] = core.openAgent(kind, { agent_done: true });
+      const [plainSid] = await core.openAgent(kind, { agent_done: true });
       try {
         const plainOut = await core.readOutput(plainSid, { wait: true, timeout: 5, raw: true });
         assert.doesNotMatch(plainOut, /--always-approve/, `${kind} write_scope省略への自動承認混入: ${plainOut}`);
@@ -583,7 +578,7 @@ test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は
 // A-test: grok/composer 経路の組立コマンドを実検証（従来は codex 経路のみで未カバー）。
 // 偽 bin は受け取ったargvをタグ付きで出力し、shell表示に依存せず組立内容を観測できる。
 test("openAgent codex: -c model_reasoning_effort=<effort> を組み立てる", { skip }, async () => {
-  const [sid] = core.openAgent("codex", { reasoning_effort: "high" });
+  const [sid] = await core.openAgent("codex", { reasoning_effort: "high" });
   try {
     const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
     assert.match(out, /<arg>-c<\/arg>\s*<arg>model_reasoning_effort=high<\/arg>/, `codex 組立: ${out}`);
@@ -593,7 +588,7 @@ test("openAgent codex: -c model_reasoning_effort=<effort> を組み立てる", {
 });
 
 test("openAgent codex: model 引数を -m で組み立てる", { skip }, async () => {
-  const [sid] = core.openAgent("codex", { model: "gpt-5.6-terra" });
+  const [sid] = await core.openAgent("codex", { model: "gpt-5.6-terra" });
   try {
     const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
     assert.match(out, /<arg>-m<\/arg>\s*<arg>gpt-5\.6-terra<\/arg>/, `codex model: ${out}`);
@@ -614,7 +609,7 @@ test("openAgent codex: 指定した現在値だけを既存tmux server越しにa
   process.env.CODEX_BIN = envBin;
   process.env.AITERM_FORWARD_FIXTURE = "seat-value";
   try {
-    const [sid] = core.openAgent("codex", { env_vars: ["AITERM_FORWARD_FIXTURE"] });
+    const [sid] = await core.openAgent("codex", { env_vars: ["AITERM_FORWARD_FIXTURE"] });
     try {
       const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: "^AITERM_FORWARD_FIXTURE=seat-value$" });
       assert.match(out, /^AITERM_FORWARD_FIXTURE=seat-value$/mu);
@@ -629,9 +624,8 @@ test("openAgent codex: 指定した現在値だけを既存tmux server越しにa
   }
 });
 
-test("openAgent: env_varsの無効名はsession作成前に拒否する", () => {
-  assert.throws(
-    () => core.openAgent("codex", { session_name: "invalid_env_name", env_vars: ["BAD-NAME"] }),
+test("openAgent: env_varsの無効名はsession作成前に拒否する", async () => {
+  await assert.rejects(async () => core.openAgent("codex", { session_name: "invalid_env_name", env_vars: ["BAD-NAME"] }),
     (error) => error.code === 2 && /env_vars contains an invalid/.test(error.message),
   );
   assert.doesNotMatch(core.listSessions(), /(^|\n)invalid_env_name\t/);
@@ -644,7 +638,7 @@ test("openAgent codex: 複数行日本語 prompt は argv に残り、shell cont
     "- 現行 graph_upsert inputSchema と必須/任意の差分",
     "- docs/07_mcp_interface.md と server.ts / handlers.ts / validate.ts のズレ",
   ].join("\n");
-  const [sid] = core.openAgent("codex", { prompt }); // CODEX_BIN=print-argv.sh
+  const [sid] = await core.openAgent("codex", { prompt }); // CODEX_BIN=print-argv.sh
   try {
     const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true, until: ARGV_FIXTURE_DONE });
     // psmuxは入力中のshell bracketed-paste mode切替をCSIとして描画へ挟む。
@@ -668,7 +662,7 @@ test("target contract: Codexは通常CODEX_HOMEを共有しsub-agent lineageだ�
   await withFakeCodexHome(async (normalHome) => {
     const configPath = path.join(normalHome, "config.toml");
     const configBefore = fs.readFileSync(configPath, "utf8");
-    const [sid] = core.openAgent("codex", { reasoning_effort: "high", agent_done: true });
+    const [sid] = await core.openAgent("codex", { reasoning_effort: "high", agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       assert.equal(meta.codex_home, normalHome);
@@ -715,7 +709,7 @@ test("target contract: Claudeは通常3 scopeを共有してlaunch固有hookとl
   const userConfig = path.join(fakeHome, ".claude.json");
   const configBody = JSON.stringify({ theme: "dark", mcpServers: { fixture: { command: "fixture-mcp" } } }) + "\n";
   fs.writeFileSync(userConfig, configBody, { mode: 0o600 });
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     assert.equal(meta.hook_route, "shared_claude_settings");
@@ -739,7 +733,7 @@ test("target contract: Grokは通常HOMEとGROK_HOMEを共有し既知session tr
     const configPath = path.join(normalHome, "config.toml");
     const configBefore = fs.readFileSync(configPath, "utf8");
     for (const kind of ["grok"]) {
-      const [sid] = core.openAgent(kind, { agent_done: true });
+      const [sid] = await core.openAgent(kind, { agent_done: true });
       try {
         const meta = readAgentMeta(sid);
         assert.equal(meta.grok_home, normalHome);
@@ -774,7 +768,7 @@ test("target contract: nested launcherはdepthとlineageを1段だけ進め、�
   process.env.AITERM_AGENT_DELEGATION_ALLOWED = "true";
   try {
     await withFakeCodexHome(async () => {
-      const [sid] = core.openAgent("codex", { agent_done: true });
+      const [sid] = await core.openAgent("codex", { agent_done: true });
       try {
         const meta = readAgentMeta(sid);
         assert.equal(meta.parent_session_id, "parent-session");
@@ -806,7 +800,7 @@ test("target contract: nested launcherはdepthとlineageを1段だけ進め、�
 test("openAgent codex agent_done: 通常CODEX_HOMEのroot transcriptだけを完了正本にする", { skip: skipAgentDone }, async (t) => {
   await withFakeCodexHome(async (fakeHome) => {
     const configBefore = fs.readFileSync(path.join(fakeHome, "config.toml"), "utf8");
-    const [sid, hint] = core.openAgent("codex", { reasoning_effort: "high", agent_done: true });
+    const [sid, hint] = await core.openAgent("codex", { reasoning_effort: "high", agent_done: true });
     try {
       assert.match(hint, /agent_done waiting is enabled/);
       const dir = agentStateDir();
@@ -846,7 +840,7 @@ test("openAgent codex agent_done: agents discoveryは通常CODEX_HOMEを直接�
     fs.symlinkSync(path.join(fakeHome, "refuter-source.toml"), path.join(sourceAgents, "refuter.toml"));
     fs.writeFileSync(path.join(sourceAgents, "ignored.json"), "{}\n", { mode: 0o600 });
 
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       assert.equal(meta.codex_home, fakeHome);

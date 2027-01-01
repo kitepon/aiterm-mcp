@@ -1491,9 +1491,9 @@ export function sendKey(name: string, key: string, o: { preserveAgentOperation?:
  * a launch/conversation identity, or permission to retry a failed delivery.
  */
 /** a471: the stop button of a machine seat is the interrupt control request (no key, no signal: the same on every OS). */
-function interruptMachineSeat(name: string): void {
+function interruptMachineSeat(name: string, endCommands = false): void {
   const meta = loadAgentMetadata(name);
-  machineSeatDriver(meta)?.interrupt(meta);
+  machineSeatDriver(meta)?.interrupt(meta, endCommands);
 }
 function isMachineSeatByName(name: string): boolean {
   return isMachineSeat(tryLoadAgentMetadata(name));
@@ -1596,7 +1596,7 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
   if (expectedLaunchId && readInterruptionTarget(name)?.launch_id !== expectedLaunchId)
     throw new ExecutionError("EXECUTION_STALE_GENERATION");
   beforeConfigurationEffect();
-  if (isMachineSeatByName(name)) interruptMachineSeat(name);
+  if (isMachineSeatByName(name)) interruptMachineSeat(name, true);
   else {
     const result = tmux("send-keys", "-t", native.native_id, key);
     if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");

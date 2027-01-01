@@ -83,7 +83,8 @@ export interface MachineSeatDriver {
   readStream(seat: MachineSeatRef, opts: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number }): Promise<MachineStreamRead>;
   appendInput(seat: MachineSeatRef, lines: unknown[]): MachineStreamSendItem[];
   waitInputConsumed(seat: MachineSeatRef, bytes: number, timeoutMs?: number): Promise<boolean>;
-  interrupt(seat: MachineSeatRef): void;
+  /** `endCommands`: also end what the turn left running, where the harness can (agent_stop, not pty_key). */
+  interrupt(seat: MachineSeatRef, endCommands?: boolean): void;
   launchArgv(bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string[];
   buildLaunchCmd(bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string;
   resumeArgv(bin: string, model: string | null, effort: string | null, meta: AgentMetadata): string[];
@@ -165,7 +166,7 @@ const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
   },
   appendInput: appendCodexInput,
   waitInputConsumed: waitCodexInputConsumed,
-  interrupt: seat => { appendCodexInput(seat, [{ type: "control", request: { subtype: "interrupt" } }]); },
+  interrupt: (seat, endCommands) => { appendCodexInput(seat, [{ type: "control", request: { subtype: "interrupt", ...(endCommands ? { end_commands: true } : {}) } }]); },
   launchArgv: codexMachineLaunchArgv,
   buildLaunchCmd: buildCodexMachineAgentCmd,
   resumeArgv: codexMachineResumeArgv,

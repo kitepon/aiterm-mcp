@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: stopping a Codex seat with `agent_stop` also ends the command its turn was running. Codex keeps such a command running after an interrupt: a `codex-machine` seat now terminates the stopped turn's background terminals, and a TUI seat gets `/stop` typed (which ends every background terminal of that seat). A terminal seat is stopped by its terminal's own `agent_stop`, with or without `pause_goals`. `pty_key` stays only a key.
 ## [0.70.216] - 2027-01-01
 
 - Fixed: when the OS user has no free inotify instance, OpenCode sign-in, `auth list` and the model list answer instead of hanging (seats are unchanged). The model list limit is 50 s, so its error reaches a caller that gives up at 60 s.

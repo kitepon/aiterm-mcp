@@ -240,7 +240,8 @@ export class CodexMachineHost {
         this.call("turn/interrupt", { threadId, turnId: this.turnId }, message => {
           if (message.error) { reply(false, { error: message.error }); return; }
           reply(true, { result: message.result ?? {} });
-          if (commands.size === 0) return;
+          // A plain key interrupt (pty_key) ends the turn only; agent_stop asks for the commands too.
+          if (request.end_commands !== true || commands.size === 0) return;
           this.call("thread/backgroundTerminals/list", { threadId, limit: 100 }, listed => {
             for (const row of (listed.result?.data ?? []) as Json[])
               if (commands.has(row.itemId)) this.call("thread/backgroundTerminals/terminate", { threadId, processId: row.processId });

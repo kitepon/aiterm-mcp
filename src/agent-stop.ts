@@ -26,11 +26,10 @@ export const relayedGoalOrigin = (client: string | undefined): "user" | undefine
   client === REMOTE_CLIENT_NAME && privateEnvValue(GOAL_ORIGIN_PRIVATE_ENV) === "user" ? "user" : undefined;
 
 /** One stop key to a terminal seat, only while it runs a turn (an idle Claude would take C-c as input). */
-async function stopTerminalSeat(session: string, given?: RemoteTarget): Promise<Target> {
+async function keyTerminalSeat(session: string, given?: RemoteTarget): Promise<Target> {
   try {
     const target = given ?? boundTerminalTarget(session)!;
-    const observed = await callRemoteTool(target, "pty_observe", { session_id: session }, 60_000);
-    if ((observed.structuredContent as { state?: string } | undefined)?.state !== "busy") return { session_id: session, status: "idle" };
+    if (!await terminalSeatBusy(target, session)) return { session_id: session, status: "idle" };
     const sent = await callRemoteTool(target, "pty_key", { session_id: session, key: "C-c" }, 60_000);
     return sent.isError ? { session_id: session, status: "failed", error: "TERMINAL_STOP_FAILED" } : { session_id: session, status: "sent" };
   } catch (error) {
@@ -38,15 +37,24 @@ async function stopTerminalSeat(session: string, given?: RemoteTarget): Promise<
   }
 }
 
-/** A terminal seat's goal is paused by that terminal's Aiterm, by the same rules as here. A terminal that cannot answer
- * (unreachable, or too old to take the relayed origin) still gets the stop key, and its goal stays unconfirmed. */
-async function stopTerminalSeatAndGoal(session: string, given?: RemoteTarget): Promise<Target[]> {
+async function terminalSeatBusy(target: RemoteTarget, session: string): Promise<boolean> {
+  const observed = await callRemoteTool(target, "pty_observe", { session_id: session }, 60_000);
+  return (observed.structuredContent as { state?: string } | undefined)?.state === "busy";
+}
+
+/** A terminal seat is stopped by that terminal's own agent_stop, so the same rules as here hold there: its callees, its goal
+ * and the command a Codex turn left running. A terminal that cannot answer (unreachable, or too old to take the relayed
+ * origin) still gets the stop key, and an asked-for goal pause stays unconfirmed. */
+async function stopTerminalSeat(session: string, given: RemoteTarget | undefined, pauseGoals: boolean): Promise<Target[]> {
   try {
-    const answered = await callRemoteTool(given ?? boundTerminalTarget(session)!, "agent_stop", { session_id: session, pause_goals: true }, 60_000,
-      { [GOAL_ORIGIN_PRIVATE_ENV]: "user" });
+    const target = given ?? boundTerminalTarget(session)!;
+    if (!pauseGoals && !await terminalSeatBusy(target, session)) return [{ session_id: session, status: "idle" }];
+    const answered = await callRemoteTool(target, "agent_stop", { session_id: session, ...(pauseGoals ? { pause_goals: true } : {}) }, 60_000,
+      pauseGoals ? { [GOAL_ORIGIN_PRIVATE_ENV]: "user" } : undefined);
     if (!answered.isError) return immediateStopResultSchema.parse(answered.structuredContent).targets;
   } catch { /* the key below reports what this terminal can still do */ }
-  return [{ ...await stopTerminalSeat(session, given), goal_pause: "unavailable", goal_error: "TERMINAL_GOAL_UNCONFIRMED" }];
+  const key = await keyTerminalSeat(session, given);
+  return [pauseGoals ? { ...key, goal_pause: "unavailable", goal_error: "TERMINAL_GOAL_UNCONFIRMED" } : key];
 }
 
 export function registerAgentStop(server: McpServer, options: { stop?: StopDependencies; goalOrigin?: (extra: { _meta?: unknown; requestId?: unknown }) => "user" | "automatic" } = {}): void {
@@ -94,8 +102,7 @@ export function registerAgentStop(server: McpServer, options: { stop?: StopDepen
       if (args.pause_goals && goalOrigin(extra) !== "user") throw new Error("GOAL_OWNER_ACTION_REQUIRED");
       const local = ids.filter(id => !terminal.includes(id));
       const localTargets = local.length ? (await localStop({ ...args, session_id: undefined, session_ids: local }, extra)).targets : [];
-      const remoteTargets = args.pause_goals ? (await Promise.all(terminal.map(id => stopTerminalSeatAndGoal(id, given)))).flat()
-        : await Promise.all(terminal.map(id => stopTerminalSeat(id, given)));
+      const remoteTargets = (await Promise.all(terminal.map(id => stopTerminalSeat(id, given, Boolean(args.pause_goals))))).flat();
       const targets = [...localTargets, ...remoteTargets];
       const statuses = new Set(targets.map(target => target.status));
       const goalsConfirmed = targets.every(target => target.goal_pause === undefined || ["paused", "already_inactive", "no_goal"].includes(target.goal_pause));

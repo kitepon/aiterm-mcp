@@ -23,7 +23,7 @@ A terminal seat is launched by the same agent tool as a local seat. There is no 
 | --- | --- | --- |
 | T1 | launch check | `terminal.ref` -> binding; `terminal.target` equals binding target; `trustRevision` equals current status. Key source: with `credential: {handle (UUID), revision (positive integer)}` (Mika's handle; `credentialRevision` must be absent; keyless bindings only) the key must already be loaded by `credential-load` for this ref with the same handle and revision (`CREDENTIAL_NOT_LOADED` / `CREDENTIAL_REVISION_STALE` otherwise); without it `credentialRevision` must equal the native key revision. A binding without a native key requires `credential` (`CREDENTIAL_REQUIRED`). `sudoCredential: {handle, revision}` (the terminal's sudo password) is only accepted and kept as a handle; nothing resolves or uses it until an explicit sudo operation exists. Later calls use the binding's current trust file with strict host checking, without revisions |
 | T0 | 端末の返りの扱い（`terminal`と`remote`の両方） | 返りの`wait_process` / `wait_command`はどの道具・どの`mode`でも空にし、待ちはこの端末で組んだssh形だけを返す。`event_cursor`は0以上の整数、`input_id`は32桁hex、`input_ref`は16桁hexの時だけ使う。起動が返す`session_id`は`^[A-Za-z0-9_-]{1,64}$`でなければ断り、この端末の生きた・休止中の席と同じ名前は束ねない。分割画像は100 MiBまで |
-| T2 | terminal session map | `<state root>/terminal-seats.json` (0600) `{session_id: ref}`; written after a successful terminal launch (a resume of a hibernated seat included), removed after a `pty_close` that ended the seat (`closeEndsTerminalSeat`: outcome `closed`/`already_closed`). `pty_close {hibernate:true}` keeps it, so the hibernated seat's reads, resume and close still reach the terminal (Rapi a66, 0.70.51; before, the idle clock's hibernate unbound it and every later call ran locally). Survives an Aiterm restart; the seat itself lives on the terminal |
+| T2 | terminal session map | `<state root>/terminal-seats.json` (0600) `{session_id: ref}`; written right before the launch call of a terminal launch that names its session is sent (a resume of a hibernated seat included), otherwise after the answer names the session; a launch answered as certainly not started restores the earlier state; removed after a `pty_close` that ended the seat (`closeEndsTerminalSeat`: outcome `closed`/`already_closed`). `pty_close {hibernate:true}` keeps it, so the hibernated seat's reads, resume and close still reach the terminal (Rapi a66, 0.70.51; before, the idle clock's hibernate unbound it and every later call ran locally). Survives an Aiterm restart; the seat itself lives on the terminal. Every write goes through one lock ([Terminal session binding](#terminal-session-binding-t2)) |
 | T4 | platform and shell cache | in this process's memory, per binding ref (key of the trusted target): `macos` / `linux` / `windows` (or none when unknown) and the shell the terminal's sshd starts (`posix` / `powershell` / `cmd`; on Windows `cmd` when the probe expanded `%OS%`, else `powershell`). Filled by the first probe (R20), read by the later launches, command builds and `remote_terminal_open` of the same process; never written to disk. A different Aiterm process probes again |
 | T3 | forward lock | `<state root>/terminal-forward-<ref>.lock` `{pid, boot, start, ready?}` (pid = the forward-keeper process from 0.70.21; rewritten only by its owner, by rename; `ready` = the P its running ssh -R holds after the remote mark) and `terminal-forward-<ref>.launch` (a launch's grace end, ms; any process writes it, it keeps the forward needed) (boot = boot time in s; start = Linux `/proc/<pid>/stat` start time, else null); taken when absent or its owner is gone: the pid is not running, the boot differs by more than 60 s, or on Linux the pid's start time differs (a lock without `start`: the pid is a thread, Tgid != pid). A container restart reuses pids at once, so the pid alone is not the owner. A stored `seat_forward_port` is returned to a launch only while the owner is live and, when the owner is this process, its ssh -R runs. Every UID1000 Aiterm process with bound sessions checks it every 60 s, so a dead owner is replaced automatically |
 
@@ -175,6 +175,56 @@ stateDiagram-v2
 ```
 
 Self-exit of every guard: none is added. `ensure_forward` refuses only a malformed id, a non-loopback `to.host`, a missing `remote` or `to` for an unbound id, and a pinned ssh that is incomplete (named protection: LAN exposure of the route, connecting with the wrong or a default identity). An unreachable terminal is the existing `SEAT_FORWARD_UNAVAILABLE` after 30 s and the keeper keeps retrying.
+
+## Terminal session binding (T2)
+
+### Session binding: function diagram
+
+```mermaid
+flowchart LR
+  launch["launchTerminalAgent"] -->|"session_name, right before tools/call"| bind["bindTerminalSession"]
+  launch -->|"answer: not started"| undo["undo returned by bind"]
+  launch -->|"answer names a session"| bind
+  close["pty_close that ended the seat"] --> unbind["unbindTerminalSession"]
+  bind --> change["changeSeats"]
+  undo --> change
+  unbind --> change
+  change -->|"withFileLock, strict read, atomic replace"| file[("terminal-seats.json")]
+  file -->|"no lock"| read["boundTerminalTarget"]
+```
+
+### Session binding: data flow
+
+```mermaid
+sequenceDiagram
+  participant L as launch tool
+  participant F as terminal-seats.json
+  participant T as terminal
+  L->>T: platform and version checks, connect
+  L->>F: {session_name: ref} (only with a session_name no seat here holds)
+  L->>T: tools/call claude_agent / agent_launch
+  alt seat started, or the answer never came
+    T--xL: answer, timeout, lost connection, abort
+    Note over F: binding stays
+  else certainly not started
+    T-->>L: aiterm/launch_error effect not_started, or AGENT_RESUME_CONFLICT
+    L->>F: earlier ref, or no entry (unchanged if someone else rewrote it)
+  end
+```
+
+A call with no `session_name` is bound after the answer, which names the session. So is a name that a seat of this computer holds: its calls keep reaching the local seat while the launch runs, and the answer is refused as `REMOTE_SESSION_CONFLICT`.
+
+### Session binding: states
+
+| State of one session name | Event | Next |
+| --- | --- | --- |
+| unbound, or bound to an earlier ref | launch call about to be sent | bound to this launch's ref |
+| bound by this launch | the answer says no seat was started | the earlier state |
+| bound by this launch | any other answer, or none | bound |
+| bound | `pty_close` ended the seat | unbound |
+| any | the file cannot be read or is not `aiterm.terminal-seats.v1` | unchanged; the writer fails with `TERMINAL_SEATS_UNREADABLE` (before the launch call: nothing is sent). A person repairs or moves the file |
+
+The lock is `terminal-seats.json.lock`, the same link-based lock as the state-root migration (`state-migration.ts` `withFileLock`). It protects existing bindings from being overwritten by a writer that read the map before another one changed it. A dead holder's lock is taken over, so a killed process stops nobody; a writer gives up after 30 s only while a running process still holds it. The state survives a restart in the file.
 
 ## Errors and exits (guards)
 

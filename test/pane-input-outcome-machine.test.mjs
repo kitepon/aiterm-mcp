@@ -169,17 +169,11 @@ for (const receipt of [true,false]) for (const mode of ["malformed","rcfail","va
     let out;
     try{const r=await sendAgentMessage(sid,BODY);out={threw:false,steered:r.schema.includes("steer")};}
     catch(e){out={threw:true,cls:e.constructor.name,code:String(e.message).split(":")[0].slice(0,40),input:e.resumeFailure?.input??null,reason:e.resumeFailure?.reason??null};}
-    if(site==="pre_input"){
-      assert.equal(st.fired,true);
-      assert.equal(out.threw,true);assert.equal(out.cls,"AgentResumeError");
-      assert.equal(out.input,"not_sent","input");
-      assert.equal(out.reason,mode==="vanish"?"native_replaced":"identity_unknown","reason");
-      assert.equal(consumed(),false,"effect: nothing reached the host");
-    }else{
-      // Once the host consumed the body, a machine seat does no further native/tmux probe.
+    {
+      // A machine seat is written without any native/tmux probe, before and after the host takes the body.
       assert.equal(out.threw,false,JSON.stringify(out));
       assert.equal(out.steered,via==="steer","path");
-      assert.equal(st.fired,false,"no post-consumption probe");
+      assert.equal(st.fired,false,"no probe");
       assert.equal(hostConsumed(),true,"effect: the host consumed the body");
     }
     assert.equal(fs.readFileSync(logFile,"utf8").split(BODY).length-1<=1,true,"no replay: at most one prompt carries the body");

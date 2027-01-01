@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed: on Windows, `agent_auth` starts the official sign-in command as the pane's process instead of typing it into a shell that is still starting. The first character could be lost, so the command failed (`bash: d: command not found`) and the sign-in never began.
 
+## [0.70.211] - 2027-01-01
+
+- Changed: `pty_send` to a machine seat (`claude-machine`, `codex-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`) writes the message at once. It no longer waits for other sends to the same seat and no longer reads the process list or the terminal first. Aiterm looks at the seat only when the seat did not take the message, wakes it if it is gone, and sends again, so a message can arrive twice. `opencode-machine` and screen seats are unchanged.
+
 ## [0.70.210] - 2027-01-01
 
 - Fixed: Aiterm answers other calls while an external command runs. Sign-in checks, model lists and logouts run off the main thread, one at a time per AI CLI; `pty_observe` reads on its own worker thread and is read again when the seat was closed or relaunched meanwhile; the process list behind sends, resumes and configuration is read without blocking. Before this, one slow sign-in check held every answer, `pty_list` included. Design: `docs/architecture/main-thread-waits.md`.
@@ -4195,7 +4199,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.210...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.211...HEAD
+[0.70.211]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.210...v0.70.211
 [0.70.210]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.209...v0.70.210
 [0.70.209]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.208...v0.70.209
 [0.70.208]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.207...v0.70.208

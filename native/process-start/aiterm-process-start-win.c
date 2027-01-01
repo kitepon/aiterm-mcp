@@ -1,10 +1,16 @@
-// Prints the birth identity of each PID as .NET's StartTime.ToUniversalTime().Ticks, without starting PowerShell.
-// Output: [{"pid":N,"start":"<ticks>"|null,"code":"EACCES"|"UNKNOWN"}] in argv order. `code` only when unreadable.
+// Reads processes without starting PowerShell.
+// `pid...`: birth identity as .NET's StartTime.ToUniversalTime().Ticks, in argv order:
+//   [{"pid":N,"start":"<ticks>"|null,"code":"EACCES"|"UNKNOWN"}], `code` only when unreadable.
+// `--table`: [{"pid","parent_pid","executable","started_identity","command","cpu_seconds"}] of every process with a
+//   readable command line and birth.
+// `--identities pid...`: [{"pid","started_identity"|null}], absent pids left out.
+// Non-ASCII is written as \uXXXX, so the output is plain ASCII.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define FILETIME_TO_DOTNET_TICKS 504911232000000000ULL
 
@@ -40,7 +46,126 @@ static void row(unsigned long pid) {
   else printf("{\"pid\":%lu,\"start\":\"%s\"}", pid, decimal(ft64 + FILETIME_TO_DOTNET_TICKS, buf));
 }
 
+// SYSTEM_PROCESS_INFORMATION (winternl.h hides the times). It needs no handle, so it also covers processes of other users.
+typedef struct {
+  ULONG next, threads;
+  LARGE_INTEGER reserved[3], create, user, kernel;
+  USHORT name_length, name_maximum;
+  WCHAR *name;
+  LONG priority;
+  HANDLE pid, parent;
+} PROCESS_ROW;
+typedef LONG(WINAPI *QUERY_SYSTEM)(ULONG, void *, ULONG, ULONG *);
+typedef LONG(WINAPI *QUERY_PROCESS)(HANDLE, ULONG, void *, ULONG, ULONG *);
+
+static void ntdll(const char *name, void *out) {
+  FARPROC f = GetProcAddress(GetModuleHandleA("ntdll.dll"), name);
+  if (!f) exit(1);
+  memcpy(out, &f, sizeof f);
+}
+
+static unsigned char *processes(void) {
+  QUERY_SYSTEM query;
+  ntdll("NtQuerySystemInformation", &query);
+  ULONG size = 1 << 20, need = 0;
+  for (;;) {
+    unsigned char *buf = malloc(size);
+    if (!buf) exit(1);
+    LONG status = query(5, buf, size, &need);
+    if (status >= 0) return buf;
+    free(buf);
+    if (status != (LONG)0xC0000004) exit(1); // not STATUS_INFO_LENGTH_MISMATCH
+    size = (need > size ? need : size) + (1 << 16);
+  }
+}
+
+static void json_string(const WCHAR *s, size_t n) {
+  putchar('"');
+  for (size_t i = 0; i < n; i++) {
+    unsigned c = s[i];
+    if (c >= 0xD800 && c <= 0xDFFF) {
+      // A lone surrogate becomes U+FFFD, as PowerShell's UTF-8 output made it.
+      if (c < 0xDC00 && i + 1 < n && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) {
+        printf("\\u%04x\\u%04x", c, (unsigned)s[i + 1]);
+        i++;
+      } else printf("\\ufffd");
+    } else if (c == '"' || c == '\\') printf("\\%c", (char)c);
+    else if (c < 0x20 || c >= 0x7f) printf("\\u%04x", c);
+    else putchar((int)c);
+  }
+  putchar('"');
+}
+
+// The millisecond ISO text of Date.toISOString(); 0 = the birth is unknown.
+static void started_identity(LARGE_INTEGER create) {
+  FILETIME ft = {create.LowPart, (DWORD)create.HighPart};
+  SYSTEMTIME t;
+  if (!create.QuadPart || !FileTimeToSystemTime(&ft, &t)) printf("null");
+  else printf("\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\"", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+}
+
+static int table_row(const PROCESS_ROW *p, const char *separator) {
+  static union { struct { USHORT length, maximum; WCHAR *text; } string; unsigned char bytes[70000]; } command;
+  static WCHAR image[32768];
+  static QUERY_PROCESS query;
+  if (!query) ntdll("NtQueryInformationProcess", &query);
+  DWORD pid = (DWORD)(uintptr_t)p->pid;
+  if (!p->create.QuadPart) return 0;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return 0;
+  ULONG need = 0;
+  int readable = query(h, 60, &command, sizeof command, &need) >= 0 && command.string.length; // ProcessCommandLineInformation
+  DWORD length = sizeof image / sizeof *image;
+  if (readable && !QueryFullProcessImageNameW(h, 0, image, &length)) length = 0;
+  CloseHandle(h);
+  if (!readable) return 0;
+  printf("%s{\"pid\":%lu,\"parent_pid\":%lu,\"executable\":", separator, pid, (DWORD)(uintptr_t)p->parent);
+  json_string(image, length);
+  printf(",\"started_identity\":");
+  started_identity(p->create);
+  printf(",\"command\":");
+  json_string(command.string.text, command.string.length / sizeof(WCHAR));
+  uint64_t cpu = (uint64_t)p->kernel.QuadPart + (uint64_t)p->user.QuadPart;
+  char buf[21];
+  printf(",\"cpu_seconds\":%s.%07lu}", decimal(cpu / 10000000, buf), (unsigned long)(cpu % 10000000));
+  return 1;
+}
+
+// A NULL pid list means the whole table.
+static int from_table(int count, char **pids) {
+  const unsigned char *buf = processes();
+  const char *separator = "";
+  putchar('[');
+  for (int i = 0; i < (pids ? count : 1); i++) {
+    unsigned long wanted = 0;
+    if (pids) {
+      char *end;
+      wanted = strtoul(pids[i], &end, 10);
+      if (*end || end == pids[i]) return 2;
+    }
+    for (const unsigned char *at = buf;;) {
+      const PROCESS_ROW *p = (const PROCESS_ROW *)at;
+      // No thread left: the process has exited and only a handle keeps its entry.
+      if (p->threads && !pids) {
+        if (table_row(p, separator)) separator = ",";
+      } else if (p->threads && (DWORD)(uintptr_t)p->pid == wanted) {
+        printf("%s{\"pid\":%lu,\"started_identity\":", separator, wanted);
+        started_identity(p->create);
+        putchar('}');
+        separator = ",";
+        break;
+      }
+      if (!p->next) break;
+      at += p->next;
+    }
+  }
+  putchar(']');
+  return fflush(stdout) || ferror(stdout) ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "--table")) return from_table(0, NULL);
+  if (argc > 1 && !strcmp(argv[1], "--identities")) return from_table(argc - 2, argv + 2);
   putchar('[');
   for (int i = 1; i < argc; i++) {
     char *end;

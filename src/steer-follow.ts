@@ -45,6 +45,7 @@ import {
 } from "./harnesses/codex.js";
 import { interimFromToken, parseInterimFrom } from "./interim-words.js";
 import { observeAcpDone } from "./harnesses/acp-seat.js";
+import { fileChanges } from "./machine-stream-wait.js";
 import { grokEventsTranscript, grokSessionDirectory, grokUserPrompt } from "./harnesses/grok.js";
 import { isAcpMachineSeat } from "./machine-seat.js";
 import type { InterimFrom } from "./interim-words.js";
@@ -235,15 +236,23 @@ export async function observeSteerDone(
   }
   if (meta.kind === "grok") {
     const deadline = performance.now() + timeoutSeconds * 1000;
-    for (;;) {
-      deps.signal?.throwIfAborted();
-      if (!fs.existsSync(agentMetadataPath(meta.aiterm_session, meta.launch_id))) return { ...baseObservation(meta), outcome: "closed", steer: fate("unknown") };
-      const accepted = grokSteerAcceptance(meta, entry);
-      if (accepted) return { ...await deps.plain(accepted.event_cursor, Math.max(0, (deadline - performance.now()) / 1000)),
-        steer: fate(accepted.placement, accepted.taken_at) };
-      if (performance.now() >= deadline) return { ...baseObservation(meta), outcome: timeoutSeconds === 0 ? "running" : "timeout", steer: fate("unknown") };
-      await sleep(AGENT_DONE_POLL_MS);
-    }
+    const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
+    const changes = fileChanges(deps.signal);
+    let accepted: ReturnType<typeof grokSteerAcceptance> = null;
+    try {
+      for (;;) {
+        deps.signal?.throwIfAborted();
+        if (!fs.existsSync(metadataFile)) return { ...baseObservation(meta), outcome: "closed", steer: fate("unknown") };
+        accepted = grokSteerAcceptance(meta, entry);
+        if (accepted) break;
+        if (performance.now() >= deadline) return { ...baseObservation(meta), outcome: timeoutSeconds === 0 ? "running" : "timeout", steer: fate("unknown") };
+        const directory = grokSessionDirectory(meta), events = grokEventsTranscript(meta);
+        await changes.next([metadataFile, events, directory ? path.join(directory, "chat_history.jsonl") : null],
+          directory && events ? deadline : Math.min(deadline, performance.now() + AGENT_DONE_POLL_MS));
+      }
+    } finally { changes.close(); }
+    return { ...await deps.plain(accepted.event_cursor, Math.max(0, (deadline - performance.now()) / 1000)),
+      steer: fate(accepted.placement, accepted.taken_at) };
   }
   return { ...await deps.plain(entry.event_cursor, timeoutSeconds), steer: fate("same_turn") };
 }
@@ -329,6 +338,7 @@ async function observeCodexSteerDone(
   const harnessSessionId = meta.vendor_session_id ? codexRolloutSessionId(meta, transcript) : codexTranscriptSessionId(transcript);
   const follower = new LineFollower(transcript, Math.max(resolved.offset, codexResumeCursor(meta, transcript)));
   const sentAt = Date.parse(entry.at);
+  const onClock = (at: number) => performance.now() + at - now();
   const deadline = performance.now() + timeoutSeconds * 1000;
   let malformedEvents = 0;
   let sawUser = false;
@@ -353,77 +363,87 @@ async function observeCodexSteerDone(
   const pending = (outcome: AgentWaitObservation["outcome"]): AgentWaitObservation =>
     ({ ...baseObservation(meta), outcome, malformed_events: malformedEvents, steer: taken?.fate ?? fate("unknown") });
 
-  for (;;) {
-    deps.signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return pending("closed");
-    const lines = follower.read();
-    if (lines === null) throw new AitermError("The Codex transcript became shorter while waiting for completion. Close the session and start it again.", 2);
-    if (lines.length) quietSince = performance.now();
-    const retiredTurn = codexResumeTurnId(meta, harnessSessionId);
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      if (Buffer.byteLength(line, "utf8") > AGENT_EVENT_MAX_BYTES) {
-        malformedEvents++;
-        continue;
-      }
-      let record: any;
-      try { record = JSON.parse(line); } catch {
-        malformedEvents++;
-        continue;
-      }
-      const payload = record?.payload;
-      if (retiredTurn && (payload?.turn_id === retiredTurn || payload?.internal_chat_message_metadata_passthrough?.turn_id === retiredTurn)) continue;
-      if (record?.type === "event_msg" && payload?.type === "task_started" && typeof payload.turn_id === "string") {
-        openTurn = payload.turn_id;
-        startedAfter.add(payload.turn_id);
-        continue;
-      }
-      const text = codexUserText(record);
-      if (text !== null) {
-        sawUser = true;
-        if (!taken && entry.needle && squeeze(text).includes(entry.needle)) {
-          const tagged = payload?.internal_chat_message_metadata_passthrough?.turn_id;
-          const turn = typeof tagged === "string" && tagged ? tagged : openTurn;
-          taken = { turn, fate: fate(turn !== null && startedAfter.has(turn) ? "next_turn" : "same_turn",
-            typeof record.timestamp === "string" ? record.timestamp : null) };
+  const changes = fileChanges(deps.signal);
+  try {
+    for (;;) {
+      deps.signal?.throwIfAborted();
+      if (!fs.existsSync(metadataFile)) return pending("closed");
+      const lines = follower.read();
+      if (lines === null) throw new AitermError("The Codex transcript became shorter while waiting for completion. Close the session and start it again.", 2);
+      if (lines.length) quietSince = performance.now();
+      const retiredTurn = codexResumeTurnId(meta, harnessSessionId);
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        if (Buffer.byteLength(line, "utf8") > AGENT_EVENT_MAX_BYTES) {
+          malformedEvents++;
+          continue;
         }
-        continue;
+        let record: any;
+        try { record = JSON.parse(line); } catch {
+          malformedEvents++;
+          continue;
+        }
+        const payload = record?.payload;
+        if (retiredTurn && (payload?.turn_id === retiredTurn || payload?.internal_chat_message_metadata_passthrough?.turn_id === retiredTurn)) continue;
+        if (record?.type === "event_msg" && payload?.type === "task_started" && typeof payload.turn_id === "string") {
+          openTurn = payload.turn_id;
+          startedAfter.add(payload.turn_id);
+          continue;
+        }
+        const text = codexUserText(record);
+        if (text !== null) {
+          sawUser = true;
+          if (!taken && entry.needle && squeeze(text).includes(entry.needle)) {
+            const tagged = payload?.internal_chat_message_metadata_passthrough?.turn_id;
+            const turn = typeof tagged === "string" && tagged ? tagged : openTurn;
+            taken = { turn, fate: fate(turn !== null && startedAfter.has(turn) ? "next_turn" : "same_turn",
+              typeof record.timestamp === "string" ? record.timestamp : null) };
+          }
+          continue;
+        }
+        const done = codexCompletionEvent(meta, harnessSessionId, record);
+        if (!done) continue;
+        if (openTurn === done.turn_id) openTurn = null;
+        // 文の行にturn_idが無い版では、行が書かれた時に動いていた番（その後の最初の完了）を、文を取った番と数える。
+        if (taken && (taken.turn === null || taken.turn === done.turn_id)) return finish(done, record, taken.fate);
+        if (!taken && !first) {
+          const stamped = Date.parse(record.timestamp);
+          first = { done, record, seenAt: Number.isFinite(stamped) ? stamped : now() };
+        }
       }
-      const done = codexCompletionEvent(meta, harnessSessionId, record);
-      if (!done) continue;
-      if (openTurn === done.turn_id) openTurn = null;
-      // 文の行にturn_idが無い版では、行が書かれた時に動いていた番（その後の最初の完了）を、文を取った番と数える。
-      if (taken && (taken.turn === null || taken.turn === done.turn_id)) return finish(done, record, taken.fate);
-      if (!taken && !first) {
-        const stamped = Date.parse(record.timestamp);
-        first = { done, record, seenAt: Number.isFinite(stamped) ? stamped : now() };
+      if (!taken && !follower.behind) {
+        if (first) {
+          // 番は終わったのに、文が次の番を始めない。ほかの利用者の行が在れば、見分けを誤ったかも知れないので、今までの意味（最初の番の終わり）で返す。
+          if (now() - first.seenAt >= STEER_AFTER_TURN_GRACE_MS) {
+            return sawUser ? finish(first.done, first.record, fate("unknown")) : pending("not_taken");
+          }
+        } else if (!sawUser && Number.isFinite(sentAt) && now() - sentAt >= STEER_NOT_TAKEN_GRACE_MS && performance.now() >= runningCheckAt) {
+          runningCheckAt = performance.now() + STEER_RUNNING_CHECK_MS;
+          // 打った後に利用者の行も番の終わりも無く、動いている番も無い。文は会話へ入っていない。
+          if (codexRunningTurn(meta) === null) return pending("not_taken");
+        }
+        // 待っている間に、同じprocessの新しい会話へ移っていた時（/new など。ADR 0105）は、文の行をこの記録では追えない。今までの待ちへ渡す。
+        if (!pinned && performance.now() - quietSince >= STEER_RUNNING_CHECK_MS) {
+          quietSince = performance.now();
+          let current: string | null = null;
+          try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今の記録を見続ける */ }
+          if (current && current !== transcript) {
+            const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+            return { ...await deps.plain(entry.event_cursor, remaining), steer: fate("unknown") };
+          }
+        }
       }
+      if (performance.now() >= deadline) return pending(timeoutSeconds === 0 ? "running" : "timeout");
+      // A backlog is read on at once; otherwise the next look is a change of the record or the next grace period to end.
+      let due = Infinity;
+      if (!taken) {
+        if (first) due = onClock(first.seenAt + STEER_AFTER_TURN_GRACE_MS);
+        else if (!sawUser && Number.isFinite(sentAt)) due = Math.max(onClock(sentAt + STEER_NOT_TAKEN_GRACE_MS), runningCheckAt);
+        if (!pinned) due = Math.min(due, quietSince + STEER_RUNNING_CHECK_MS);
+      }
+      await changes.next([metadataFile, transcript], follower.behind ? 0 : Math.min(deadline, due));
     }
-    if (!taken && !follower.behind) {
-      if (first) {
-        // 番は終わったのに、文が次の番を始めない。ほかの利用者の行が在れば、見分けを誤ったかも知れないので、今までの意味（最初の番の終わり）で返す。
-        if (now() - first.seenAt >= STEER_AFTER_TURN_GRACE_MS) {
-          return sawUser ? finish(first.done, first.record, fate("unknown")) : pending("not_taken");
-        }
-      } else if (!sawUser && Number.isFinite(sentAt) && now() - sentAt >= STEER_NOT_TAKEN_GRACE_MS && performance.now() >= runningCheckAt) {
-        runningCheckAt = performance.now() + STEER_RUNNING_CHECK_MS;
-        // 打った後に利用者の行も番の終わりも無く、動いている番も無い。文は会話へ入っていない。
-        if (codexRunningTurn(meta) === null) return pending("not_taken");
-      }
-      // 待っている間に、同じprocessの新しい会話へ移っていた時（/new など。ADR 0105）は、文の行をこの記録では追えない。今までの待ちへ渡す。
-      if (!pinned && performance.now() - quietSince >= STEER_RUNNING_CHECK_MS) {
-        quietSince = performance.now();
-        let current: string | null = null;
-        try { current = codexRootTranscript(meta); } catch { /* 読めない時は、今の記録を見続ける */ }
-        if (current && current !== transcript) {
-          const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
-          return { ...await deps.plain(entry.event_cursor, remaining), steer: fate("unknown") };
-        }
-      }
-    }
-    if (performance.now() >= deadline) return pending(timeoutSeconds === 0 ? "running" : "timeout");
-    await sleep(AGENT_DONE_POLL_MS);
-  }
+  } finally { changes.close(); }
 }
 
 // ------------------------------------------------ Claude Code
@@ -476,6 +496,7 @@ async function observeClaudeSteerDone(
   const record = new LineFollower(transcript, from.boundary);
   let events = new LineFollower(meta.event_file, entry.event_cursor);
   const sentAt = Date.parse(entry.at);
+  const onClock = (at: number) => performance.now() + at - now();
   const deadline = performance.now() + timeoutSeconds * 1000;
   let malformedEvents = 0;
   // 待ち行列に入った、こちらの文（removeのcontentと比べる）。
@@ -504,101 +525,112 @@ async function observeClaudeSteerDone(
     };
   };
 
-  for (;;) {
-    deps.signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return observed("closed", null, taken ?? fate("unknown"));
-    const lines = record.read();
-    if (lines === null) {
-      // 会話の記録が短くなった（書き直された）。控えた位置が使えないので、今までの待ち（打った後の最初の完了）へ渡す。
-      const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
-      return { ...await deps.plain(entry.event_cursor, remaining), steer: taken ?? fate("unknown") };
-    }
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let parsed: any;
-      try { parsed = JSON.parse(line); } catch { continue; }
-      const stamp = typeof parsed?.timestamp === "string" ? parsed.timestamp : null;
-      if (parsed?.type === "queue-operation") {
-        const content = typeof parsed.content === "string" ? parsed.content : "";
-        if (parsed.operation === "enqueue") {
-          if (!taken && queued === null && entry.needle && squeeze(content).includes(entry.needle)) queued = content;
-          else if (!content.startsWith("<task-notification>")) otherInput = true;
-        } else if (parsed.operation === "remove" && !taken && queued !== null && content === queued) {
-          taken = fate("same_turn", stamp);
+  const changes = fileChanges(deps.signal);
+  try {
+    for (;;) {
+      deps.signal?.throwIfAborted();
+      if (!fs.existsSync(metadataFile)) return observed("closed", null, taken ?? fate("unknown"));
+      const lines = record.read();
+      if (lines === null) {
+        // 会話の記録が短くなった（書き直された）。控えた位置が使えないので、今までの待ち（打った後の最初の完了）へ渡す。
+        const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+        return { ...await deps.plain(entry.event_cursor, remaining), steer: taken ?? fate("unknown") };
+      }
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let parsed: any;
+        try { parsed = JSON.parse(line); } catch { continue; }
+        const stamp = typeof parsed?.timestamp === "string" ? parsed.timestamp : null;
+        if (parsed?.type === "queue-operation") {
+          const content = typeof parsed.content === "string" ? parsed.content : "";
+          if (parsed.operation === "enqueue") {
+            if (!taken && queued === null && entry.needle && squeeze(content).includes(entry.needle)) queued = content;
+            else if (!content.startsWith("<task-notification>")) otherInput = true;
+          } else if (parsed.operation === "remove" && !taken && queued !== null && content === queued) {
+            taken = fate("same_turn", stamp);
+          }
+          continue;
         }
-        continue;
-      }
-      // 2.1.323以降は、取り込まれた文をqueued_commandの行で記録する（待ち行列の行が無い版では、これだけ）。印は打った時刻。
-      if (parsed?.type === "attachment" && parsed.attachment?.type === "queued_command") {
-        const text = typeof parsed.attachment.prompt === "string" ? parsed.attachment.prompt : "";
-        if (!taken && entry.needle && squeeze(text).includes(entry.needle)) taken = fate("same_turn", stamp);
-        else if (!text.startsWith("<task-notification>")) otherInput = true;
-        continue;
-      }
-      const prompt = claudePromptText(parsed);
-      if (prompt !== null) {
-        if (!taken && entry.needle && squeeze(prompt).includes(entry.needle)) taken = fate("next_turn", stamp);
-        else if (!prompt.startsWith("<task-notification>")) otherInput = true;
-        continue;
-      }
-      if (!taken || parsed?.type !== "assistant" || parsed.isSidechain === true) continue;
-      // Stopが来ない終わり方（APIエラー）は、今までの待ちと同じく、誤りとして返す。
-      const failed = claudeApiErrorFromLine(line);
-      if (failed && (failed.session_id === null || failed.session_id === meta.vendor_session_id)) {
-        const category = claudeFailureCategory(failed), limited = category === "rate_limited";
-        return {
-          ...observed(limited ? "rate_limited" : "error", null, taken), at: failed.at,
-          ...(limited ? { rate_limit: failed.text, reset_at: failed.at ? claudeLimitResetAt(failed.text, Date.parse(failed.at)) : null } : {}),
-          error: limited ? null : failed.text, error_kind: failed.status ? `http_${failed.status}` : null,
-          failure: { category, execution: "unknown", boundary: null, terminal: false, future_effects: "unknown" } };
-      }
-      const at = stamp ? Date.parse(stamp) : NaN;
-      for (const digest of claudeAnswerDigests(parsed.message?.content)) answers.set(digest, Number.isFinite(at) ? at : -Infinity);
-    }
-    const added = events.read();
-    if (added === null) {
-      events = new LineFollower(meta.event_file, 0);
-      stops.length = 0;
-      continue;
-    }
-    for (const line of added) {
-      if (!line.trim()) continue;
-      const done = deps.parseDone(line);
-      if (done) stops.push(done);
-    }
-    if (taken) {
-      for (const done of stops) {
-        const written = done.result_digest ? answers.get(done.result_digest) : undefined;
-        if (written === undefined) continue;
-        const at = Date.parse(done.at);
-        if (Number.isFinite(at) && at + CLAUDE_STOP_AFTER_ANSWER_SLACK_MS >= written) return observed("done", done, taken);
-      }
-    } else if (!record.behind && !events.behind) {
-      if (stops.length) {
-        // 番は終わったのに、文が取り込まれも次の番にもなっていない。
-        const ended = Date.parse(stops[0].at);
-        if (now() - (Number.isFinite(ended) ? ended : now()) >= STEER_AFTER_TURN_GRACE_MS) {
-          if (queued !== null || otherInput) return observed("done", stops[0], fate("unknown"));
-          // 次の番が動いている間は、その番の最初の行がまだ書かれていないだけかも知れない（行の印は始めた時刻で、書くのは後）。待つ。
-          if (certainlyIdle()) return observed("not_taken", null, fate("unknown"));
+        // 2.1.323以降は、取り込まれた文をqueued_commandの行で記録する（待ち行列の行が無い版では、これだけ）。印は打った時刻。
+        if (parsed?.type === "attachment" && parsed.attachment?.type === "queued_command") {
+          const text = typeof parsed.attachment.prompt === "string" ? parsed.attachment.prompt : "";
+          if (!taken && entry.needle && squeeze(text).includes(entry.needle)) taken = fate("same_turn", stamp);
+          else if (!text.startsWith("<task-notification>")) otherInput = true;
+          continue;
         }
-      } else if (queued === null && !otherInput && Number.isFinite(sentAt) && now() - sentAt >= STEER_NOT_TAKEN_GRACE_MS && certainlyIdle()) {
-        // 打った後、待ち行列の行も番を始めた文の行も無く、番ももう動いていない。文は会話へ入っていない（選ぶ画面に消えた、など）。
-        return observed("not_taken", null, fate("unknown"));
+        const prompt = claudePromptText(parsed);
+        if (prompt !== null) {
+          if (!taken && entry.needle && squeeze(prompt).includes(entry.needle)) taken = fate("next_turn", stamp);
+          else if (!prompt.startsWith("<task-notification>")) otherInput = true;
+          continue;
+        }
+        if (!taken || parsed?.type !== "assistant" || parsed.isSidechain === true) continue;
+        // Stopが来ない終わり方（APIエラー）は、今までの待ちと同じく、誤りとして返す。
+        const failed = claudeApiErrorFromLine(line);
+        if (failed && (failed.session_id === null || failed.session_id === meta.vendor_session_id)) {
+          const category = claudeFailureCategory(failed), limited = category === "rate_limited";
+          return {
+            ...observed(limited ? "rate_limited" : "error", null, taken), at: failed.at,
+            ...(limited ? { rate_limit: failed.text, reset_at: failed.at ? claudeLimitResetAt(failed.text, Date.parse(failed.at)) : null } : {}),
+            error: limited ? null : failed.text, error_kind: failed.status ? `http_${failed.status}` : null,
+            failure: { category, execution: "unknown", boundary: null, terminal: false, future_effects: "unknown" } };
+        }
+        const at = stamp ? Date.parse(stamp) : NaN;
+        for (const digest of claudeAnswerDigests(parsed.message?.content)) answers.set(digest, Number.isFinite(at) ? at : -Infinity);
       }
+      const added = events.read();
+      if (added === null) {
+        events = new LineFollower(meta.event_file, 0);
+        stops.length = 0;
+        continue;
+      }
+      for (const line of added) {
+        if (!line.trim()) continue;
+        const done = deps.parseDone(line);
+        if (done) stops.push(done);
+      }
+      if (taken) {
+        for (const done of stops) {
+          const written = done.result_digest ? answers.get(done.result_digest) : undefined;
+          if (written === undefined) continue;
+          const at = Date.parse(done.at);
+          if (Number.isFinite(at) && at + CLAUDE_STOP_AFTER_ANSWER_SLACK_MS >= written) return observed("done", done, taken);
+        }
+      } else if (!record.behind && !events.behind) {
+        if (stops.length) {
+          // 番は終わったのに、文が取り込まれも次の番にもなっていない。
+          const ended = Date.parse(stops[0].at);
+          if (now() - (Number.isFinite(ended) ? ended : now()) >= STEER_AFTER_TURN_GRACE_MS) {
+            if (queued !== null || otherInput) return observed("done", stops[0], fate("unknown"));
+            // 次の番が動いている間は、その番の最初の行がまだ書かれていないだけかも知れない（行の印は始めた時刻で、書くのは後）。待つ。
+            if (certainlyIdle()) return observed("not_taken", null, fate("unknown"));
+          }
+        } else if (queued === null && !otherInput && Number.isFinite(sentAt) && now() - sentAt >= STEER_NOT_TAKEN_GRACE_MS && certainlyIdle()) {
+          // 打った後、待ち行列の行も番を始めた文の行も無く、番ももう動いていない。文は会話へ入っていない（選ぶ画面に消えた、など）。
+          return observed("not_taken", null, fate("unknown"));
+        }
+      }
+      if (performance.now() >= rateLimitAt) {
+        rateLimitAt = performance.now() + AGENT_RATE_LIMIT_POLL_MS;
+        const limited = deps.rateLimit();
+        if (limited) return { ...observed("rate_limited", null, taken ?? fate("unknown")), rate_limit: limited };
+      }
+      if (performance.now() >= deadline) {
+        // A look (timeout 0) must not call the turn running while the backlog is unread: a steered turn's Stop can lie past one chunk.
+        if (timeoutSeconds === 0 && (record.behind || events.behind)) continue;
+        return observed(timeoutSeconds === 0 ? "running" : "timeout", null, taken ?? fate("unknown"));
+      }
+      let due = Infinity;
+      if (!taken) {
+        const unmatched = queued === null && !otherInput;
+        const ended = stops.length ? Date.parse(stops[0].at) : NaN;
+        if (Number.isFinite(ended)) due = onClock(ended + STEER_AFTER_TURN_GRACE_MS);
+        else if (!stops.length && unmatched && Number.isFinite(sentAt)) due = onClock(sentAt + STEER_NOT_TAKEN_GRACE_MS);
+        if (unmatched) due = Math.max(due, idleCheckAt);
+      }
+      await changes.next([metadataFile, transcript, meta.event_file], record.behind || events.behind ? 0 : Math.min(deadline, rateLimitAt, due));
     }
-    if (performance.now() >= rateLimitAt) {
-      rateLimitAt = performance.now() + AGENT_RATE_LIMIT_POLL_MS;
-      const limited = deps.rateLimit();
-      if (limited) return { ...observed("rate_limited", null, taken ?? fate("unknown")), rate_limit: limited };
-    }
-    if (performance.now() >= deadline) {
-      // A look (timeout 0) must not call the turn running while the backlog is unread: a steered turn's Stop can lie past one chunk.
-      if (timeoutSeconds === 0 && (record.behind || events.behind)) continue;
-      return observed(timeoutSeconds === 0 ? "running" : "timeout", null, taken ?? fate("unknown"));
-    }
-    await sleep(AGENT_DONE_POLL_MS);
-  }
+  } finally { changes.close(); }
 }
 
 // ---------------------------------------------------------------- 席の今の番

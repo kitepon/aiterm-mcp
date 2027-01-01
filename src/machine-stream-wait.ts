@@ -1,5 +1,5 @@
-// A machine seat's stream_read wait (Claude, Codex and ACP): read again when the seat's stream or state file changed, not on a clock.
-// Contract and diagrams: docs/architecture/claude-machine-stream.md "Waiting". Measured on all three OSes: Linux reports appends to a
+// A seat's waits (stream_read, completion): read again when a file of the seat changed, not on a clock.
+// Contract and diagrams: docs/architecture/claude-machine-stream.md "Waiting", main-thread-waits.md "Completion waits". Measured on all three OSes: Linux reports appends to a
 // directory watcher, macOS only to a watcher on the file itself, and Windows not at all for the host's open handle (so it compares sizes).
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -27,72 +27,117 @@ function watchDir(dir: string, listener: DirListener): () => void {
   };
 }
 
-const stamp = (file: string): string => {
+export const fileStamp = (file: string): string => {
   try { const s = fs.statSync(file); return `${s.ino}:${s.size}:${s.mtimeMs}`; } catch { return ""; }
 };
 const nextTurn = () => new Promise<void>(done => setImmediate(done));
 
+export interface FileChanges {
+  /**
+   * Resolves when a listed file changed since the last call returned, at `until` (performance.now(); Infinity for none), or on abort.
+   * Call it after each read: a file listed for the first time returns at once, so that nothing changed before the watch is missed.
+   */
+  next(files: readonly (string | null | undefined)[], until: number): Promise<void>;
+  close(): void;
+}
+
 /**
- * Calls `read` now, and again each time the stream or state file changed or the deadline came, until it returns a value
- * (`read` decides by the deadline itself). Where a file cannot be watched (Windows, a failed watcher) the size and time of both
- * files are compared every 100 ms, and they are read only when one differs.
+ * Where a file cannot be watched (Windows, a failed watcher, a directory that does not exist yet) its size and time are compared
+ * every 100 ms.
  */
-export async function readWhenChanged<T>(streamFile: string, stateFile: string, deadline: number, read: () => T | undefined): Promise<T> {
-  let answer = read();
-  if (answer !== undefined) return answer;
-  const names = [path.basename(streamFile), path.basename(stateFile)];
-  let changed = false, resume: (() => void) | undefined;
-  let streamWatch: fs.FSWatcher | undefined, leaveDir: (() => void) | undefined, tick: NodeJS.Timeout | undefined;
+export function fileChanges(signal?: AbortSignal): FileChanges {
+  interface Watched { watch?: fs.FSWatcher; ino?: number; leave?: () => void; seen?: string }
+  const watched = new Map<string, Watched>();
+  let changed = false, resume: (() => void) | undefined, tick: NodeJS.Timeout | undefined;
   // Resumed a turn later: libuv re-arms a macOS file watcher only after its callback returned.
   const wake = () => { changed = true; if (resume) setImmediate(resume); };
-  const compare = () => {
-    if (tick) return;
-    const now = () => `${stamp(streamFile)} ${stamp(stateFile)}`;
-    let seen = now();
-    tick = setInterval(() => { const next = now(); if (next !== seen) { seen = next; wake(); } }, 100);
+  const compare = (file: string, entry: Watched) => {
+    if (entry.seen !== undefined) return;
+    entry.seen = fileStamp(file);
+    tick ??= setInterval(() => {
+      for (const [path_, each] of watched) {
+        if (each.seen === undefined) continue;
+        const next = fileStamp(path_);
+        if (next !== each.seen) { each.seen = next; wake(); }
+      }
+    }, 100);
   };
-  /** True when the watcher was newly set, so the files are read again before waiting on it. */
-  const watchStream = (): boolean => {
-    if (streamWatch || tick) return false;
+  /** True when a watcher was newly set, so the files are read again before waiting on it. */
+  const watchFile = (file: string, entry: Watched): boolean => {
+    if (entry.seen !== undefined) return false;
+    let ino: number | undefined;
+    try { ino = fs.statSync(file).ino; } catch { /* gone or not created yet: the directory watcher reports it */ }
+    if (entry.watch && entry.ino === ino) return false;
+    entry.watch?.close();
+    entry.watch = undefined;
+    if (ino === undefined) return false;
     try {
-      streamWatch = fs.watch(streamFile, wake);
-      streamWatch.on("error", () => { compare(); wake(); });
+      entry.watch = fs.watch(file, wake);
+      entry.watch.on("error", () => { compare(file, entry); wake(); });
+      entry.ino = ino;
       return true;
     } catch (error) {
-      // Not created yet: the directory watcher reports its creation.
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") compare();
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") compare(file, entry);
       return false;
     }
   };
-  try {
-    if (process.platform === "win32") compare();
+  const add = (file: string): Watched => {
+    const entry: Watched = {};
+    watched.set(file, entry);
+    if (process.platform === "win32") compare(file, entry);
     else {
+      const name = path.basename(file);
       try {
-        leaveDir = watchDir(path.dirname(streamFile), (file, lost) => {
-          if (lost) compare();
-          if (file === null || names.includes(file)) wake();
+        entry.leave = watchDir(path.dirname(file), (changedName, lost) => {
+          if (lost) compare(file, entry);
+          if (changedName === null || changedName === name) wake();
         });
-      } catch { compare(); }
-      watchStream();
+      } catch { compare(file, entry); }
     }
-    for (;;) {
-      // libuv registers a macOS file watcher at its next poll; two turns pass one, so a change made before that is read below.
-      await nextTurn(); await nextTurn();
-      for (;;) {
-        changed = false;
-        if ((answer = read()) !== undefined) return answer;
-        if (watchStream()) break;
-        if (!changed) await new Promise<void>(done => {
-          const timer = setTimeout(done, Math.max(1, deadline - performance.now()));
-          resume = () => { clearTimeout(timer); done(); };
+    return entry;
+  };
+  signal?.addEventListener("abort", wake);
+  return {
+    async next(files, until) {
+      let fresh = false;
+      for (const file of files) {
+        if (!file) continue;
+        let entry = watched.get(file);
+        if (!entry) { entry = add(file); fresh = true; }
+        if (watchFile(file, entry)) fresh = true;
+      }
+      // libuv registers a macOS file watcher at its next poll; two turns pass one, so a change made before that is read next.
+      if (fresh) { await nextTurn(); await nextTurn(); }
+      else if (!changed && !signal?.aborted) {
+        let timer: NodeJS.Timeout | undefined;
+        await new Promise<void>(done => {
+          if (until !== Infinity) timer = setTimeout(done, Math.max(1, Math.min(until - performance.now(), 2 ** 31 - 1)));
+          resume = done;
         });
+        clearTimeout(timer);
         resume = undefined;
       }
+      changed = false;
+    },
+    close() {
+      resume = undefined;
+      signal?.removeEventListener("abort", wake);
+      for (const entry of watched.values()) { entry.watch?.close(); entry.leave?.(); }
+      watched.clear();
+      if (tick) clearInterval(tick);
+    },
+  };
+}
+
+/** Calls `read` now, and again each time the stream or state file changed or the deadline came, until it returns a value. */
+export async function readWhenChanged<T>(streamFile: string, stateFile: string, deadline: number, read: () => T | undefined): Promise<T> {
+  let answer = read();
+  if (answer !== undefined) return answer;
+  const changes = fileChanges();
+  try {
+    for (;;) {
+      await changes.next([streamFile, stateFile], deadline);
+      if ((answer = read()) !== undefined) return answer;
     }
-  } finally {
-    resume = undefined;
-    streamWatch?.close();
-    leaveDir?.();
-    if (tick) clearInterval(tick);
-  }
+  } finally { changes.close(); }
 }

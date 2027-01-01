@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {captureCodexRecoveryProof,captureCodexResumeProof,codexUntouchedSinceResume,readCodexResumeProof,codexResumeProofDigest,codexRootTranscript,codexBoundTranscript,
- latestCodexCompletion,codexCompletedTurnId,codexRunningTurn,codexInterruptionRecord,observeCodexDone,bindCodexTranscriptSession,
+ latestCodexCompletion,codexCompletedTurnId,codexRunningTurn,observeCodexDone,bindCodexTranscriptSession,
  codexTranscriptText} from '../dist/harnesses/codex.js';
 import {writeAgentMetadata,agentMetadataPath} from '../dist/agent-shared.js';
 import {writeAgentResumeRecipe,agentResumeRecipeDigest,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeNative,writeAgentResumeRecoveryOrigin,agentResumeRecordDigest} from '../dist/agent-lifecycle.js';
@@ -48,7 +48,6 @@ const lines=file=>fs.readFileSync(file,'utf8').trim().split('\n');
 test('resumed readers exclude historical completions and a delayed old turn, then accept only a new native turn',async()=>{
  const f=resumed();assert.equal(codexRootTranscript(f.next),f.file);assert.equal(codexBoundTranscript(f.next),f.file);
  assert.equal(latestCodexCompletion(f.next,lines),null);assert.equal(codexCompletedTurnId(f.next),null);
- assert.equal(codexInterruptionRecord(f.next),null);
  assert.throws(()=>codexTranscriptText(f.next,'original',lines,()=>{throw new Error('unavailable');},true),/unavailable/);
  f.append([f.event('task_complete','original')]);
  assert.equal(latestCodexCompletion(f.next,lines),null);assert.equal(codexCompletedTurnId(f.next),null);
@@ -56,7 +55,6 @@ test('resumed readers exclude historical completions and a delayed old turn, the
  f.append([f.event('task_started','resumed')]);assert.equal(codexRunningTurn(f.next),'resumed');
  f.append([f.event('task_complete','resumed')]);
  assert.equal(codexCompletedTurnId(f.next),'resumed');assert.equal(latestCodexCompletion(f.next,lines).turn_id,'resumed');
- assert.equal(codexInterruptionRecord(f.next).boundary.turn_id,'resumed');
  assert.equal((await observeCodexDone(f.next,0,0)).turn_id,'resumed');
  const proof=captureCodexResumeProof(f.next);assert.equal(proof.launch_id,f.next.launch_id);assert.equal(proof.last_turn_id,'resumed');
 });
@@ -75,7 +73,6 @@ test('a second resume carries the immediate predecessor proof without treating t
  const last={...f.next,launch_id:'c'.repeat(32),resumed_from:f.next.launch_id};
  assert.equal(codexRootTranscript(last),f.file);assert.equal(latestCodexCompletion(last,lines),null);
  f.append([f.event('task_started','third'),f.event('task_complete','third')]);
- assert.equal(codexInterruptionRecord(last).boundary.turn_id,'third');
 });
 test('a resumed launch follows /new only with the new marker, and rejects forked or foreign roots',()=>{
  const f=resumed(),ms=Date.now(),stamp=ms.toString(16).padStart(12,'0'),session=`${stamp.slice(0,8)}-${stamp.slice(8)}-7000-8000-111111111111`;
@@ -90,7 +87,6 @@ test('a resumed launch follows /new only with the new marker, and rejects forked
  const validFile=path.join(f.dir,'rollout-new-'+session+'.jsonl');write();fs.renameSync(file,validFile);
  assert.equal(bindCodexTranscriptSession(f.next),validFile);assert.equal(f.next.vendor_session_id,session);
  assert.equal(latestCodexCompletion(f.next,lines).turn_id,'new-root');
- assert.equal(codexInterruptionRecord(f.next).boundary.turn_id,'new-root');
  marker.payload.content[0].text='AITERM_AGENT_LAUNCH_ID='+'f'.repeat(32);
  fs.writeFileSync(validFile,[header,marker,{type:'turn_context',payload:{}}].map(JSON.stringify).join('\n')+'\n');
  assert.throws(()=>codexBoundTranscript(f.next),/AGENT_RESUME_UNCONFIRMED/);
@@ -136,7 +132,7 @@ test('an unfinished, forked, unmarked or ambiguous native root is not a resumabl
 });
 
 test('cold proof accepts an inherited root before a new task and never claims completion for an unfinished turn',()=>{
- const f=resumed();assert.equal(codexInterruptionRecord(f.next),null);
+ const f=resumed();
  const first=captureCodexRecoveryProof(f.next);assert.equal(first.cursor,fs.statSync(f.file).size);assert.equal(first.last_turn_id,'original');
  f.append([f.event('task_started','unfinished')]);
  const proof=captureCodexRecoveryProof(f.next);assert.equal(proof.last_turn_id,'unfinished');assert.ok(proof.cursor>first.cursor);

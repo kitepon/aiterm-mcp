@@ -38,7 +38,7 @@ BellTeamのCLI登録（BellTeam PR #1396 `cli-registration.md`「One writer per 
 
 ensureCodexParentSteerは指定home配下に絞った登録口で、既設定と公式statusが一致すればchanged=false、必要時にenableを呼ぶ。失敗はstatus=failed/reasonで返し、changed=falseだけから一切書込がなかったとは推定しない。native verifyや承認は作用を持つため、単なる読取としない。
 
-旧relayの保存・復元とOS adapterは [relay詳細](codex-relay-runtime.md) へ続く。native execution hook移行は [停止/管理](private-stop.md) のuntracked経路と区別する。
+旧relayの保存・復元とOS adapterは [relay詳細](codex-relay-runtime.md) へ続く。
 
 ## Updateの版と結果
 

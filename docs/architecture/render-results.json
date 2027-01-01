@@ -31,8 +31,8 @@
     },
     {
       "file": "current-overview.dot",
-      "width": 2960,
-      "height": 1417,
+      "width": 3935,
+      "height": 1475,
       "svg": true,
       "png": true
     },
@@ -94,36 +94,8 @@
     },
     {
       "file": "parent-delivery.dot",
-      "width": 1604,
-      "height": 1117,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "private-admission.dot",
-      "width": 1341,
-      "height": 1105,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "private-foundation.dot",
-      "width": 1560,
-      "height": 775,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "private-parent.dot",
-      "width": 1461,
-      "height": 924,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "private-stop.dot",
-      "width": 1876,
-      "height": 571,
+      "width": 1772,
+      "height": 1156,
       "svg": true,
       "png": true
     },
@@ -143,8 +115,8 @@
     },
     {
       "file": "runtime-errors.dot",
-      "width": 1232,
-      "height": 787,
+      "width": 2104,
+      "height": 836,
       "svg": true,
       "png": true
     },

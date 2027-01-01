@@ -11,8 +11,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import stringWidth from 'string-width';
 import { AitermError, NativeIdentityError, PaneReadFailure, ptyDependencyError, setNativeIssuanceProbe } from "./errors.js";
 import { freshShared, spawnCollect } from "./spawn-collect.js";
-import { guardTmuxExecution, beforeExecutionEffect, hasExecutionCreationScope, prepareExecutionCreation, captureExecutionCreatedNative } from "./execution-effect.js";
-import { ExecutionError } from "./execution-wire.js";
+import { beforeConfigurationEffect, hasConfigurationEffects } from "./configuration-effect.js";
 
 import { parseNativeSessionReceipt, nativePaneTarget, nativeSessionTarget, nativeSessionCondition, type NativeSessionReceipt } from "./native-session.js";
 import { helperExecutable } from "./windows-exec.js";
@@ -62,9 +61,20 @@ function verifyNativeTarget(frame: NativeTarget): void {
   frame.checking = true;
   try { frame.verify(); } catch (error) { if (error instanceof NativeIdentityError && frame.issuance.issued) error.inputIssued = true; throw error; } finally { frame.checking = false; }
 }
+const CONFIGURATION_SAFE_COMMANDS = new Set(["list-sessions", "list-commands", "list-panes", "list-windows", "has-session", "display-message",
+  "capture-pane", "show-environment", "show-options"]);
+/** A tracked configuration request refuses every later terminal effect once it is terminal. */
+function refuseTerminalConfigurationEffects(args: string[]): void {
+  if (!hasConfigurationEffects()) return;
+  for (let start = 0; start < args.length;) {
+    if (!CONFIGURATION_SAFE_COMMANDS.has(args[start])) beforeConfigurationEffect();
+    const end = args.indexOf(";", start);
+    start = end < 0 ? args.length : end + 1;
+  }
+}
 const INPUT_COMMANDS = new Set(["send-keys", "paste-buffer", "load-buffer", "set-buffer"]);
 
-/** Target routing only: guardTmuxExecution still owns every effect authorization. */
+/** Target routing only. */
 export function withNativeSessionTarget<T>(target: NativeSessionReceipt, verify: () => void, body: () => T, allowExitedPane = false): T {
   const enclosing = nativeTargets.getStore();
   if (enclosing && JSON.stringify(enclosing.target) !== JSON.stringify(target)) throw nativeTargetUnavailable("enclosing_target_differs");
@@ -651,8 +661,8 @@ function runTmux(
   session?: NodeJS.ProcessEnv,
   deadline?: number,
 ): { code: number; stdout: string; stderr: string } {
-  // Authorize the logical/native session before routing it to its pinned pane.
-  args = nativeSessionArgs(guardTmuxExecution(args));
+  refuseTerminalConfigurationEffects(args);
+  args = nativeSessionArgs(args);
   if (!isWin) args = exactTmuxTargets(args);
   // Setting (not appending) one option is idempotent, so a lost option name can be issued again.
   const optionSet = (args[0] === "set-option" || args[0] === "set-window-option") && !args.includes(";") && !args.includes("-a");
@@ -741,7 +751,8 @@ export function exactTmuxTargets(args: string[]): string[] {
 
 /** A read-only tmux command (display-message and the like) that does not block the event loop. Same routing, guards and failures as tmux(). */
 export async function tmuxReadAsync(...input: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const targeted = nativeSessionArgs(guardTmuxExecution(input));
+  refuseTerminalConfigurationEffects(input);
+  const targeted = nativeSessionArgs(input);
   const args = nativeConditionalArgs(isWin ? targeted : exactTmuxTargets(targeted));
   let bin: string, argv: string[];
   if (isWin) { ensureWinPsmux(true); bin = psmuxBin(); argv = ["-L", WIN_NS, ...args]; }
@@ -765,7 +776,6 @@ export function sessionPaneReader(): (name: string) => Promise<{ code: number; s
   let read: ReturnType<typeof listPanesShared> | undefined;
   return async name => {
     if (isWin || nativeTargets.getStore()) return tmuxReadAsync("display-message", "-p", "-t", `=${name}:`, "#{pane_pid}\t#{pane_dead}");
-    guardTmuxExecution(["list-panes", "-a"]);
     return paneOf(await (read ??= listPanesShared()), name);
   };
 }
@@ -940,7 +950,7 @@ export function sendPsmuxPayload(
 ): { code: number; stdout: string; stderr: string } {
   if (!isWin) return { code: 1, stdout: "", stderr: "psmux direct send is Windows-only" };
   ensureWinPsmux(observe);
-  beforeExecutionEffect(sessionName);
+  beforeConfigurationEffect();
   const frame = nativeTargets.getStore();
   if (frame && (!frame.target || frame.session !== sessionName)) throw nativeTargetUnavailable("send_target_differs");
   if (frame) verifyNativeTarget(frame);
@@ -1105,14 +1115,9 @@ export function tmuxNewSession(
   launch: { args: string[]; shell: string },
   registered: string[] = [],
 ): { code: number; stdout: string; stderr: string } {
-  const guarded = hasExecutionCreationScope();
   const pinned = nativeTargets.getStore()?.created !== undefined;
-  // Windows per-session server creation needs a separate native-owner proof.
-  // The legacy public launcher is unchanged.
-  let cold = false;
-  if (guarded) { if (isWin) throw new ExecutionError("EXECUTION_UNSUPPORTED"); cold = prepareExecutionCreation(); }
   const printNative = pinned ? ["-P", "-F", "#{session_id}\t#{session_name}\t#{pid}\t#{pane_id}\t#{pane_pid}"]
-    : guarded || !isWin ? ["-P", "-F", "#{session_id}\t#{session_name}\t#{pid}"] : [];
+    : !isWin ? ["-P", "-F", "#{session_id}\t#{session_name}\t#{pid}"] : [];
   const witness = nativeTargets.getStore()?.setup;
   if (witness) printNative.push("-n", witness.window);
   if (isWin) {
@@ -1127,20 +1132,11 @@ export function tmuxNewSession(
       // Existing psmux 3.3.8 registry protection must run before identity reads can trigger registry reaping.
       openPsmuxServerToDesktop(name);
     }
-    if (guarded && (result.code === 0 || result.stdout)) captureExecutionCreatedNative(result.stdout);
     if (pinned && (result.code === 0 || result.stdout)) captureNativeSessionReceipt(result);
     return result;
   }
   const env = sessionCallerEnvironment();
   const command = paneCommandArgs(launch.shell);
-  if (cold) {
-    // With no server, there is no global environment to adjust. The first
-    // new-session inherits this caller's environment and prints its native ID
-    // and newly created server PID for the guarded receipt proof.
-    const r = runTmux(observe, undefined, ["new-session", "-d", "-s", name, ...printNative, ...launch.args, ...command], env);
-    if (r.code === 0 || r.stdout) captureExecutionCreatedNative(r.stdout);
-    return r;
-  }
   const wildcard = tmuxHasSessionEnvironmentFlags();
   // tmux は起動時に PWD を共通環境へ足す。
   const others = new Set(["PWD"]);
@@ -1151,35 +1147,31 @@ export function tmuxNewSession(
       "new-session", "-d", "-s", name, ...printNative, ...launch.args, ...command, ";",
       "set-option", "-gu", "update-environment",
     ], env);
-    // A guarded creation has one issue slot, so it is never re-issued.
-    if (!guarded) {
-      const lost = r.code !== 0 && lostOptionName(r.stderr);
-      // -P prints at least a newline: no output and a proven absent name mean the first command failed.
-      if (lost && !r.stdout && stalls < NATIVE_UNEVALUATED_TRIES && nativeSessionProvenAbsent(name)) {
-        stalls++; attempt--;
-        pauseForStall();
-        continue;
+    const lost = r.code !== 0 && lostOptionName(r.stderr);
+    // -P prints at least a newline: no output and a proven absent name mean the first command failed.
+    if (lost && !r.stdout && stalls < NATIVE_UNEVALUATED_TRIES && nativeSessionProvenAbsent(name)) {
+      stalls++; attempt--;
+      pauseForStall();
+      continue;
+    }
+    // With output the session exists and only the closing restore was lost.
+    if (lost && r.stdout && runTmux(false, undefined, ["set-option", "-gu", "update-environment"]).code === 0)
+      r = { code: 0, stdout: r.stdout, stderr: "" };
+    if (r.code === 0) {
+      if (witness && !NAMELESS_RECEIPT.test(r.stdout)) {
+        try { parseNativeSessionReceipt(r.stdout); } catch { r = { ...r, stdout: witnessReceipt(witness.window) ?? r.stdout }; }
       }
-      // With output the session exists and only the closing restore was lost.
-      if (lost && r.stdout && runTmux(false, undefined, ["set-option", "-gu", "update-environment"]).code === 0)
-        r = { code: 0, stdout: r.stdout, stderr: "" };
-      if (r.code === 0) {
-        if (witness && !NAMELESS_RECEIPT.test(r.stdout)) {
-          try { parseNativeSessionReceipt(r.stdout); } catch { r = { ...r, stdout: witnessReceipt(witness.window) ?? r.stdout }; }
+      if (NAMELESS_RECEIPT.test(r.stdout)) {
+        if (stalls < NATIVE_UNEVALUATED_TRIES && closeNameless(r.stdout, witness?.window)) {
+          stalls++; attempt--;
+          pauseForStall();
+          continue;
         }
-        if (NAMELESS_RECEIPT.test(r.stdout)) {
-          if (stalls < NATIVE_UNEVALUATED_TRIES && closeNameless(r.stdout, witness?.window)) {
-            stalls++; attempt--;
-            pauseForStall();
-            continue;
-          }
-          return { code: 1, stdout: "", stderr: "tmux created the session without its name" };
-        }
+        return { code: 1, stdout: "", stderr: "tmux created the session without its name" };
       }
     }
     // Bind only the ID printed by this exact create command. Target-specific
     // setup runs later through that native ID, never a fresh same-name lookup.
-    if (guarded && (r.code === 0 || r.stdout)) captureExecutionCreatedNative(r.stdout);
     if (pinned && (r.code === 0 || r.stdout)) captureNativeSessionReceipt(r);
     if (r.code !== 0) {
       // 途中の命令が失敗すると、後続の命令は実行されない。差し替えた設定を戻す。
@@ -1188,8 +1180,8 @@ export function tmuxNewSession(
     }
     const registeredResult = registerSessionEnvironment(observe, name, registered);
     if (registeredResult.code !== 0) {
-      // A pinned or guarded creation is rolled back by its own owner.
-      if (!guarded && !pinned) runTmux(false, undefined, ["kill-session", "-t", `=${name}`]);
+      // A pinned creation is rolled back by its own owner.
+      if (!pinned) runTmux(false, undefined, ["kill-session", "-t", `=${name}`]);
       return registeredResult;
     }
     // 共通環境の名前が、どれも session 側で上書きか消去になっていることを確かめる。別の呼び出し元が同時に
@@ -1199,7 +1191,7 @@ export function tmuxNewSession(
     const uncovered = shared?.filter(key => !own.has(key));
     if (uncovered?.length === 0) return r;
     runTmux(false, undefined, ["kill-session", "-t", `=${name}`]);
-    if (guarded || pinned || !uncovered || attempt >= 2) {
+    if (pinned || !uncovered || attempt >= 2) {
       return { code: 1, stdout: "", stderr: "Destroyed the session because the shared environment variables could not be removed from it" };
     }
     for (const key of uncovered) others.add(key);

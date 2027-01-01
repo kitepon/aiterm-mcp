@@ -6,9 +6,23 @@ import { AitermError } from "./errors.js";
 import { remoteTargetSchema } from "./remote-contract.js";
 import { claudeParentSchema } from "./claude-parent-receiver.js";
 import { cursorParentSchema } from "./cursor-parent-receiver.js";
-import { executionRequestSchema } from "./execution-contract.js";
-import { parentSourceSchema } from "./execution-parent-source.js";
+import { executionRequestSchema, executionPointSchema } from "./execution-contract.js";
 import { executionActorSchema } from "./execution-inventory.js";
+
+// Only for records the removed execution tracking wrote (before 0.70.104), so that they still parse.
+const identity = z.object({ pid: z.number().int().positive(), started_identity: z.string().min(1).max(256) }).strict();
+const endpoint = z.discriminatedUnion("vendor", [
+  z.object({ vendor: z.literal("codex"), thread_id: z.uuid() }).strict(),
+  z.object({ vendor: z.literal("claude"), session_id: z.uuid(), request_id: z.string().regex(/^[A-Za-z0-9_-]{1,160}$/) }).strict(),
+  // Cursor's MCP ingress has no native conversation ID. It stays absent here;
+  // the later hook/delivery binding must independently prove that endpoint.
+  z.object({ vendor: z.literal("cursor") }).strict(),
+]);
+const parentSourceSchema = z.object({
+  schema: z.literal("aiterm.parent-source.v1"), request: executionRequestSchema.options[4],
+  source: executionPointSchema, client_name: z.string().min(1).max(256),
+  mcp_process: identity, harness_process: identity, endpoint,
+}).strict();
 
 export const failureObservationSchema = z.object({
   category: z.enum(["capacity", "rate_limited", "transient", "authentication", "other", "auth_required", "error"]),

@@ -2,7 +2,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AitermError, AgentMetadataError, NativeIdentityError } from "./errors.js";
-import { executionNativeBindingSchema } from "./execution-close.js";
 import { OPERATION_ID_RE, agentManagedClaudeSettingsPath, agentClaudeResultPath, agentClaudeCallerPromptPath, agentClaudeCallerMcpPath } from "./harnesses/claude.js";
 import { agentCodexCallerPromptPath, agentCodexCallerMcpPath } from "./harnesses/codex.js";
 import { resolveAndValidateGrokAuth, agentGrokCallerPromptPath, agentGrokCallerAgentPath } from "./harnesses/grok.js";
@@ -123,14 +122,11 @@ export function loadAgentMetadata(name: string): AgentMetadata {
   const deliveryFields = m.initial_prompt_delivery === undefined ? {} : {
     initial_prompt_delivery: m.initial_prompt_delivery, initial_prompt_cursor: m.initial_prompt_cursor,
   };
-  const parsedNative = m.execution_native === undefined ? null : executionNativeBindingSchema.safeParse(m.execution_native);
-  if (parsedNative && !parsedNative.success) throw new AgentMetadataError("Invalid agent native binding", 2);
   if (m.windows_launch_exit_tracked !== undefined && m.windows_launch_exit_tracked !== true)
     throw new AgentMetadataError("Invalid Windows launch exit metadata", 2);
   const executableFields = {
     ...(m.windows_launch_exit_tracked === true ? { windows_launch_exit_tracked: true as const } : {}),
     ...(m.agent_executable === undefined ? {} : { agent_executable: m.agent_executable }),
-    ...(parsedNative?.success ? { execution_native: parsedNative.data } : {}),
   };
   // 席のファストの状態と、起動・設定替えで渡したmodel（ADR 0114）。この項目より前の版が書いた控えには無い。
   const fastFields = {

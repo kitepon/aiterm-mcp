@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import * as core from "../dist/core.js";
 import { AcpMachineHost } from "../dist/acp-machine-host.js";
-import { agentsDir, agentWaitLockPath, cachedRecord, forgetRecord, writeJson0600 } from "../dist/agent-shared.js";
+import { agentsDir, cachedRecord, forgetRecord, writeJson0600 } from "../dist/agent-shared.js";
 import { scanWindow } from "../dist/pty-output.js";
 
 const skip = process.platform === "win32" && "POSIX temp and HOME layout";
@@ -157,10 +157,6 @@ test("F3 / AP4-04: only machine artifacts two or more launches old are pruned, a
   core.pruneMachineGenerations(name);
   assert.deepEqual(left(), made, "resume not settled");
   fs.rmSync(file(`${name}.${previous}.resume-attempt.json`));
-  writeJson0600(agentWaitLockPath(name, old), { pid: process.pid, at: new Date().toISOString() });
-  core.pruneMachineGenerations(name);
-  assert.deepEqual(left(), made, "a live wait on the old launch");
-  fs.rmSync(agentWaitLockPath(name, old));
   core.pruneMachineGenerations(name);
   assert.deepEqual(left(), made.slice(2));
 });

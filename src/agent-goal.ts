@@ -113,9 +113,7 @@ export async function manageAgentGoal(input: AgentGoalInput, runtime: AgentGoalR
         if (value.goal && value.goal.threadId !== threadId) throw new Error("goal_thread_mismatch");
         return value.goal;
       };
-      if (!(await same())) return { ...result, reason: "generation_replaced" };
       const before = await read();
-      if (!(await same())) return { ...result, reason: "generation_replaced" };
       Object.assign(result, { availability: "available", capabilities: supported, goal: before,
         binding: { session_id: target.session_id, launch_id: target.launch_id, thread_id: threadId },
         readback: "confirmed", outcome: "observed", reason: "native_goal_observed" });
@@ -161,7 +159,6 @@ export async function manageAgentGoal(input: AgentGoalInput, runtime: AgentGoalR
         // UI preparation may have taken time. Do not restore a stale snapshot.
         try {
           const current = await read();
-          if (!(await same())) throw new Error("generation_replaced");
           return { ...result, goal: current, outcome: error.outcome, readback: "confirmed", reason: error.reason };
         } catch {
           return { ...result, outcome: error.outcome, readback: "failed", reason: error.reason };
@@ -173,10 +170,8 @@ export async function manageAgentGoal(input: AgentGoalInput, runtime: AgentGoalR
         if (ack.goal.threadId !== threadId) throw new Error("goal_thread_mismatch");
       }
       result.mutation = "acknowledged";
-      if (!(await same())) return { ...result, outcome: "outcome_unknown", readback: "failed", reason: "generation_replaced_after_mutation" };
       try {
         const after = await read();
-        if (!(await same())) return { ...result, outcome: "outcome_unknown", readback: "failed", reason: "generation_replaced_after_readback" };
         result.goal = after;
         const matches = input.action === "clear" ? after === null : after !== null
           && (input.objective === undefined || after.objective === input.objective)

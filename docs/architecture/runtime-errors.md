@@ -30,7 +30,7 @@ MCP診断は別workerのexact小結果を待ち、timeout/未知schema/巨大std
 
 送信はreport_idと累計snapshotを固定し、timestamp+body SHAに署名する。ES256では秘密鍵は端末に無く、認証仲介の`auth sign <品目>`へ「ts\n本文SHA-256のhex」を渡し、base64の生r‖s（64バイト）を受けて`Authorization: BugHub-ES256 key_id, ts, sig`にする。呼び出しは、container・main-serverでは設定の`cwd`で直接、rabbit・Mac・foxでは`ssh <設定のtarget>`でmain-serverの`cwd`へ入って行う（品目・folder・命令は設定の厳しい正規表現で縛り、shellへ渡す文字を絞る。入力は一時fileからのredirect。Windowsのsshはpipeで止まる）。署名できなければ`signing_unavailable`で何も進めない。HTTP200だけでackせず、accepted=true・同report_id・応答署名（ES256はBugHubの公開鍵で`report_id\nreceived_at`を確かめる。HMAC予備は従来どおり）を照合した時だけsnapshot cursorをackする。途中に新しい発生があれば後のsequenceは未受領として残る。timeout/通信断/署名不明/5xxはdelivery_unknown、429はrate_limited、401/403はcredential更新まで自動halt（skew例外あり）。
 
-manual最短1分/auto1時間、送信mutexの2分stale引取は**reporter専用**。execution/native lock回復へ同じ時間基準を流用しない。受領不明時はackを進めず、次機会に現累計を新report_idで送る。これは本文配送再送とは違い、累計報告の既契約である。
+送信の最短間隔はmanual 1分/auto 1時間（報告状態の最終試行時刻）と、受領済みcursor。送信lockは持たないので、同時に起きたreporterは同じ累計を別のreport_idで送り得る。受領不明時はackを進めず、次機会に現累計を新report_idで送る。これは本文配送再送とは違い、累計報告の既契約である。
 
 CLIのsnapshot/ack/resolve/reopen/report/reportingは別作用を持つ。operator_resolvedは人の記録状態で、自動修理や再試験成功の証明ではない。未知例外は固定codeへ射影し、資格/保存本文を反射しない。Windows73failとの因果照合は未完、今回runtime試験/報告通信0。
 

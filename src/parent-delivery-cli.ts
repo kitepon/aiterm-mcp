@@ -32,17 +32,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const USAGE = "usage: aiterm-parent-delivery provider | codex <verify|submit|state> --thread <uuid> [--delivery <uuid>] [--text-file <file|->] [--codex-home <dir>]";
 
 class UsageError extends Error {}
-/** 同じ配送idの本文が、もう配送の記録にある。送り直しで同じ回答が2回届く事を止める。 */
-class DuplicateError extends Error {}
-
-/** この配送idの所有記録（送る途中・hookが取り出した後）が、Aitermのhookの置き場に残っているか。hookを入れていない環境には記録が無い。 */
-function deliveryRecorded(target: CodexParent, delivery: string): boolean {
-  const root = codexHookDirectory();
-  if (!fs.existsSync(path.join(root, "inputs")) || !fs.existsSync(target.codex_home)) return false;
-  const directory = codexInputDirectory(root, target.codex_home, target.thread_id);
-  return ["pending", "claims"].some(kind => fs.existsSync(path.join(directory, kind, `${delivery}.json`)));
-}
-
 function option(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
   if (index < 0) return undefined;
@@ -173,8 +162,6 @@ export async function runParentDelivery(argv: string[]): Promise<object> {
       if (source === undefined) throw new UsageError(`--text-file is required. ${USAGE}`);
       const text = await readText(source);
       if (text.length === 0) throw new UsageError("The body is empty. No string was sent.");
-      // 配送idは本文ごとに新しいUUID。同じidをもう一度受けると、同じ回答が2回届く。
-      if (deliveryRecorded(target, delivery)) throw new DuplicateError("A body with the same delivery id has already been accepted. No string was sent.");
       return await submitCodexParentAnswer(target, delivery, text);
     }
     case "state": {
@@ -210,11 +197,10 @@ if (isDirectExecution() && process.argv.length === 3 && ["--help", "-h"].include
     const value = error as { delivery_code?: unknown; outcome_unknown?: unknown; message?: unknown };
     const delivery = typeof value?.delivery_code === "string" ? value.delivery_code : null;
     const usage = error instanceof UsageError;
-    const duplicate = error instanceof DuplicateError;
     process.stdout.write(JSON.stringify({
       ok: false, schema: PARENT_DELIVERY_SCHEMA,
-      code: delivery ?? (usage ? "PARENT_DELIVERY_USAGE" : duplicate ? "PARENT_DELIVERY_DUPLICATE" : "PARENT_DELIVERY_FAILED"),
-      message: delivery || usage || duplicate ? String(value.message) : "aiterm-parent-delivery: operation failed",
+      code: delivery ?? (usage ? "PARENT_DELIVERY_USAGE" : "PARENT_DELIVERY_FAILED"),
+      message: delivery || usage ? String(value.message) : "aiterm-parent-delivery: operation failed",
       outcome_unknown: value?.outcome_unknown === true,
     }) + "\n");
     process.exitCode = 1;

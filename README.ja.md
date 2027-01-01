@@ -227,7 +227,7 @@ diagnostics、recovery、update、releaseを所有します。このREADMEと[�
 
 28ツール: 1個の永続端末を開いて操作・観測する7つのPTYツール（`pty_open`／`pty_send`／`pty_read`／`pty_key`／`pty_close`／`pty_list`／`pty_observe`）。正規のagent起動入口`agent_launch`は、実行基盤harnessをmodelと別に選ぶ。対象はClaude Code、Codex CLI、Grok CLI、Cursor Agent CLI、Antigravity CLIで、対話TUI（`claude-code`／`codex-cli`／`grok-cli`／`cursor-cli`／`antigravity-cli`）と、プロトコルの行をデータのまま受け渡すmachine席（`claude-machine`／`codex-machine`／`grok-machine`／`cursor-machine`／`antigravity-machine`、およびOpenCode用の`opencode-machine`。OpenCodeにTUI harnessはない）がある。ほかに移行用の旧3alias、`agent_models`、`agent_configure`、`agent_goal`、`agent_auth`、`agent_approval`、`claude_turn`、`claude_approval`、`agent_wait`（1席のターン終了を待つ）、`agent_stop`（指定sessionとその呼出先へ末端から通常の停止キーを送る。端末の席はそのSSHで。`pause_goals`は利用者のgoalの出所がある時だけ）、`stream_read`／`stream_send`（machine席のデータ路。プロトコルの生の行を読み、`expected_launch_id`を指定して回答先の起動を固定できる）、`image_read`／`image_put`（席の端末にある画像を読む／Aiterm同士の画像中継）、`ensure_forward`／`release_forward`／`forward_status`（逆向きSSH転送を切り離したprocessで保ち、相手側のportを返す）、`diagnostics`。backendはPOSIXのtmux／Windows nativeのpsmuxなので、MCPサーバやAIクライアントが再起動してもsessionは生き残る。
 
-**状態:** 開発継続中 · 現行公開版 **v0.70.213** · 動作対象は Linux · WSL2 · macOS · Windows ネイティブ · MIT · [変更履歴](CHANGELOG.md)。
+**状態:** 開発継続中 · 現行公開版 **v0.70.214** · 動作対象は Linux · WSL2 · macOS · Windows ネイティブ · MIT · [変更履歴](CHANGELOG.md)。
 
 ### 更新と巻き戻し
 
@@ -514,7 +514,7 @@ processの数は0.48.0以前が起動したagentも）。別端末が旧版の�
 起きている。`disabled`＝公式キューだけで、ターンが終わってから届く）。`codex submit --thread <uuid> --delivery <uuid> --text-file <file|->`は
 本文を一度だけ渡し、公式キューの受付IDを返す。`codex state --thread <uuid> --delivery <uuid>`は届き方の事実を返す（`hook:"emitted"`と
 `turn_id`＝hookがそのターンへ本文を入れた。`queued`＝今も公式キューにあるか）。結果は1行のJSONで、失敗は
-`{ok:false, code, message, outcome_unknown}`とexit 1。同じ配送IDの2回目は`PARENT_DELIVERY_DUPLICATE`で断る。対象はCodexの親だけ。
+`{ok:false, code, message, outcome_unknown}`とexit 1。配送IDは本文ごとに新しくする。対象はCodexの親だけ。
 命令の場所は`aiterm-setup`が`~/.config/aiterm-mcp/delivery-provider.json`へ残す。Nodeの製品は`aiterm-steer-delivery`（0.3.0以上）の
 `submitCodexParentAnswerViaAiterm`などから呼べる。
 

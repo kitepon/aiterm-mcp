@@ -1,7 +1,7 @@
 // Stop-button path: one read-only graph snapshot, postorder normal CLI cancel keys.
 // No graph writes, journal, drain, actor cleanup, polling or automatic retry.
 import { z } from "zod";
-import { executionLaunchSchema, unfinishedExecutionRelations } from "./execution-contract.js";
+import { executionLaunchSchema } from "./execution-contract.js";
 
 const session = executionLaunchSchema.shape.session_id;
 export const immediateStopInputSchema = z.object({
@@ -14,20 +14,15 @@ export const immediateStopResultSchema = z.object({
   targets: z.array(z.object({ session_id: session, status: z.enum(["sent", "failed", "idle"]), error: z.string().optional(),
     goal_pause: goalPauseStatusSchema.optional(), goal_error: z.string().optional() }).strict()),
 }).strict();
-type Relations = ReturnType<typeof unfinishedExecutionRelations>;
 export interface ImmediateStopDependencies {
-  relations?(): Relations;
-  children?(): { parent: string; child: string }[];
+  children(): { parent: string; child: string }[];
   currentLaunchId(sessionId: string): string | null;
   sendKey(sessionId: string, expectedLaunchId?: string): unknown;
 }
 function stopPlan(input: unknown, dependencies: ImmediateStopDependencies) {
   const args = immediateStopInputSchema.parse(input), roots = [...new Set(args.session_ids ?? [args.session_id!])];
-  let relations: Relations = [], children: { parent: string; child: string }[] = [], graphUnavailable = false;
-  try {
-    if (dependencies.children) children = dependencies.children();
-    else if (dependencies.relations) relations = unfinishedExecutionRelations(dependencies.relations());
-  }
+  let children: { parent: string; child: string }[] = [], graphUnavailable = false;
+  try { children = dependencies.children(); }
   catch { graphUnavailable = true; }
   const ordered: { session_id: string; launch_id?: string }[] = [], visited = new Set<string>(), sent = new Set<string>();
   const links: { parent: string; child: string }[] = [];
@@ -37,11 +32,6 @@ function stopPlan(input: unknown, dependencies: ImmediateStopDependencies) {
     visited.add(key);
     for (const child of children) if (child.parent === name) {
       links.push({ parent: name, child: child.child }); visit(child.child);
-    }
-    for (const edge of relations) if (edge.source?.launch.session_id === name
-      && (!launchId || edge.source.launch.launch_id === launchId) && edge.target) {
-      links.push({ parent: name, child: edge.target.launch.session_id });
-      visit(edge.target.launch.session_id, edge.target.launch.launch_id);
     }
     if (!sent.has(name)) { sent.add(name); ordered.push({ session_id: name, ...(launchId ? { launch_id: launchId } : {}) }); }
   };

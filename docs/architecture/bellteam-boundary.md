@@ -100,7 +100,7 @@ BellTeamは今までどおり `pty_send` に `image:[本体の上の絶対path]`
 
 | BellTeam側（担当） | 呼ぶAitermの部品 | 段階 | Aitermが外す条件 |
 | --- | --- | --- | --- |
-| `execution-bridge.mjs`（キロ。本番では `executionBridge: null`、試験だけ） | `agent_execution`、`agent_execution_roots`、execution store（`execution-*.ts` の大半） | 1b | 済み: キロ氏の1a（BellTeam PR #2368）が本番で動き、Aiterm側は0.70.104で削除。消した物と残した物は [private-execution.md](private-execution.md) の頭 |
+| `execution-bridge.mjs`（キロ。本番では `executionBridge: null`、試験だけ） | `agent_execution`、`agent_execution_roots`、execution store（`execution-*.ts` の大半） | 1b | 済み: キロ氏の1a（BellTeam PR #2368）が本番で動き、Aiterm側は0.70.104で削除 |
 | なし（`src` に呼び手なし。他製品の呼び手も確認できず） | `throughline_source_session` / `throughline_supplement_file` | 1 | 外さない。BellTeamの名前を持たない汎用のforkとして残す（トロニー氏の裁定） |
 | `remote-seats.mjs`（キロ・クラスト） | `mcp_config` の席への道の書き換え（`rewriteSeatMcpConfig`、`agent_launch` の `terminal` 入力の中の `ensureSeatForward` 呼び出し、`seatIngressPort`） | 2 | **済み（0.70.119で削除）**: BellTeamが `ensure_forward` を先に呼んで最終のconfigを作る形が本番で動いた（0.70.114、キロ氏）。`ensure_forward` と `ensureSeatForward`（R26の入口の中身）は残す。`terminal` 入力へ戻す手段（`set_terminal_launch_input input=terminal`）はこの版で無くなる（トロニー氏 a532b2 4番、キロ氏の了承 2026-11-27）。端末の席の仕組み一式はb4でクラスト氏へ |
 | `#seatTurns`・route resume（キロ） | `pty_list` の `seat_turns` / `route_since` / `unread` | 3 | **済み（0.70.119で削除）**: 0.70.108で番と `own_work` を `sessions[]` へ汎用の名前で足し、0.70.118で実行中の `turn` に `wait_process` も足した。BellTeamは席の一覧を `sessions[]`、`route_since` を `forward_status`/`ensure_forward` の `ready_at` から作り、影の比較で差が0（トロニー氏の裁定 2026-11-27、main a571977c）。`_meta["aiterm/seat_turns"]`、その中継（端末ごとの `pty_list` 中継）、`route_since`、`unread` を外した。`interim_from` と `own_work` はAitermに残す（汎用の事実） |

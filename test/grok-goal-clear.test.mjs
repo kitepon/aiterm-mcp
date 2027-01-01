@@ -6,9 +6,9 @@ const session='439cd90a-b8a4-436d-b093-63f0d8ce5096';
 const state=JSON.parse(fs.readFileSync(new URL('./fixtures/grok-goal-paused-snapshot.json',import.meta.url),'utf8'));
 const goal={kind:'grok-cli',native:state,current_status:{source:'/goal status',status:'UserPaused',phase:'Idle',tokens_used:4906,elapsed_display:'14s'}};
 const input={session_id:'grok',launch_id:'a'.repeat(32),expected_thread_id:session,action:'clear'};
-function fixture({ready=true,failure=null,replace=false}={}){
+function fixture({ready=true,failure=null}={}){
  let reads=0,calls=0,current=goal;const target={...input,harness:'grok-cli',vendor_session_id:session};
- const runtime={resolve:()=>replace&&calls?null:target,read:async()=>{reads++;return {current};},canClear:()=>ready,clear:async()=>{calls++;if(failure)throw failure;current=null;}};
+ const runtime={resolve:()=>target,read:async()=>{reads++;return {current};},canClear:()=>ready,clear:async()=>{calls++;if(failure)throw failure;current=null;}};
  return {runtime,reads:()=>reads,calls:()=>calls};
 }
 test('Grok user clear is issued once and acknowledged only after authoritative current null',async()=>{
@@ -23,9 +23,7 @@ test('Grok clear refuses foreign thread or occupied/busy native input without mu
  const result=await manageGrokAgentGoal(input,f.runtime,'user');assert.equal(result.mutation,'not_issued');assert.equal(result.reason,'native_goal_clear_input_unconfirmed');assert.equal(result.capabilities.clear,false);assert.equal(f.calls(),0);
 });
 test('Grok clear does not retry, restore an old goal or expose a stale goal after uncertain effect',async()=>{
- const f=fixture({failure:new Error('input write uncertain')});const result=await manageGrokAgentGoal(input,f.runtime,'user');assert.equal(result.outcome,'outcome_unknown');assert.equal(result.mutation,'outcome_unknown');assert.ok(!('goal' in result));assert.equal(result.capabilities.clear,false);assert.equal(f.calls(),1);assert.equal(f.reads(),1);
- const replaced=fixture({replace:true});const changed=await manageGrokAgentGoal(input,replaced.runtime,'user');assert.equal(changed.mutation,'outcome_unknown');assert.ok(!('goal' in changed));assert.equal(replaced.calls(),1);
-});
+ const f=fixture({failure:new Error('input write uncertain')});const result=await manageGrokAgentGoal(input,f.runtime,'user');assert.equal(result.outcome,'outcome_unknown');assert.equal(result.mutation,'outcome_unknown');assert.ok(!('goal' in result));assert.equal(result.capabilities.clear,false);assert.equal(f.calls(),1);assert.equal(f.reads(),1);});
 test('Grok proven pre-input refusal retains not_issued and only a fresh observation',async()=>{
  const f=fixture({failure:new AgentGoalNotIssuedError('native_goal_changed_before_clear')});const result=await manageGrokAgentGoal(input,f.runtime,'user');assert.equal(result.mutation,'not_issued');assert.equal(result.reason,'native_goal_changed_before_clear');assert.equal(result.goal.native.goal_id,state.goal_id);assert.equal(f.calls(),1);assert.equal(f.reads(),2);
 });

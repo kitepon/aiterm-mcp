@@ -573,12 +573,6 @@ export function selectAgentMetadataFile(name: string, files: string[]): string {
   return files[0];
 }
 
-export function agentWaitLockPath(name: string, launchId: string): string {
-  assertSessionName(name);
-  if (!LAUNCH_ID_RE.test(launchId)) throw new AitermError(`Invalid launch_id: ${launchId}`, 2);
-  return path.join(agentsDir(), `${name}.${launchId}.wait.lock`);
-}
-
 export interface AgentDoneEvent {
   type: "agent_done";
   vendor: AgentKind;

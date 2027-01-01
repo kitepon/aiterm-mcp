@@ -161,7 +161,6 @@ import {
   readAgentGeneration, selectAgentMetadataFile, publishAgentGeneration,
   agentEventPath,
   agentMetadataPath,
-  agentWaitLockPath,
   writeAgentMetadata,
   AGENT_EVENT_TAIL_BYTES,
   agentLabel,
@@ -2661,8 +2660,6 @@ export function pruneMachineGenerations(name: string, files?: readonly string[])
     const launch_id = file.slice(name.length + 1, name.length + 33);
     if (!LAUNCH_ID_RE.test(launch_id) || file[name.length + 33] !== "." || !isMachineSeatArtifact(file)) continue;
     if (launch_id === generation.launch_id || launch_id === generation.previous_launch_id) continue;
-    const lock = agentWaitLockPath(name, launch_id);
-    if (fs.existsSync(lock) && probeWaitLock(lock).live) continue; // probeWaitLock alone reads a missing lock as a fresh one
     fs.rmSync(path.join(dir, file), { force: true });
   }
 }
@@ -2892,31 +2889,6 @@ export function readOnlyPtyListDiagnostic(runTmux: typeof tmux = readOnlyTmuxLis
   return result("unverified", null, "native_failure");
 }
 
-/** 別processが待機中・送信中のsessionは閉じない。閉じる前の操作（下のClaude Codeへの終了の鍵）より先に確かめる。 */
-function assertSessionClosable(name: string): void {
-  {
-    // 別プロセスの待機は in-memory Set に映らない。生きた file lock があれば close で state を消さない
-    const foreign = liveWaitLocks(name);
-    if (foreign.length > 0) {
-      const d = foreign[0];
-      throw new AitermError(
-        `Cannot close agent session '${name}' because another process${d.pid != null ? ` (pid ${d.pid})` : ""} is waiting for agent_done`,
-        2,
-      );
-    }
-  }
-  {
-    const sending = liveSendLocks(name);
-    if (sending.length > 0) {
-      const d = sending[0];
-      throw new AitermError(
-        `Cannot close session '${name}' because another process${d.pid != null ? ` (pid ${d.pid})` : ""} is sending`,
-        2,
-      );
-    }
-  }
-}
-
 // Windowsのpsmuxは、sessionを止める時に画面のprocessへ切断の合図を送らない（POSIXのtmuxはSIGHUPを送り、Claude Codeは
 // 片付けて終わる）。合図なしで止められたClaude Codeは、会話終了のhook（SessionEnd）を走らせない。
 // 止める前に、Claude Codeへ自分で終わる機会を与える（ADR 0100）。
@@ -3010,7 +2982,6 @@ function removeSessionState(name: string): void {
 
 function closeSessionInternal(name: string, observeDependency = true, o: { letHarnessExit?: boolean } = {}): string {
   assertSessionName(name);
-  assertSessionClosable(name);
   const finish = (native: boolean): string => {
     if (native && o.letHarnessExit) letClaudeExitBeforeClose(name);
     const killed = native ? (observeDependency ? tmux : tmuxCleanup)("kill-session", "-t", name) : { code: 0, stderr: "" };
@@ -3196,21 +3167,6 @@ export function killAll(): string {
   for (const file of socketFiles) {
     const name = file.replace(/\.(?:log|offset|lastcmd|mark|send\.lock|agent-send\.lock(?:\.reap)?)$/, "");
     if (name !== file && /^[A-Za-z0-9_-]{1,64}$/.test(name)) sessions.add(name);
-  }
-  {
-    // 別プロセスの待機（file lock が生きているもの）も巻き添えにしない
-    const foreign = liveWaitLocks(null).filter((lock) => sessions.has(lock.session));
-    if (foreign.length > 0) {
-      const list = foreign.map((d) => `${d.session}${d.pid != null ? `(pid ${d.pid})` : ""}`).join(",");
-      throw new AitermError(`Cannot killAll because some sessions are waiting for agent_done: ${list}`, 2);
-    }
-  }
-  {
-    const sending = liveSendLocks(null);
-    if (sending.length > 0) {
-      const list = sending.map((d) => `${d.session}${d.pid != null ? `(pid ${d.pid})` : ""}`).join(",");
-      throw new AitermError(`Cannot killAll because some sessions are sending: ${list}`, 2);
-    }
   }
   const killed = tmux("kill-server");
   if (killed.code !== 0 && !/no server running|No such file or directory|failed to connect/i.test(killed.stderr)) {
@@ -3996,37 +3952,6 @@ function probeWaitLock(p: string): WaitLockProbe {
   return { pid, at, token, ageMs, live: isPidAlive(pid) };
 }
 
-function unlinkStaleWaitLock(p: string): void {
-  try {
-    const st = fs.lstatSync(p);
-    const uid = typeof process.getuid === "function" ? process.getuid() : null;
-    if (st.isFile() && !st.isSymbolicLink() && (uid == null || st.uid === uid)) fs.unlinkSync(p);
-  } catch {
-    /* noop */
-  }
-}
-
-function liveSendLocks(name: string | null): Array<{ session: string; pid: number | null; at: string | null }> {
-  let files: string[];
-  try {
-    files = fs.readdirSync(SOCKDIR);
-  } catch {
-    return [];
-  }
-  const out: Array<{ session: string; pid: number | null; at: string | null }> = [];
-  for (const f of files) {
-    if (!f.endsWith(".send.lock")) continue;
-    const session = f.slice(0, -".send.lock".length);
-    if (name != null && session !== name) continue;
-    const p = path.join(SOCKDIR, f);
-    const probe = probeWaitLock(p);
-    if (probe.live) out.push({ session, pid: probe.pid, at: probe.at });
-    // dead send lockはここでunlinkしない。probe後に別processが同pathへ新しいlive lockを作る
-    // ABAが起きると、そのlive lockを消して二重owner化できる。close/killAllがsessionを止めた後に掃除する。
-  }
-  return out;
-}
-
 function acquireSessionSendFileLock(name: string): () => void {
   const p = sendLockPath(name);
   const token = randomBytes(16).toString("hex");
@@ -4414,30 +4339,6 @@ function cleanupAgentSendLock(name: string): void {
   }
 }
 
-// close/killAll 用: 生きた別プロセス待機の wait lock を列挙する（stale 残骸は数えない）。
-function liveWaitLocks(name: string | null): Array<{ session: string; pid: number | null; at: string | null }> {
-  const dir = existingAgentsDir();
-  if (!dir) return [];
-  let files: string[];
-  try {
-    files = fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const out: Array<{ session: string; pid: number | null; at: string | null }> = [];
-  for (const f of files) {
-    if (!f.endsWith(".wait.lock")) continue;
-    const session = f.slice(0, f.indexOf("."));
-    if (name != null && session !== name) continue;
-    const probe = probeWaitLock(path.join(dir, f));
-    if (probe.live) out.push({ session, pid: probe.pid, at: probe.at });
-  }
-  return out;
-}
-
-
-
-
 function parseAgentDoneEvent(line: string, meta: AgentMetadata): AgentDoneParseResult {
   let obj: unknown;
   try {
@@ -4734,12 +4635,6 @@ function recoverAgentHarnessSession(meta: AgentMetadata): void {
     const transcript = bindCodexTranscriptSession(meta);
     if (!transcript) return;
     if (meta.initial_prompt === "pending" && latestCodexCompletion(meta, readTranscriptLines)) setInitialPromptState(meta, "done");
-    return;
-  }
-  if (isAcpMachineSeat(meta)) {
-    const sid = bindAcpMachineSession(meta);
-    if (!sid) return;
-    if (meta.initial_prompt === "pending" && latestAcpCompletion(meta)) setInitialPromptState(meta, "done");
     return;
   }
   if (meta.kind === "cursor") {
@@ -5801,19 +5696,6 @@ function recordStartedSettings(name: string, meta: AgentMetadata, screen: string
   writeAgentMetadata(latest);
   writeAgentResumeTemplate(latest, { ...template, model, reasoning_effort: effort, state: "confirmed",
     ...(effort === null ? { reasoning_effort_source: "vendor_default" as const } : {}) });
-}
-
-async function waitAgentTuiReadyByKind(
-  name: string,
-  kind: AgentKind,
-  timeoutMs = AGENT_TUI_READY_TIMEOUT_MS,
-): Promise<AgentTuiReadyWaitResult> {
-  return waitAgentTuiReadyImpl(
-    kind,
-    () => captureScreen(name, AGENT_TUI_READY_LINES),
-    sleep,
-    { timeoutMs },
-  );
 }
 
 async function detectAgentSubmitResidue(name: string, kind: AgentKind, text: string): Promise<AgentSubmitResidueResult> {

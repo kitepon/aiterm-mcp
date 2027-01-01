@@ -462,46 +462,6 @@ test("observeAgentDone: 後発sub-agent transcriptのtask_completeをroot turn�
   });
 });
 
-// v0.16.0: wait 中の close/killAll 拒否・stale file lock 自動回収は agentWaitLocks／
-// acquireAgentWaitFileLock ごと削除された（誰も .wait.lock を取得しなくなった）。旧
-// 「wait 中の close/killAll と stale file lock を拒否する」テストは概念ごと削除。
-
-// v0.16.0: agentWaitLocks（in-memory）と acquireAgentWaitFileLock は削除された。
-// 「死んだ pid の stale lock は自動回収して待機を再開できる」「古い malformed lock も残骸として
-// 回収する」は取得側が消滅したため概念ごと削除。「生きた別プロセスの lock は close/killAll も塞ぐ」は
-// closeSessionInternal/killAll の liveWaitLocks によるcross-version安全弁として残り、手で
-// lockファイルを作って検証する（sendAndWaitAgentDone による送信拒否検証部分のみ概念消滅のため削除）。
-test("agent wait lock: 生きた別プロセスの lock は pid 診断付きで close/killAll を塞ぐ", { skip: skipAgentDone }, async () => {
-  await withFakeCodexHome(async () => {
-    const [sid] = await core.openAgent("codex", { agent_done: true });
-    const meta = readAgentMeta(sid);
-    const lockPath = path.join(agentStateDir(), `${sid}.${meta.launch_id}.wait.lock`);
-    try {
-      await markFakeAgentReady(sid, "codex");
-      // 生きている外部プロセス＝テストランナーの親 pid を待機者として偽装
-      const livePid = process.ppid;
-      fs.writeFileSync(lockPath, JSON.stringify({ pid: livePid, at: "2026-01-01T00:00:00Z" }) + "\n", {
-        mode: 0o600,
-      });
-      assert.throws(
-        () => core.closeSession(sid),
-        (e) => e.code === 2 && new RegExp(`pid ${livePid}`).test(e.message) && /Cannot close/.test(e.message),
-      );
-      assert.throws(
-        () => core.killAll(),
-        (e) => e.code === 2 && /Cannot killAll/.test(e.message) && new RegExp(`${sid}\\(pid ${livePid}\\)`).test(e.message),
-      );
-    } finally {
-      try {
-        fs.unlinkSync(lockPath);
-      } catch {
-        /* noop */
-      }
-      core.closeSession(sid);
-    }
-  });
-});
-
 test("observeAgentDone: partial transcript JSONL fragment は次 poll まで保持する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
     const [sid] = await core.openAgent("codex", { agent_done: true });

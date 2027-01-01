@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.210] - 2027-01-01
+
+- Fixed: Aiterm answers other calls while an external command runs. Sign-in checks, model lists and logouts run off the main thread, one at a time per AI CLI; `pty_observe` reads on its own worker thread and is read again when the seat was closed or relaunched meanwhile; the process list behind sends, resumes and configuration is read without blocking. Before this, one slow sign-in check held every answer, `pty_list` included. Design: `docs/architecture/main-thread-waits.md`.
+- Changed: several launches at once create their terminals one after another, and other calls are answered between them. Creating one terminal still holds the server for up to about 1 second.
+- Added: when the server could not answer for 0.5 seconds or longer, it writes one line to stderr with the length and the calls that were running.
+- Fixed: `pty_close` with `hibernate: true` works on an idle ACP machine seat (`opencode-machine`, `cursor-machine`, `grok-machine`, `antigravity-machine`) whose last turn failed or was cancelled. It answered `AGENT_BUSY`.
+- Changed: `opencode-machine` on a terminal needs Aiterm 0.70.210 or newer there. With an older version, a seat whose key was switched off could not be closed after a failed or cancelled turn.
+
 ## [0.70.209] - 2026-12-31
 
 - Fixed: on Windows, `pty_observe` answers `dead` / `harness_exited` for a Cursor seat whose CLI has exited. Cursor stayed `unknown` / `harness_process_unresolved`. Applies to seats launched or resumed with this version.
@@ -4185,7 +4193,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.209...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.210...HEAD
+[0.70.210]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.209...v0.70.210
 [0.70.209]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.208...v0.70.209
 [0.70.208]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.207...v0.70.208
 [0.70.207]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.206...v0.70.207

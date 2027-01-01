@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Added: `pty_list` takes `wait_ms` (0-30000) and `cursor`. The call waits until an agent seat's row or `unreadable_sessions` changes, and answers only the changed rows with `cursor`, `full` and `gone`. A call without them answers as before.
+- Fixed: after the server host loses power or its connection, the forward to a remote terminal is reconnected on the same port: the keeper ends its own stale sshd session there. Before, it moved to a new port and running seats lost BellTeam.
 
 ## [0.70.214] - 2027-01-01
 

@@ -678,9 +678,11 @@ test("the stdin stub runs a whole multi-line script and is the Windows entry for
 });
 
 test("keeper command: the remote command ends with stdin on every shell", () => {
-  assert.equal(rt.keeperCommand("posix"), "echo AITERM_FORWARD_READY; exec cat >/dev/null");
-  assert.equal(rt.keeperCommand("powershell"), "[Console]::Out.WriteLine('AITERM_FORWARD_READY'); [Console]::In.ReadToEnd() | Out-Null");
-  assert.equal(decodeEncoded(rt.keeperCommand("cmd")), "[Console]::Out.WriteLine('AITERM_FORWARD_READY'); [Console]::In.ReadToEnd() | Out-Null");
+  assert.ok(rt.keeperCommand("posix", "id-1").endsWith("echo AITERM_FORWARD_READY; exec cat >/dev/null'"));
+  const ps = rt.keeperCommand("powershell", "id-1");
+  assert.ok(ps.endsWith("[Console]::Out.WriteLine('AITERM_FORWARD_READY'); [Console]::In.ReadToEnd() | Out-Null"));
+  assert.equal(decodeEncoded(rt.keeperCommand("cmd", "id-1")), ps);
+  for (const text of [ps, rt.endStaleSessionCommand("powershell", "id-1")]) assert.ok(!text.includes('"'), "no double quote in a Windows script");
 });
 
 test("Windows paths: drive-absolute with backslashes only; UNC, device, relative, drive-relative, / separators and forbidden characters are refused", () => {

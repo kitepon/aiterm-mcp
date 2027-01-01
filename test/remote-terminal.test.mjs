@@ -101,7 +101,7 @@ test("seat forward keeper: -R goes to the D the launch's URLs named, from the bi
   assert.equal(calls.length, 1);
   assert.equal(all.length, 2);
   assert.match(calls[0], /-R 127\.0\.0\.1:0:127\.0\.0\.1:4183 /);
-  assert.match(calls[0], / cat >\/dev\/null$/, "a POSIX shell holds the forward with cat");
+  assert.match(calls[0], / cat >\/dev\/null'$/, "a POSIX shell holds the forward with cat");
   assert.doesNotMatch(calls[0], /4182/);
 });
 

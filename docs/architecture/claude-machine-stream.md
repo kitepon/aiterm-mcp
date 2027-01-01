@@ -66,7 +66,15 @@ A seat on a terminal with an older Aiterm has no limit at the source. Its oversi
 
 A `stream_read` with `wait_ms` reads the stream and the state file when one of them changed, not on a clock. One function (`readWhenChanged` in `machine-stream-wait.ts`) serves the Claude, Codex and ACP streams.
 
-Function and data flow:
+##### Wait parts
+
+| Part | Does | Owns |
+| --- | --- | --- |
+| `readClaudeStream` / `readCodexStream` / `readAcpStream` | read lines and state once, and decide whether that is an answer (a new line, a state change, or the deadline) | the cursor and the answer |
+| `readWhenChanged` | calls that read again only when the stream or state file changed, or at the deadline | its watchers and timers, until it returns |
+| host | appends the stream through a handle it keeps open, and replaces the state file by rename | the two files |
+
+##### Wait data flow
 
 ```mermaid
 flowchart LR
@@ -81,6 +89,8 @@ flowchart LR
   stream -. "size and time every 100 ms (Windows, or a failed watcher)" .-> wait
   state -. "same" .-> wait
 ```
+
+##### Wait states
 
 States of one wait:
 

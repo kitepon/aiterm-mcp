@@ -25,7 +25,7 @@ const frames={
 test('real metadata producer projects four original rows from mocked live native reads; no CLI or pane is launched',
  async t=>{
  const tmux=path.join(process.env.HOME,'tmux-fixture');fs.writeFileSync(tmux,'',{mode:0o700});process.env.AITERM_TMUX=tmux;process.env.AITERM_PSMUX=tmux;
- const metas={},screens={},terminals={},dead=new Set();let activeKind='claude',born='Sat Nov 7 06:00:00 2026',replaced=false,replaceAtCapture=false,clock=1800000000000,elapsed=0,readCost=0;
+ const metas={},screens={},terminals={},dead=new Set();let activeKind='claude',born='Sat Nov 7 06:00:00 2026',replaced=false,replaceAtCapture=false,atCapture=null,stopped=false,clock=1800000000000,elapsed=0,readCost=0;
  const performanceDescriptor=Object.getOwnPropertyDescriptor(global,'performance');
  Object.defineProperty(global,'performance',{configurable:true,value:{now:()=>elapsed}});
  t.after(()=>Object.defineProperty(global,'performance',performanceDescriptor));
@@ -57,6 +57,10 @@ test('real metadata producer projects four original rows from mocked live native
   }
  }
  const oldSpawn=childProcess.spawnSync,oldKill=process.kill,calls=[];
+ // One table lists every seat's pane and harness, each with its own pids.
+ const kinds=Object.keys(frames),panePid=kind=>222+1000*kinds.indexOf(kind),harnessPid=kind=>panePid(kind)+111;
+ const harnessKind=id=>kinds.find(kind=>harnessPid(kind)===id),mocked=id=>kinds.some(kind=>panePid(kind)===id||harnessPid(kind)===id);
+ const alive=id=>!dead.has(harnessKind(id)),changed=id=>replaced&&harnessKind(id)===activeKind;
  const result=stdout=>({status:0,signal:null,stdout,stderr:'',pid:0,output:[null,stdout,'']});
  childProcess.spawnSync=(bin,args)=>{
   calls.push([bin,args]);
@@ -65,12 +69,13 @@ test('real metadata producer projects four original rows from mocked live native
    if(args.at(-1).includes('$PSVersionTable'))return result('{"edition":"Core","major":7}');
    const script=Buffer.from(args.at(-1),'base64').toString('utf16le');
    const started_identity=new NativeDate(born).toISOString();
-   if(script.includes('Get-CimInstance Win32_Process |'))return result(JSON.stringify([
-    {pid:222,parent_pid:1,started_identity,command:'bash',cpu_seconds:0},
-    ...dead.has(activeKind)?[]:[{pid:333,parent_pid:222,started_identity:replaced?'2026-11-07T06:00:01.000Z':started_identity,
-     command:`native-${activeKind} ${metas[activeKind].launch_id}`,cpu_seconds:0}]
-   ]));
-   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify([{pid:process.pid,started_identity}]));
+   if(script.includes('Get-CimInstance Win32_Process |'))return result(JSON.stringify(kinds.flatMap(kind=>[
+    {pid:panePid(kind),parent_pid:1,started_identity,command:'bash',cpu_seconds:0},
+    ...dead.has(kind)?[]:[{pid:harnessPid(kind),parent_pid:panePid(kind),started_identity:changed(harnessPid(kind))?'2026-11-07T06:00:01.000Z':started_identity,
+     command:`native-${kind} ${metas[kind].launch_id}`,cpu_seconds:0}]
+   ])));
+   if(script.includes('StartTime.ToUniversalTime'))return result(JSON.stringify(/foreach \(\$id in @\(([\d,]+)\)\)/.exec(script)[1].split(',').map(Number)
+    .filter(alive).map(id=>({pid:id,started_identity:changed(id)?'2026-11-07T06:00:01.000Z':started_identity}))));
    throw Error('Unexpected mocked PowerShell read');
   }
   if(bin===tmux){
@@ -78,18 +83,23 @@ test('real metadata producer projects four original rows from mocked live native
    if(args.includes('list-sessions'))return result(Object.values(metas).map((m,i)=>args.at(-1).includes('#{pane_current_command}')
     ?`${m.aiterm_session}\t${m.kind}\t0\t80\t24`:`$${i}\t${m.aiterm_session}`).join('\n')+'\n');
    const target=args[args.indexOf('-t')+1]?.replace(/^=|:$/g,'');activeKind=Object.keys(metas).find(k=>metas[k].aiterm_session===target)??activeKind;
-   if(args.includes('display-message'))return result('222\t0\n');
-   if(args.includes('capture-pane')){assert.equal(args.slice(args.indexOf('capture-pane')).includes('-S'),false,'No scrollback');if(replaceAtCapture)replaced=true;elapsed+=readCost;return result(screens[activeKind]);}
+   if(args.includes('display-message'))return result(`${panePid(activeKind)}\t0\n`);
+   if(args.includes('capture-pane')){assert.equal(args.slice(args.indexOf('capture-pane')).includes('-S'),false,'No scrollback');if(replaceAtCapture)replaced=true;atCapture?.();atCapture=null;elapsed+=readCost;return result(screens[activeKind]);}
   }
+  if(args.includes('pid=,stat=,lstart='))return result(args.at(-1).split(',').map(Number).filter(alive)
+   .map(id=>`${id} ${stopped&&harnessKind(id)===activeKind?'T':'S'} ${changed(id)?'Sat Nov 7 06:00:01 2026':born}`).join('\n')+'\n');
   if(args.includes('pid=,lstart=')){
    const ids=args.at(-1).split(',').map(Number);return result(ids.filter(id=>id!==2147483000).map(id=>`${id} ${born}`).join('\n')+'\n');
   }
-  if(args.includes('pid=,ppid=,pgid=,stat=,lstart=,time=,command='))return result(
-   `222 1 222 S ${born} 00:00:00 bash\n`+(dead.has(activeKind)?'':`333 222 333 S ${replaced?'Sat Nov 7 06:00:01 2026':born} 00:00:00 native-${activeKind} ${metas[activeKind].launch_id}\n`));
+  if(args.includes('pid=,ppid=,pgid=,stat=,lstart=,time=,command='))return result(kinds.map(kind=>
+   `${panePid(kind)} 1 ${panePid(kind)} S ${born} 00:00:00 bash\n`+(dead.has(kind)?'':`${harnessPid(kind)} ${panePid(kind)} ${harnessPid(kind)} S ${changed(harnessPid(kind))?'Sat Nov 7 06:00:01 2026':born} 00:00:00 native-${kind} ${metas[kind].launch_id}\n`)).join(''));
   throw Error('Unexpected subprocess: '+JSON.stringify([bin,args]));
  };
- process.kill=(pid,signal)=>{if(pid===2147483000&&signal===0)throw Object.assign(Error('gone'),{code:'ESRCH'});return oldKill(pid,signal);};
- syncBuiltinESMExports();t.after(()=>{childProcess.spawnSync=oldSpawn;process.kill=oldKill;syncBuiltinESMExports();});
+ process.kill=(pid,signal)=>{if(pid===2147483000&&signal===0)throw Object.assign(Error('gone'),{code:'ESRCH'});if(mocked(pid)&&signal===0)return true;return oldKill(pid,signal);};
+ // The mocked pids have no /proc of their own: Linux then asks ps for the two.
+ const oldRead=fs.readFileSync;
+ fs.readFileSync=(file,...rest)=>{if(mocked(Number(/^\/proc\/(\d+)\/stat$/.exec(String(file))?.[1])))throw Object.assign(Error('denied'),{code:'EACCES'});return oldRead(file,...rest);};
+ syncBuiltinESMExports();t.after(()=>{childProcess.spawnSync=oldSpawn;process.kill=oldKill;fs.readFileSync=oldRead;syncBuiltinESMExports();});
  const core=await import('../dist/core.js');
  const row=kind=>core.readSeatTurns([metas[kind].aiterm_session]).seats[0];
  activeKind='claude';screens.claude=['Claude Code',rule,'❯ ',rule,'  bypass permissions'].join('\n');
@@ -128,6 +138,17 @@ test('real metadata producer projects four original rows from mocked live native
  const batch=core.readSeatTurns(Object.values(metas).map(meta=>meta.aiterm_session));
  assert.equal(batch.seats[0].turn,null,'An early row cannot be restamped fresh after later slow reads');
  assert.equal(batch.seats.at(-1).turn.state,'running');readCost=0;
+ // One process table serves every seat of a read, and this server's own start is not read again.
+ const names=Object.values(metas).map(meta=>meta.aiterm_session);
+ const tables=()=>calls.filter(([,args])=>process.platform==='win32'?args.includes('-EncodedCommand')&&Buffer.from(args.at(-1),'base64').toString('utf16le').includes('Get-CimInstance Win32_Process |')
+  :args.includes('pid=,ppid=,pgid=,stat=,lstart=,time=,command=')).length;
+ calls.length=0;
+ assert.deepEqual(core.readSeatTurns(names).seats.map(seat=>seat.turn?.state),names.map(()=>'running'));
+ assert.equal(tables(),1);assert.equal(calls.filter(([,args])=>args.includes('pid=,lstart=')).length,0);
+ // A harness that ends or stops during the read answers null.
+ activeKind='claude';atCapture=()=>dead.add('claude');assert.equal(row('claude').turn,null,'Ended during the read');dead.clear();
+ if(process.platform!=='win32'){atCapture=()=>{stopped=true;};assert.equal(row('claude').turn,null,'Stopped during the read');stopped=false;}
+ assert.equal(row('claude').turn.state,'running');
  const meta=metas.claude;
  const lockDir=path.join(managedSpanDirectory(meta),'lock');
  withManagedSpan(meta,()=>assert.equal(withManagedSpan(meta,()=>{throw Error('Concurrent writer');}),SPAN_HELD));

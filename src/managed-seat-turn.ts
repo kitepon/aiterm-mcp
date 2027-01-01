@@ -25,12 +25,16 @@ export const managedSpanDirectory = (meta: Pick<AgentMetadata, "aiterm_session" 
 /** Another live reader holds the span this instant: no observation this tick (seat-turns `unread`), not an unknown turn. */
 export const SPAN_HELD: unique symbol = Symbol("span-held");
 
+let ownActor: { pid: number; started_identity: string | null } | undefined;
+
 /** Same callback owns live capture and the short identity transaction. Never waits or sends input. */
 export function withManagedSpan<T>(meta: AgentMetadata, capture: (file: string) => T): T | null | typeof SPAN_HELD {
   const directory = managedSpanDirectory(meta);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const actor = readProcessIdentities([process.pid]).find(row => row.pid === process.pid);
+  // This process's own start never changes: one read is enough. A failed read is not kept.
+  const actor = ownActor ?? readProcessIdentities([process.pid]).find(row => row.pid === process.pid);
   if (!actor?.started_identity) return null;
+  ownActor = actor;
   const owner = ownerSchema.parse({ ...actor, token: randomBytes(16).toString("hex") });
   const lock = path.join(directory, "lock"), candidate = path.join(directory, `claim-${owner.token}`);
   fs.mkdirSync(candidate, { mode: 0o700 });

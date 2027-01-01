@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changed: a `pty_list` pass over unchanged saved seats reads no record file and lists the agents directory no more than once, also right after another seat wrote. With 330 saved seats and 12,800 files one pass went from about 50 ms to 14 ms, and right after a write from 86 ms to 31 ms.
 - Fixed: closing a machine seat no longer leaves its state file behind. The host ended after the close and wrote the file again, so the state directory kept growing. The saved-session sweep removes the files already left under names without a record.
 
 ## [0.70.212] - 2027-01-01

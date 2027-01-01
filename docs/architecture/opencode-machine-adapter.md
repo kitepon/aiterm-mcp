@@ -128,6 +128,79 @@ stateDiagram-v2
 - **Ended**: after a cancel, an error of the turn (for example a used-up fuel) or a child exit the host starts nothing. The stored text is not lost: it joins the next prompt of this conversation. A caller that sends it again shows it to the model twice.
 - An error reply to the steer call is handled like `promptRequired`: the text becomes the next prompt, whose reply carries the real error.
 
+## Goal
+
+OpenCode 2.7.0 has a goal of its own: the built-in command `/goal <objective> | pause | resume | clear`, listed in `available_commands_update`. It works over `opencode acp`. Measured on 2027-01-02 (Linux x64, scripted local model, not with a real provider).
+
+| Case | What OpenCode does |
+|---|---|
+| `session/prompt` with `/goal G` | answers `end_turn` at once, before any work; the goal then runs **outside every prompt** |
+| state | pushed as `session_info_update` with `_meta["opencode/goal"]`: `id`, `objective`, `status`, `reason`, `rounds`, `maxRounds` (50), `updatedAt`; `null` after a clear. Usually some ms after the command's answer, once before it |
+| rounds | after each turn a hidden reviewer call on the same model judges the conversation: done → `complete`; blocked → `paused` with its reason; otherwise the next round. Three "not yet" in a row ended as `paused`, "Not making progress: ...". What counts as progress, and the end at 50 rounds, were not measured |
+| `session/cancel` while only the goal runs | **ignored**: the work goes on |
+| `session/prompt` with `prompt: []` while the goal runs | joins the run and is answered when the whole run has ended. `session/cancel` then works: answer `cancelled`, goal `paused`, "Stopped by the user". It costs one extra model step when the first step calls no tool, none when it does |
+| `/goal ...` while a prompt is in flight | refused, `Session already has an active ACP prompt`; the goal is unchanged |
+| `_session/steering` during the run | read in the same run, as in any turn |
+| a normal prompt on a paused goal | an ordinary turn; the goal stays paused |
+| `/goal G2` on a paused or complete goal | a new goal with a new `id` starts |
+| refused credit (mock 402) in a work step | goal `paused`, "The session failed: insufficient credits"; the `[]` prompt gets the usual typed error |
+| refused credit in the reviewer call | goal `paused`, "The goal stopped after an error"; the `[]` prompt ends as `end_turn` |
+| process ended or killed, then `session/load` | goal `paused`, "The server restarted while the goal was active". Nothing runs and **nothing is pushed**. `/goal resume` continues it |
+| `/goal` without an argument | no model call; an error whose text is `Goal paused: <objective>`, the reason and the usage line, or only the usage line when there is no goal |
+| `pause`, `resume` or `clear` with nothing to act on | an error that says so |
+| `session/fork` | the copy has no goal |
+| mode `plan`; 4000 characters; several lines; an objective that begins with "clear " | work unchanged |
+
+### Design
+
+The goal stays OpenCode's. Aiterm stores and repeats nothing; the host keeps only the last state OpenCode pushed, in its state file. The driver gives the host one value, `goal: { command: "/goal", meta: "opencode/goal" }`; the rest is shared host code that other harnesses leave off by having no such value.
+
+```mermaid
+flowchart LR
+  U[agent_goal] --> M["manageNativeGoal: checks, origin, readback (shared with Claude)"]
+  M -->|inspect| S[("host state file: last pushed goal")]
+  M -->|"create, edit, pause, resume, clear: goal control line"| H[acp-machine-host]
+  T["a typed /goal line (pty_send)"] --> H
+  H -->|"/goal command, then prompt []"| O[opencode acp]
+  O -->|"_meta opencode/goal"| H --> S
+```
+
+```mermaid
+stateDiagram-v2
+  [*] --> NoGoal
+  NoGoal --> Commanded: create
+  Commanded --> NoGoal: error answer
+  Commanded --> Running: pushed active, host sends prompt []
+  Running --> Complete: reviewer says done
+  Running --> Paused: reviewer, error, cancel, pause
+  Running --> Paused: child exit, read after the next load
+  Paused --> Commanded: resume or a new objective
+  Complete --> Commanded: a new objective
+  Paused --> NoGoal: clear
+  Complete --> NoGoal: clear
+```
+
+- **A goal run is a turn.** When a pushed goal is `active` and no prompt is in flight, the host sends one `session/prompt` with `prompt: []`. Stop, steering, approvals, `busy`, the end of the turn and its usage are then the shared code for a running prompt. Without it Stop would do nothing. The extra model step is the price.
+- **Turn ID.** A successful `/goal` command is not a finished turn: the host waits for its pushed state, and the `[]` prompt takes over the ID of the line. So a typed `/goal G` is answered by the run, not by an empty answer. The wait has no timer: the state follows every success, and child exit or cancel ends it. `pause` and `clear` end without a turn.
+- **Actions.**
+
+| `agent_goal` | Seat idle | The goal is running | Another turn is running |
+|---|---|---|---|
+| inspect | state file | state file | state file |
+| create | `/goal <objective>`; with an active or paused goal `goal_already_exists` | `goal_already_exists` | not issued, `goal_seat_busy` |
+| edit (objective) | `/goal <objective>`: starts a paused goal again, rounds from 0 | cancel, wait for its answer, then the command | `goal_seat_busy` |
+| pause | `goal_not_active` | cancel; OpenCode pauses the goal itself | `goal_not_active` |
+| resume | `/goal resume` | `goal_not_paused` | `goal_seat_busy` |
+| clear | `/goal clear` | cancel, wait, `/goal clear` | `goal_seat_busy` |
+
+- Changes need the user origin and a readback from a state pushed after the command, as for the other harnesses. `token_budget` is unsupported: OpenCode has none. An objective that is exactly `pause`, `resume` or `clear` is refused before input, because OpenCode would run it as the command.
+- **Pause and clear stop the work at once**, because OpenCode takes no goal command while a prompt is in flight. A steer not yet read then follows "Ended" above.
+- **Result**: `aiterm.agent-goal-result.v2` with `goal: { kind: "opencode-machine", native: { id, objective, status, reason, rounds, maxRounds, updatedAt } }`. `status` and `reason` are OpenCode's words, passed through. A limit, a blocked goal and a user's pause are all `paused`; only `reason` tells them apart, so a caller must show it. The turn's own typed failure stays as in the failure table.
+- **After `session/load`** the host sends `/goal` once, before the first prompt, and does not append it as a turn. Only the usage line: no goal. Otherwise the text must begin with the state word and the objective last pushed to the previous launch, whose state file the resume reads; then that goal is shown with the new state and reason. If it does not match, the `goal` field is missing (unknown, not "none"), with reason `native_goal_state_unread`; `resume` and `clear` still work and their push makes it known.
+- **Whole-app stop** (`pauseAgentGoalForStop`) decides by `capabilities.pause`, not by the result version, so an OpenCode goal is confirmed `paused`.
+- **Older sides**: a host started before the update has no goal in its state file, and an older OpenCode lists no `goal` command. Both answer `unsupported` with their own reason. A terminal with an older Aiterm answers `unsupported` as today. A caller that checks the `kind` of a v2 result must learn `opencode-machine` first.
+- **Not covered**: `/goal pause` typed during a run reaches the model as text, like every steer. Use `agent_goal`.
+
 ## Seat states
 
 | State | Event | Next |
@@ -162,6 +235,7 @@ stateDiagram-v2
 - On a read-only seat neither `execute` nor the `subagent` tool can write files or run commands, with an allow-everything agent defined in the project and, separately, in the global configuration. The project's `AGENTS.md` or `CLAUDE.md` is still read. An inherited `OPENCODE_CONFIG_PROJECT_DISABLE=0` changes nothing. The `general` subagent calling `PATCH /api/project/<id>` and `POST /api/worktree` through `execute` is refused and no file appears.
 - On a normal seat the same two calls ask first, and nothing runs after a reject.
 - On the real CLI, through `pty_send`: a text sent while a command runs is answered in that same turn (`same_turn`); a text injected after the last step is answered in a turn of its own (`next_turn`), once; two sends in one input read arrive in order; a rejected approval with a queued text is followed by a turn that answers the text; after a cancel nothing runs until the next send.
+- On the real CLI: Stop during a goal run ends the work and leaves the goal `paused`; `agent_goal` resume continues it after a stop and after a resumed seat; a typed `/goal G` is answered by the run; a steer during the run is answered in it; the extra `[]` step leaves no second answer that a user would take for an error.
 - A replacement resume from a seat with a key to one without: the new process has no key and no resume asks for it.
 - The end of the 429 retries, against the mock, maps to `rate_limit`.
 - macOS and Windows: finding the binary (npm installs `bin/opencode.exe` on every OS; `postinstall.mjs` must have run) and child exit.

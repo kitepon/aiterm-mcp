@@ -199,13 +199,16 @@ function applyOpenCodeFailure(observation: AgentWaitObservation, completed: AcpP
     boundary: { event_cursor: eventCursor ?? 0, operation_id: null, turn_id: completed.prompt_id } };
 }
 
-/** Latest live prompt_completed record in the launch's ACP stream (session/load replay never emits prompt_completed). */
-export function latestAcpCompletion(meta: AgentMetadata): AgentDoneEvent | null {
+/**
+ * Latest live prompt_completed record in the launch's ACP stream (session/load replay never emits prompt_completed).
+ * A failed or cancelled prompt is not a completion (no answer); `anyResult` counts it as an ended turn, for idle and hibernate.
+ */
+export function latestAcpCompletion(meta: AgentMetadata, anyResult = false): AgentDoneEvent | null {
   const streamFile = agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream");
   if (safeStatSize(streamFile) === 0) return null;
   const found = scanLinesNewestFirst(streamFile, (line, offset) => {
     const record = parsePromptCompleted(line);
-    if (!record || record.is_error || record.stop_reason === "cancelled") return undefined;
+    if (!record || (!anyResult && (record.is_error || record.stop_reason === "cancelled"))) return undefined;
     return { record, offset };
   }, ACP_STREAM_READ_CHUNK_BYTES);
   if (!found) return null;
@@ -225,7 +228,7 @@ export function latestAcpCompletion(meta: AgentMetadata): AgentDoneEvent | null 
 
 export function acpTurnSettled(meta: AgentMetadata): boolean {
   const state = readAcpMachineState(meta);
-  return state?.state === "idle" && latestAcpCompletion(meta) !== null;
+  return state?.state === "idle" && latestAcpCompletion(meta, true) !== null;
 }
 
 /** Wait for the next durable live prompt_completed record after `cursor` in the launch's ACP stream file. */

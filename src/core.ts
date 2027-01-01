@@ -2564,7 +2564,7 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
     }
     if (!effectIssued && meta.execution_native && observeExecutionSessionGeneration(name).launch_id !== expected.launch_id)
       throw new Error("native_creator_unconfirmed");
-    const done = latestAgentDoneEvent(meta);
+    const done = isAcpMachineSeat(meta) ? latestAcpCompletion(meta, true) : latestAgentDoneEvent(meta);
     if (!effectIssued && done) recordAgentTurnEnd(meta, {
       ...done, at: Number.isFinite(Date.parse(done.at)) ? done.at : new Date().toISOString(),
     });

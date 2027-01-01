@@ -22,18 +22,18 @@ import {
   fileSnapshot,
 } from "./core-agent-support.mjs";
 
-test("openAgent claude: 共有認証で複数sessionを反復起動できる", { skip: skipAgentDone }, () => {
+test("openAgent claude: 共有認証で複数sessionを反復起動できる", { skip: skipAgentDone }, async () => {
   const created = [];
   try {
     for (let wave = 0; wave < 2; wave += 1) {
-      const waveSessions = Array.from({ length: 3 }, (_, index) => {
-        const [sid] = core.openAgent("claude", {
+      const waveSessions = await Promise.all(Array.from({ length: 3 }, async (_, index) => {
+        const [sid] = await core.openAgent("claude", {
           session_name: `claude_parallel_${wave}_${index}_${Date.now().toString(36)}`,
           agent_done: true,
         });
         created.push(sid);
         return sid;
-      });
+      }));
       assert.equal(new Set(waveSessions).size, 3, "同じwaveのClaude sessionは一意");
       const listed = core.listSessions();
       for (const sid of waveSessions) assert.match(listed, new RegExp(`^${sid}\\t.*agent=claude`, "m"));
@@ -51,7 +51,7 @@ test("openAgent claude: 共有認証で複数sessionを反復起動できる", {
 
 test("managed Claude: /login と /logout の解釈はClaude Codeに委ねる", { skip: skipAgentDone }, async () => {
   for (const command of ["/login", "/logout"]) {
-    const [sid] = core.openAgent("claude", { agent_done: true });
+    const [sid] = await core.openAgent("claude", { agent_done: true });
     try {
       await markFakeAgentReady(sid, "claude");
       const receipt = await core.dispatchAgentTurn(sid, command);
@@ -67,7 +67,7 @@ test("readAgentTranscript: Claude完了event直後のmarker削除raceを待っ�
   const savedBin = process.env.CLAUDE_BIN;
   const fakeBin = makeFakeClaudeTuiBin();
   process.env.CLAUDE_BIN = fakeBin;
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await core.dispatchAgentTurn(sid, "marker raceを再現する");
     const meta = readAgentMeta(sid);
@@ -87,7 +87,7 @@ test("readAgentTranscript: Claude完了event直後のmarker削除raceを待っ�
 });
 
 test("openAgent claude agent_done: 通常settingsへStop hookとlineageを追加する", { skip: skipAgentDone }, async () => {
-  const [sid, hint] = core.openAgent("claude", {
+  const [sid, hint] = await core.openAgent("claude", {
     model: "claude-sonnet-4-6",
     reasoning_effort: "high",
     agent_done: true,
@@ -137,7 +137,7 @@ test("openAgent claude agent_done: user MCPをsnapshotせず通常configへ委�
     },
   }) + "\n", { mode: 0o600 });
   const before = fs.readFileSync(userConfig, "utf8");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     assert.equal(meta.claude_mcp_config, undefined);
@@ -160,13 +160,13 @@ test("openAgent claude agent_done: user MCPをsnapshotせず通常configへ委�
   }
 });
 
-test("openAgent claude agent_done: 通常user configをlauncher自身はparseも書換えもしない", { skip: skipAgentDone }, () => {
+test("openAgent claude agent_done: 通常user configをlauncher自身はparseも書換えもしない", { skip: skipAgentDone }, async () => {
   const userConfig = path.join(fakeHome, ".claude.json");
   fs.writeFileSync(userConfig, "{ broken\n", { mode: 0o600 });
   const sid = `claude_bad_mcp_${Date.now().toString(36)}`;
   let created = null;
   try {
-    [created] = core.openAgent("claude", { session_name: sid, agent_done: true });
+    [created] = await core.openAgent("claude", { session_name: sid, agent_done: true });
     assert.equal(created, sid);
     assert.equal(fs.readFileSync(userConfig, "utf8"), "{ broken\n");
   } finally {
@@ -179,7 +179,7 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
   const sid = `claude_launch_replay_${Date.now().toString(36)}`;
   const operationId = `sha256:${"a".repeat(64)}`;
   try {
-    const first = core.openAgent("claude", {
+    const first = await core.openAgent("claude", {
       session_name: sid,
       agent_done: true,
       launch_operation_id: operationId,
@@ -191,7 +191,7 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
     assert.equal(meta.launch_operation_id, operationId);
     assert.match(meta.launch_request_digest, /^sha256:[0-9a-f]{64}$/);
 
-    const replay = core.openAgent("claude", {
+    const replay = await core.openAgent("claude", {
       session_name: sid,
       agent_done: true,
       launch_operation_id: operationId,
@@ -200,16 +200,14 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
     assert.match(replay[1], /CLI was not resent/);
     assert.equal(fs.readFileSync(sessionLogPath(sid), "utf8"), before, "replayでPTYへ起動commandを再送しない");
 
-    assert.throws(
-      () => core.openAgent("claude", {
+    await assert.rejects(async () => core.openAgent("claude", {
         session_name: sid,
         agent_done: true,
         launch_operation_id: `sha256:${"b".repeat(64)}`,
       }),
       /launch identity of session .* does not match/,
     );
-    assert.throws(
-      () => core.openAgent("claude", {
+    await assert.rejects(async () => core.openAgent("claude", {
         session_name: sid,
         model: "claude-sonnet-4-6",
         agent_done: true,
@@ -228,12 +226,10 @@ test("openAgent claude: 相関済みlaunch replayは同じsession receiptを返�
 
 test("openAgent claude: launch_operation_idのpromptless managed条件を固定する", { skip: skipAgentDone }, async () => {
   const operationId = `sha256:${"c".repeat(64)}`;
-  assert.throws(
-    () => core.openAgent("claude", { agent_done: true, launch_operation_id: operationId }),
+  await assert.rejects(async () => core.openAgent("claude", { agent_done: true, launch_operation_id: operationId }),
     /requires an explicit session_name/,
   );
-  assert.throws(
-    () => core.openAgent("claude", { session_name: "launch_requires_managed", launch_operation_id: operationId }),
+  await assert.rejects(async () => core.openAgent("claude", { session_name: "launch_requires_managed", launch_operation_id: operationId }),
     /requires agent_done:true/,
   );
   await assert.rejects(
@@ -252,7 +248,7 @@ test("openAgent grok agent_done: 通常 GROK_HOME を共有し相関・lineage�
   process.env.GROK_BIN = fakeGrokBin;
   try {
     await withFakeGrokHome(async (fakeHome) => {
-      const [sid, hint] = core.openAgent("grok", {
+      const [sid, hint] = await core.openAgent("grok", {
         agent_done: true,
         prompt: "Reply READY.",
       });
@@ -312,8 +308,7 @@ test("openAgent grok agent_done: OAuth auth 不在は session 残骸ゼロで拒
       // 直前の試験が最後の席を閉じた直後。serverの片付けが終わるのを待ってから基準を取る。
       const beforeSessions = await settledListSessions();
       const beforeFiles = agentStateFiles();
-      assert.throws(
-        () => core.openAgent("grok", { agent_done: true, prompt: "Reply READY." }),
+      await assert.rejects(async () => core.openAgent("grok", { agent_done: true, prompt: "Reply READY." }),
         (e) => e.code === 2 && /grok login/.test(e.message),
       );
       assert.equal(core.listSessions(), beforeSessions, "失敗した grok agent が tmux session を残した");
@@ -335,18 +330,18 @@ test("openAgent grok agent_done: GROK_AUTH_PATH の構造だけを session 前�
   try {
     await withFakeGrokHome(async (home) => {
       const before = agentStateFiles();
-      const reject = (name, setup) => {
+      const reject = async (name, setup) => {
         setup();
-        assert.throws(() => core.openAgent("grok", { agent_done: true }), (e) => e.code === 2, name);
+        await assert.rejects(async () => core.openAgent("grok", { agent_done: true }), (e) => e.code === 2, name);
         assert.deepEqual(agentStateFiles(), before, `${name}: stateを残さない`);
       };
-      reject("empty", () => { process.env.GROK_AUTH_PATH = ""; });
-      reject("relative", () => { process.env.GROK_AUTH_PATH = "relative.json"; });
-      reject("missing explicit despite key", () => { process.env.GROK_AUTH_PATH = path.join(home, "missing"); process.env.XAI_API_KEY = "test"; });
+      await reject("empty", () => { process.env.GROK_AUTH_PATH = ""; });
+      await reject("relative", () => { process.env.GROK_AUTH_PATH = "relative.json"; });
+      await reject("missing explicit despite key", () => { process.env.GROK_AUTH_PATH = path.join(home, "missing"); process.env.XAI_API_KEY = "test"; });
     });
     await withGrokHomeWithoutAuth(async () => {
       delete process.env.GROK_AUTH_PATH; process.env.XAI_API_KEY = "test";
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
         const meta = readAgentMeta(sid);
         assert.equal(meta.grok_auth_path, null);
@@ -361,7 +356,7 @@ test("openAgent grok agent_done: GROK_AUTH_PATH の構造だけを session 前�
   }
 });
 
-test("openAgent grok/composer agent_done: auth のリンクと権限はGrokへ委ねる", { skip: skipGrokFakeBin }, () => {
+test("openAgent grok/composer agent_done: auth のリンクと権限はGrokへ委ねる", { skip: skipGrokFakeBin }, async () => {
   const savedBin = process.env.GROK_BIN;
   const savedPath = process.env.GROK_AUTH_PATH;
   const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR), "grok-auth-ancestor-"));
@@ -376,10 +371,10 @@ test("openAgent grok/composer agent_done: auth のリンクと権限はGrokへ�
     fs.mkdirSync(writableParent, { mode: 0o720 });
     fs.chmodSync(writableParent, 0o720);
     fs.writeFileSync(path.join(writableParent, "auth.json"), "{}\n", { mode: 0o600 });
-    const openForBoth = (authPath) => {
+    const openForBoth = async (authPath) => {
       process.env.GROK_AUTH_PATH = authPath;
       for (const kind of ["grok"]) {
-        const [sid] = core.openAgent(kind, { agent_done: true });
+        const [sid] = await core.openAgent(kind, { agent_done: true });
         try {
           assert.equal(readAgentMeta(sid).grok_auth_path, authPath);
         } finally {
@@ -387,8 +382,8 @@ test("openAgent grok/composer agent_done: auth のリンクと権限はGrokへ�
         }
       }
     };
-    openForBoth(path.join(symlinkParent, "auth.json"));
-    openForBoth(path.join(writableParent, "auth.json"));
+    await openForBoth(path.join(symlinkParent, "auth.json"));
+    await openForBoth(path.join(writableParent, "auth.json"));
   } finally {
     if (savedBin === undefined) delete process.env.GROK_BIN; else process.env.GROK_BIN = savedBin;
     if (savedPath === undefined) delete process.env.GROK_AUTH_PATH; else process.env.GROK_AUTH_PATH = savedPath;
@@ -405,7 +400,7 @@ test("openAgent grok agent_done: relative GROK_HOMEでも親cwd基準の絶対au
   process.env.GROK_BIN = "/bin/echo";
   process.env.GROK_HOME = path.relative(process.cwd(), home);
   try {
-    const [sid] = core.openAgent("grok", { agent_done: true, cwd: childCwd });
+    const [sid] = await core.openAgent("grok", { agent_done: true, cwd: childCwd });
     try {
       const meta = readAgentMeta(sid);
       assert.equal(meta.grok_auth_path, path.resolve(home, "auth.json"));
@@ -428,13 +423,13 @@ test("openAgent grok agent_done: auth の種類はGrokへ委ね、不存在defau
   try {
     assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
     process.env.GROK_HOME = root; delete process.env.GROK_AUTH_PATH; delete process.env.XAI_API_KEY;
-    let opened = core.openAgent("grok", { agent_done: true })[0]; core.closeSession(opened);
+    let opened = (await core.openAgent("grok", { agent_done: true }))[0]; core.closeSession(opened);
     const missingHome = path.join(root, "missing-home");
     process.env.GROK_HOME = missingHome; process.env.XAI_API_KEY = "test";
-    opened = core.openAgent("grok", { agent_done: true })[0]; core.closeSession(opened);
+    opened = (await core.openAgent("grok", { agent_done: true }))[0]; core.closeSession(opened);
     fs.writeFileSync(auth, "{}\n", { mode: 0o600 });
     delete process.env.XAI_API_KEY; process.env.GROK_AUTH_PATH = auth;
-    opened = core.openAgent("grok", { agent_done: true })[0]; core.closeSession(opened);
+    opened = (await core.openAgent("grok", { agent_done: true }))[0]; core.closeSession(opened);
   } finally {
     if (savedBin === undefined) delete process.env.GROK_BIN; else process.env.GROK_BIN = savedBin;
     if (savedHome === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = savedHome;
@@ -454,7 +449,7 @@ test("openAgent grok agent_done: auth hard link はGrokへ渡す", { skip: skipG
       fs.writeFileSync(victim, "{}\n", { mode: 0o600 });
       fs.rmSync(auth);
       fs.linkSync(victim, auth);
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
         assert.equal(readAgentMeta(sid).grok_auth_path, auth);
       } finally {
@@ -473,7 +468,7 @@ test("openAgent codex agent_done: cleanup は共有 CODEX_HOME の auth/config �
     const configPath = path.join(fakeHome, "config.toml");
     const authBefore = fileSnapshot(authPath);
     const configBefore = fileSnapshot(configPath);
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     const meta = readAgentMeta(sid);
     assert.equal(meta.codex_home, fakeHome);
     assert.equal(fs.lstatSync(path.join(meta.codex_home, "auth.json")).isSymbolicLink(), false);
@@ -493,7 +488,7 @@ test("openAgent grok agent_done: cleanup は共有 auth/config/GROK_HOME を残�
       const configPath = path.join(fakeHome, "config.toml");
       const authBefore = fileSnapshot(authPath);
       const configBefore = fileSnapshot(configPath);
-      const [sid] = core.openAgent("grok", { agent_done: true });
+      const [sid] = await core.openAgent("grok", { agent_done: true });
       const meta = readAgentMeta(sid);
       core.closeSession(sid);
       assert.deepEqual(fileSnapshot(authPath), authBefore, "cleanup が Grok auth.json の実体を変えた");
@@ -506,8 +501,8 @@ test("openAgent grok agent_done: cleanup は共有 auth/config/GROK_HOME を残�
   }
 });
 
-test("closing a Claude seat leaves its last conversation for a later fork (ADR 0140)", { skip: skipAgentDone }, () => {
-  const [sid] = core.openAgent("claude", { session_name: `fork_source_${Date.now().toString(36)}`, agent_done: true });
+test("closing a Claude seat leaves its last conversation for a later fork (ADR 0140)", { skip: skipAgentDone }, async () => {
+  const [sid] = await core.openAgent("claude", { session_name: `fork_source_${Date.now().toString(36)}`, agent_done: true });
   const saved = path.join(agentStateDir(), `${sid}.fork-source.json`);
   try {
     const meta = readAgentMeta(sid);
@@ -516,7 +511,7 @@ test("closing a Claude seat leaves its last conversation for a later fork (ADR 0
     fs.writeFileSync(transcript, "{}\n");
     core.closeSession(sid);
     // A later seat of the same name that never ran must not overwrite that copy.
-    core.openAgent("claude", { session_name: sid, agent_done: true });
+    await core.openAgent("claude", { session_name: sid, agent_done: true });
     core.closeSession(sid);
     fs.rmSync(transcript);
     assert.deepEqual(JSON.parse(fs.readFileSync(saved, "utf8")),
@@ -525,7 +520,7 @@ test("closing a Claude seat leaves its last conversation for a later fork (ADR 0
   } finally { try { core.closeSession(sid); } catch {} fs.rmSync(saved, { force: true }); }
 });
 
-test("killAll: 同じstateを使う別socketのagent登録を残す", { skip: skipAgentDone }, () => {
+test("killAll: 同じstateを使う別socketのagent登録を残す", { skip: skipAgentDone }, async () => {
   const foreignRoot = fs.mkdtempSync(path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "ak-"));
   const foreignSession = "foreign_socket_agent";
   const foreignEnv = { ...process.env, TMPDIR: foreignRoot, XDG_RUNTIME_DIR: foreignRoot,
@@ -536,13 +531,13 @@ test("killAll: 同じstateを使う別socketのagent登録を残す", { skip: sk
   { env: foreignEnv, encoding: "utf8", timeout: 15000 });
   let localSession;
   try {
-    const opened = runForeign(`core.openAgent("claude", { session_name: ${JSON.stringify(foreignSession)}, agent_done: true });`);
+    const opened = runForeign(`await core.openAgent("claude", { session_name: ${JSON.stringify(foreignSession)}, agent_done: true });`);
     assert.equal(opened.status, 0, opened.stderr);
     const foreignMeta = readAgentMeta(foreignSession);
     // The Windows launch file is read and deleted by the foreign pane itself, not by killAll.
     const files = fs.readdirSync(agentStateDir()).filter((file) => file.startsWith(`${foreignSession}.`) && !file.endsWith(".launch.ps1"));
     const before = new Map(files.map((file) => [file, fs.readFileSync(path.join(agentStateDir(), file))]));
-    [localSession] = core.openAgent("claude", { agent_done: true });
+    [localSession] = await core.openAgent("claude", { agent_done: true });
     const localMeta = readAgentMeta(localSession);
     core.killAll();
     assert.equal(fs.existsSync(path.join(agentStateDir(), `${localSession}.${localMeta.launch_id}.agent.json`)), false);
@@ -567,7 +562,7 @@ test("killAll: 同じstateを使う別socketのagent登録を残す", { skip: sk
 });
 
 test("killAll: Claude operation markerとdispatch receiptもcleanupする", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const operationId = `sha256:${"0".repeat(64)}`;
   const meta = readAgentMeta(sid);
   await markFakeAgentReady(sid, "claude");
@@ -591,7 +586,7 @@ test("openAgent agent_done: 既存 state root の stale metadata を掃除して
     fs.mkdirSync(agents, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(agents, `${session}.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.agent.json`), "{}\n", { mode: 0o600 });
 
-    const [sid] = core.openAgent("codex", { session_name: session, agent_done: true });
+    const [sid] = await core.openAgent("codex", { session_name: session, agent_done: true });
     try {
       assert.equal(sid, session);
       const files = fs.readdirSync(agents).filter((f) => f.startsWith(`${session}.`) && f.endsWith(".agent.json"));

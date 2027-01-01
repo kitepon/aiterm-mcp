@@ -61,7 +61,7 @@ test("openAgent codex: 起動commandは1物理行で打たれ、argvは偽CLIの
   process.env.CODEX_BIN = launchArgvCodexBin;
   try {
     await withFakeCodexHome(async () => {
-      const [sid] = core.openAgent("codex", { agent_done: true, prompt: PROMPT, write_scope: "read-only" });
+      const [sid] = await core.openAgent("codex", { agent_done: true, prompt: PROMPT, write_scope: "read-only" });
       try {
         assertOnePhysicalLine(submittedLine(sid));
         await readArgvFixture(sid, t, argvFileFor(readAgentMeta(sid).launch_id));
@@ -86,7 +86,7 @@ test("openAgent claude: --append-system-promptの複数行instructionも1物理�
   const saved = process.env.CLAUDE_BIN;
   process.env.CLAUDE_BIN = launchArgvClaudeBin;
   try {
-    const [sid] = core.openAgent("claude", { agent_done: true });
+    const [sid] = await core.openAgent("claude", { agent_done: true });
     try {
       assertOnePhysicalLine(submittedLine(sid));
       await readArgvFixture(sid, t, argvFileFor(readAgentMeta(sid).launch_id));
@@ -132,7 +132,7 @@ class Fixture {
   process.env.AITERM_TEST_GROK_ARGV_FILE = output;
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true, prompt: PROMPT, reasoning_effort: "high", env_vars: ["AITERM_TEST_GROK_ARGV_FILE"] });
+      const [sid] = await core.openAgent("grok", { agent_done: true, prompt: PROMPT, reasoning_effort: "high", env_vars: ["AITERM_TEST_GROK_ARGV_FILE"] });
       try {
         assertOnePhysicalLine(submittedLine(sid));
         await readArgvFixture(sid, t, output);

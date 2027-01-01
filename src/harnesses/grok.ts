@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { AitermError } from "../errors.js";
-import { runAgentProtocolCommand, spawnAgentControlCommand } from "../agent-resolver.js";
+import { runAgentProtocolCommand, runAgentControlCommand } from "../agent-resolver.js";
 import { assertCallerEnv, checkCallerInput, readCallerText, resolveCallerHeader, resolveStdioEnv, type CallerServer } from "./caller-mcp.js";
 import { catalogInvalid, catalogUnavailable, checkedCatalog, findJsonLine, processSummary, type AgentModelCatalog, type AgentModelChoice } from "../model-catalog.js";
 import {
@@ -111,10 +111,10 @@ export function resolveAndValidateGrokAuth(srcHome: string): string | null {
   throw new AitermError("Grok auth source of truth not found. Run grok login first", 2);
 }
 
-export function grokModelCatalog(bin: string, cwd: string): string[] {
-  const result = spawnAgentControlCommand(bin, ["models"], cwd, {
+export async function grokModelCatalog(bin: string, cwd: string): Promise<string[]> {
+  const result = await runAgentControlCommand(bin, ["models"], {
+    kind: "grok",
     cwd,
-    encoding: "utf8",
     env: process.env,
     timeout: GROK_MODELS_TIMEOUT_MS,
     maxBuffer: GROK_MODELS_MAX_BYTES,
@@ -225,8 +225,8 @@ export function grokFastBase(catalog: AgentModelCatalog, model: string): string 
   return Object.keys(catalog.fast_ids ?? {}).find((base) => catalog.fast_ids?.[base] === model) ?? null;
 }
 
-export function assertGrokModelAvailable(bin: string, cwd: string, model: string): void {
-  const models = grokModelCatalog(bin, cwd);
+export async function assertGrokModelAvailable(bin: string, cwd: string, model: string): Promise<void> {
+  const models = await grokModelCatalog(bin, cwd);
   if (!models.includes(model)) {
     throw new AitermError(
       `${JSON.stringify(model)} is not in the Grok model catalog. Available: ${models.join(", ")}. ` +
@@ -767,8 +767,8 @@ const GROK_AUTH_RECHECK_MS = 1500;
  */
 export async function grokAuthStatus(bin: string, cwd: string, env = process.env): Promise<AgentAuthStatus> {
   for (let attempt = 0; ; attempt += 1) {
-    const result = spawnAgentControlCommand(bin, ["models"], cwd,
-      { cwd, env, encoding: "utf8", timeout: 20000, maxBuffer: 256 * 1024 });
+    const result = await runAgentControlCommand(bin, ["models"],
+      { kind: "grok", cwd, env, timeout: 20000, maxBuffer: 256 * 1024 });
     const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
     if (!result.error && /You are not authenticated|Not signed in/i.test(output)) {
       if (attempt > 0) return { status: "unauthenticated", message: null };

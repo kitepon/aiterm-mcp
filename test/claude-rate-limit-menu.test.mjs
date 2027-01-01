@@ -128,7 +128,7 @@ async function screenOf(sid) {
 async function seatWithMenu(kind, screen, foot = "Enter to confirm · Esc to cancel") {
   fs.rmSync(received, { force: true });
   fs.rmSync(cue, { force: true });
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   for (let waited = 0; waited < 8000 && !(await screenOf(sid)).includes("❯ ready"); waited += 50) await sleep(50);
   fs.writeFileSync(cue, `${kind}\n${screen}`);
   for (let waited = 0; waited < 5000 && !(await screenOf(sid)).includes(foot); waited += 50) await sleep(50);
@@ -256,7 +256,7 @@ test("AskUserQuestionの画面が出ている席へは、差し込みも1byteも
 test("選ぶ画面が出ていない席への送信は今までどおり（Escを打たない）", { skip }, async () => {
   fs.rmSync(received, { force: true });
   fs.rmSync(cue, { force: true });
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const receipt = await core.sendAgentMessage(sid, "普通の文。");
     assert.deepEqual(receipt.pane_input_recovery, []);

@@ -17,7 +17,7 @@ import { readInterimWords } from "../dist/interim-words.js";
 const OTHER = "00000000-0000-4000-8000-000000000001";
 
 async function seat(run) {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const receipt = await core.dispatchAgentTurn(sid, "INPUT_S");

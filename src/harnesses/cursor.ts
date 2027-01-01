@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { AitermError, launchAuthRequired } from "../errors.js";
-import { spawnAgentControlCommand } from "../agent-resolver.js";
+import { runAgentControlCommand } from "../agent-resolver.js";
 import { checkedCatalog, type AgentModelCatalog } from "../model-catalog.js";
 import { FastModeError } from "../fast-mode.js";
 import {
@@ -420,14 +420,14 @@ const CURSOR_AUTH_TIMEOUT_MS = 5_000;
 const CURSOR_MODELS_TIMEOUT_MS = 5_000;
 const CURSOR_MODELS_MAX_BYTES = 256 * 1024;
 
-export function cursorModelCatalog(bin: string, cwd: string): string[] {
-  return cursorModelLines(bin, cwd).map((line) => line.id);
+export async function cursorModelCatalog(bin: string, cwd: string): Promise<string[]> {
+  return (await cursorModelLines(bin, cwd)).map((line) => line.id);
 }
 
-export function cursorModelLines(bin: string, cwd: string): { id: string; label: string }[] {
-  const result = spawnAgentControlCommand(bin, ["models"], cwd, {
+export async function cursorModelLines(bin: string, cwd: string): Promise<{ id: string; label: string }[]> {
+  const result = await runAgentControlCommand(bin, ["models"], {
+    kind: "cursor",
     cwd,
-    encoding: "utf8",
     env: process.env,
     timeout: CURSOR_MODELS_TIMEOUT_MS,
     maxBuffer: CURSOR_MODELS_MAX_BYTES,
@@ -485,8 +485,8 @@ function cursorBaseModel(id: string): { base: string; effort: string | null; fas
   return embedded ? null : { base: rest, effort, fast };
 }
 
-export function cursorModelChoices(bin: string, cwd: string): AgentModelCatalog {
-  return cursorCatalogFromLines(cursorModelLines(bin, cwd));
+export async function cursorModelChoices(bin: string, cwd: string): Promise<AgentModelCatalog> {
+  return cursorCatalogFromLines(await cursorModelLines(bin, cwd));
 }
 
 /** `cursor-agent models` の各行（IDと表示名）から、素のmodel IDとeffortの候補を作る。 */
@@ -526,9 +526,9 @@ export function cursorCatalogFromLines(lines: { id: string; label: string }[]): 
   });
 }
 
-export function assertCursorModelAvailable(bin: string, cwd: string, model: string, effort: string | null, fast = false): void {
+export async function assertCursorModelAvailable(bin: string, cwd: string, model: string, effort: string | null, fast = false): Promise<void> {
   const effective = cursorModelArgument(model, effort, fast) as string;
-  const models = cursorModelCatalog(bin, cwd);
+  const models = await cursorModelCatalog(bin, cwd);
   if (fast && !models.includes(effective)) {
     throw new FastModeError("FAST_MODE_NOT_SUPPORTED",
       `${JSON.stringify(effective)} is not in the Cursor list (fast version of model=${model}${effort ? `, reasoning_effort=${effort}` : ""}). Not launched.`);
@@ -558,9 +558,10 @@ export function cursorEffortNavigation(screen: string, effort: string): { down: 
   return { down: (target - current + choices.length) % choices.length, label };
 }
 
-export function assertCursorAuthenticationReady(bin: string): void {
-  const result = spawnAgentControlCommand(bin, ["status"], process.cwd(), {
-    encoding: "utf8",
+export async function assertCursorAuthenticationReady(bin: string): Promise<void> {
+  const result = await runAgentControlCommand(bin, ["status"], {
+    kind: "cursor",
+    cwd: process.cwd(),
     timeout: CURSOR_AUTH_TIMEOUT_MS,
     maxBuffer: 64 * 1024,
   });
@@ -789,9 +790,9 @@ export function cursorPaneObservation(screen: string): import("../agent-shared.j
 
 export function cursorAuthPlan(): AgentAuthPlan { return { args: ["login"], env: [["NO_OPEN_BROWSER", "1"]] }; }
 
-export function cursorAuthStatus(bin: string, cwd: string, env = process.env): AgentAuthStatus {
-  const result = spawnAgentControlCommand(bin, ["status"], cwd,
-    { cwd, env, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 });
+export async function cursorAuthStatus(bin: string, cwd: string, env = process.env): Promise<AgentAuthStatus> {
+  const result = await runAgentControlCommand(bin, ["status"],
+    { kind: "cursor", cwd, env, timeout: 5000, maxBuffer: 64 * 1024 });
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   if (!result.error && /not logged in|unauthenticated|sign in/i.test(output)) return { status: "unauthenticated", message: null };
   // 無効なtoken（期限切れ等）の時、公式statusは「Logged in (unable to fetch user details)」と終了0で答える（2026-10-05）。

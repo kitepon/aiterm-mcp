@@ -38,7 +38,7 @@ for (const fast of [false, true]) test(`resume-only launch accepts a Claude that
   process.env.CLAUDE_BIN = bin;
   t.after(() => { if (saved === undefined) delete process.env.CLAUDE_BIN; else process.env.CLAUDE_BIN = saved; fs.rmSync(base, { recursive: true, force: true }); });
   const name = `claude_resume_running_${fast}`;
-  core.openAgent("claude", { session_name: name, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
     claude_root: resolveClaudeConfigurationRoot(path.join(process.env.HOME, ".claude")) });
   try {
     const first = readAgentMeta(name);

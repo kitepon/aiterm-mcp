@@ -47,7 +47,7 @@ after(() => {
 });
 
 test("Claudeの席の環境には、--session-id で渡した会話IDが AITERM_AGENT_VENDOR_SESSION_ID として入る", { skip }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     for (let waited = 0; waited < 8000 && !fs.existsSync(seen); waited += 50) await sleep(50);
     const lines = fs.readFileSync(seen, "utf8").trim().split("\n");

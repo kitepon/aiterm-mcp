@@ -44,25 +44,25 @@ test('Antigravity catalog preserves real effort-specific IDs', () => {
   assert.throws(() => antigravityCatalog('x\tX\nx\tX'), /Duplicate model ID/);
 });
 
-test('Antigravity TUI resolves a family and effort to one agy models row', () => {
+test('Antigravity TUI resolves a family and effort to one agy models row', async () => {
   const rows = antigravityCatalog(['pro-low', 'pro-high', 'orchestrator'].map(id => id + '\t' + id).join('\n'));
   let reads = 0;
   const families = () => { reads++; return { default_model: 'pro', models: [{ id: 'pro', default_effort: 'high' }] }; };
   const resolve = (model, effort, current = null) => resolveAntigravityModel(rows, model, effort, current, families);
-  assert.equal(resolve('pro', 'low'), 'pro-low');
-  assert.equal(resolve('pro-low', null), 'pro-low');
-  assert.equal(resolve('pro-low', 'low'), 'pro-low');
-  assert.equal(resolve('pro-low', 'high'), 'pro-high');
-  assert.equal(resolve('orchestrator', null), 'orchestrator');
-  assert.equal(resolve('pro', null, 'pro-low'), 'pro-low');
-  assert.equal(resolve(null, 'high', 'pro-low'), 'pro-high');
-  assert.equal(resolve(null, null, 'pro-low'), 'pro-low');
+  assert.equal(await resolve('pro', 'low'), 'pro-low');
+  assert.equal(await resolve('pro-low', null), 'pro-low');
+  assert.equal(await resolve('pro-low', 'low'), 'pro-low');
+  assert.equal(await resolve('pro-low', 'high'), 'pro-high');
+  assert.equal(await resolve('orchestrator', null), 'orchestrator');
+  assert.equal(await resolve('pro', null, 'pro-low'), 'pro-low');
+  assert.equal(await resolve(null, 'high', 'pro-low'), 'pro-high');
+  assert.equal(await resolve(null, null, 'pro-low'), 'pro-low');
   assert.equal(reads, 0);
-  assert.equal(resolve('pro', null), 'pro-high');
-  assert.equal(resolve('pro', null, 'orchestrator'), 'pro-high');
-  assert.equal(resolve(null, 'low'), 'pro-low');
+  assert.equal(await resolve('pro', null), 'pro-high');
+  assert.equal(await resolve('pro', null, 'orchestrator'), 'pro-high');
+  assert.equal(await resolve(null, 'low'), 'pro-low');
   for (const [model, effort, current] of [['pro', 'max'], ['orchestrator', 'high'], ['unknown', null], [null, 'high', 'orchestrator']])
-    assert.throws(() => resolve(model, effort, current), /not in the catalog/);
+    await assert.rejects(() => resolve(model, effort, current), /not in the catalog/);
 });
 
 test('Antigravity authentication has explicit menus, wrapped OAuth URL and code input', () => {

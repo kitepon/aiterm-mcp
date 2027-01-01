@@ -10,7 +10,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { z } from "zod";
 import { AitermError, launchInputRefusal } from "../errors.js";
 import { CODEX_MACHINE_ORIGINATOR } from "../codex-machine.js";
-import { spawnAgentControlCommand } from "../agent-resolver.js";
+import { runAgentControlCommand } from "../agent-resolver.js";
 import * as steer from "aiterm-steer-delivery";
 import { assertCallerEnv, parseCallerMcp, stdioEnvRefs } from "./caller-mcp.js";
 import { AITERM_PROFILE } from "../steer-profile.js";
@@ -1647,8 +1647,8 @@ const CODEX_AUTH_CHECK_TIMEOUT_MS = 15_000;
  * 続く`account/read`が`account: null`を返す。Aitermは資格情報を読まず、生きているログインへ余計な取り直しもかけない。
  */
 export async function codexAuthStatus(bin: string, cwd: string, env = process.env): Promise<AgentAuthStatus> {
-  const result = spawnAgentControlCommand(bin, ["login", "status"], cwd,
-    { cwd, env, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 });
+  const result = await runAgentControlCommand(bin, ["login", "status"],
+    { kind: "codex", cwd, env, timeout: 5000, maxBuffer: 64 * 1024 });
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   if (!result.error && /Not logged in/i.test(output)) return { status: "unauthenticated", message: null };
   if (result.error || result.status !== 0 || !/Logged in/i.test(output)) return { status: "failed", message: "Cannot confirm Codex CLI's official authentication status." };

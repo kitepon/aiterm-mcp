@@ -44,7 +44,7 @@ after(() => {
 
 test("pty_list include: turn and own_work are plain fields of the agent row, and a call without include does not compute them", { skip, timeout: 60_000 }, async () => {
   process.env.CLAUDE_BIN = bin;
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const server = createAitermServer(), client = new Client({ name: "pty-list-include", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b); await client.connect(a);

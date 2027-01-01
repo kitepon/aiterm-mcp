@@ -13,7 +13,7 @@ const win=process.platform==='win32';
 const inner=(args,command)=>args.some(arg=>new RegExp(`^['"]${command}['"]`).test(String(arg)));
 
 // psmux takes the environment on new-session itself; the registered-keys option is written on POSIX only.
-for(const fault of ['identity','server_identity','log','offset',...(win?[]:['environment']),'marker','marker_ack','rename','pipe'])test(`failed native setup rolls back ${fault} and permits the same name`,{skip},t=>{
+for(const fault of ['identity','server_identity','log','offset',...(win?[]:['environment']),'marker','marker_ack','rename','pipe'])test(`failed native setup rolls back ${fault} and permits the same name`,{skip},async t=>{
   const name=`rollback_${fault}`,spawn=childProcess.spawnSync,write=fs.writeFileSync,read=fs.readFileSync;
   let pane=null,serverPid=null,injected=false;
   t.mock.method(fs,'writeFileSync',function(file,...args){
@@ -54,7 +54,7 @@ for(const fault of ['identity','server_identity','log','offset',...(win?[]:['env
   });
   syncBuiltinESMExports();
   let failure;
-  try{core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
+  try{await core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
   catch(error){failure=error;}
   finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.ok(failure,'setup failure must be returned');
@@ -71,11 +71,11 @@ for(const fault of ['identity','server_identity','log','offset',...(win?[]:['env
     assert.match(failure.message,new RegExp(`native_reason=creation_command_failed\\(set-option; rc=1 fixture marker ${fault==='marker'?'registration':'acknowledgement'} failed\\)`));
   if(fault==='rename')assert.match(failure.message,/native_reason=creation_command_failed\(set-window-option; rc=1 fixture rename registration failed\)/);
   assert.equal(core.listSessionsResult().sessions.some(row=>row.session_id===name),false,'no named native remnant');
-  assert.equal(core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME})[0],name);
+  assert.equal((await core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME}))[0],name);
   core.closeSession(name);
 });
 
-for(const state of ['absent','present'])test(`a failed close ${state==='present'?'is unconfirmed while the created native remains':'is finished when the created native is already gone'}`,{skip},t=>{
+for(const state of ['absent','present'])test(`a failed close ${state==='present'?'is unconfirmed while the created native remains':'is finished when the created native is already gone'}`,{skip},async t=>{
   const name=`rollback_close_${state}`,spawn=childProcess.spawnSync,write=fs.writeFileSync;
   const native=win?psmuxBin():resolveTmux(),prefix=win?['-L',WIN_NS]:['-S',SOCK];
   core.openSession(`rollback_close_anchor_${state}`);
@@ -92,7 +92,7 @@ for(const state of ['absent','present'])test(`a failed close ${state==='present'
   });
   syncBuiltinESMExports();
   let failure;
-  try{core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
+  try{await core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
   catch(error){failure=error;}
   finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.match(failure.message,/fixture setup failed/);
@@ -104,7 +104,7 @@ for(const state of ['absent','present'])test(`a failed close ${state==='present'
   core.closeSession(`rollback_close_anchor_${state}`);
 });
 
-for(const when of ['created','rollback'])test(`a same-name replacement survives at ${when}`,{skip},t=>{
+for(const when of ['created','rollback'])test(`a same-name replacement survives at ${when}`,{skip},async t=>{
   const name=`rollback_replaced_${when}`,spawn=childProcess.spawnSync,write=fs.writeFileSync;
   const native=win?psmuxBin():resolveTmux(),prefix=win?['-L',WIN_NS]:['-S',SOCK];
   let replaced=false;
@@ -127,7 +127,7 @@ for(const when of ['created','rollback'])test(`a same-name replacement survives 
     return result;
   });
   syncBuiltinESMExports();
-  try{assert.throws(()=>core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME}),
+  try{await assert.rejects(async () => core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME}),
     error=>error.launchNotStarted===undefined&&!/^AGENT_(?:LAUNCH_NOT_STARTED|RESUME_UNCONFIRMED): /.test(error.message));}
   finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.equal(replaced,true);
@@ -140,7 +140,7 @@ for(const when of ['created','rollback'])test(`a same-name replacement survives 
 // (no OS birth read) and is "not started". Identity reads fail before the paste, or on the Enter right after it.
 for(const [label,blankReads,afterPaste,closeFails] of [['transient',4,false],['persistent',Infinity,false],
   ['typed',4,true],['unsubmitted',Infinity,true],['unclosable',Infinity,true,true]])
-test(`an unreadable identity before the launch Enter rolls back by creation token: ${label}`,{skip:skip||win},t=>{
+test(`an unreadable identity before the launch Enter rolls back by creation token: ${label}`,{skip:skip||win},async t=>{
   const name=`preinput_${label}`,spawn=childProcess.spawnSync;
   let left=blankReads,pasted=false,refused=false,entered=false;
   core.openSession(`preinput_anchor_${label}`);
@@ -156,7 +156,7 @@ test(`an unreadable identity before the launch Enter rolls back by creation toke
   });
   syncBuiltinESMExports();
   let failure;
-  try{core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
+  try{await core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
   catch(error){failure=error;}
   finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.equal(refused,true);
@@ -180,7 +180,7 @@ test(`an unreadable identity before the launch Enter rolls back by creation toke
   core.closeSession(`preinput_anchor_${label}`);
 });
 
-test('a failure after the launch Enter is never "not started"',{skip:skip||win},t=>{
+test('a failure after the launch Enter is never "not started"',{skip:skip||win},async t=>{
   const name='postinput_enter',spawn=childProcess.spawnSync;
   t.mock.method(childProcess,'spawnSync',function(binary,args,options){
     if(args.some(arg=>/send-keys.*Enter/.test(String(arg))))return {status:1,stdout:'',stderr:'fixture enter failed'};
@@ -188,7 +188,7 @@ test('a failure after the launch Enter is never "not started"',{skip:skip||win},
   });
   syncBuiltinESMExports();
   let failure;
-  try{core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
+  try{await core.openAgent('claude',{session_name:name,agent_done:true,cwd:process.env.HOME});}
   catch(error){failure=error;}
   finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.match(failure.message,/fixture enter failed/);

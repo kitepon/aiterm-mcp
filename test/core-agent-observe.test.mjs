@@ -26,7 +26,7 @@ import {
 
 test("Claude: a pre-wait API failure keeps its input binding; an old waiter cannot adopt a later anonymous input", { skip: skipAgentDone }, async () => {
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const meta = readAgentMeta(sid), transcript = claudeSessionTranscriptPath(meta);
@@ -64,7 +64,7 @@ test("Claude: a pre-wait API failure keeps its input binding; an old waiter cann
 
 test("Claude: a limit record that still fires Stop ends the wait as rate_limited, not done", { skip: skipAgentDone }, async () => {
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const meta = readAgentMeta(sid), transcript = claudeSessionTranscriptPath(meta);
@@ -92,7 +92,7 @@ test("Claude: a limit record that still fires Stop ends the wait as rate_limited
 
 test("Claude: a limit hold (no Stop) is a terminal rate_limited end that pty_list, seat keys and the wait all read", { skip: skipAgentDone }, async () => {
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const meta = readAgentMeta(sid), transcript = claudeSessionTranscriptPath(meta);
@@ -133,7 +133,7 @@ test("Claude: a limit hold (no Stop) is a terminal rate_limited end that pty_lis
 test("Claude: a seat that vanished with the container stays listed as vanished with its limit end, and runs no turn", { skip: skipAgentDone || process.platform === "win32" }, async () => {
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
   const { SOCK, resolveTmux } = await import("../dist/tmux-runtime.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const meta = readAgentMeta(sid), transcript = claudeSessionTranscriptPath(meta);
@@ -160,7 +160,7 @@ test("Claude: a seat that vanished with the container stays listed as vanished w
 test("Claude: tool work before capacity remains started, and malformed ancestry never becomes a bound terminal", { skip: skipAgentDone }, async () => {
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
   for (const scenario of ["valid", "wrong_parent", "later_input", "tool_result"]) {
-    const [sid] = core.openAgent("claude", { agent_done: true });
+    const [sid] = await core.openAgent("claude", { agent_done: true });
     try {
       await markFakeAgentReady(sid, "claude");
       const meta = readAgentMeta(sid), transcript = claudeSessionTranscriptPath(meta);
@@ -186,7 +186,7 @@ test("Claude: tool work before capacity remains started, and malformed ancestry 
 
 test("Claude: failure to capture the transcript boundary refuses input before native submission", { skip: skipAgentDone }, async () => {
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const file = claudeSessionTranscriptPath(readAgentMeta(sid));
@@ -204,7 +204,7 @@ test("Claude: parent watch may start before input reservation, and success stays
     observe: core.observeAgentDone, verify: async () => {}, answer: async () => ({ text: "new successful answer" }),
     submit: async (_parent, _id, text) => { submitted.push(text); return { queued_submission_id: "fixture" }; },
   } });
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await markFakeAgentReady(sid, "claude");
     const request = manager.request({ thread_id: "11111111-2222-4333-8444-555555555551", codex_home: root });
@@ -224,7 +224,7 @@ test("Claude: parent watch may start before input reservation, and success stays
 });
 
 test("Claude: Stop between event stat and marker read still returns the saved matching success", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   const original = mutableFs.statSync;
   try {
     await markFakeAgentReady(sid, "claude");
@@ -247,7 +247,7 @@ test("Claude: Stop between event stat and marker read still returns the saved ma
 
 test("observeAgentDone: 送信前の古い task_complete を follow-up done と誤認しない", { skip: skipAgentDone }, async (t) => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true, prompt: "Reply READY." });
+    const [sid] = await core.openAgent("codex", { agent_done: true, prompt: "Reply READY." });
     try {
       const meta = readAgentMeta(sid);
       appendCodexDone(meta, {
@@ -275,7 +275,7 @@ test("observeAgentDone: 送信前の古い task_complete を follow-up done と�
 
 test("observeAgentDone: Codexの利用上限はtask_completeの記録で見分け、画面の文字では判定しない", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       await markFakeAgentReady(sid, "codex");
@@ -318,7 +318,7 @@ test("observeAgentDone: Codexの利用上限はtask_completeの記録で見分�
 
 test("observeAgentDone: Codexのturnがサービスの誤りや通信の失敗で終わったら、完了ではなくerrorで返す", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       await markFakeAgentReady(sid, "codex");
@@ -364,7 +364,7 @@ test("observeAgentDone: Codexのturnがサービスの誤りや通信の失敗�
 
 test("observeAgentDone: Codexのused_percentが100%でも、上限の知らせが無いturnは完了にする", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       await markFakeAgentReady(sid, "codex");
@@ -384,7 +384,7 @@ test("observeAgentDone: Codexのused_percentが100%でも、上限の知らせ�
 
 test("observeAgentDone: 送信直後の task_complete を transcript cursor から回収する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       await markFakeAgentReady(sid, "codex");
@@ -414,7 +414,7 @@ test("observeAgentDone: 送信直後の task_complete を transcript cursor か�
 
 test("observeAgentDone: follow-up は前turn後の transcript cursorだけを回収する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       await markFakeAgentReady(sid, "codex");
@@ -442,7 +442,7 @@ test("observeAgentDone: follow-up は前turn後の transcript cursorだけを回
 
 test("observeAgentDone: 後発sub-agent transcriptのtask_completeをroot turnへ誤帰属しない", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       await markFakeAgentReady(sid, "codex");
@@ -473,7 +473,7 @@ test("observeAgentDone: 後発sub-agent transcriptのtask_completeをroot turn�
 // lockファイルを作って検証する（sendAndWaitAgentDone による送信拒否検証部分のみ概念消滅のため削除）。
 test("agent wait lock: 生きた別プロセスの lock は pid 診断付きで close/killAll を塞ぐ", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     const meta = readAgentMeta(sid);
     const lockPath = path.join(agentStateDir(), `${sid}.${meta.launch_id}.wait.lock`);
     try {
@@ -504,7 +504,7 @@ test("agent wait lock: 生きた別プロセスの lock は pid 診断付きで 
 
 test("observeAgentDone: partial transcript JSONL fragment は次 poll まで保持する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       const transcript = appendCodexTranscript(meta, "codex-session-partial", []);
@@ -532,7 +532,7 @@ test("observeAgentDone: partial transcript JSONL fragment は次 poll まで保�
 
 test("observeAgentDone: malformed 完結 transcript JSONL は malformed_events に数える", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       const transcript = appendCodexTranscript(meta, "codex-session-malformed", []);
@@ -550,7 +550,7 @@ test("observeAgentDone: malformed 完結 transcript JSONL は malformed_events �
 
 test("observeAgentDone: oversized transcript JSONL 行も malformed_events に数える", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const meta = readAgentMeta(sid);
       const transcript = appendCodexTranscript(meta, "codex-session-oversized", []);
@@ -588,7 +588,7 @@ test("openAgent grok: --model grok-4.6 を組み立て、--effort は渡さな�
   const saved = process.env.GROK_BIN;
   process.env.GROK_BIN = "/bin/echo"; // grok 経路を echo で可視化
   try {
-    const [sid] = core.openAgent("grok", {});
+    const [sid] = await core.openAgent("grok", {});
     const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true });
     assert.match(out, /--no-auto-update/, `grok no-auto-update: ${out}`);
     assert.match(out, /--model grok-4\.6/, `grok model: ${out}`);
@@ -605,7 +605,7 @@ test("openAgent grok: model 引数で既定モデルを上書きする", { skip:
   process.env.GROK_BIN = catalogBin;
   try {
     for (const [kind, model] of [["grok", "grok-next"]]) {
-      const [sid] = core.openAgent(kind, { model });
+      const [sid] = await core.openAgent(kind, { model });
       try {
         const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true });
         assert.match(out, /<arg>--model<\/arg>/, `${kind} model flag: ${out}`);
@@ -630,7 +630,7 @@ test("openAgent codex agent_done: model 上書きは共有 config を変更せ�
     );
     const configPath = path.join(fakeHome, "config.toml");
     const before = fs.readFileSync(configPath, "utf8");
-    const [sid, hint] = core.openAgent("codex", { model: "gpt-5.6-terra", agent_done: true });
+    const [sid, hint] = await core.openAgent("codex", { model: "gpt-5.6-terra", agent_done: true });
     try {
       assert.equal(fs.readFileSync(configPath, "utf8"), before);
       const out = await readArgvFixture(sid, t);
@@ -652,7 +652,7 @@ test("openAgent codex agent_done: model と effort は共有 config を変更せ
     );
     const configPath = path.join(fakeHome, "config.toml");
     const before = fs.readFileSync(configPath, "utf8");
-    const [sid] = core.openAgent("codex", {
+    const [sid] = await core.openAgent("codex", {
       model: "gpt-5.6-terra",
       reasoning_effort: "high",
       agent_done: true,
@@ -677,7 +677,7 @@ test("openAgent codex agent_done: quoted top-level pin も共有したまま引�
     );
     const configPath = path.join(fakeHome, "config.toml");
     const before = fs.readFileSync(configPath, "utf8");
-    const [sid, hint] = core.openAgent("codex", {
+    const [sid, hint] = await core.openAgent("codex", {
       model: "gpt-5.6-terra",
       reasoning_effort: "high",
       agent_done: true,
@@ -694,12 +694,11 @@ test("openAgent codex agent_done: quoted top-level pin も共有したまま引�
   });
 });
 
-test("openAgent: 空/空白 model は session を残さず拒否する", () => {
+test("openAgent: 空/空白 model は session を残さず拒否する", async () => {
   // throw 自体は session 作成前＝tmux 不要。残骸ゼロ確認だけ tmux が要る（listSessions）。
   const before = skip ? null : core.listSessions();
   for (const model of ["", "   "]) {
-    assert.throws(
-      () => core.openAgent("codex", { model }),
+    await assert.rejects(async () => core.openAgent("codex", { model }),
       (e) => e.code === 2 && /model is an empty string/.test(e.message),
     );
   }
@@ -707,12 +706,11 @@ test("openAgent: 空/空白 model は session を残さず拒否する", () => {
 });
 
 // A3: env 指定 bin の実在検証（存在しないパスを黙って返して偽成功にしない）。tmux 不要（session 前に throw）。
-test("openAgent: 存在しない CODEX_BIN は明示エラー（偽成功にしない・A3）", () => {
+test("openAgent: 存在しない CODEX_BIN は明示エラー（偽成功にしない・A3）", async () => {
   const saved = process.env.CODEX_BIN;
   process.env.CODEX_BIN = "/no/such/codex-bin-aiterm-xyz";
   try {
-    assert.throws(
-      () => core.openAgent("codex", {}),
+    await assert.rejects(async () => core.openAgent("codex", {}),
       (e) => e.code === 2 && /CODEX_BIN/.test(e.message),
     );
   } finally {
@@ -720,13 +718,12 @@ test("openAgent: 存在しない CODEX_BIN は明示エラー（偽成功にし�
   }
 });
 
-test("agent bin: ディレクトリや非実行fileをreadyにしない", () => {
+test("agent bin: ディレクトリや非実行fileをreadyにしない", async () => {
   const saved = process.env.CODEX_BIN;
   process.env.CODEX_BIN = os.tmpdir();
   try {
     assert.equal(core.harnessLauncherDiagnostic("codex"), "unverified");
-    assert.throws(
-      () => core.openAgent("codex", {}),
+    await assert.rejects(async () => core.openAgent("codex", {}),
       (e) => e.code === 2 && /CODEX_BIN/.test(e.message),
     );
   } finally {
@@ -735,16 +732,16 @@ test("agent bin: ディレクトリや非実行fileをreadyにしない", () => 
 });
 
 // A6: cwd の空文字・~ 未展開を明示エラーに。tmux 不要（bin 解決後・session 前に throw）。
-test("openAgent: 空文字 cwd は明示エラー（A6）", () => {
-  assert.throws(() => core.openAgent("codex", { cwd: "" }), (e) => e.code === 2 && /cwd is an empty string/.test(e.message));
+test("openAgent: 空文字 cwd は明示エラー（A6）", async () => {
+  await assert.rejects(async () => core.openAgent("codex", { cwd: "" }), (e) => e.code === 2 && /cwd is an empty string/.test(e.message));
 });
-test("openAgent: ~ 始まりの cwd は展開されない旨の明示エラー（A6）", () => {
-  assert.throws(() => core.openAgent("codex", { cwd: "~/repo" }), (e) => e.code === 2 && /~/.test(e.message));
+test("openAgent: ~ 始まりの cwd は展開されない旨の明示エラー（A6）", async () => {
+  await assert.rejects(async () => core.openAgent("codex", { cwd: "~/repo" }), (e) => e.code === 2 && /~/.test(e.message));
 });
 
 test("readAgentTranscript: Codex の単一 output_text を直近完了 turn から回収する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const vendorSessionId = "transcript-codex-single";
       const turnId = "transcript-turn-single";
@@ -785,7 +782,7 @@ function padPastStringLimit(file) {
 
 test("readAgentTranscript: a Codex answer is read from a rollout longer than one string", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const turnId = "long-turn";
       const meta = bindTranscriptTurn(sid, "long-rollout", turnId);
@@ -806,7 +803,7 @@ test("readAgentTranscript: a Codex answer is read from a rollout longer than one
 
 test("readAgentTranscript: 配送用本文は完了turnを指定して無削減で回収する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const vendorSessionId = "delivery-codex";
       const turnId = "delivery-turn";
@@ -832,7 +829,7 @@ test("readAgentTranscript: 配送用本文は完了turnを指定して無削減�
 test("配送記録の保存に失敗した初手とfollow-upは、子へ本文を送らない", { skip: skipAgentDone }, async () => {
   await withFakeCodexTuiHome(async () => {
     for (const initial of [true, false]) {
-      const [sid] = core.openAgent("codex", { agent_done: true });
+      const [sid] = await core.openAgent("codex", { agent_done: true });
       try {
         let recorded;
         const options = { before_send: async (boundary) => { recorded = boundary; throw new Error("配送先の保存失敗"); } };
@@ -848,7 +845,7 @@ test("配送記録の保存に失敗した初手とfollow-upは、子へ本文�
 });
 
 test("readAgentTranscript: Claudeはprivate transcriptでなくhook-captured resultを検証して返す", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     const vendorSessionId = meta.vendor_session_id;
@@ -890,7 +887,7 @@ test("readAgentTranscript: Claudeはprivate transcriptでなくhook-captured res
 });
 
 test("readAgentTranscript: Claudeのinput_id付き回収は、後の番が動いていてもその入力の回答を返し、未完了と置換を符号で分ける", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     const first = "a".repeat(32), later = "b".repeat(32);
@@ -926,7 +923,7 @@ test("readAgentTranscript: Claudeのsteer_id付き回収は、後の番が動い
   const { claudeSessionTranscriptPath } = await import("../dist/harnesses/claude.js");
   const { recordSteer } = await import("../dist/steer-follow.js");
   const { interimFromNow } = await import("../dist/interim-words.js");
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid), transcript = claudeSessionTranscriptPath(meta);
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
@@ -979,7 +976,7 @@ test("readAgentTranscript: Claudeのsteer_id付き回収は、後の番が動い
 
 test("readAgentTranscript: Codex の複数 assistant block を join し lines は末尾へ絞る", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const vendorSessionId = "transcript-codex-blocks";
       const turnId = "transcript-turn-blocks";
@@ -1018,7 +1015,7 @@ test("readAgentTranscript: Codex の複数 assistant block を join し lines �
 
 test("readAgentTranscript: Codex は作業途中の報告(commentary)を除き final_answer だけを回収する", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const vendorSessionId = "transcript-codex-phase";
       const turnId = "transcript-turn-phase";
@@ -1073,7 +1070,7 @@ function codexEmptyAnswerTurn(turnId) {
 
 test("readAgentTranscript: Codex が回答を空で終えたturnは、誤りにせず空の回答として返す", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const vendorSessionId = "transcript-codex-empty";
       const turnId = "transcript-turn-empty";
@@ -1112,7 +1109,7 @@ test("readAgentTranscript: Codex が回答を空で終えたturnは、誤りに�
 
 test("readAgentTranscript: Codex のturnの本文が記録に見つからない時は、空の回答にせず誤りのままにする", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const vendorSessionId = "transcript-codex-unlocated";
       const turnId = "transcript-turn-unlocated";
@@ -1142,7 +1139,7 @@ test("readAgentTranscript: Codex のturnの本文が記録に見つからない�
 });
 
 test("readAgentTranscript: Claude のStop hookが空の回答を記録したturnは、空の回答として返す", { skip: skipAgentDone }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const meta = readAgentMeta(sid);
     const digest = createHash("sha256").update("", "utf8").digest("hex");
@@ -1181,7 +1178,7 @@ test("readAgentTranscript: Grok は本文の無いassistant行だけのturnを�
   process.env.GROK_BIN = "/bin/echo";
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true, cwd: process.cwd() });
+      const [sid] = await core.openAgent("grok", { agent_done: true, cwd: process.cwd() });
       try {
         const meta = readAgentMeta(sid);
         appendAgentDone(meta, { turn_id: "transcript-turn-grok-empty" });
@@ -1225,7 +1222,7 @@ test("readAgentTranscript: Grok は最後の実 user 入力以降の確定assist
   process.env.GROK_BIN = "/bin/echo";
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true, cwd: process.cwd() });
+      const [sid] = await core.openAgent("grok", { agent_done: true, cwd: process.cwd() });
       try {
         const meta = readAgentMeta(sid);
         const vendorSessionId = meta.vendor_session_id;
@@ -1266,7 +1263,7 @@ test("readAgentTranscript: Grokのsteerで次turnが始まっても完了済み�
   process.env.GROK_BIN = "/bin/echo";
   try {
     await withFakeGrokHome(async () => {
-      const [sid] = core.openAgent("grok", { agent_done: true, cwd: process.cwd() });
+      const [sid] = await core.openAgent("grok", { agent_done: true, cwd: process.cwd() });
       try {
         const meta = readAgentMeta(sid);
         writeGrokTranscript(meta, meta.vendor_session_id, [
@@ -1303,7 +1300,7 @@ test("readAgentTranscript: 非 agent session は既存の明示エラーを返�
 
 test("readAgentTranscript: transcript 不在は明示エラーにする", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       bindTranscriptTurn(sid, "transcript-missing", "transcript-turn-missing");
       await assert.rejects(
@@ -1318,7 +1315,7 @@ test("readAgentTranscript: transcript 不在は明示エラーにする", { skip
 
 test("readAgentTranscript: 巨大回答は既存 reduceOutput の行数 bound を通す", { skip: skipAgentDone }, async () => {
   await withFakeCodexHome(async () => {
-    const [sid] = core.openAgent("codex", { agent_done: true });
+    const [sid] = await core.openAgent("codex", { agent_done: true });
     try {
       const vendorSessionId = "transcript-codex-large";
       const turnId = "transcript-turn-large";
@@ -1348,13 +1345,13 @@ test("readAgentTranscript: 巨大回答は既存 reduceOutput の行数 bound �
 
 test("openAgent grok: Windows は非native GROK_BIN を session 作成前に拒否する", {
   skip: process.platform !== "win32" ? "Windows 専用の native 強制検証" : (hasTmux ? undefined : "tmux 未インストール"),
-}, () => {
+}, async () => {
   const saved = process.env.GROK_BIN;
   const bin = path.join(process.env.TMPDIR, "fake-grok-nonnative.sh");
   fs.writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   process.env.GROK_BIN = bin;
   try {
-    assert.throws(() => core.openAgent("grok", {}), /Windows native grok\.exe/);
+    await assert.rejects(async () => core.openAgent("grok", {}), /Windows native grok\.exe/);
   } finally {
     if (saved === undefined) delete process.env.GROK_BIN;
     else process.env.GROK_BIN = saved;

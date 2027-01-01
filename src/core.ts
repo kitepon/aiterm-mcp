@@ -85,7 +85,7 @@ import { isCursorMcpClient } from "aiterm-steer-delivery";
 import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, writeAntigravityCallerFiles, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, createAntigravityAgentMetadata, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
-import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readRuntimeProcessesWithin, readDarwinProcessTable, type ProcessTable, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readRuntimeProcessesWithin, readProcessTableAhead, type ProcessTable, readProcessIdentities, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 import { recordRuntimeError, type RuntimeErrorCode } from "./runtime-error-store.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
@@ -354,7 +354,7 @@ import { interimFromNow, interimFromToken, readInterimWords, recordInterimBounda
 import type { InterimFrom, InterimWordsResult } from "./interim-words.js";
 import { codexSeatAwaitingRollout, codexSeatTurn, grokSteerAcceptance, observeSteerDone, readSteerEntry, recordSteer } from "./steer-follow.js";
 import type { SeatTurn } from "./steer-follow.js";
-import { resolveAgentBin, spawnAgentControlCommand, resolveThroughlineBin, runThroughlineHandoffContext, isUsableExecutableFile, isWindowsNativeExecutable, isUsableAgentExecutableFile, agentBinForPaneShell, resolveWinPaneShell, windowsAgentArgv, windowsAgentLaunchLine, windowsLaunchIndirection } from "./agent-resolver.js";
+import { resolveAgentBin, runAgentControlCommand, resolveThroughlineBin, runThroughlineHandoffContext, isUsableExecutableFile, isWindowsNativeExecutable, isUsableAgentExecutableFile, agentBinForPaneShell, resolveWinPaneShell, windowsAgentArgv, windowsAgentLaunchLine, windowsLaunchIndirection } from "./agent-resolver.js";
 export { AitermError } from "./errors.js";
 export { tmuxSpawnEnv } from "./tmux-runtime.js";
 import { setMigrationProbes } from "./state-migration.js";
@@ -2308,6 +2308,29 @@ export function observeSession(name: string, cursor?: string, table?: ProcessTab
   return observeDormantSeat(name, meta, state, () => nativeSessionExists(name));
 }
 
+/** observeSession on a worker thread (main-thread-waits.md): other calls run between its reads there, so one answer is
+ * accepted only when the launch, its lifecycle state and its pane are the same before and after it. */
+export function observeSettledSession(name: string, cursor?: string, table?: ProcessTable): SessionObservation {
+  assertSessionName(name);
+  const identity = () => {
+    const meta = tryLoadAgentMetadata(name);
+    const pane = tmux("display-message", "-p", "-t", `=${name}:`, "#{session_id}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}");
+    return JSON.stringify([meta?.launch_id ?? null, meta ? agentDormantState(meta) : null, pane.code === 0 ? pane.stdout.trim() : "absent"]);
+  };
+  let before = identity();
+  for (let attempt = 1; ; attempt++) {
+    let read: { result: SessionObservation } | { error: unknown };
+    try { read = { result: observeSession(name, cursor, table) }; } catch (error) { read = { error }; }
+    const after = identity();
+    if (after === before) {
+      if ("error" in read) throw read.error;
+      return read.result;
+    }
+    if (attempt === 3) throw new AitermError("Cannot get the pane activity observation", 2);
+    before = after;
+  }
+}
+
 /** A dormant seat's answer. `nativeExists` is asked before and after the recipe check: observeSession reads the
  * multiplexer each time, readSeatTurns answers both from the one listing of its call. */
 function observeDormantSeat(name: string, meta: AgentMetadata, state: NonNullable<ReturnType<typeof agentDormantState>>,
@@ -2350,7 +2373,7 @@ function tableRows(table?: ProcessTable): RuntimeProcess[] {
   return table ? table.rows : readRuntimeProcesses();
 }
 
-/** `table` is the macOS table read ahead by an async caller (readDarwinProcessTable); without it the table is read in place. */
+/** `table` is the macOS table read ahead by an async caller (readProcessTableAhead); without it the table is read in place. */
 function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable) {
   assertSessionName(name);
   // A verified frame already proved this session, and the targeted read below verifies it again.
@@ -4604,7 +4627,7 @@ export class SendGate {
   async table(): Promise<ProcessTable | undefined> {
     if (this.tableUnknown) return this.tableUnknown;
     const started = performance.now();
-    const table = await readDarwinProcessTable(this.tableWaitMs);
+    const table = await readProcessTableAhead(this.tableWaitMs);
     if (!table) return table;
     if ("rows" in table) this.tableWaitMs = SEND_TABLE_WAIT_MS;
     else {
@@ -4616,7 +4639,7 @@ export class SendGate {
 }
 
 const sendGate = new AsyncLocalStorage<SendGate>();
-const sendProcessTable = (): Promise<ProcessTable | undefined> => sendGate.getStore()?.table() ?? readDarwinProcessTable();
+const sendProcessTable = (): Promise<ProcessTable | undefined> => sendGate.getStore()?.table() ?? readProcessTableAhead();
 
 /** A limit dialog is closed with a key that must not reach another program, so an unknown table refuses the send. */
 async function assertDialogTableKnown(name: string): Promise<ProcessTable | undefined> {
@@ -4701,7 +4724,7 @@ async function withAgentSendLock<T>(name: string, run: () => Promise<T>, untouch
       return await agentSendOwner.run(mine, async () => {
         const held = tryLoadAgentMetadata(name);
         try {
-          if (held) settleInterruptedStop(held, readAgentLifecycle(held)?.state === "stopping" ? await readDarwinProcessTable() : undefined);
+          if (held) settleInterruptedStop(held, readAgentLifecycle(held)?.state === "stopping" ? await readProcessTableAhead() : undefined);
         } catch (error) {
           // Kept (protects a live stop's pane from a wrong-target close): "stopping" stays until the table reads again, so not sent, try again.
           if (!(error instanceof ProcessProbeError)) throw error;
@@ -6600,7 +6623,7 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     ready = await wait();
   }
   if (!ready.ready && !ready.steer) return blockedStartup(agentPaneObservation(meta.kind, ready.lastScreen).reason, ready.lastScreen);
-  const live = observeNativeSession(name, undefined, true, await readDarwinProcessTable(SEND_TABLE_WAIT_MS));
+  const live = observeNativeSession(name, undefined, true, await readProcessTableAhead(SEND_TABLE_WAIT_MS));
   // The pane is alive and its screen ready; a harness process that cannot be resolved (an unreadable table) is unknown, not exited.
   const unresolved = live.state === "unknown" && live.reason === "native_pane_process_unresolved" && live.harness_alive === null;
   if (!unresolved && (live.harness_alive !== true || live.harness_process === null
@@ -6889,8 +6912,8 @@ async function authStatus(kind: AgentKind, bin: string, cwd: string, env = proce
     case "cursor": return cursorAuthStatus(bin, cwd, env);
     case "antigravity": return antigravityAuthStatus(bin, cwd, env);
     case "opencode": {
-      const listed = spawnAgentControlCommand(bin, ["auth", "list", "--standalone", "--format", "json"], cwd,
-        { cwd, env: openCodeControlEnv([provider!], envNames, env), encoding: "utf8", timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
+      const listed = await runAgentControlCommand(bin, ["auth", "list", "--standalone", "--format", "json"],
+        { kind, cwd, env: openCodeControlEnv([provider!], envNames, env), timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
       if (listed.error || listed.status !== 0) return { status: "failed", message: "Cannot confirm the OpenCode sign-in status" };
       return parseOpenCodeAuthList(listed.stdout, provider!);
     }
@@ -7403,7 +7426,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const env = rootEnv(process.env);
     if (kind !== "antigravity") {
       const args = kind === "claude" ? ["auth", "logout"] : ["logout"];
-      const ran = spawnAgentControlCommand(bin, args, cwd, { cwd, env, encoding: "utf8", timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+      const ran = await runAgentControlCommand(bin, args, { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
       if (ran.error) return result("failed", null, `Cannot run the official logout of ${agentLabel(kind)}.`);
       const checked = await authStatus(kind, bin, cwd, env);
       if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? `Logged out of ${agentLabel(kind)}.`);
@@ -7414,7 +7437,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (before.status === "unauthenticated") return result("blocked", null, before.message ?? "Antigravity CLI is already logged out.");
     if (before.status === "failed") return result("failed", null, before.message);
     // agy 1.6.1+ has an official `logout`; only an agy that does not know the subcommand needs the TUI /logout below.
-    const direct = spawnAgentControlCommand(bin, ["logout"], cwd, { cwd, env, encoding: "utf8", timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+    const direct = await runAgentControlCommand(bin, ["logout"], { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
     const unsupported = !direct.error && direct.status !== 0
       && /unknown (sub)?command|unrecognized (sub)?command|no such (sub)?command|invalid (sub)?command|unknown (argument|option)|unexpected argument|not a valid (sub)?command|usage:/i
         .test(`${direct.stdout ?? ""}\n${direct.stderr ?? ""}`);
@@ -7566,17 +7589,18 @@ export async function authenticateAgent(kind: AgentKind, options: {
   };
   const exitDeadline = performance.now() + 3000;
   const deadline = options.action === "start" ? exitDeadline : performance.now();
-  const originalStat = fs.lstatSync(authMetadataPath(session));
+  // The record as the file had it: other calls of this process run while an official status is awaited.
+  const record = loadAuthMetadata(session, kind);
   let pendingExit = false;
-  const pendingExitRefusal = (): AgentAuthResult | null => {
-    if (!pendingExit) return null;
-    if (!authSessionExists(session)) return res("failed", null, "The authentication session was lost. The original exit state is unconfirmed.");
-    const current = loadAuthMetadata(session, kind);
-    const stat = current && fs.lstatSync(authMetadataPath(session));
-    return !current || !stat || (current.launch_id ?? null) !== (meta.launch_id ?? null)
-      || stat.dev !== originalStat.dev || stat.ino !== originalStat.ino || stat.birthtimeMs !== originalStat.birthtimeMs
-      ? res("failed", null, "The authentication session generation changed. The original exit state is unconfirmed.") : null;
+  // These answers go through result(): res() would drop the staged login of a newer session with this name.
+  const movedRefusal = (): AgentAuthResult | null => {
+    const unconfirmed = pendingExit ? " The original exit state is unconfirmed." : "";
+    const current = authSessionExists(session) ? loadAuthMetadata(session, kind) : null;
+    if (!current) return result("failed", null, "The authentication session was lost." + unconfirmed);
+    if ((current.launch_id ?? null) !== (record?.launch_id ?? null)) return result("failed", null, "The authentication session generation changed." + unconfirmed);
+    return isDeepStrictEqual(current, record) ? null : result("waiting", session, null);
   };
+  const pendingExitRefusal = (): AgentAuthResult | null => pendingExit ? movedRefusal() : null;
   for (;;) {
     if (!authSessionExists(session)) return res("failed", null, "The authentication session was lost. Start with agent_auth start.");
     const beforeExitRead = pendingExitRefusal();
@@ -7608,12 +7632,17 @@ export async function authenticateAgent(kind: AgentKind, options: {
     const agySignIn = dead === "0" && (pane.url || pane.native_input?.kind === "authorization_code"
       || pane.native_input?.kind === "choice" && /Select login method:/.test(screen));
     if (meta.antigravity_relogin && (agySignIn || meta.antigravity_relogin === "issued" && dead === "1" && exit === "0")) {
+      const before = loadAuthMetadata(session, kind);
+      if (!before || before.launch_id !== meta.launch_id || before.antigravity_relogin !== meta.antigravity_relogin)
+        return res("waiting", session, null);
+      // Read before the file lock: another call of this process that met the lock would be told that it is stale.
+      const checked = await authStatus(kind, before.bin, before.cwd, sessionEnv(session, before));
+      const moved = movedRefusal();
+      if (moved) return moved;
       const release = acquireSessionSendFileLock(session);
       try {
         const current = loadAuthMetadata(session, kind);
-        if (!current || current.launch_id !== meta.launch_id || current.antigravity_relogin !== meta.antigravity_relogin)
-          return res("waiting", session, null);
-        const checked = await authStatus(kind, current.bin, current.cwd, sessionEnv(session, current));
+        if (!current || !isDeepStrictEqual(current, before)) return res("waiting", session, null);
         if (checked.status !== "unauthenticated") return res("failed", session,
           "Could not confirm the Antigravity logout. Nothing was resent.");
         const rechecked = observePane();
@@ -7640,8 +7669,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
       if (meta.login) return meta.token_written && claudeOauthTokenPresent(meta.token_file!) ? res("authenticated", session, null)
         : res("failed", session, "The official CLI exited, but the token could not be confirmed. token_file was not changed.");
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta), meta.provider, meta.env_vars);
-      const afterOfficialStatus = pendingExitRefusal();
-      if (afterOfficialStatus) return afterOfficialStatus;
+      const moved = movedRefusal();
+      if (moved) return moved;
       if (checked.status === "failed") return res("failed", session, checked.message);
       if (checked.status === "unauthenticated") return res("failed", session, "The official authentication process exited, but the official status is unauthenticated.");
       if (!checked.verify_onboarding) return res("authenticated", session, null, undefined, checked.account_label);
@@ -7662,6 +7691,8 @@ export async function authenticateAgent(kind: AgentKind, options: {
     }
     if (pane.onboarding_complete && !meta.antigravity_relogin) {
       const checked = await authStatus(kind, meta.bin, meta.cwd, sessionEnv(session, meta), meta.provider, meta.env_vars);
+      const moved = movedRefusal();
+      if (moved) return moved;
       if (checked.status === "authenticated") return res("authenticated", session, null, undefined, checked.account_label);
       return res("failed", session, checked.message ?? "The official CLI status is unauthenticated.");
     }
@@ -7705,7 +7736,7 @@ export async function listAgentModels(
 async function inspectAgentIdleSettings(name: string, meta: AgentMetadata, expected: IdleSettings): Promise<boolean> {
   // A machine seat has no menu: a slash command typed here would reach the model as a user message.
   if (isMachineSeat(meta) || !readAgentResumeNative(meta)) return false;
-  const live = observeNativeSession(name, undefined, false, await readDarwinProcessTable());
+  const live = observeNativeSession(name, undefined, false, await readProcessTableAhead());
   if (live.state !== "idle" || live.reason !== "composer_ready" || live.harness_alive !== true) return false;
   return withAgentResumeTarget(meta, () => inspectIdleSettings(meta.kind, expected, {
     screen: () => captureScreen(name, AGENT_TUI_READY_LINES),
@@ -7835,7 +7866,7 @@ async function planLaunchFast(
     if (!o.model) {
       throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor fast is per model. Specify model. ${untouched}`);
     }
-    assertCursorModelAvailable(bin, cwd, o.model, o.effort, true);
+    await assertCursorModelAvailable(bin, cwd, o.model, o.effort, true);
     return { ...plan, cursor_fast: true, state: true };
   }
   if (kind === "antigravity") throw new FastModeError("FAST_MODE_NOT_SUPPORTED", "Antigravity CLI has no official contract for switching to low-latency fast (/boost is a different execution mode). Nothing was launched.");
@@ -7883,7 +7914,7 @@ async function launchKeepingUserDefaults<T extends [string, string]>(
       // harnessのprocessがもう居ない（起動に失敗した等）なら、書かれる事は無い。
       if (performance.now() - aliveCheckedAt >= LAUNCH_ALIVE_CHECK_MS) {
         aliveCheckedAt = performance.now();
-        if (observeSession(launched[0], undefined, await readDarwinProcessTable()).harness_alive === false) break;
+        if (observeSession(launched[0], undefined, await readProcessTableAhead()).harness_alive === false) break;
       }
     } while (performance.now() < deadline);
     await restoreUserDefaults(() => o.restore(before));
@@ -8753,11 +8784,11 @@ export async function configureAgent(
  * The env a Claude catalog read for this seat runs with: the seat's own root and login, read from its live native process
  * (model-configuration.md). null when the process or its environment cannot be read; callers then keep their own env.
  */
-function claudeSeatCatalogEnv(name: string, meta: AgentMetadata): NodeJS.ProcessEnv | null {
+async function claudeSeatCatalogEnv(name: string, meta: AgentMetadata): Promise<NodeJS.ProcessEnv | null> {
   const pane = tmux("display-message", "-p", "-t", `=${name}:`, "#{pane_pid}");
   const pid = Number(pane.stdout.trim());
   if (pane.code !== 0 || !Number.isSafeInteger(pid) || pid < 1) return null;
-  const rows = readRuntimeProcesses();
+  const rows = await readRuntimeProcessesShared();
   const candidates = selectHarnessProcesses(meta, rows, processSubtree(rows, pid));
   const seat = candidates.length === 1 ? readProcessEnvironment(candidates[0].pid, [CLAUDE_LOGIN_ENV, "CLAUDE_CONFIG_DIR"]) : null;
   if (!seat) return null;
@@ -8934,9 +8965,9 @@ async function configureCursorMachineSeat(name: string, meta: AgentMetadata, mod
   if (!model && effort) throw new AitermError("To change Cursor reasoning_effort, specify model as well", 2);
   const bin = meta.agent_executable ?? resolveAgentBin("cursor");
   if (model && bin) {
-    assertCursorModelAvailable(bin, meta.cwd ?? process.cwd(), model, effort);
+    await assertCursorModelAvailable(bin, meta.cwd ?? process.cwd(), model, effort);
     if (fast === true && !modelIsFastVariant("cursor", model)) {
-      const fastIds = Object.keys(cursorModelChoices(bin, meta.cwd ?? process.cwd()).fast_ids ?? {});
+      const fastIds = Object.keys((await cursorModelChoices(bin, meta.cwd ?? process.cwd())).fast_ids ?? {});
       if (!fastIds.some(key => key === model || key.startsWith(`${model}-`))) {
         throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor ${model} has no fast version. Settings were not changed.`);
       }
@@ -8990,7 +9021,7 @@ async function configureGrokMachineSeat(name: string, meta: AgentMetadata, model
   const bin = meta.agent_executable ?? resolveAgentBin("grok");
   let nextModel = model;
   if (model && bin) {
-    assertGrokModelAvailable(bin, meta.cwd ?? process.cwd(), model);
+    await assertGrokModelAvailable(bin, meta.cwd ?? process.cwd(), model);
     if ((fast ?? (meta.fast === true)) && !modelIsFastVariant("grok", model)) {
       const fastIds = (await grokCatalogForFast(bin, meta.cwd ?? process.cwd(), model)).fast_ids ?? {};
       if (fastIds[model]) nextModel = fastIds[model];
@@ -9105,12 +9136,16 @@ async function configureAgentInLock(
   if (isGrokMachine(meta)) return configureGrokMachineSeat(name, meta, model, effort, fast, beforeChange);
   if (meta.kind === "opencode") return configureOpenCodeSeat(name, meta, model, effort, fast, beforeChange);
   let seatEnv: NodeJS.ProcessEnv | null | undefined;
-  const claudeSeatEnv = () => seatEnv === undefined ? (seatEnv = claudeSeatCatalogEnv(name, meta)) : seatEnv;
+  const claudeSeatEnv = async () => seatEnv === undefined ? (seatEnv = await claudeSeatCatalogEnv(name, meta)) : seatEnv;
+  // A close or relaunch can come during an awaited vendor check: nothing is changed on another launch.
+  const sameLaunch = () => {
+    if (tryLoadAgentMetadata(name)?.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  };
   // Codexは回答を流している間、動作中の行を出さない（ADR 0101）。送信と同じく記録の番の開始を見て、動いている席へ命令を打たない。
   // A running Claude turn is changed in place only for model/effort(low-max), with no goal running (model-configuration.md, b8).
   let inTurn = false;
   if (isAgentTuiBusy(meta.kind, captureScreen(name, AGENT_TUI_READY_LINES))
-    || (meta.kind === "codex" && codexRunningTurn(meta) !== null && observeSession(name).harness_alive === true)) {
+    || (meta.kind === "codex" && codexRunningTurn(meta) !== null && observeSession(name, undefined, await readProcessTableAhead()).harness_alive === true)) {
     inTurn = meta.kind === "claude" && fast === null && (model !== null || effort !== null) && model?.toLowerCase() !== "opusplan"
       && (effort === null || CLAUDE_EFFORTS.has(effort)) && !(await claudeGoalActive(name, meta));
     if (!inTurn) return null;
@@ -9146,10 +9181,11 @@ async function configureAgentInLock(
     const bin = meta.agent_executable ?? resolveAgentBin(meta.kind);
     if (!bin) throw new AitermError("Antigravity CLI was not found", 2);
     const cwd = meta.cwd ?? process.cwd();
-    const catalog = antigravityModelRows(bin, cwd);
+    const catalog = await antigravityModelRows(bin, cwd);
     const current = antigravityCurrentModel(captureScreen(name, AGENT_TUI_READY_LINES), catalog);
     if (!current) throw new AitermError("ANTIGRAVITY_CONFIGURATION_UNCONFIRMED: Could not confirm the seat's current model", 2);
-    const requested = resolveAntigravityModel(catalog, model, effort, current, () => antigravityModelChoices(bin, cwd));
+    const requested = await resolveAntigravityModel(catalog, model, effort, current, () => antigravityModelChoices(bin, cwd));
+    sameLaunch();
     const target = catalog.models.find(item => item.id === requested)!;
     if (target.id !== current) {
       const config = path.join(meta.antigravity_home!, "settings.json");
@@ -9182,7 +9218,7 @@ async function configureAgentInLock(
           `There is no record of this seat's model (the seat was started by an earlier version of Aiterm), so fast support could not be checked. Pass model as well. ${untouched}`);
       }
       const unavailable = await assertClaudeFastSupported(bin, meta.cwd ?? process.cwd(), target, untouched,
-        claudeSeatEnv() ?? { ...process.env, CLAUDE_CONFIG_DIR: meta.claude_home ?? claudeConfigDir() });
+        await claudeSeatEnv() ?? { ...process.env, CLAUDE_CONFIG_DIR: meta.claude_home ?? claudeConfigDir() });
       if (unavailable) throw new FastModeError("FAST_MODE_UNAVAILABLE", `${unavailable.message.replace(/^FAST_MODE_UNAVAILABLE: /, "")} ${untouched}`);
     } else {
       await assertCodexFastSupported(bin, meta.codex_home ?? realCodexHome(), model ?? meta.model ?? null, untouched);
@@ -9194,7 +9230,7 @@ async function configureAgentInLock(
     if (fast !== null || !model || meta.fast !== true) return;
     const bin = meta.agent_executable ?? resolveAgentBin(meta.kind);
     if (!bin) return;
-    const catalog = meta.kind === "claude" ? await claudeModelChoices(bin, meta.cwd ?? process.cwd(), claudeSeatEnv() ?? process.env) : await codexModelChoices(bin, true);
+    const catalog = meta.kind === "claude" ? await claudeModelChoices(bin, meta.cwd ?? process.cwd(), await claudeSeatEnv() ?? process.env) : await codexModelChoices(bin, true);
     if (!catalog.fast_ids?.[model]) recordAgentFast(meta, false);
   };
 
@@ -9223,7 +9259,7 @@ async function configureAgentInLock(
       const restoreSize = inTurn ? await tallenPaneForPicker(name) : null;
       try {
         await configureClaudeForSessionOnly(name, meta, model, level, beforeChange, { ...agentModelUi(name), ready: () => waitAgentTuiReady(name, meta, AGENT_TUI_READY_TIMEOUT_MS) },
-          claudeSeatEnv() ?? process.env, inTurn);
+          await claudeSeatEnv() ?? process.env, inTurn);
       } finally { restoreSize?.(); }
     }
     if (effort && !level) {
@@ -9244,15 +9280,16 @@ async function configureAgentInLock(
     if (model) {
       const bin = resolveAgentBin("cursor");
       if (!bin) throw new AitermError("The CLI for Cursor Agent CLI was not found", 2);
-      assertCursorModelAvailable(bin, meta.cwd ?? process.cwd(), model, effort);
+      await assertCursorModelAvailable(bin, meta.cwd ?? process.cwd(), model, effort);
       if (fast === true && !modelIsFastVariant("cursor", model)) {
         // そのmodelのどの組にもfast版が無ければ、modelを替える前に断る（組ごとの有無は、替えた後のパラメータの画面で分かる）。
-        const fastIds = Object.keys(cursorModelChoices(bin, meta.cwd ?? process.cwd()).fast_ids ?? {});
+        const fastIds = Object.keys((await cursorModelChoices(bin, meta.cwd ?? process.cwd())).fast_ids ?? {});
         if (!fastIds.some((key) => key === model || key.startsWith(`${model}-`))) {
           throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `Cursor ${model} has no fast version. Settings were not changed.`);
         }
       }
     }
+    sameLaunch();
     // Cursor TUIの `/model <base model>` はmodelを直接切り替える一方、flatten済みcatalog ID
     // （例: gpt-5.6-luna-high）を渡すとno matchesのfilter画面へ入る。effortは標準model pickerの
     // parameter editorで選び、同じsessionと会話contextを保つ。
@@ -9305,7 +9342,7 @@ async function configureAgentInLock(
     if (model) {
       const bin = resolveAgentBin(meta.kind);
       if (!bin) throw new AitermError(`The CLI for ${agentLabel(meta.kind)} was not found`, 2);
-      assertGrokModelAvailable(bin, meta.cwd ?? process.cwd(), model);
+      await assertGrokModelAvailable(bin, meta.cwd ?? process.cwd(), model);
       if ((fast ?? (meta.fast === true)) && !modelIsFastVariant("grok", model)) {
         const fastIds = (await grokCatalogForFast(bin, meta.cwd ?? process.cwd(), model)).fast_ids ?? {};
         if (fastIds[model]) next = fastIds[model];
@@ -9315,6 +9352,7 @@ async function configureAgentInLock(
         }
       }
     }
+    sameLaunch();
     if (model || effort) {
       // `/model` はGrokが利用者の既定（[models].default）へも書くので、切り替えの直前の値へ戻す。
       beforeChange();
@@ -9705,10 +9743,10 @@ function assertFailedCodexNativeAbsent(meta: AgentMetadata, table?: ProcessTable
 async function prepareColdCodexRecovery(meta: AgentMetadata): Promise<AgentResumeRecoveryOrigin> {
   const recipe = failedCodexResumeRecipe(meta), native = readAgentResumeNative(meta);
   if (!recipe || !native || !meta.resumed_from) throw new AgentResumeError("AGENT_RESUME_UNCONFIRMED", "復帰元を確認できません。本文は送信していません。", meta.aiterm_session, meta.launch_id);
-  assertFailedCodexNativeAbsent(meta, await readDarwinProcessTable());
+  assertFailedCodexNativeAbsent(meta, await readProcessTableAhead());
   const attempt = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: meta.resumed_from })!;
   const proof = captureCodexRecoveryProof(meta);
-  assertFailedCodexNativeAbsent(meta, await readDarwinProcessTable());
+  assertFailedCodexNativeAbsent(meta, await readProcessTableAhead());
   if (!isDeepStrictEqual(loadAgentMetadata(meta.aiterm_session), meta) || !isDeepStrictEqual(failedCodexResumeRecipe(meta), recipe))
     throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const value: AgentResumeRecoveryOrigin = { schema: "aiterm.agent-resume-recovery-origin.v1", launch_id: meta.launch_id,
@@ -9753,12 +9791,12 @@ async function completeFailedCodexResume(meta: AgentMetadata, readyTimeout: numb
   };
   const ready = async () => {
     const result = await waitAgentTuiReady(name, meta, readyTimeout);
-    const live = observeNativeSession(name, undefined, false, await readDarwinProcessTable());
+    const live = observeNativeSession(name, undefined, false, await readProcessTableAhead());
     return result.ready && live.state === "idle" && live.reason === "composer_ready" && live.harness_alive === true;
   };
   return withAgentResumeTarget(meta, async () => {
     verify();
-    const initial = observeNativeSession(name, undefined, false, await readDarwinProcessTable());
+    const initial = observeNativeSession(name, undefined, false, await readProcessTableAhead());
     if (initial.harness_alive !== true || initial.state !== "idle" || initial.reason !== "composer_ready") throw unavailable();
     if (!await ready()) throw unavailable();
     const ui = {
@@ -10201,8 +10239,8 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   }, async () => {
   try {
     phase = "generation_preparation";
-    const coldTable = cold ? await readDarwinProcessTable() : undefined;
-    const leftoverTable = recipe.harness === "codex-machine" ? await readDarwinProcessTable() : undefined;
+    const coldTable = cold ? await readProcessTableAhead() : undefined;
+    const leftoverTable = recipe.harness === "codex-machine" ? await readProcessTableAhead() : undefined;
     await withExecutionNativeAdmission(name, () => {
       if (!isDeepStrictEqual(loadAgentMetadata(name), previous) || sessionExists(name)) throw uncertain();
       if (!isDeepStrictEqual(resumeSourceRecord(previous), lifecycle)
@@ -11214,7 +11252,7 @@ function existingAgentLaunchResult(
   ];
 }
 
-export function openAgent(
+export async function openAgent(
   kind: AgentKind,
   opts: {
     session_name?: string | null;
@@ -11245,18 +11283,27 @@ export function openAgent(
     seat_role?: AgentSeatRole;
     fork_of?: AgentForkOf;
   } = {},
-): [string, string] {
+): Promise<[string, string]> {
   assertExecutionContext(opts.session_name);
-  return prepareAgentLaunch(kind, opts)() as [string, string];
+  return (await prepareAgentLaunch(kind, opts))() as [string, string];
+}
+
+let launchTurn: Promise<unknown> = Promise.resolve();
+/** Creation steps (about 1 s each) run one at a time with a turn of the event loop between them, so other calls are answered meanwhile. */
+function takeLaunchTurn<T>(create: () => T | Promise<T>): Promise<T> {
+  const run = launchTurn.then(create);
+  const next = () => new Promise<void>(done => setImmediate(done));
+  launchTurn = run.then(next, next);
+  return run;
 }
 
 /** Resolve and validate the CLI before taking native admission. Only the
  * returned synchronous creation/metadata/CLI segment shares the graph mutex.
- * Public synchronous openAgent retains its existing immediate refusal contract.
+ * The vendor checks end here, before any native exists.
  */
-function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[1] = {},
+async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[1] = {},
   // macOS: read the births of the created native without blocking; the closure then returns a promise.
-  asyncBirths = false): () => [string, string] | Promise<[string, string]> {
+  asyncBirths = false): Promise<() => [string, string] | Promise<[string, string]>> {
   assertNoDormantSession(opts.session_name);
   const label = agentLabel(kind);
   // 前提検証は session を作る前に全部済ませる（失敗の残骸 session を作らない）。
@@ -11373,14 +11420,14 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
   const claudeEnv = claudeRoot ? withClaudeConfigRoot(process.env, claudeRoot) : process.env;
   const claudeRootEntries: [string, string | null][] = claudeRoot ? [["CLAUDE_CONFIG_DIR", claudeRoot.selector]] : [];
   // No Claude pre-check (ADR 0020, 2026-11-11): it read this computer's login, not the seat's private-env credential; a logged-out Claude stops at its login screen.
-  if (kind === "cursor" && opts.cursor_harness !== "cursor-machine") assertCursorAuthenticationReady(bin);
+  if (kind === "cursor" && opts.cursor_harness !== "cursor-machine") await assertCursorAuthenticationReady(bin);
   if (kind === "antigravity" && opts.antigravity_harness !== "antigravity-machine") {
-    const auth = antigravityAuthStatus(bin, cwd ?? process.cwd());
+    const auth = await antigravityAuthStatus(bin, cwd ?? process.cwd());
     if (auth.status === "unauthenticated") throw launchAuthRequired("antigravity-cli", `${auth.message}`);
     if (auth.status !== "authenticated") throw new AitermError(`ANTIGRAVITY_AUTH_REQUIRED: ${auth.message}`, 2);
     if (model !== null || effort !== null) {
       const at = cwd ?? process.cwd();
-      model = resolveAntigravityModel(antigravityModelRows(bin, at), model, effort, null, () => antigravityModelChoices(bin, at));
+      model = await resolveAntigravityModel(await antigravityModelRows(bin, at), model, effort, null, () => antigravityModelChoices(bin, at));
     }
   }
   if (kind === "antigravity") mergeAntigravityHooks();
@@ -11408,11 +11455,11 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
   const cwdForCmd = cwd ? paneCwdArgument(cwd) : cwd;
   const grokAuthPath = agentDone && kind === "grok" ? resolveAndValidateGrokAuth(realGrokHome()) : null;
   if (kind === "grok" && opts.grok_harness !== "grok-machine") {
-    if (model) assertGrokModelAvailable(bin, cwd ?? process.cwd(), model);
+    if (model) await assertGrokModelAvailable(bin, cwd ?? process.cwd(), model);
   }
   const cursorFast = kind === "cursor" && opts.cursor_fast === true;
   if (kind === "cursor" && model && opts.cursor_harness !== "cursor-machine") {
-    assertCursorModelAvailable(bin, cwd ?? process.cwd(), model, effort, cursorFast);
+    await assertCursorModelAvailable(bin, cwd ?? process.cwd(), model, effort, cursorFast);
   }
 
   return () => {
@@ -11434,6 +11481,12 @@ function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openAgent>[
     const unreadableBirths = (births: ProcessStart[]) =>
       `AGENT_RESUME_UNCONFIRMED: Could not get the identity of the created native. native_reason=creation_process_start_unreadable(${births.find(birth => !birth.start)?.detail})`;
     const create = (): [string, string] | Promise<[string, string]> => {
+      // The name can have been taken or gone dormant while the vendor check was awaited.
+      assertNoDormantSession(opts.session_name);
+      if (launchOperationId !== null && sessionExists(opts.session_name as string)) {
+        requireMatchingClaudeLaunch(opts.session_name as string, launchOperationId, launchRequestDigest as string);
+        return existingAgentLaunchResult("claude", opts.session_name as string, model, effort);
+      }
       let sid: string;
       let hint: string;
       // Windows launches use native PowerShell input; never type an owned CLI
@@ -12027,7 +12080,7 @@ export async function openAgentWithInitialPrompt(
           // worked: input stays unsent, the turn runs on, and startup says so (a469e).
           if (!prompt) return [name, hint, null, null,
             { status: "not_requested", reason: "not_requested", turn_started: false },
-            { status: "ready", reason: (resumed.kind === "claude" || resumed.kind === "codex") && observeNativeSession(name, undefined, false, await readDarwinProcessTable()).state === "busy" ? "turn_running" : "composer_ready" }, fastState];
+            { status: "ready", reason: (resumed.kind === "claude" || resumed.kind === "codex") && observeNativeSession(name, undefined, false, await readProcessTableAhead()).state === "busy" ? "turn_running" : "composer_ready" }, fastState];
           try {
             const initial = await sendInitialAgentPromptInLock(name, prompt, {
               ready_timeout: opts.ready_timeout ?? undefined, before_send: opts.before_send,
@@ -12082,10 +12135,11 @@ export async function openAgentWithInitialPrompt(
     ...(fork ? { fork_of: fork.fork_of } : {}),
   };
   // GrokとCursorは、起動の --model の値を利用者の既定へ書く（Cursorは版による）。起動の前後で、直前の値へ戻す。
-  const launch = (): Promise<[string, string]> => {
+  const launch = async (): Promise<[string, string]> => {
+    // Before the user-config lock: it counts as abandoned after 120 s, and the wait in the CLI's queue must not use that up.
+    const create = await prepareAgentLaunch(kind, openOptions, true);
     const admitted = async (): Promise<[string, string]> => {
-      const create = prepareAgentLaunch(kind, openOptions, true);
-      const created = await (opts.session_name ? withExecutionNativeAdmission(opts.session_name, create) : create());
+      const created = await takeLaunchTurn(() => opts.session_name ? withExecutionNativeAdmission(opts.session_name, create) : create());
       if (openOptions.claude_harness === "claude-machine") await assertClaudeMachineCameUp(created[0]);
       if (openOptions.codex_harness === "codex-machine") await assertCodexMachineCameUp(created[0]);
       if (openOptions.cursor_harness === "cursor-machine") await assertAcpMachineCameUp(created[0], "Cursor");

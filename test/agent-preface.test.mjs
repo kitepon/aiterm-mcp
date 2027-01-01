@@ -103,7 +103,7 @@ test("前置きは、1行・200字以内・制御文字なしで、行頭が記�
 });
 
 test("Claudeの席へは、前置きを貼り付けの印なしで入れ、空行と本文を1回の貼り付けで入れる（新しいturnと差し込み）", { skip }, async () => {
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const first = await core.sendAgentMessage(sid, BODY, { preface: PREFACE });
     assert.equal(first.schema, "aiterm.agent-dispatch.v1");
@@ -122,7 +122,7 @@ test("Claudeの席へは、前置きを貼り付けの印なしで入れ、空�
 });
 
 test("Codexの席へは、前置き・空行・本文を1つにつないで貼る", { skip }, async () => {
-  const [sid] = core.openAgent("codex", { agent_done: true });
+  const [sid] = await core.openAgent("codex", { agent_done: true });
   try {
     const receipt = await core.sendAgentMessage(sid, BODY, { preface: PREFACE });
     assert.equal(receipt.schema, "aiterm.agent-dispatch.v1");
@@ -133,7 +133,7 @@ test("Codexの席へは、前置き・空行・本文を1つにつないで貼�
 test("通らない前置きは、順番待ちにも入力受付の待ちにも入らず、何も送らずに断る", { skip }, async () => {
   // 前の試験の席が受けた記録を消してから起こす（偽の席は同じfileへ足す）。
   fs.rmSync(received("claude"), { force: true });
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     const started = Date.now();
     await assert.rejects(core.sendAgentMessage(sid, "MUST_NOT_ARRIVE", { preface: "/exit" }), /AGENT_PREFACE_INVALID: .*The text was not sent\.$/);
@@ -167,7 +167,7 @@ test("包みになる境目: 改行3つ以上か800字以上を、包まれる�
 
 test("Claudeの席へ前置きなしで送る長い文には、既定の1行を印の外へ入れる（新しいturnと差し込み）。短い文は今までどおり", { skip }, async () => {
   fs.rmSync(received("claude"), { force: true });
-  const [sid] = core.openAgent("claude", { agent_done: true });
+  const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     await core.sendAgentMessage(sid, LONG);
     assert.equal(await waitReceived("claude"), `${DEFAULT}${PASTE[0]}\n\n${LONG}${PASTE[1]}\r`);
@@ -225,7 +225,7 @@ test("Claudeの席の起動時の文にも、長ければ既定の1行を印の�
 
 test("Codexの席へは、長い文でも既定の1行を足さない（貼り付けを包まない）", { skip }, async () => {
   fs.rmSync(received("codex"), { force: true });
-  const [sid] = core.openAgent("codex", { agent_done: true });
+  const [sid] = await core.openAgent("codex", { agent_done: true });
   try {
     await core.sendAgentMessage(sid, LONG);
     assert.equal(await waitReceived("codex"), `${PASTE[0]}${LONG}${PASTE[1]}\r`);

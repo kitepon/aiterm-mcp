@@ -31,13 +31,13 @@ test("configuration_root accepts the default root (unset selector) or a listed p
   }
 });
 
-test("claude auth status returns the account e-mail as a display label only when logged in", { skip: process.platform === "win32" ? "POSIX fake CLI" : false }, () => {
+test("claude auth status returns the account e-mail as a display label only when logged in", { skip: process.platform === "win32" ? "POSIX fake CLI" : false }, async () => {
   const bin = path.join(base, "status-claude.sh");
   fs.writeFileSync(bin, "#!/bin/sh\nif [ -n \"$CLAUDE_CONFIG_DIR\" ]; then printf '{\"loggedIn\":true,\"email\":\"two@example.com\"}\\n'; else printf '{\"loggedIn\":false}\\n'; exit 1; fi\n", { mode: 0o700 });
-  assert.deepEqual(claudeAuthStatus(bin, base, { ...process.env, CLAUDE_CONFIG_DIR: second }),
+  assert.deepEqual(await claudeAuthStatus(bin, base, { ...process.env, CLAUDE_CONFIG_DIR: second }),
     { status: "authenticated", verify_onboarding: true, message: null, account_label: "two@example.com" });
   const unset = { ...process.env }; delete unset.CLAUDE_CONFIG_DIR;
-  assert.equal(claudeAuthStatus(bin, base, unset).status, "unauthenticated");
+  assert.equal((await claudeAuthStatus(bin, base, unset)).status, "unauthenticated");
 });
 
 test("any 'You've hit your … limit' line is a rate limit even without HTTP 429", () => {
@@ -69,7 +69,7 @@ test("openAgent claude runs the seat under the selected root and keeps it in the
   // seat-env sets CLAUDE_CONFIG_DIR for the test process, so the default root must unset it in the seat.
   const defaultRoot = path.join(process.env.HOME, ".claude");
   for (const [requested, expected, selector] of [[second, second, second], [defaultRoot, "UNSET", null]]) {
-    const [sid] = core.openAgent("claude", { agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
+    const [sid] = await core.openAgent("claude", { agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
       claude_root: resolveClaudeConfigurationRoot(requested) });
     try {
       assert.equal(await observed(sid), expected);
@@ -80,7 +80,7 @@ test("openAgent claude runs the seat under the selected root and keeps it in the
       assert.equal(template.environment.CLAUDE_CONFIG_DIR, selector);
     } finally { core.closeSession(sid); }
   }
-  assert.throws(() => core.openAgent("claude", { agent_done: true, cwd: base, env_vars: ["CLAUDE_CONFIG_DIR"], claude_root: resolveClaudeConfigurationRoot(second) }),
+  await assert.rejects(async () => core.openAgent("claude", { agent_done: true, cwd: base, env_vars: ["CLAUDE_CONFIG_DIR"], claude_root: resolveClaudeConfigurationRoot(second) }),
     /AGENT_CONFIGURATION_ROOT_REJECTED/);
 });
 
@@ -117,7 +117,7 @@ test("resume-only launch moves the same Claude conversation to another root only
     return fs.readFileSync(file, "utf8").trim();
   };
   const name = "claude_root_switch";
-  core.openAgent("claude", { session_name: name, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
     claude_root: resolveClaudeConfigurationRoot(path.join(process.env.HOME, ".claude")) });
   try {
     const first = readAgentMeta(name);
@@ -165,7 +165,7 @@ test("a Claude resume takes CLAUDE_CODE_OAUTH_TOKEN as the login: named or not i
   };
   const name = "claude_login_resume";
   // The old seat's recipe lacks the login name (every hibernated 1st seat today).
-  core.openAgent("claude", { session_name: name, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high", env_vars: ["LOGIN_FIXTURE_OTHER", "FIXTURE_API_KEY"] });
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high", env_vars: ["LOGIN_FIXTURE_OTHER", "FIXTURE_API_KEY"] });
   try {
     const first = readAgentMeta(name);
     assert.equal(await observed(first.launch_id), "UNSET kept key-one");

@@ -13,7 +13,7 @@ import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
 import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
 import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
 import {requireExecutionEffectScope,withExecutionEffectScope} from '../dist/execution-effect.js';
-import {readDarwinProcessTable,readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
+import {readProcessTableAhead,readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
 import {readAgentActivity} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
 import {SOCK,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
@@ -77,7 +77,7 @@ setInterval(()=>{if(delayed&&fs.existsSync(${JSON.stringify(keys+'-allow-ready')
  assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'set-option','-g','default-shell','/usr/bin/false'],{encoding:'utf8'}).status,0);
  let live;
  for(const until=Date.now()+5000;Date.now()<until;await sleep(40)){
-  live=core.observeSession(name,undefined,await readDarwinProcessTable());if(live.state==='idle'&&live.harness_alive===true)break;
+  live=core.observeSession(name,undefined,await readProcessTableAhead());if(live.state==='idle'&&live.harness_alive===true)break;
  }
  assert.equal(live.state,'idle',JSON.stringify(live));assert.equal(live.harness_alive,true);
  const meta=JSON.parse(fs.readFileSync(agentMetadataPath(name,live.launch_id),'utf8'));

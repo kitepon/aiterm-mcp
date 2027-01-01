@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { AitermError } from "../errors.js";
 import { stabilizeClaudeSettingsHooks, stableRuntimePath } from "../runtime-path.js";
 import { modeBitsWorldAccessible } from "../tmux-runtime.js";
-import { runAgentProtocolCommand, spawnAgentControlCommand } from "../agent-resolver.js";
+import { runAgentProtocolCommand, runAgentControlCommand } from "../agent-resolver.js";
 import { claudeCatalogRoot } from "../claude-catalog-root.js";
 import { jsonMcpServerNames, withoutReplaceKeys } from "./caller-mcp.js";
 import { catalogInvalid, catalogUnavailable, checkedCatalog, findJsonLine, processSummary, type AgentModelCatalog } from "../model-catalog.js";
@@ -1201,9 +1201,9 @@ export function writeClaudeOauthToken(file: string, token: string): void {
 
 export function claudeAuthPlan(onboarding = false): AgentAuthPlan { return { args: onboarding ? [] : ["auth", "login"], env: [] }; }
 
-export function claudeAuthStatus(bin: string, cwd: string, env = process.env): AgentAuthStatus {
-  const result = spawnAgentControlCommand(bin, ["auth", "status", "--json"], cwd,
-    { cwd, env, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 });
+export async function claudeAuthStatus(bin: string, cwd: string, env = process.env): Promise<AgentAuthStatus> {
+  const result = await runAgentControlCommand(bin, ["auth", "status", "--json"],
+    { kind: "claude", cwd, env, timeout: 5000, maxBuffer: 64 * 1024 });
   let status: any;
   try { status = JSON.parse(result.stdout); } catch { return { status: "failed", message: "Cannot read Claude Code's official authentication status." }; }
   // The e-mail is display text for which account this root holds, not a credential.

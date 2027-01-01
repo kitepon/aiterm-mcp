@@ -172,21 +172,25 @@ export const readRuntimeProcessesShared = freshShared(() => {
   return spawnCollect(bin, args, { timeout: 60_000, ...options }).then(result => parseRuntimeTable(result, false));
 });
 
+/** The process table was not read in time: unknown, never "exited". */
+export function tableTimeoutError(): ProcessProbeError {
+  return new ProcessProbeError(`Cannot get the OS process list {"probe":"table","code":"ETIMEDOUT"}`,
+    Object.freeze({ code: "ETIMEDOUT", status: null, signal: null, probe: "table" }));
+}
+
 /** The shared read, given up on after waitMs (ETIMEDOUT = unknown). The run goes on for its other callers. */
 export function readRuntimeProcessesWithin(waitMs?: number): Promise<RuntimeProcess[]> {
   const read = readRuntimeProcessesShared();
   if (waitMs === undefined) return read;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new ProcessProbeError(`Cannot get the OS process list {"probe":"table","code":"ETIMEDOUT"}`,
-      Object.freeze({ code: "ETIMEDOUT", status: null, signal: null, probe: "table" }))), waitMs);
+    const timer = setTimeout(() => reject(tableTimeoutError()), waitMs);
     void read.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
 
-/** One table read for synchronous checks on macOS, where a stalled ps must not block the server. Undefined elsewhere: those read in place. */
+/** One table read ahead for synchronous checks, so ps (or PowerShell) does not hold the main thread. */
 export type ProcessTable = { rows: RuntimeProcess[] } | { error: unknown };
-export async function readDarwinProcessTable(waitMs?: number): Promise<ProcessTable | undefined> {
-  if (process.platform !== "darwin") return undefined;
+export async function readProcessTableAhead(waitMs?: number): Promise<ProcessTable> {
   return readRuntimeProcessesWithin(waitMs).then(rows => ({ rows }), error => ({ error }));
 }
 
@@ -252,27 +256,13 @@ function parsePosixIdentities(result: SpawnSyncReturns<string>): { pid: number; 
   });
 }
 
-/** readProcessIdentities without blocking the event loop on macOS; the other OSes read as before. */
-export async function readProcessIdentitiesAsync(pids: number[]): Promise<{ pid: number; started_identity: string | null }[]> {
-  if (process.platform !== "darwin") return readProcessIdentities(pids);
-  if (pids.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new AitermError("Invalid pid in process query", 2);
-  const wanted = [...new Set(pids)].filter(pidExists);
-  if (wanted.length === 0) return [];
-  return parsePosixIdentities(await spawnCollect(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], posixIdentityOptions()));
-}
-
-/**
- * 指定したpidの開始時刻だけを引く。readRuntimeProcessesと同じ開始時刻を返し、存在しないpidは結果に含めない。
- * process表にpidはあるが開始時刻を読めない時は、started_identityをnullで返す（pidが無いのとは区別する）。
- * 全processのargvを読む一覧取得は、processの多い端末で重い（定期実行から呼ばない）。
- */
-export function readProcessIdentities(pids: number[]): { pid: number; started_identity: string | null }[] {
+function identityQuery(pids: number[]): number[] {
   if (pids.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new AitermError("Invalid pid in process query", 2);
   // 居ないpidは、OSへ直接聞いて先に除く。全部居なければ、processを起こさない。
   // macOSのpsは、範囲の外のpidが1つ混ざると、居るprocessの分も出さずに誤りで終わる。
-  const wanted = [...new Set(pids)].filter(pidExists);
-  if (wanted.length === 0) return [];
-  if (!isWin) return parsePosixIdentities(spawnSync(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], posixIdentityOptions()));
+  return [...new Set(pids)].filter(pidExists);
+}
+function windowsIdentityRun(wanted: number[]) {
   // CommandLineの読めないprocess（別の権限のserviceなど）も返す。pidが使い回された先を「別のprocess」と確かめるのに要る。
   // 開始時刻を読めない行も、pidがprocess表にある印として返す。
   // WMI（Win32_Process）は使わない。絞っても1回に0.1〜0.3秒かかり、WMIの側のprocess（wmiprvse）のCPUを使う
@@ -296,9 +286,10 @@ export function readProcessIdentities(pids: number[]): { pid: number; started_id
     "}",
     "ConvertTo-Json -Compress -InputObject $rows",
   ].join("\n");
-  const result = spawnSync(resolveWindowsPowerShell7(), [...WINDOWS_PROBE_ARGS, Buffer.from(script, "utf16le").toString("base64")], {
-    encoding: "utf8", timeout: 15000, windowsHide: true,
-  });
+  return [resolveWindowsPowerShell7(), [...WINDOWS_PROBE_ARGS, Buffer.from(script, "utf16le").toString("base64")],
+    { encoding: "utf8" as const, timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true }] as const;
+}
+function parseWindowsIdentities(result: SpawnSyncReturns<string>): { pid: number; started_identity: string | null }[] {
   if (result.error || result.status !== 0) throw processReadError("identity", result);
   let rows: unknown;
   try { rows = JSON.parse(result.stdout); } catch { throw new AitermError("Cannot read the Windows process list JSON", 2); }
@@ -310,6 +301,26 @@ export function readProcessIdentities(pids: number[]): { pid: number; started_id
       throw new AitermError("Invalid fields in the Windows process list", 2);
     return { pid: row.pid, started_identity: new Date(row.started_identity).toISOString() };
   });
+}
+
+/** readProcessIdentities without blocking the event loop. */
+export async function readProcessIdentitiesAsync(pids: number[]): Promise<{ pid: number; started_identity: string | null }[]> {
+  const wanted = identityQuery(pids);
+  if (wanted.length === 0) return [];
+  if (!isWin) return parsePosixIdentities(await spawnCollect(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], posixIdentityOptions()));
+  return parseWindowsIdentities(await spawnCollect(...windowsIdentityRun(wanted)));
+}
+
+/**
+ * 指定したpidの開始時刻だけを引く。readRuntimeProcessesと同じ開始時刻を返し、存在しないpidは結果に含めない。
+ * process表にpidはあるが開始時刻を読めない時は、started_identityをnullで返す（pidが無いのとは区別する）。
+ * 全processのargvを読む一覧取得は、processの多い端末で重い（定期実行から呼ばない）。
+ */
+export function readProcessIdentities(pids: number[]): { pid: number; started_identity: string | null }[] {
+  const wanted = identityQuery(pids);
+  if (wanted.length === 0) return [];
+  if (!isWin) return parsePosixIdentities(spawnSync(POSIX_PS, [...POSIX_IDENTITY_ARGS, wanted.join(",")], posixIdentityOptions()));
+  return parseWindowsIdentities(spawnSync(...windowsIdentityRun(wanted)));
 }
 
 /** Private metadata-lock recovery read, not actor/invocation termination proof.

@@ -296,7 +296,7 @@ process.stdin.on("data", (chunk) => {
   process.env.CLAUDE_BIN = bin;
   let sid;
   try {
-    [sid] = core.openAgent("claude", { agent_done: true, cwd: dir });
+    [sid] = await core.openAgent("claude", { agent_done: true, cwd: dir });
     await core.readOutput(sid, { wait: true, until: "bypass permissions", timeout: 5, raw: true });
     const keys = () => fs.readFileSync(inputFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse).join("")
       .replace(/\x1b\[20[01]~/g, "").replace(/\x1b[[O]A/g, "↑").replace(/\x1b[[O]B/g, "↓").replace(/\x1b[[O]C/g, "→").replace(/\x1b[[O]D/g, "←").replace(/\x1b/g, "⎋").replace(/\r/g, "⏎");

@@ -152,7 +152,7 @@ process.stdin.on('data', data => {
   process.env.GROK_HOME = home;
   let sid;
   try {
-    [sid] = core.openAgent(kind, { agent_done: true, cwd: dir });
+    [sid] = await core.openAgent(kind, { agent_done: true, cwd: dir });
     await core.readOutput(sid, { wait: true, until: mode === "ready" ? "always-approve" : "Shift+x:dismiss", timeout: 5, raw: true });
     const agentsDir = path.dirname(shared.agentMetadataPath(sid, "0".repeat(32)));
     const metadata = path.join(agentsDir, fs.readdirSync(agentsDir).find(f => f.startsWith(sid + ".") && f.endsWith(".agent.json")));

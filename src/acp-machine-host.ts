@@ -1001,7 +1001,7 @@ function main(): void {
   }
   const streamFd = fs.openSync(streamFile, "a", 0o600);
   fs.closeSync(fs.openSync(inputFile, "a", 0o600));
-  const writeState = (state: AcpMachineStateFile) => writeMachineStateFile(stateFile, state);
+  const writeState = (state: AcpMachineStateFile) => writeMachineStateFile(stateFile, state, streamFile);
   let mcpServers: Json[] = [];
   const mcpFile = args.flag("--mcp-servers-file");
   if (mcpFile) {

@@ -136,24 +136,24 @@ test('a real isolated POSIX process ignoring TERM is killed after five seconds',
 });
 
 
-test('preparation contains the admission check and final process read before each signal',async()=>{
- const f=fixture();let preparing=false,verified=false,readAfterVerify=false;
- const read=f.runtime.read,signal=f.runtime.signal;
- f.runtime.prepare=body=>{assert.equal(preparing,false);preparing=true;verified=false;readAfterVerify=false;
-  try{body();}finally{preparing=false;}};
- f.runtime.read=()=>{if(preparing){assert.equal(verified,true);readAfterVerify=true;}return read();};
- f.runtime.signal=(...args)=>{assert.equal(preparing,true);assert.equal(readAfterVerify,true);signal(...args);};
- assert.equal(await f.run(()=>{assert.equal(preparing,true);verified=true;}),true);
+test('each signal follows a fresh table and the check of that same table, with nothing awaited between',async()=>{
+ const f=fixture();const log=[];let last;const read=f.runtime.read,signal=f.runtime.signal;
+ f.runtime.read=async()=>{const rows=read();log.push('read');await null;last=rows;return rows;};
+ f.runtime.signal=(...args)=>{log.push('signal');signal(...args);};
+ assert.equal(await f.run(rows=>{assert.equal(rows,last,'verify compares against the table the signal uses');log.push('verify');queueMicrotask(()=>log.push('await'));}),true);
  assert.equal(f.effects.length,2);
+ log.forEach((entry,at)=>{if(entry==='signal')assert.ok(['verify','signal'].includes(log[at-1]),log.join(' '));
+  if(entry==='verify')assert.equal(log[at-1],'read',log.join(' '));});
+});
+test('a verify that refuses the fresh table stops the pass before any signal',async()=>{
+ const f=fixture();await assert.rejects(f.run(()=>{throw new Error('seat_changed');}),/seat_changed/);assert.deepEqual(f.effects,[]);
 });
 test('one verify, one table read and one signal call per pass when the runtime can signal many at once',async()=>{
- const f=fixture(true);let verifies=0,reads=0;const read=f.runtime.read,calls=[];
+ const f=fixture(true);let reads=0,readsAtVerify=[];const read=f.runtime.read,calls=[];
  f.runtime.read=()=>{reads++;return read();};
  f.runtime.signalMany=(items,signal)=>{calls.push([signal,items.map(i=>i.target.pid)]);for(const i of items)f.runtime.signal(i.target,signal,i.group);};
- const signalReads=[];const prepare=body=>{const before=reads;body();signalReads.push(reads-before);};
- f.runtime.prepare=prepare;
- assert.equal(await f.run(()=>{verifies++;}),true);
+ assert.equal(await f.run(()=>{readsAtVerify.push(reads);}),true);
  assert.deepEqual(calls.map(c=>c[0]),['SIGTERM','SIGKILL']);
- assert.ok(signalReads.every(n=>n===1),'each pass reads the table once');
- assert.equal(verifies,signalReads.length,'each pass verifies once');
+ assert.equal(readsAtVerify.length,calls.length,'each pass verifies once');
+ assert.equal(new Set(readsAtVerify).size,readsAtVerify.length,'and against its own table');
 });

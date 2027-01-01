@@ -331,9 +331,9 @@ function* takeStaleLock(lock: string, token: string, identity: string | null | u
   }
 }
 
-function* lockWork(roots: DefaultStateRoots, aborted?: () => boolean): Work<(() => void) | null> {
-  if (reentrant()) return NOOP;
-  const lock = migrationLock(roots), token = randomBytes(16).toString("hex");
+/** Takes a lock file, waiting while its holder lives. Returns the release, or null when `stop` said so or the deadline passed. */
+function* takeLock(lock: string, deadline: number, stop: () => boolean): Work<(() => void) | null> {
+  const token = randomBytes(16).toString("hex");
   const own = `${lock}.${process.pid}.${token}`;
   let started_identity: string | null | undefined;
   // link, not create-then-write: a waiter must never read a half-written lock and take it for a stale one. `own` never outlives one attempt.
@@ -346,29 +346,44 @@ function* lockWork(roots: DefaultStateRoots, aborted?: () => boolean): Work<(() 
       throw error;
     } finally { try { fs.rmSync(own, { force: true }); } catch { /* swept by a later start */ } }
   };
+  started_identity = inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity);
+  sweepDeadLockFiles(lock);
+  for (;;) {
+    if (tryLink()) break;
+    if (lstatOrNull(lock) === null) continue;
+    if (!lockIsLive(lock)) {
+      if (yield* takeStaleLock(lock, token, started_identity, tryLink, deadline)) break;
+      if (performance.now() < deadline) continue;
+    }
+    if (stop() || performance.now() >= deadline) return null;
+    yield 15 + Math.floor(Math.random() * 10);
+  }
+  // Only the holder's own token releases it: a lock someone else replaced is never removed.
+  return () => { if (readJson(lock)?.token === token) fs.rmSync(lock, { force: true }); };
+}
+
+/** The same lock for another small file that several processes rewrite: runs `action` alone, blocking while a live process holds it. */
+export function withFileLock<T>(lock: string, action: () => T): T {
+  const release = runSync(takeLock(lock, performance.now() + LOCK_WAIT_MS, () => false));
+  if (!release) throw new Error(`${lock} is still held by a running process`);
+  try { return action(); }
+  finally { release(); }
+}
+
+function* lockWork(roots: DefaultStateRoots, aborted?: () => boolean): Work<(() => void) | null> {
+  if (reentrant()) return NOOP;
+  const lock = migrationLock(roots);
   try {
     fs.mkdirSync(roots.durableBase, { recursive: true, mode: 0o700 });
-    started_identity = inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity);
-    sweepDeadLockFiles(lock);
     const deadline = performance.now() + LOCK_WAIT_MS;
-    for (;;) {
-      if (tryLink()) break;
-      if (lstatOrNull(lock) === null) continue;
-      if (!lockIsLive(lock)) {
-        if (yield* takeStaleLock(lock, token, started_identity, tryLink, deadline)) break;
-        if (performance.now() < deadline) continue;
-      }
-      // One full wait that failed is not repeated at once: the caller stays on the root the marker names.
-      if (performance.now() - lockTimedOutAt < PROBE_COOLDOWN_MS || aborted?.()) return null;
-      if (performance.now() >= deadline) { lockTimedOutAt = performance.now(); log(`${lock} is still held`); return null; }
-      yield 15 + Math.floor(Math.random() * 10);
-    }
+    // One full wait that failed is not repeated at once: the caller stays on the root the marker names.
+    const release = yield* takeLock(lock, deadline, () => performance.now() - lockTimedOutAt < PROBE_COOLDOWN_MS || aborted?.() === true);
+    if (!release && performance.now() >= deadline) { lockTimedOutAt = performance.now(); log(`${lock} is still held`); }
+    return release;
   } catch (error) {
     log(`cannot take ${lock}: ${(error as Error).message}`);
     return null;
   }
-  // Only the holder's own token releases it: a lock someone else replaced is never removed.
-  return () => { if (readJson(lock)?.token === token) fs.rmSync(lock, { force: true }); };
 }
 
 /**

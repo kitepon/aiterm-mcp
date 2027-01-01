@@ -16,7 +16,7 @@ import {loadAgentMetadata} from '../dist/agent-metadata-reader.js';
 import {captureCodexResumeProof,codexResumeProofDigest} from '../dist/harnesses/codex.js';
 import {agentResumeRecipeDigest,readAgentResumeRecipe,readAgentLifecycle,writeAgentLifecycle,writeAgentResumeAttempt,writeAgentResumeRecipe,readAgentIdleClock,writeAgentIdleClock,retireAgentIdleClock} from '../dist/agent-lifecycle.js';
 import {readProcessIdentities,readRuntimeProcesses} from '../dist/process-runtime.js';
-import {readAgentActivity} from '../dist/agent-activity.js';
+import {readAgentActivity,recordAgentInput} from '../dist/agent-activity.js';
 import {deliveryOwnerPrefix} from '../dist/parent-delivery-owners.js';
 import {SOCK,SOCKDIR,resolveTmux,paneCommandArgs} from '../dist/tmux-runtime.js';
 import {spawn} from 'node:child_process';
@@ -1115,6 +1115,27 @@ test('restart-only resumes a killed working conversation without an idle recipe 
  assert.equal(idleResult[5].status,'ready');assert.equal(idleResult[4].status,'not_requested');
 });
 
+// The turn_context Codex 0.180.0 wrote at the default effort (rabbit lab, 2027-01-02): no "effort", no "collaboration_mode".
+const REAL_DEFAULT_EFFORT_CONTEXT={turn_id:'01a2d256-5ba1-7ea0-b0ec-32d980588b92',root_turn_id:'01a2d256-5ba1-7ea0-b0ec-32d980588b92',disabled_plugin_ids:[],
+ cwd:'/srv/bellteam/bots/bot-8f2d2179',approval_policy:'never',approvals_reviewer:'user',permission_profile:{type:'disabled'},model:'gpt-6.3-astra',comp_hash:'3000',
+ multi_agent_version:'v2',realtime_active:false,summary:'none',sandbox_policy:{type:'danger-full-access'}};
+for (const [when,end,effort] of [['cut during a turn',null],['idle after a turn','task_complete'],['on an effort named ultra',null,'ultra']]) test('a Codex seat '+when+' at a restart resumes its session from the turn_context Codex writes',{skip,timeout:60000},async t=>{
+ const f=await fixture(t,{recipe:false});core.openSession('default-effort-'+(effort??end??'cut'));
+ const records=fs.readFileSync(f.rollout,'utf8').trim().split('\n').map(JSON.parse), turn_id=REAL_DEFAULT_EFFORT_CONTEXT.turn_id;
+ records[0].payload.cwd=f.meta.cwd;
+ records[2].payload={...REAL_DEFAULT_EFFORT_CONTEXT,cwd:f.meta.cwd,...(effort?{effort}:{})};
+ records.splice(3,records.length-3,{type:'event_msg',payload:{type:'task_started',turn_id}},...(end?[{type:'event_msg',payload:{type:end,turn_id}}]:[]));
+ fs.writeFileSync(f.rollout,records.map(JSON.stringify).join('\n')+'\n');
+ writeAgentMetadata({...f.meta,vendor_session_id:null,model:null});
+ assert.equal(spawnSync(resolveTmux(),['-S',SOCK,'kill-session','-t',f.name]).status,0);
+ const result=await core.openAgentWithInitialPrompt('codex',{session_name:f.name,require_existing_resume:true,ready_timeout:3000});
+ assert.equal(result[5].status,'ready');
+ const next=loadAgentMetadata(f.name);
+ assert.equal(next.vendor_session_id,f.meta.vendor_session_id);assert.equal(next.model,'gpt-6.3-astra');
+ const launch=fs.readFileSync(f.keys+'-launches','utf8').trim().split('\n').map(JSON.parse).findLast(item=>item.argv[0]==='resume');
+ assert.equal(launch.argv.find(arg=>arg.startsWith('model_reasoning_effort=')),effort?'model_reasoning_effort='+effort:undefined);
+});
+
 test('a default model and effort seat cut during a turn resumes with the effort its transcript recorded; a different chosen effort is refused',{skip,timeout:60000},async t=>{
  const f=await fixture(t,{recipe:false});core.openSession('default-effort-bridge');
  const records=fs.readFileSync(f.rollout,'utf8').trim().split('\n').map(JSON.parse);
@@ -1174,6 +1195,42 @@ test('pty_close hibernate stops an idle seat now, before its idle deadline, and 
  assert.deepEqual(await core.hibernateAgentSession(f.name),{schema:'aiterm.pty-close-result.v1',session_id:f.name,outcome:'hibernated'});
  assert.equal(fs.readFileSync(lifecycleFile,'utf8'),record);
 });
+// Stands in for /bin/ps: whole-table reads on the main thread are counted, the others can be made slow and watched.
+function watchTableReads(t,{delay=0,onRead}={}){
+ const seen={sync:0,reads:[]};const run=childProcess.spawnSync,start=childProcess.spawn;
+ const table=(bin,args)=>bin==='/bin/ps'&&args?.[0]==='-axww';
+ const restore=()=>{childProcess.spawnSync=run;childProcess.spawn=start;syncBuiltinESMExports();};
+ childProcess.spawnSync=function(bin,args,options){if(table(bin,args))seen.sync++;return run.call(this,bin,args,options);};
+ childProcess.spawn=function(bin,args,options){
+  if(!table(bin,args))return start.call(this,bin,args,options);
+  seen.reads.push(args[2]);onRead?.(args[2]);
+  return start.call(this,'/bin/sh',['-c',`sleep ${delay}; exec /bin/ps "$@"`,'ps',...args],options);
+ };
+ syncBuiltinESMExports();t.after(restore);return {seen,restore};
+}
+test('a hibernate reads no whole process table on the main thread, and pty_list answers while ps is slow',{skip,timeout:90000},async t=>{
+ const f=await fixture(t);
+ const server=createAitermServer(),client=new Client({name:'hibernate-off-thread',version:'1'}),[a,b]=InMemoryTransport.createLinkedPair();
+ await server.connect(b);await client.connect(a);t.after(()=>client.close());
+ const {seen,restore}=watchTableReads(t,{delay:0.5});
+ let closed=false;
+ const close=client.callTool({name:'pty_close',arguments:{session_id:f.name,hibernate:true}}).then(result=>{closed=true;return result;});
+ await sleep(700);
+ const list=await client.callTool({name:'pty_list',arguments:{}});
+ assert.equal(list.isError,undefined);assert.equal(closed,false,'the list answered while the hibernate was still reading');
+ const result=await close;restore();
+ assert.equal(result.structuredContent?.outcome,'hibernated',JSON.stringify(result));
+ assert.equal(seen.sync,0,'no whole-table ps on the main thread');assert.ok(seen.reads.length>0);
+});
+test('a seat that changes while the table is read gets no signal',{skip,timeout:90000},async t=>{
+ const f=await fixture(t);let typed=false;
+ // The first session-column read is the one the stop starts from.
+ const {restore}=watchTableReads(t,{onRead:columns=>{if(!typed&&columns.includes('sess=')){typed=true;recordAgentInput(f.meta);}}});
+ const result=await core.checkAgentIdle(f.expected);restore();
+ assert.equal(typed,true);assert.notEqual(result.outcome,'hibernated',JSON.stringify(result));
+ assert.equal(core.observeSession(f.name).harness_alive,true);
+});
+
 // a412: a caller that gives up and asks again while the first stop runs must neither fail nor make the first one fail.
 test('pty_close hibernate asked again while the first call runs: both succeed',{skip,timeout:30000},async t=>{
  const saved=process.env.AITERM_IDLE_MINUTES;process.env.AITERM_IDLE_MINUTES='100000';

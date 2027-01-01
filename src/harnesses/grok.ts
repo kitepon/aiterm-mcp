@@ -35,6 +35,7 @@ import {
   GROK_TRANSCRIPT_INCREMENT_MAX_BYTES,
   agentHarness,
 } from "../agent-shared.js";
+import { launchEnvValue } from "../private-env.js";
 import { fileChanges } from "../machine-stream-wait.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 
@@ -99,7 +100,7 @@ export const GROK_MODEL_DEFAULTS: Record<"grok", string> = {
 };
 
 export function realGrokHome(): string {
-  return path.resolve(process.env.GROK_HOME || path.join(process.env.HOME ?? os.homedir(), ".grok"));
+  return path.resolve(launchEnvValue("GROK_HOME") || path.join(process.env.HOME ?? os.homedir(), ".grok"));
 }
 
 export function resolveAndValidateGrokAuth(srcHome: string): string | null {

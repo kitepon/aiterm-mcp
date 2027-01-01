@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: `pty_list` no longer reads every Claude seat's transcript again on each call. The cache of usage-limit answers was emptied whenever it held 256 entries, so with more saved Claude seats than that nearly every transcript was read on every call. `pty_list` also reads a seat's resume record only when `env_keys` is given, and a seat's activity record once per row.
+- Changed: a `pty_list` pass over unchanged saved seats reads no record file and lists the agents directory no more than once, also right after another seat wrote. With 330 saved seats and 12,800 files one pass went from about 50 ms to 14 ms, and right after a write from 86 ms to 31 ms.
 
 ## [0.70.211] - 2027-01-01
 

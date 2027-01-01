@@ -155,7 +155,7 @@ import {
   stateRoot,
   ensureStateRoot,
   agentsDir,
-  agentFilesOf, isEmptyRecord,
+  agentFilesOf, agentFileIndex, isEmptyRecord,
   withSeatFilesListed,
   withEnsuredStateRoot,
   forgetRecord,
@@ -704,12 +704,15 @@ function existingAgentsDir(): string | null {
   }
 }
 
+const AGENT_RECORD_RE = /^[A-Za-z0-9_-]{1,64}\.[a-f0-9]{32}\.agent\.json$/;
+const savedNames = new WeakMap<Map<string, string[]>, string[]>(); // per listing: an unchanged directory is not matched again
 function savedAgentSessionNames(): string[] {
   const dir = existingAgentsDir();
-  return dir ? [...new Set(fs.readdirSync(dir).flatMap(file => {
-    const match = /^([A-Za-z0-9_-]{1,64})\.[a-f0-9]{32}\.agent\.json$/.exec(file);
-    return match ? [match[1]] : [];
-  }))] : [];
+  if (!dir) return [];
+  const index = agentFileIndex(dir);
+  let names = savedNames.get(index);
+  if (!names) savedNames.set(index, names = [...index].flatMap(([name, files]) => files.some(file => AGENT_RECORD_RE.test(file)) ? [name] : []));
+  return names;
 }
 
 /**
@@ -3098,7 +3101,8 @@ function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vani
     // An unreadable record, or one a close removed after the readdir, drops only that seat; the list still answers (BugHub d90f8b67).
     const meta = tryLoadAgentMetadata(name);
     if (!meta) {
-      if (savedAgentSessionNames().includes(name)) result.unreadable_sessions.push(name);
+      // Not this pass's listing: it still holds a seat closed during the pass.
+      if (fs.readdirSync(agentsDir()).some(file => file.startsWith(name + ".") && AGENT_RECORD_RE.test(file))) result.unreadable_sessions.push(name);
       continue;
     }
     try {

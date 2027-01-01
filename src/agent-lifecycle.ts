@@ -3,7 +3,7 @@ import { launchEnvValue } from "./private-env.js";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { agentMetadataPath, cachedRecord, isEmptyRecord, writeJson0600, type AgentMetadata } from "./agent-shared.js";
+import { agentMetadataPath, cachedRecord, isEmptyRecord, passLacks, writeJson0600, type AgentMetadata } from "./agent-shared.js";
 import { AitermError } from "./errors.js";
 
 const launchId = z.string().regex(/^[a-f0-9]{32}$/);
@@ -49,6 +49,7 @@ const unavailable = () => new AitermError("AGENT_LIFECYCLE_UNCONFIRMED: Cannot c
 const EMPTY_IS_ABSENT = new Set([".lifecycle.json", ".resume-attempt.json"]);
 function read<T>(meta: Launch, suffix: string, schema: z.ZodType<T>): T | null {
   const path = file(meta, suffix);
+  if (passLacks(path)) return null;
   try {
     const item = fs.lstatSync(path);
     if (!item.isFile() || item.isSymbolicLink() || item.size > 4 * 1024 * 1024) throw unavailable();

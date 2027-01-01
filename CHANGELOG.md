@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a Claude machine seat whose process exited after its first turn takes the next message, instead of refusing it for good as "waiting for the startup prompt".
 - Changed: a `pty_list` pass over unchanged saved seats reads no record file and lists the agents directory no more than once, also right after another seat wrote. With 330 saved seats and 12,800 files one pass went from about 50 ms to 14 ms, and right after a write from 86 ms to 31 ms.
 - Changed: `stream_read` returns the words of the running turn to BellTeam (same request `_meta` as `pty_observe`), so reading them no longer observes the seat. With `max_lines: 1` it reads at most 64 KiB first instead of up to 8 MiB.
 

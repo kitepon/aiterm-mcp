@@ -405,3 +405,40 @@ Protects: overwriting existing state (a second resume of a conversation whose se
 Limit: from a desktop session, 3.3.8 deletes the whole entry of a live server it may not open (ADR 0109); that server reads as absent until it writes the entry back. The access grant of ADR 0109 covers it.
 
 Tests: 3.3.8 exit 0 and 3.4.0 exit 1, each with `.port` left and with nothing left; `.key` without `.port`; `__warm__` ignored; a blank row; one unread seat while another takes input; closing an unread seat; `pty_list`, retention, `retireStaleHere` and migration with an unread seat; a tmux blank row still unknown. `test/seat-env.mjs` gives each Windows test process its own `PSMUX_DATA_DIR` when none is set, so parallel files stop scanning each other's servers; one test keeps the default path covered.
+
+## Windows process reads
+
+The process table, the identity reads and the state reads run the bundled `native/process-start/win32-<arch>/aiterm-process-start.exe`, never PowerShell: while a security product holds PowerShell (fox, 2027-01-02: about 4 s per start) a seat read still answers. Signals and the shell of a seat still use PowerShell.
+
+The rows are the ones the PowerShell reads gave: a process without a readable command line or birth is not in the table; an identity whose birth is unknown is `null` and a missing pid is absent; `started_identity` is the same millisecond UTC text, so older records still match.
+
+### Windows process reads: functions
+
+```mermaid
+flowchart LR
+  table["readRuntimeProcesses / shared reads"] --> run["windowsTableRun"]
+  ids["readProcessIdentities / readProcessStates"] --> idrun["windowsIdentityRun"]
+  run -->|--table| helper["aiterm-process-start.exe"]
+  idrun -->|--identities pid...| helper
+  birth["readProcessStarts"] -->|pid...| helper
+```
+
+### Windows process reads: data flow
+
+```mermaid
+flowchart LR
+  kernel["NtQuerySystemInformation: pid, parent, birth, CPU of every process"] --> helper["helper"]
+  each["per process: image path, NtQueryInformationProcess command line"] --> helper
+  helper -->|ASCII JSON on stdout| parse["parseRuntimeTable / parseWindowsIdentities"]
+```
+
+### Windows process reads: states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Reading: run helper (15 s)
+  Reading --> Read: exit 0 and valid JSON
+  Reading --> Unknown: spawn error, timeout, non-zero exit or broken JSON (never "exited")
+  Read --> [*]
+  Unknown --> [*]
+```

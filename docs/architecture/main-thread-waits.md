@@ -178,7 +178,54 @@ The table is now older than the pane read that follows it. That is safe here: th
 
 `agent_configure` awaits the same table in its two places: the seat environment of a Claude catalog read, and the observation of a Codex seat in a turn.
 
-Left synchronous: `runtime-retire`, `process-tree-stop`, `agent_stop`, the setup commands and the idle-check process: they are not ordinary calls, or they signal processes right after the read. Also the binding check of `agent_goal` right before its input, because it runs inside the admission and nothing may come between it and the input (one `ps`, about 0.07 s measured).
+Left synchronous: `runtime-retire`, `agent_stop`, the setup commands: they are not ordinary calls, or they signal processes right after the read. Also the binding check of `agent_goal` right before its input, because it runs inside the admission and nothing may come between it and the input (one `ps`, about 0.07 s measured).
+
+### Hibernate
+
+`pty_close {hibernate:true}` is an ordinary call (BellTeam's idle stop), so nothing on its way reads the whole process table on the main thread. The idle clock's check runs the same code. Each moment reads one table, and every reader of that moment uses it. `process-tree-stop` reads the table with the session column (`readSessionTableShared`).
+
+The seat's send lock is held over the whole stop, as before. What the lock does not cover can change during an awaited read: the launch, the lifecycle record, the last input and the pane. So each table is followed, without an await, by the check of all four and then by the signal.
+
+#### Hibernate parts
+
+```mermaid
+flowchart LR
+  close["pty_close hibernate / idle clock"] --> check["checkAgentIdle (core)"]
+  check --> idle["checkIdleSeat (agent-idle)"]
+  idle -->|"table(), snapshot(table)"| read["readProcessTableAhead"]
+  idle -->|"stop(verify(table))"| tree["stopProcessTree"]
+  tree --> session["readSessionTableShared"]
+  read --> collect["spawnCollect"]
+  session --> collect
+```
+
+#### Hibernate data flow
+
+```mermaid
+sequenceDiagram
+  participant S as stopProcessTree
+  participant P as ps / PowerShell
+  participant V as verify (core)
+  S->>P: table (awaited)
+  P-->>S: rows
+  S->>V: rows
+  V->>V: launch, lifecycle, last input, pane identity (no await)
+  V-->>S: unchanged, or throw
+  S->>S: signal the targets whose identity the same rows show
+```
+
+#### Hibernate states
+
+```mermaid
+stateDiagram-v2
+  [*] --> reading: pass (TERM, HUP or KILL)
+  reading --> checking: table read
+  reading --> refused: table unreadable (unknown, never exited)
+  checking --> signalled: seat unchanged
+  checking --> refused: launch, lifecycle, input or pane changed
+  signalled --> [*]
+  refused --> [*]: no signal, stopping record cancelled or kept as today
+```
 
 ## 4. Stall line
 

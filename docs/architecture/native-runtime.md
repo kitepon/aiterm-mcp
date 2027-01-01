@@ -198,15 +198,16 @@ Machine seats other than `opencode-machine` do not use the lock or the table rea
 
 #### Leftover marker on a direct send (claude-machine)
 
-An interrupted turn gets no Stop, so its operation marker stays while the host says idle. A direct send releases such a marker before it treats a marker as another send's turn.
+An interrupted turn gets no Stop, so its operation marker stays while the host says idle. A direct send releases nothing itself. When it finds a marker with an idle host it writes nothing and takes the ordered path, which looks at the seat and then releases the marker. With any other host state it injects into that turn.
 
 ##### Leftover marker function
 
 ```mermaid
 flowchart LR
-  S[sendAgentMessage direct] --> D[dispatch, before writing] --> R[releaseStaleClaudeMachineTurn] --> C{marker left}
-  C -->|yes| I[inject into that turn]
-  C -->|no| N[reserve marker, append input]
+  S[sendAgentMessage direct] --> D[dispatch, before writing] --> C{marker}
+  C -->|none| N[reserve marker, append input]
+  C -->|host not idle| I[inject into that turn]
+  C -->|host idle| O[ordered path: look at the seat] --> R[releaseStaleClaudeMachineTurn] --> N
 ```
 
 ##### Leftover marker data flow

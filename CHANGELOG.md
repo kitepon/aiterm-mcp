@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Changed: `stream_read` returns the words of the running turn to BellTeam (same request `_meta` as `pty_observe`), so reading them no longer observes the seat. With `max_lines: 1` it reads at most 64 KiB first instead of up to 8 MiB.
+- Fixed: on Windows, `agent_auth` starts the official sign-in command as the pane's process instead of typing it into a shell that is still starting. The first character could be lost, so the command failed (`bash: d: command not found`) and the sign-in never began.
+- Fixed: on Windows, an `agent_auth` session started with `env_vars` could stop with `AGENT_AUTH_ENV_INVALID`, depending on the order in which psmux listed the session environment.
 - Fixed: after an interrupt, the next `pty_send` to a `claude-machine` seat starts a new turn again, and the wait on the interrupted input ends as `input_changed` (broken in 0.70.211).
+- Fixed: `pty_list` no longer reads every Claude seat's transcript again on each call. The cache of usage-limit answers was emptied whenever it held 256 entries, so with more saved Claude seats than that nearly every transcript was read on every call. `pty_list` also reads a seat's resume record only when `env_keys` is given, and a seat's activity record once per row.
+- Changed: `pty_list` with `include: ["own_work"]` starts one tmux process for the panes of all seats instead of one per seat (Linux, macOS; Windows reads each seat as before), and matches a process to a seat's launch id before the command pattern.
 - Changed: a `stream_read` that waits (`wait_ms`) no longer re-reads the seat ten times a second. On Linux and macOS it reads when the stream or state file changes. Windows does not report appends to a file its writer holds open, so there Aiterm compares the size and time of the two files every 100 ms and reads only when one differs. With 36 idle waits on Linux, the CPU share of one core went from 1.9–2.9% to 0.00%.
 
 ## [0.70.211] - 2027-01-01

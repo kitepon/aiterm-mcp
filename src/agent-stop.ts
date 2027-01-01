@@ -17,6 +17,7 @@ export interface StopDependencies {
   currentLaunchId?: (session: string) => string | null;
   sendKey?: (session: string, expectedLaunchId?: string) => unknown;
   pauseGoal?: Parameters<typeof interruptKnownSessionsAndGoals>[1]["pauseGoal"];
+  endCommands?: (session: string) => (() => Promise<void>) | null;
 }
 type Target = z.infer<typeof immediateStopResultSchema>["targets"][number];
 
@@ -55,14 +56,29 @@ export function registerAgentStop(server: McpServer, options: { stop?: StopDepen
     return relayedGoalOrigin(client) ?? (options.goalOrigin ? options.goalOrigin(extra) : goalOriginFromHost(client, extra._meta, server.server.getClientCapabilities()));
   };
   async function localStop(args: any, extra?: any) {
+    const sendKey = dependencies.sendKey ?? core.interruptSessionNow;
+    const endCommands = dependencies.endCommands ?? core.endInterruptedCodexCommands;
+    const ends: { session: string; end: () => Promise<void> }[] = [];
     const stop = {
       children: dependencies.children ?? core.agentSessionChildren,
       currentLaunchId: dependencies.currentLaunchId ?? core.interruptionLaunchId,
-      sendKey: dependencies.sendKey ?? core.interruptSessionNow,
+      sendKey: (session: string, expectedLaunchId?: string) => {
+        let end: (() => Promise<void>) | null = null;
+        try { end = endCommands(session); } catch { /* the stop key goes out whatever this reads */ }
+        const receipt = sendKey(session, expectedLaunchId);
+        if (end) ends.push({ session, end });
+        return receipt;
+      },
     };
     const result = args.pause_goals
       ? await interruptKnownSessionsAndGoals(args, { ...stop, pauseGoal: dependencies.pauseGoal ?? core.pauseAgentGoalForStop }, goalOrigin(extra))
       : interruptKnownSessions(args, stop);
+    const { targets } = result as { targets: Target[] };
+    await Promise.all(ends.map(async ({ session, end }) => {
+      const target = targets.find(item => item.session_id === session);
+      if (target?.status !== "sent") return;
+      try { await end(); } catch { target.error = "COMMAND_STOP_UNCONFIRMED"; }
+    }));
     return result as { targets: Target[] };
   }
   server.registerTool("agent_stop", {

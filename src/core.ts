@@ -78,7 +78,7 @@ import { stopProcessTree } from "./process-tree-stop.js";
 import { agentLifecycleSchema, abandonAgentResumeAttempt, readAgentResumeRecoveryOrigin, writeAgentResumeRecoveryOrigin, confirmedAgentResumeRecoveryOrigin, type AgentResumeRecoveryOrigin, readAgentResumeResolution, writeAgentResumeResolution, agentResumeRecordDigest, captureAgentResumeTemplate, readAgentResumeTemplate, writeAgentResumeTemplate, finishAgentResumeConfiguration, refreshAgentResumeRecipe, readAgentIdleClock, retireAgentIdleClock, readAgentResumeRecipe, writeAgentResumeRecipe, agentResumeRecipeDigest, isSecretEnvName, recipeSecretNames, withoutSecretValues, readAgentLifecycle, writeAgentLifecycle, cancelAgentStopping, agentLifecycleEmptied, readAgentResumeAttempt, writeAgentResumeAttempt, readAgentResumeNative, writeAgentResumeNative, type AgentResumeRecipe, type AgentLifecycle, type AgentResumeAttempt, type AgentResumeNative } from "./agent-lifecycle.js";
 import { claudeBannerSettings } from "./started-settings.js";
 import { checkSettingsEnv, wantsCodeMode } from "./settings-env.js";
-import { createCodexGoalObjective, editCodexGoalObjective, submitCodexGoalCommand, type CodexGoalUi } from "./harnesses/codex-goal-editor.js";
+import { createCodexGoalObjective, editCodexGoalObjective, submitCodexGoalCommand, submitCodexSlashCommand, type CodexGoalUi } from "./harnesses/codex-goal-editor.js";
 import { executionLaunchSchema, type ExecutionLaunch } from "./execution-contract.js";
 import { beforeConfigurationEffect } from "./configuration-effect.js";
 import { ExecutionError } from "./execution-wire.js";
@@ -250,6 +250,7 @@ import {
   codexUserServers,
   codexLaunchNote,
   codexPaneObservation,
+  codexTuiBusy,
   CODEX_INTERRUPT_KEY,
   codexHelperProcess,
   codexRateLimitModelSwitchDialog,
@@ -1602,6 +1603,22 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
   }
   return { schema: "aiterm.pty-key-result.v1", session_id: name, key, outcome: "accepted",
     interruption: "unconfirmed", session_preserved: "unconfirmed" };
+}
+/** A TUI Codex seat keeps a stopped turn's command running, and only its own `/stop` ends it (its app server is inside the TUI
+ * process). Call before the stop key: null when no turn runs, else the step to run after the key. */
+export function endInterruptedCodexCommands(name: string): (() => Promise<void>) | null {
+  const meta = tryLoadAgentMetadata(name);
+  if (meta?.kind !== "codex" || isMachineSeat(meta) || !codexTuiBusy(captureScreen(name, 0))) return null;
+  return () => withAgentSendLock(name, async () => {
+    for (let i = 0; i < 50 && codexTuiBusy(captureScreen(name, 0)); i++) await sleep(100);
+    await submitCodexSlashCommand({
+      read: () => tmux("capture-pane", "-e", "-p", "-J", "-t", name).stdout,
+      async paste(text) { send(name, text, { enter: false, force: true, mark: false, rtk: false, bracketedPaste: true, preserveAgentOperation: true, raw: true }); },
+      async keys(keys) { if (tmux("send-keys", "-t", name, ...keys).code !== 0) throw new Error("Codex command key unconfirmed"); },
+      async click() {},
+      pause: sleep,
+    }, "/stop");
+  });
 }
 export function interruptionLaunchId(name: string): string | null {
   assertSessionName(name);

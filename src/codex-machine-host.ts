@@ -58,6 +58,7 @@ export class CodexMachineHost {
   private pending: (CodexMachinePending & { rpcId: unknown })[] = [];
   private lastResult: CodexMachineStateFile["last_result"] = null;
   private inputBytes = 0;
+  private turnCommands = new Set<string>(); // command items of the running turn
   private streamBytes = 0;
   private exited = false;
   private threadId: string | null = null;
@@ -233,7 +234,20 @@ export class CodexMachineHost {
     switch (request.subtype) {
       case "interrupt":
         if (this.turnId === null || this.threadId === null) { reply(true, { result: { interrupted: false, reason: "no_active_turn" } }); return; }
-        forward("turn/interrupt", { threadId: this.threadId, turnId: this.turnId }); return;
+      {
+        // Codex keeps the turn's command running as a background terminal of the thread after the interrupt (0.180.0), so the host ends those.
+        const threadId = this.threadId, commands = new Set(this.turnCommands);
+        this.call("turn/interrupt", { threadId, turnId: this.turnId }, message => {
+          if (message.error) { reply(false, { error: message.error }); return; }
+          reply(true, { result: message.result ?? {} });
+          if (commands.size === 0) return;
+          this.call("thread/backgroundTerminals/list", { threadId, limit: 100 }, listed => {
+            for (const row of (listed.result?.data ?? []) as Json[])
+              if (commands.has(row.itemId)) this.call("thread/backgroundTerminals/terminate", { threadId, processId: row.processId });
+          });
+        });
+        return;
+      }
       case "set_overrides": {
         // Stored for the next turn/start: a turn in flight keeps the model it began with (fact table row 8b).
         const next: Overrides = { ...this.overrides };
@@ -357,12 +371,17 @@ export class CodexMachineHost {
         }
         return;
       }
+      case "item/started": {
+        const item = event.params?.item;
+        if (item?.type === "commandExecution" && event.params?.turnId === this.turnId && this.turnId !== null) this.turnCommands.add(item.id);
+        return;
+      }
       case "turn/completed": {
         const turn = event.params?.turn ?? {};
         if (typeof event.params?.threadId === "string" && event.params.threadId !== this.threadId) return; // another thread of the server (a sub-agent), not this seat's
         if (this.turnId !== null && turn.id !== undefined && turn.id !== this.turnId) return; // another thread's or an older turn's
         this.lastResult = { at: this.now(), status: String(turn.status ?? "unknown"), error_info: typeof turn.error?.codexErrorInfo === "string" ? turn.error.codexErrorInfo : (turn.error?.codexErrorInfo ? JSON.stringify(turn.error.codexErrorInfo) : null) };
-        this.turnId = null; this.pending = [];
+        this.turnId = null; this.pending = []; this.turnCommands.clear();
         this.set(this.starting ? "busy" : "idle");
         this.publish();
         this.drain();

@@ -6038,23 +6038,23 @@ async function submitAgentComposerText(name: string, kind: AgentKind | undefined
         ? o.preparedClaudeContent ?? buildAcpMachineUserContent(text, o.images)
         : o.preparedClaudeContent ?? buildClaudeMachineUserContent(text, o.images);
     const table = o.checkInput ? await sendProcessTable() : undefined;
-    // opencode-machine refuses a send during a turn instead of queueing it; the host answers by the prompt ID.
-    const promptUuid = machine.kind === "opencode" ? o.promptUuid ?? randomUUID() : o.promptUuid;
+    const promptUuid = o.promptUuid;
     let streamOffset = 0;
     o.checkInput?.(false, table);
     sendGate.getStore()?.write();
     o.beforePaste?.();
     if (o.inputMeta) recordAgentInput(o.inputMeta);
     markNativeInputIssued();
-    if (machine.kind === "opencode") streamOffset = acpStreamSize(machine);
-    let end;
-    try { end = driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0].input_cursor; }
+    if (isAcpMachineSeat(machine)) streamOffset = acpStreamSize(machine);
+    let item;
+    try { item = driver.appendInput(machine, [{ type: "user", ...(promptUuid ? { uuid: promptUuid } : {}), message: { role: "user", content } }])[0]; }
     catch (error) { throw o.direct && /^STREAM_SEAT_NOT_RUNNING:/.test((error as Error).message) ? new DirectSendMissed() : error; }
-    const taken = await driver.waitInputConsumed(machine, end);
+    const taken = await driver.waitInputConsumed(machine, item.input_cursor);
     if (!taken && o.direct) throw new DirectSendMissed();
     if (!taken)
       throw new AitermError(`vendor=${driver.vendor} session=${name}\n${o.subject}をmachine席のhostが受け取りませんでした（席の${driver.vendor}が終了している恐れ）。再送しないでください。`, 2);
-    if (machine.kind === "opencode" && acpSendRefused(machine, streamOffset, promptUuid!)) throw openCodeBusy(name);
+    // A host started before the update may refuse the line (send_refused) instead of taking it.
+    if (isAcpMachineSeat(machine) && acpSendRefused(machine, streamOffset, item.uuid!)) throw acpSendBusy(name);
     return;
   }
   const beforePasteTable = o.checkInput ? await sendProcessTable() : undefined;
@@ -8071,24 +8071,16 @@ export async function streamSend(name: string, lines: unknown[], expectedLaunchI
       throw new StreamLaunchMismatchError(name, expectedLaunchId, current?.launch_id ?? null);
     }
     const { meta, driver } = currentMachineStreamSeat(current);
-    // opencode-machine: each user line gets a prompt ID so the host's refusal of a send during a turn can be read back.
-    let refusable: { offset: number; id: string } | null = null;
-    let sent = lines;
-    if (meta.kind === "opencode") {
-      const users = lines.filter(line => (line as { type?: unknown } | null)?.type === "user");
-      if (users.length > 1) throw new AitermError("STREAM_INPUT_INVALID: OpenCode takes one user line per send", 2);
-      if (users.length === 1) {
-        const id = String((users[0] as { uuid?: unknown }).uuid ?? randomUUID());
-        sent = lines.map(line => line === users[0] ? { ...(line as object), uuid: id } : line);
-        refusable = { offset: acpStreamSize(meta), id };
-      }
-    }
+    const offset = isAcpMachineSeat(meta) ? acpStreamSize(meta) : null;
     markNativeInputIssued();
-    return { meta, driver, refusable, items: driver.appendInput(meta, sent) };
+    return { meta, driver, offset, items: driver.appendInput(meta, lines) };
   };
-  const { meta, driver, refusable, items } = expectedLaunchId === undefined ? append() : await append();
+  const { meta, driver, offset, items } = expectedLaunchId === undefined ? append() : await append();
   const consumed = await driver.waitInputConsumed(meta, items[items.length - 1].input_cursor);
-  if (refusable && acpSendRefused(meta, refusable.offset, refusable.id)) throw openCodeBusy(name);
+  // A host started before the update may refuse a user line (send_refused) instead of taking it.
+  const users = offset === null ? [] : items.filter(item => item.type === "user");
+  const refused = users.filter(item => acpSendRefused(meta, offset!, item.uuid!)).length;
+  if (refused) throw acpSendBusy(name, refused < users.length);
   return { schema: "aiterm.stream-send.v1" as const, session_id: name, launch_id: meta.launch_id, accepted: items.length, consumed, items };
 }
 
@@ -10052,8 +10044,12 @@ async function dispatchAgentTurnInLock(
         ...(pendingSend ? { checkInput: pendingSend.direct ? undefined : (table?: ProcessTable) => assertAgentSendHarness(name, meta, false, true, table),
           // A Claude pane that shows its own running-turn marker is the turn, even with no operation marker yet: a resumed
           // seat continues its interrupted turn by itself (2026-12-19 refusal). A fresh seat has no marker before its composer.
-          selectSteer: (screen: string) => agentPaneObservation(meta.kind, screen).state === "busy"
-            && (meta.kind === "claude" || agentSendTurnRunning(meta, screen)) } : {}) },
+          selectSteer: (screen: string) => {
+            const { state } = agentPaneObservation(meta.kind, screen);
+            // An ACP seat with an open approval ("blocked") is still in its turn; its host holds the line.
+            if (isAcpMachineSeat(meta)) return state === "busy" || state === "blocked";
+            return state === "busy" && (meta.kind === "claude" || agentSendTurnRunning(meta, screen));
+          } } : {}) },
     );
     codexRateLimitModelSwitch = recovery.codexRateLimitModelSwitch;
     const { ready } = recovery;
@@ -10292,15 +10288,16 @@ export async function sendAgentMessage(
   });
   const direct = async (steer = false): Promise<AgentSendReceipt | null> => {
     const meta = loadAgentMetadata(name);
-    // opencode refuses a send during a turn, so it keeps the ordered path. A sleeping seat has to be woken first.
+    // A sleeping seat has to be woken first.
     // The queue holds a launch's first prompt, a wake, a stop or a settings change (direct sends never enter it): this send goes after it.
-    if (!isMachineSeat(meta) || meta.kind === "opencode" || agentSendQueues.has(name) || agentDormantState(meta) !== null) return null;
+    if (!isMachineSeat(meta) || agentSendQueues.has(name) || agentDormantState(meta) !== null) return null;
     try { return await sendGate.run(gate, () => sendAgentMessageInLock(name, text, { ...o, before_send, images, direct: true, steer })); }
     catch (error) {
       // A seat that refused before any text was written (a gone ACP seat reads as not ready) is looked at too.
       const missed = error instanceof DirectSendMissed || (!gate.written && (error as AitermError).sendEffect === "not_started");
       if (!missed) {
-        if (registered && !gate.written) o.unsent?.(error);
+        // "not_started" after the write: the seat's host refused the line.
+        if (registered && (!gate.written || (error as AitermError).sendEffect === "not_started")) o.unsent?.(error);
         throw error;
       }
       // The seat did not take it. Only now look at the seat: wake it if it is gone, and send again (a duplicate is accepted).
@@ -10317,7 +10314,7 @@ export async function sendAgentMessage(
       gate.check();
       return await withAgentResumeTarget(meta, () => sendAgentMessageInLock(name, text, { ...o, before_send, images }));
     } catch (error) {
-      if (registered && !gate.written) o.unsent?.(error);
+      if (registered && (!gate.written || (error as AitermError).sendEffect === "not_started")) o.unsent?.(error);
       throw error;
     }
   }));
@@ -10385,8 +10382,9 @@ function agentSendTurnRunning(meta: AgentMetadata, screen: string): boolean {
     if (state === "idle") return false;
     return readClaudeOperationMarker(meta) !== null;
   }
+  // An ACP seat with an open approval ("blocked") is still in its turn; its host holds the line.
+  if (isAcpMachineSeat(meta)) return ["busy", "blocked"].includes(agentPaneObservation(meta.kind, screen).state);
   const running = isAgentTuiBusy(meta.kind, screen);
-  if (isAcpMachineSeat(meta)) return running;
   // An unaccepted Grok prompt has no running turn to receive another input.
   if (running && meta.kind === "grok" && grokPromptAwaitingAccept(screen)) {
     throw new AitermError(
@@ -10423,9 +10421,10 @@ function recordSteerPosition(meta: AgentMetadata, body: string, promptId?: strin
   }
 }
 
-function openCodeBusy(name: string): AitermError {
-  return Object.assign(new AitermError(`AGENT_SEND_BUSY: agent session '${name}' is running a turn or waiting for an answer. OpenCode takes no send during a turn; nothing was sent. Send it again after the turn ends.`, 2),
-    { sendEffect: "not_started" as const });
+function acpSendBusy(name: string, partly = false): AitermError {
+  const error = new AitermError(`AGENT_SEND_BUSY: agent session '${name}' is running a turn or waiting for an answer, and its host, started before an Aiterm update, takes no send then. ${
+    partly ? "Only part of the lines were taken." : "Nothing was sent. Send it again after the turn ends."}`, 2);
+  return partly ? error : Object.assign(error, { sendEffect: "not_started" as const });
 }
 
 async function steerRunningTurn(
@@ -10434,7 +10433,6 @@ async function steerRunningTurn(
   text: string,
   o: { raw?: boolean; pane_input_recovery: string[]; preface?: string | null; follow?: boolean; before_send?: import("./agent-shared.js").BeforeAgentSend; images?: readonly string[]; direct?: boolean },
 ): Promise<AgentSendReceipt> {
-  if (meta.kind === "opencode") throw openCodeBusy(name);
   const prefaced = splitAgentPreface(meta.kind, o.preface, text, { defaultForWrapped: !o.raw });
   text = prepareSendText(prefaced.body, { raw: o.raw });
   // Prepare and size-check attachments BEFORE recordSteerPosition writes a steer ledger entry.

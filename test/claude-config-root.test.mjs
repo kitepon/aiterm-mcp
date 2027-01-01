@@ -55,7 +55,7 @@ test("openAgent claude runs the seat under the selected root and keeps it in the
   const bin = path.join(base, "root-claude.sh");
   fs.writeFileSync(bin, ["#!/bin/sh",
     "if [ \"$1\" = auth ]; then printf '{\"loggedIn\":true}\\n'; exit 0; fi",
-    `printf '%s\\n' "\${CLAUDE_CONFIG_DIR-UNSET}" > '${seen}'"/$AITERM_AGENT_LAUNCH_ID"`,
+    `f='${seen}'"/$AITERM_AGENT_LAUNCH_ID"; printf '%s\\n' "\${CLAUDE_CONFIG_DIR-UNSET}" > "$f.part" && mv "$f.part" "$f"`,
     "exec sleep 30", ""].join("\n"), { mode: 0o700 });
   fs.mkdirSync(seen, { recursive: true });
   const saved = { bin: process.env.CLAUDE_BIN, home: process.env.HOME, roots: process.env.AITERM_CLAUDE_CONFIG_ROOTS };
@@ -105,7 +105,7 @@ test("resume-only launch moves the same Claude conversation to another root only
   const bin = path.join(base, "resume-claude.sh");
   fs.writeFileSync(bin, ["#!/bin/sh",
     "if [ \"$1\" = auth ]; then printf '{\"loggedIn\":true}\\n'; exit 0; fi",
-    `printf '%s %s\\n' "\${CLAUDE_CONFIG_DIR-UNSET}" "$*" > '${seen}'"/$AITERM_AGENT_LAUNCH_ID"`,
+    `f='${seen}'"/$AITERM_AGENT_LAUNCH_ID"; printf '%s %s\\n' "\${CLAUDE_CONFIG_DIR-UNSET}" "$*" > "$f.part" && mv "$f.part" "$f"`,
     "printf 'Claude Code\\n\\n────────────\\n❯ \\n────────────\\n'",
     "exec sleep 60", ""].join("\n"), { mode: 0o700 });
   const saved = { bin: process.env.CLAUDE_BIN, roots: process.env.AITERM_CLAUDE_CONFIG_ROOTS };
@@ -151,7 +151,7 @@ test("a Claude resume takes CLAUDE_CODE_OAUTH_TOKEN as the login: named or not i
   const seen = path.join(base, "seen-login"); fs.mkdirSync(seen, { recursive: true });
   const bin = path.join(base, "login-claude.sh");
   fs.writeFileSync(bin, ["#!/bin/sh",
-    `printf '%s %s %s\\n' "\${CLAUDE_CODE_OAUTH_TOKEN-UNSET}" "\${LOGIN_FIXTURE_OTHER-UNSET}" "\${FIXTURE_API_KEY-UNSET}" > '${seen}'"/$AITERM_AGENT_LAUNCH_ID"`,
+    `f='${seen}'"/$AITERM_AGENT_LAUNCH_ID"; printf '%s %s %s\\n' "\${CLAUDE_CODE_OAUTH_TOKEN-UNSET}" "\${LOGIN_FIXTURE_OTHER-UNSET}" "\${FIXTURE_API_KEY-UNSET}" > "$f.part" && mv "$f.part" "$f"`,
     "printf 'Claude Code\\n\\n────────────\\n❯ \\n────────────\\n'",
     "exec sleep 60", ""].join("\n"), { mode: 0o700 });
   const saved = { bin: process.env.CLAUDE_BIN, token: process.env.CLAUDE_CODE_OAUTH_TOKEN, other: process.env.LOGIN_FIXTURE_OTHER, key: process.env.FIXTURE_API_KEY };

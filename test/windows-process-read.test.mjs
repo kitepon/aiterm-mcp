@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { readProcessIdentities, readProcessStates, readRuntimeProcesses, readRuntimeProcessesShared } from "../dist/process-runtime.js";
 
 const windows = { skip: process.platform !== "win32" };
@@ -51,4 +53,12 @@ test("the table, identity and state reads of a seat read start no PowerShell", w
   assert.deepEqual(readProcessStates([own]), [{ stopped: false }]);
   assert.ok(ran.length >= 3);
   for (const bin of ran) assert.match(String(bin), /aiterm-process-start\.exe$/);
+});
+
+test("a PowerShell the test starts gets the user's own Temp, the test keeps its own", windows, async () => {
+  const args = ["-NoProfile", "-Command", "$env:TEMP"], temp = join(process.env.LOCALAPPDATA, "Temp");
+  assert.notEqual(process.env.TEMP, temp);
+  assert.equal(childProcess.spawnSync("pwsh", args, { encoding: "utf8" }).stdout.trim(), temp);
+  assert.equal(childProcess.execFileSync("pwsh", args, { encoding: "utf8", env: process.env }).trim(), temp);
+  assert.equal((await promisify(childProcess.execFile)("pwsh", args)).stdout.trim(), temp);
 });

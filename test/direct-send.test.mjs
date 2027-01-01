@@ -29,7 +29,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 
 const core = await import("../dist/core.js");
 const sleep = ms => new Promise(done => setTimeout(done, ms));
-after(() => { try { core.killAll(); } catch { /* nothing left */ } fs.rmSync(root, { recursive: true, force: true }); });
+after(() => { try { core.killAll(); } catch { /* nothing left */ } fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 const count = body => (fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "").split(body).length - 1;
 const arrived = async body => { for (let i = 0; i < 100 && !count(body); i++) await sleep(50); assert.ok(count(body) >= 1, `${body} did not arrive`); };
 async function seat(name, prompt) {

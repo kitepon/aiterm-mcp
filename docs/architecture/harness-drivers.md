@@ -88,6 +88,7 @@ An adapter in `harnesses/<name>-machine.ts` gives only this:
 | `host(ctx)` | child argv, child environment, sign-in method, model, mode, settings, MCP servers, first prompt; `ctx.mode` is new or load | `--approve-mcps --trust acp`, `cursor_login`, mode `ask` | `agent stdio`, MCP of the home config too | `acp`, `oauth-personal`, mode `plan`, checks the list before a load | `acp`, providers and permissions in the environment, mode `plan`, model read back |
 | `steer` | how a text enters a running turn | second `session/prompt` | none: the host queues it | second `session/prompt` | `_session/steering` |
 | `settings(request, seat)` | the ordered calls for model, effort and fast, and for each call whether the answer confirms it | one `set_model` with effort and fast in the id | `set_model` or option `model`, then `reasoning_effort`; fast ids from the catalog | option `model`, then `thought_level`; also accepts family plus level for a joined id | option `model`, then `effort`; must read back equal |
+| `goal` | the goal command and the key of the pushed state; absent means no goal over ACP | none | none | none | `/goal`, `opencode/goal` ([design](opencode-machine-adapter.md#goal)) |
 | `turnReader()` | reads the lines of a turn and names a limit or failure | usage limit | free quota | quota text in the answer | typed failure with `reason` |
 | `openFailure(error)` | the `reason=` of a session that did not open | none | none | none | `provider_unavailable`, `sign_in_required` |
 
@@ -119,7 +120,10 @@ The reason is what the refusal says. Anything not listed is on.
 | `auto_approve` | harnesses whose protocol is not ACP | they have their own approval path |
 | `fast` | antigravity, opencode | the CLI has no fast switch |
 | `allowed_providers` | all but opencode-machine | OpenCode's own |
-| goal | all but Claude and Codex | Aiterm drives no goal of theirs (`native_goal_adapter_not_implemented`); it does not say that the CLI has none |
+| goal | cursor-cli, cursor-machine, antigravity-cli, antigravity-machine, grok-machine | Aiterm drives no goal of theirs (`native_goal_adapter_not_implemented`); it does not say that the CLI has none |
+| goal: create, edit, pause, resume | grok-cli | its adapter reads the saved state and clears a paused goal, nothing more |
+| goal: pause, resume | claude-code, claude-machine | Claude Code has no such goal command |
+| goal: token budget | all but Codex | the CLI takes none through a path Aiterm uses |
 | `fork_from` | all but Claude and Codex | the read-only fork is built on their conversation files (ADR 0140) |
 | TUI resume of a machine conversation | antigravity | a saved Antigravity machine conversation needs the machine harness |
 | count of background tasks | cursor, opencode | no source read yet: unknown is returned as null, never as zero |
@@ -132,6 +136,7 @@ Found in the code on 2027-01-02. All but the last two are OpenCode only.
 |---|---|---|
 | CLI version, install, update and sign-in check on a terminal (`cli_*`) | OpenCode not in `CLI_HARNESSES` | a `remote_cli` value in its row. `opencode update` exists (2.7.0). The official installer line must be confirmed from OpenCode's own page before it is written in |
 | `diagnostics` `vendor_dependencies` | OpenCode missing | built from the CLI rows |
+| Goal (`agent_goal`) | refused for OpenCode | OpenCode's own `/goal`: [design](opencode-machine-adapter.md#goal). `manageClaudeAgentGoal` becomes `manageNativeGoal` with optional `pause` and `resume`, used by Claude and OpenCode; no third copy |
 | Sign-out (`agent_auth` `logout`) | refused | OpenCode 2.7.0 has `opencode auth logout <provider> <credential> --standalone`. Without a terminal it needs the credential id or label and otherwise exits 1 (measured). To measure: the id in `auth list`, and what a running seat does afterwards. It signs out every seat of that OS user, as for the other CLIs. A key given by `env_vars` is not a saved sign-in and is not touched |
 | Words during a turn (`interim words`) | Antigravity and OpenCode return none | one reader of `agent_message_chunk` in the ACP stream for every ACP seat |
 | Seat whose process vanished (restart) resumes the same conversation | not for cursor-machine and grok-machine | every ACP harness, through the `session/load` they already use after hibernation. To measure on both real CLIs first; if one cannot, it becomes a `without` entry with the measured reason |

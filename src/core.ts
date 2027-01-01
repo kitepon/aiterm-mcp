@@ -4577,31 +4577,6 @@ function latestAgentDoneEvent(meta: AgentMetadata, expectedOperationId: string |
   return latest;
 }
 
-function completedClaudeOperationEvent(meta: AgentMetadata, operationId: string): AgentDoneEvent | null {
-  const size = safeStatSize(meta.event_file);
-  if (size === 0) return null;
-  if (size > AGENT_EVENT_MAX_BYTES) {
-    throw new AitermError("Cannot safely retrieve the Claude operation because the agent event file is too large", 2);
-  }
-  const text = readFileRange(meta.event_file, 0, size).toString("utf8");
-  const lines = text.split("\n");
-  const tail = lines.pop() ?? "";
-  if (tail.length > 0) throw new AitermError("The Claude operation event file has an incomplete line", 2);
-  let match: AgentDoneEvent | null = null;
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    if (Buffer.byteLength(line, "utf8") > 64 * 1024) {
-      throw new AitermError("A Claude operation event line exceeds the limit", 2);
-    }
-    const parsed = parseAgentDoneEvent(line, meta);
-    if (parsed.malformed) throw new AitermError("Invalid Claude operation event", 2);
-    if (!parsed.event || parsed.event.operation_id !== operationId) continue;
-    if (match !== null) throw new AitermError("Duplicate Claude operation completion event", 2);
-    match = parsed.event;
-  }
-  return match;
-}
-
 function recoverAgentHarnessSession(meta: AgentMetadata): void {
   if (isAcpMachineSeat(meta)) {
     const sid = bindAcpMachineSession(meta);
@@ -10490,7 +10465,7 @@ function inspectClaudeOperation(
   if (!hasClaudeDispatchReceipt(meta, operationId)) {
     return { ...base, status: "unknown", raw_output: null, reason: "operation_not_found" };
   }
-  const done = completedClaudeOperationEvent(meta, operationId);
+  const done = latestAgentDoneEvent(meta, operationId);
   if (!done) return { ...base, status: "unknown", raw_output: null, reason: "result_unknown" };
   if (!meta.vendor_session_id && done.vendor_session_id) {
     bindAgentHarnessSession(meta, done);

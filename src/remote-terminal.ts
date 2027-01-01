@@ -1,6 +1,6 @@
 // Bound remote terminal (remote-terminal.md). Runs only as the UID that can read the terminal key:
 // the key is loaded into a per-connection private ssh-agent and never leaves this process.
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -389,9 +389,27 @@ const cliAuthScript = (c: CliSpec): TerminalScript => ({
 
 /** The remote command the forward keeper holds: it ends exactly when ssh's stdin closes. */
 export const FORWARD_READY_MARK = "AITERM_FORWARD_READY";
-export function keeperCommand(shell: RemoteShell): string {
-  return shell === "posix" ? `echo ${FORWARD_READY_MARK}; exec cat >/dev/null`
-    : powershellForShell(shell, `[Console]::Out.WriteLine('${FORWARD_READY_MARK}'); [Console]::In.ReadToEnd() | Out-Null`);
+export const FORWARD_ENDED_MARK = "AITERM_FORWARD_ENDED";
+// The holder records its own sshd session (pid and start time, one file per forward id): after a lost connection that
+// session still holds P, and it is the only one endStaleSessionCommand may end. Windows scripts use no double quote
+// (a PowerShell DefaultShell would strip it).
+export function keeperCommand(shell: RemoteShell, id: string): string {
+  if (shell === "posix") return `/bin/sh -c 'p=$PPID; while [ "\${p:-0}" -gt 1 ]; do case "$(ps -o comm= -p "$p")" in *sshd*) break;; esac; p=$(ps -o ppid= -p "$p" | tr -d " "); done; `
+    + `[ "\${p:-0}" -gt 1 ] && mkdir -p "$HOME/.aiterm" && echo "$p $(echo $(LC_ALL=C ps -o lstart= -p "$p"))" >"$HOME/.aiterm/forward-${id}"; `
+    + `echo ${FORWARD_READY_MARK}; exec cat >/dev/null'`;
+  return powershellForShell(shell, "$ProgressPreference = 'SilentlyContinue'; try { $p = $PID; while ($p) { $c = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p); "
+    + "if (-not $c) { $p = 0 } elseif ($c.Name -like 'sshd*') { break } else { $p = $c.ParentProcessId } }; "
+    + "if ($p) { $d = Join-Path $env:USERPROFILE '.aiterm'; New-Item -ItemType Directory -Force $d | Out-Null; "
+    + `Set-Content (Join-Path $d 'forward-${id}') ([string]$p + ' ' + (Get-Process -Id $p).StartTime.ToFileTimeUtc()) } } catch { }; `
+    + `[Console]::Out.WriteLine('${FORWARD_READY_MARK}'); [Console]::In.ReadToEnd() | Out-Null`);
+}
+/** Ends the recorded session only while it is still that same sshd process; prints FORWARD_ENDED_MARK when it did. */
+export function endStaleSessionCommand(shell: RemoteShell, id: string): string {
+  if (shell === "posix") return `/bin/sh -c 'read -r p s 2>/dev/null <"$HOME/.aiterm/forward-${id}" && case "$(ps -o comm= -p "$p")" in *sshd*) `
+    + `[ "$(echo $(LC_ALL=C ps -o lstart= -p "$p"))" = "$s" ] && kill "$p" && echo ${FORWARD_ENDED_MARK};; esac'`;
+  return powershellForShell(shell, `$f = Join-Path $env:USERPROFILE '.aiterm\\forward-${id}'; if (Test-Path -LiteralPath $f) { $i, $t = (Get-Content -LiteralPath $f) -split ' '; `
+    + "$x = Get-Process -Id $i -ErrorAction SilentlyContinue; if ($x -and $x.ProcessName -like 'sshd*' -and [string]$x.StartTime.ToFileTimeUtc() -eq $t) { "
+    + `Stop-Process -Id $x.Id -Force; [Console]::Out.WriteLine('${FORWARD_ENDED_MARK}') } }`);
 }
 
 const WAIT_FLAGS = new Set(["--session", "--operation", "--timeout", "--cursor", "--steer", "--input-ref", "--launch", "--input"]);
@@ -1008,7 +1026,7 @@ function keep(ref: string): void {
     let args: string[];
     try {
       // The remote command ends when our stdin closes, so the forward dies with this process even on SIGKILL.
-      args = src.sshArgs(keeperCommand(shell), ["-o", "ExitOnForwardFailure=yes", "-R", seatForwardSpec(requested, ingress)]);
+      args = src.sshArgs(keeperCommand(shell, ref), ["-o", "ExitOnForwardFailure=yes", "-R", seatForwardSpec(requested, ingress)]);
     } catch { return; /* as above: keep the lock, retry when the key lands */ }
     const child = spawn(helperExecutable("ssh"), args, { env: sshEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
     keeper.child = child;
@@ -1029,14 +1047,25 @@ function keep(ref: string): void {
     child.on("close", () => {
       keeper.child = null;
       markReady(ref, null);
-      if (parseSeatForward(stderr) === "refused" && requested !== 0 && !src.pinnedPort && ++keeper.refusals >= FORWARD_REFUSALS_BEFORE_NEW_PORT) {
-        // The old P stays taken on the terminal: let sshd pick a new one (seats launched with the old P need a relaunch).
-        changeForward(ref, { seat_forward_port: undefined });
-        keeper.refusals = 0;
-      }
-      // Stopped because no seat needs it: hand the lock over at once, so a launch in another process starts its own.
-      if (forwardNeeded(ref)) again(); else keep(ref);
-      settleKeeper(ref);
+      const refused = parseSeatForward(stderr) === "refused" && requested !== 0;
+      const next = (ended: boolean) => {
+        keeper.starting = false;
+        if (refused && !ended && !src.pinnedPort && ++keeper.refusals >= FORWARD_REFUSALS_BEFORE_NEW_PORT) {
+          // P is held by something that is not our recorded session: let sshd pick a new one (seats launched with the old P need a relaunch).
+          changeForward(ref, { seat_forward_port: undefined });
+          keeper.refusals = 0;
+        }
+        // Stopped because no seat needs it: hand the lock over at once, so a launch in another process starts its own.
+        if (forwardNeeded(ref)) again(); else keep(ref);
+        settleKeeper(ref);
+      };
+      if (!refused) return next(false);
+      // A lost connection's session may still hold P: end it, then ask for the same P again.
+      let endArgs: string[];
+      try { endArgs = src.sshArgs(endStaleSessionCommand(shell, ref), []); } catch { return next(false); }
+      keeper.starting = true;
+      execFile(helperExecutable("ssh"), endArgs, { env: sshEnvironment(), timeout: 30_000, windowsHide: true },
+        (_error, out) => next(out.includes(FORWARD_ENDED_MARK)));
     });
   }, () => { keeper.starting = false; again(); });
 }

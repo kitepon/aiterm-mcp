@@ -442,7 +442,7 @@ async function main(): Promise<void> {
     toClaude: line => { child.stdin!.write(`${line}\n`); },
     appendStream: line => { fs.writeSync(streamFd, `${line}\n`); },
     openTranscript: (sessionId, cwd) => new ReminderTail(claudeTranscriptFile(sessionId, cwd)),
-    writeState: state => writeMachineStateFile(stateFile, state),
+    writeState: state => writeMachineStateFile(stateFile, state, streamFile),
   }, { denyQuestions: args.has("--deny-questions") });
   const firstPrompt = args.flag("--first-prompt-file");
   if (firstPrompt) { host.firstPrompt = fs.readFileSync(firstPrompt, "utf8"); try { fs.unlinkSync(firstPrompt); } catch { /* best effort */ } }

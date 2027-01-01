@@ -12,19 +12,30 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "aws-"));
 process.env.HOME = root;
 const core = await import("../dist/core.js");
 const { tmuxCommand } = await import("../dist/tmux-runtime.js");
+const { resolveWinPaneShell } = await import("../dist/agent-resolver.js");
 const sessions = [];
 after(() => {
   for (const name of sessions) { try { core.closeSession(name); } catch { /* gone */ } }
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** A fake official CLI as a bash script, in a folder whose name has a space and "&". $d is that folder. */
-function cli(envName, body) {
-  const dir = path.join(fs.mkdtempSync(path.join(root, "cli-")), "a b&c");
+/**
+ * A fake official CLI as a bash script; $d is its folder. By default the CLI is the script itself, in a folder whose name
+ * has a space and "&". Tests that send input use {cmd:true}: a .cmd that starts Git Bash with the script. A bare script is
+ * an MSYS2 process, which "exec env" leaves without a parent, so the pane's owner check refuses its input; native CLIs
+ * (.exe, .cmd) keep the chain. cmd.exe parses the path again, so that folder has no "&".
+ */
+function cli(envName, body, { cmd = false } = {}) {
+  const dir = path.join(fs.mkdtempSync(path.join(root, "cli-")), cmd ? "a b" : "a b&c");
   fs.mkdirSync(dir);
   const d = dir.replaceAll("\\", "/");
-  const bin = path.join(dir, "cli");
+  let bin = path.join(dir, "cli");
   fs.writeFileSync(bin, `#!/bin/bash\nd='${d}'\n${body}\n`);
+  if (cmd) {
+    const script = bin.replaceAll("\\", "/");
+    bin = path.join(dir, "cli.cmd");
+    fs.writeFileSync(bin, `@echo off\r\n"${resolveWinPaneShell("bash")}" "${script}" %*\r\n`);
+  }
   process.env[envName] = bin;
   return { dir, has: file => fs.existsSync(path.join(dir, file)), flag: file => fs.writeFileSync(path.join(dir, file), "") };
 }
@@ -41,23 +52,6 @@ async function until(kind, session_id, done, options = {}) {
     if (done(out)) return out;
   }
   assert.fail(JSON.stringify(out));
-}
-/** On a refused input, prints the pane process, its descendants and the CLI's parent chain. */
-async function rows(binding, call) {
-  try { return await call(); } catch (error) {
-    const { readRuntimeProcesses, processSubtree } = await import("../dist/process-runtime.js");
-    const all = readRuntimeProcesses(), byPid = new Map(all.map(row => [row.pid, row]));
-    const line = row => [row.pid, row.parent_pid, row.command.slice(0, 90)];
-    const chains = all.filter(row => /a b&c/.test(row.command) && !/psmux/.test(row.command)).map(row => {
-      const chain = [];
-      for (let at = row; at && chain.length < 8; at = byPid.get(at.parent_pid)) chain.push(line(at));
-      return chain;
-    });
-    const pane = tmuxCommand(true, "display-message", "-p", "-t", binding.session_id, "#{pane_id} #{pane_pid} #{pid}").stdout.trim();
-    console.log("ROWS " + JSON.stringify({ binding_pane_pid: binding.pane_pid, now: pane, pane_row: byPid.has(binding.pane_pid) ? line(byPid.get(binding.pane_pid)) : null,
-      subtree: processSubtree(all, binding.pane_pid).map(line), children: all.filter(row => row.parent_pid === binding.pane_pid).map(line), chains }));
-    throw error;
-  }
 }
 const shown = pattern => out => pattern.test(out.terminal?.screen ?? "");
 const panes = session => tmuxCommand(true, "list-panes", "-s", "-t", session, "-F", "#{pane_id}").stdout.trim().split(/\r?\n/).length;
@@ -78,13 +72,13 @@ printf '\\nerror: bad code\\n'
 exit 3`;
 
 test("sign-in start: not typed, args and env_vars intact, screen size kept, input reaches the CLI", windows, async () => {
-  cli("CURSOR_AGENT_BIN", cursor);
+  cli("CURSOR_AGENT_BIN", cursor, { cmd: true });
   process.env.AWS_TEST_MARK = 'a b&"c"';
   const start = async () => {
     const out = await auth("cursor", "start", { cwd: root, env_vars: ["AWS_TEST_MARK"] });
     return until("cursor", out.session_id, shown(/Paste the code:/));
   };
-  const input = (out, text) => rows(out.auth_ui.binding, () => auth("cursor", "input", { session_id: out.session_id, text, submit: true }));
+  const input = (session_id, text) => auth("cursor", "input", { session_id, text, submit: true });
 
   const first = await start();
   assert.match(first.terminal.screen, /args=login/);
@@ -93,12 +87,13 @@ test("sign-in start: not typed, args and env_vars intact, screen size kept, inpu
   assert.doesNotMatch(first.terminal.screen, /exec env/);
   assert.deepEqual([first.terminal.cols, first.terminal.rows], [120, 40]);
   bound(first, first.session_id);
-  await input(first, "wrong");
+  await input(first.session_id, "wrong");
   const failed = await until("cursor", first.session_id, out => out.status === "failed");
   assert.match(failed.terminal.screen, /error: bad code/);
 
   const second = await start();
-  await input(second, "good");
+  bound(second, second.session_id);
+  await input(second.session_id, "good");
   await until("cursor", second.session_id, out => out.status === "authenticated");
 });
 
@@ -175,22 +170,30 @@ exec cat`;
 test("old Antigravity logout: the CLI is started with its JSON argument intact", windows, async () => {
   const fake = cli("ANTIGRAVITY_BIN", agy);
   fake.flag("account");
-  const out = await auth("antigravity", "logout", { cwd: root });
+  // The temporary working folder, and so the JSON argument, gets a space and "&" as well as the CLI path.
+  const temp = path.join(root, "t m&p");
+  fs.mkdirSync(temp);
+  const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+  Object.assign(process.env, { TEMP: temp, TMP: temp });
+  let out;
+  try { out = await auth("antigravity", "logout", { cwd: root }); }
+  finally { Object.assign(process.env, saved); }
   assert.equal(out.status, "blocked", out.message);
   assert.equal(fake.has("account"), false);
   const argv = fs.readFileSync(path.join(fake.dir, "argv"), "utf8").split(/\r?\n/);
-  assert.ok(JSON.parse(argv[argv.indexOf("--settings") + 1]).trustedWorkspaces.length > 0);
+  const { trustedWorkspaces } = JSON.parse(argv[argv.indexOf("--settings") + 1]);
+  assert.ok(trustedWorkspaces.some(folder => folder.includes("t m&p")), JSON.stringify(trustedWorkspaces));
 });
 
 test("Antigravity re-authentication really runs the CLI after the logout ended it", windows, async () => {
-  const fake = cli("ANTIGRAVITY_BIN", agy);
+  const fake = cli("ANTIGRAVITY_BIN", agy, { cmd: true });
   fake.flag("account");
   fake.flag("exits");
   const start = await auth("antigravity", "start", { cwd: root, relogin: true });
   const ready = start.status === "blocked" ? start : await until("antigravity", start.session_id, out => out.status === "blocked");
   assert.ok(ready.auth_ui.binding && ready.auth_ui.choices.length, JSON.stringify(ready));
-  await rows(ready.auth_ui.binding, () => auth("antigravity", "respond", { session_id: start.session_id, expected_binding: ready.auth_ui.binding,
-    expected_prompt_digest: ready.auth_ui.prompt_digest, response: { kind: "choice", id: ready.auth_ui.choices[0].id } }));
+  await auth("antigravity", "respond", { session_id: start.session_id, expected_binding: ready.auth_ui.binding,
+    expected_prompt_digest: ready.auth_ui.prompt_digest, response: { kind: "choice", id: ready.auth_ui.choices[0].id } });
   // respond reached the CLI: it read /logout and removed the account.
   const again = await until("antigravity", start.session_id, shown(/REAUTH started/));
   assert.equal(fake.has("account"), false);

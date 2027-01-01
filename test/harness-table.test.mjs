@@ -28,6 +28,12 @@ test("no source outside the table lists harnesses or CLIs", () => {
   assert.deepEqual(sources.filter(([file, text]) => list(HARNESS_IDS, 3).test(text) || listsKinds(file, text)).map(([file]) => file), []);
 });
 
+test("the shared code names no OpenCode case", () => {
+  const shared = sources.filter(([file]) => ["core.ts", "index.ts", "steer-follow.ts", "machine-seat.ts"].includes(file) || file.endsWith("acp-seat.ts"));
+  assert.equal(shared.length, 5);
+  assert.deepEqual(shared.filter(([, text]) => /[=!]== "opencode/.test(text)).map(([file]) => file), []);
+});
+
 test("a refusal of a feature few harnesses have names those that have it", () => {
   assert.equal(harnessRefusal("codex-cli", "allowed_providers"), "allowed_providers can only be used with the opencode-machine harness. Remove it");
   assert.equal(harnessRefusal("codex-cli", "settings_env"), "settings_env can only be used with the claude-code and claude-machine harnesses. Remove it");

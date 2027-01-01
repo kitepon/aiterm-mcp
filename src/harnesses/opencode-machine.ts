@@ -15,7 +15,7 @@ import { AitermError } from "../errors.js";
 import { catalogUnavailable, checkedCatalog, type AgentModelCatalog } from "../model-catalog.js";
 import { runAgentControlCommand } from "../agent-resolver.js";
 import { launchEnvValue } from "../private-env.js";
-import { acpConfigValue, type AcpAdapter, type AcpConfigOption } from "./acp-seat.js";
+import { acpConfigValue, acpTurnFailure, type AcpAdapter, type AcpConfigOption } from "./acp-seat.js";
 import { assertCallerEnv, checkCallerInput, readCallerText, stdioEnvRefs, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 
 /** The names OpenCode reads a Google API key from. A seat gets one only when its env_vars name it. */
@@ -148,6 +148,25 @@ export const openCodeAcp: AcpAdapter = {
     }
     const observed = acpConfigValue(options, "model");
     return { model: observed, ...(observed ? { readback: { model: observed, reasoning_effort: acpConfigValue(options, "effort") } } : {}) };
+  },
+  turnReader(_meta, cursor) {
+    let replyLine = "";
+    return {
+      line(line) { if (line.includes('"error"')) replyLine = line; },
+      ended(completed) {
+        if (!completed.is_error || completed.transport_error) return null;
+        let reply: { id?: unknown; method?: unknown; error?: Parameters<typeof classifyOpenCodeError>[0] } | null = null;
+        try { reply = JSON.parse(replyLine); } catch { /* not a reply */ }
+        if (!reply?.error || reply.method !== undefined || reply.id !== completed.rpc_id) return null;
+        const { category, reason } = classifyOpenCodeError(reply.error);
+        return { failure: { ...acpTurnFailure(category, cursor ?? 0, completed), reason },
+          ...(category === "rate_limited" ? { outcome: category, rate_limit: completed.error, error: null, error_kind: null } : {}) };
+      },
+    };
+  },
+  openFailure(error) {
+    const { reason } = classifyOpenCodeError(error as Parameters<typeof classifyOpenCodeError>[0]);
+    return reason === "provider_unavailable" || reason === "sign_in_required" ? reason : null;
   },
 };
 

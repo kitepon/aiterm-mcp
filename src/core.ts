@@ -25,7 +25,7 @@ import type { SeatFiles } from "./seat-watch.js";
 import { isClaudeMachine, claudeMachineInterruptedAfter, claudeMachineStartedSettings, agentClaudeMachineFilePath, readClaudeMachineState } from "./harnesses/claude-machine.js";
 import { agentCodexMachineFilePath, isCodexMachine, endOwnLeftoverTuiCodex, readCodexMachineState } from "./harnesses/codex-machine.js";
 import { HARNESS_ADAPTERS, type AuthPaneSize, type FuelReplacement } from "./harness-adapters.js";
-import { checkOpenCodeProviders, classifyOpenCodeError } from "./harnesses/opencode-machine.js";
+import { checkOpenCodeProviders } from "./harnesses/opencode-machine.js";
 import {
   acpMachineStartedSettings,
   acpMachineTranscriptText,
@@ -35,12 +35,11 @@ import {
   bindAcpMachineSession,
   buildAcpMachineUserContent,
   latestAcpCompletion,
-  observeAcpDone,
 } from "./harnesses/acp-seat.js";
 import { acpSendRefused, acpStreamSize, agentAcpMachineFilePath, appendAcpInput, readAcpMachineState, waitAcpControlReply } from "./acp-machine-stream.js";
 import { withCodexMachineGoal, codexControlRequest } from "./codex-machine-stream.js";
 import { appendClaudeInput, claudeControlRequest, claudeMachineView, readClaudeStreamLine, STREAM_ANSWER_LIMIT, waitClaudeInputConsumed } from "./claude-machine-stream.js";
-import { isAcpMachineSeat, isMachineSeat, isMachineSeatArtifact, machineSeatDriver, type MachineSeatDriver } from "./machine-seat.js";
+import { isAcpMachineSeat, isMachineSeat, isMachineSeatArtifact, machineSeatDriver, observeAcpDone, type MachineSeatDriver } from "./machine-seat.js";
 import { harnessBackgroundTasks, type BackgroundTask } from "./background-tasks.js";
 import { withManagedSpan, observeManagedSpan, closeManagedSpan, managedSpanSettling, MANAGED_SPAN_SETTLE_MS, SPAN_HELD, type ManagedSeatTurn } from "./managed-seat-turn.js";
 /**
@@ -3738,19 +3737,11 @@ function readAcpOpenFailure(meta: AgentMetadata): { stage: string | null; error:
   return failure;
 }
 
-/** The two causes of an unopened OpenCode session that a caller branches on; any other cause has no reason. */
-function openCodeOpenReason(error: unknown): "provider_unavailable" | "sign_in_required" | null {
-  const reason = classifyOpenCodeError(error as Parameters<typeof classifyOpenCodeError>[0]).reason;
-  return reason === "provider_unavailable" || reason === "sign_in_required" ? reason : null;
-}
-
-/** `reason=<token> ` to put after the error code when an OpenCode session did not open, else empty. */
-function openCodeReasonPrefix(error: unknown): string {
-  const reason = openCodeOpenReason(error);
+/** `reason=<token> ` to put after the error code when an ACP session did not open for a cause a caller branches on, else empty. */
+function acpOpenReasonPrefix(meta: AgentMetadata | null, error: unknown = meta && readAcpOpenFailure(meta)?.error): string {
+  const reason = machineSeatDriver(meta)?.acp?.openFailure?.(error);
   return reason ? `reason=${reason} ` : "";
 }
-const openCodeResumePrefix = (meta: AgentMetadata | null): string =>
-  meta?.kind === "opencode" ? openCodeReasonPrefix(readAcpOpenFailure(meta)?.error) : "";
 
 async function assertAcpMachineCameUp(sid: string, label: string): Promise<void> {
   const meta = loadAgentMetadata(sid);
@@ -3792,8 +3783,8 @@ async function assertAcpMachineCameUp(sid: string, label: string): Promise<void>
     openFailedError = text.replace(/\s+/g, " ").trim().slice(0, 200) || null;
   }
   if (openFailedStage === "authenticate") authFailed = true;
-  // Directly after the error code, the one place a caller reads it: OpenCode's own message can contain anything.
-  const reasonPrefix = meta.kind === "opencode" ? openCodeReasonPrefix(err) : "";
+  // Directly after the error code, the one place a caller reads it: the CLI's own message can contain anything.
+  const reasonPrefix = acpOpenReasonPrefix(meta, err);
   const harness = agentHarness(meta);
   try { closeSessionInternal(sid, false); } catch { /* the refusal below is the answer */ }
   if (authFailed) throw launchAuthRequired(harness, `ACP authentication for ${label} failed. Check the login state.`);
@@ -9382,7 +9373,7 @@ async function settlePendingResume(name: string, current: AgentMetadata, attempt
     recordAgentResumeFailure({ session_id: name, launch_id: current.launch_id, previous_launch_id: attempt.launch_id, next_launch_id: current.launch_id,
       phase, readiness, attempted_at: attempt.at, attempt_record: attemptRecord, vendor_reason: vendorReason }, error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
-      `${openCodeResumePrefix(current)}同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
+      `${acpOpenReasonPrefix(current)}同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}`,
       name, current.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }
 }
@@ -9605,7 +9596,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
     vendorReason = readClaudeMachineVendorReason(next);
     recordFailure(error);
     throw new AgentResumeError("AGENT_RESUME_FAILED",
-      `${openCodeResumePrefix(next)}同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}${
+      `${acpOpenReasonPrefix(next)}同じ会話への復帰を確認できません。本文は送信していません。再送せず席の状態を確認してください。${error instanceof ExecutionError ? ` ${error.code}` : ""}${
         error instanceof Error ? / native_reason=resume_process_start_unreadable\([^)]*\)/.exec(error.message)?.[0] ?? "" : ""}`,
       name, next?.launch_id ?? previous.launch_id, { phase, readiness, vendor_reason: vendorReason });
   }

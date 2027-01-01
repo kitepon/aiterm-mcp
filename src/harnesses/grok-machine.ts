@@ -7,7 +7,7 @@ import type { AgentMetadata } from "../agent-shared.js";
 import { resolveAgentBin } from "../agent-resolver.js";
 import { AitermError } from "../errors.js";
 import { FastModeError } from "../fast-mode.js";
-import { acpConfigValue, type AcpAdapter } from "./acp-seat.js";
+import { acpConfigValue, acpQuotaReader, type AcpAdapter } from "./acp-seat.js";
 import { readCallerText } from "./caller-mcp.js";
 import { assertGrokModelAvailable, grokCatalogForFast, grokModelIsFastVariant, realGrokHome } from "./grok.js";
 
@@ -210,6 +210,21 @@ function grokFirstPrompt(meta: AgentMetadata, prompt: string | null): string | n
   return caller ? `${caller}\n\n${prompt}` : prompt;
 }
 
+function isGrokFreeQuotaReply(line: string, rpcId: number): boolean {
+  try {
+    const reply = JSON.parse(line);
+    if (reply?.jsonrpc !== "2.0" || reply.id !== rpcId || reply.method !== undefined || reply.error?.code !== -32003) return false;
+    const data = reply.error.data;
+    const detail = typeof data === "string" ? data : data?.message;
+    // xAI uses -32003 for every HTTP 429. Only its free-subscription marker establishes exhaustion.
+    // grok prints the status with or without its reason phrase ("429 Too Many Requests").
+    return typeof detail === "string"
+      && /^(?:API error \(status 429(?: [^)]*)?\): )?subscription:free-usage-exhausted(?:[:\s]|$)/.test(detail);
+  } catch {
+    return false;
+  }
+}
+
 export const grokAcp: AcpAdapter = {
   harness: "grok-machine",
   host: ({ bin, model, effort, prompt, meta }) => ({
@@ -257,5 +272,13 @@ export const grokAcp: AcpAdapter = {
     }
     return { model, fast: fast ?? (model ? next !== model || grokModelIsFastVariant(model) : null),
       ...(observedModel ? { readback: { model: observedModel, reasoning_effort: observedEffort } } : {}) };
+  },
+  turnReader(meta, cursor) {
+    let last = "";
+    return acpQuotaReader(meta, cursor, {
+      line(line) { last = line; },
+      used: (completed, rpcId) => completed.is_error && isGrokFreeQuotaReply(last, rpcId)
+        ? { quota_exhaustion: { source: "grok_acp", reason: "subscription:free-usage-exhausted" } } : null,
+    });
   },
 };

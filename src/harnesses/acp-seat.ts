@@ -25,7 +25,6 @@ import { acpMachineMarker, type AcpMachineStateFile } from "../acp-machine.js";
 import { acpMachineObserverScreen, agentAcpMachineFilePath, appendAcpInput, readAcpMachineState, readAcpStream, waitAcpInputConsumed } from "../acp-machine-stream.js";
 import { resolveWinPaneShell, windowsAgentArgv } from "../agent-resolver.js";
 import { hookNodeExecutable } from "./claude.js";
-import { classifyOpenCodeError } from "./opencode-machine.js";
 
 const ACP_IMAGE_MAX_BYTES = 100 * 1024 * 1024;
 const ACP_IMAGE_TOTAL_MAX_BYTES = 100 * 1024 * 1024;
@@ -71,7 +70,7 @@ export function acpTurnBoundary(meta: Pick<AgentMetadata, "aiterm_session" | "la
   return safeStatSize(agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream"));
 }
 
-interface AcpPromptCompletedRecord {
+export interface AcpPromptCompletedRecord {
   aiterm: "prompt_completed";
   at: string;
   rpc_id: number | null;
@@ -113,99 +112,6 @@ function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
   }
 }
 
-function isGrokFreeQuotaReply(line: string, rpcId: number): boolean {
-  try {
-    const reply = JSON.parse(line);
-    if (reply?.jsonrpc !== "2.0" || reply.id !== rpcId || reply.method !== undefined || reply.error?.code !== -32003) return false;
-    const data = reply.error.data;
-    const detail = typeof data === "string" ? data : data?.message;
-    // xAI uses -32003 for every HTTP 429. Only its free-subscription marker establishes exhaustion.
-    // grok prints the status with or without its reason phrase ("429 Too Many Requests").
-    return typeof detail === "string"
-      && /^(?:API error \(status 429(?: [^)]*)?\): )?subscription:free-usage-exhausted(?:[:\s]|$)/.test(detail);
-  } catch {
-    return false;
-  }
-}
-
-function matchCursorAcpQuota(line: string, rpcId: number): { message: string; otherModels: boolean } | null {
-  try {
-    const reply = JSON.parse(line);
-    if (reply?.jsonrpc !== "2.0" || reply.id !== rpcId || reply.method !== undefined || !reply.error) return null;
-    const err = reply.error;
-    const data = err?.data;
-    const candidates = [
-      typeof err?.message === "string" ? err.message : "",
-      typeof data === "string" ? data : "",
-      typeof data?.message === "string" ? data.message : "",
-      typeof data?.details === "string" ? data.details : "",
-    ].map(s => s.replace(/\s+/g, " ").trim()).filter(Boolean);
-    const flat = candidates.find(s => /^Other Models usage limit reached\b|^You['’]ve hit your usage limit(?:[ .·]|$)/i.test(s));
-    if (!flat) return null;
-    const otherModels = /^Other Models usage limit reached\b/i.test(flat);
-    const sanitized = flat.replace(/https?:\/\/[^\s)\]>"']+/gi, "…");
-    const message = sanitized.length > 600 ? `${sanitized.slice(0, 599)}…` : sanitized;
-    return { message, otherModels };
-  } catch {
-    return null;
-  }
-}
-
-function parseAgyResetDurationMs(spec: string | undefined): number | null {
-  if (!spec) return null;
-  const match = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(spec);
-  if (!match || !match[0]) return null;
-  const days = Number(match[1] ?? 0);
-  const hours = Number(match[2] ?? 0);
-  const minutes = Number(match[3] ?? 0);
-  const seconds = Number(match[4] ?? 0);
-  return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
-}
-
-// agy account-quota banners reword between versions; match by shape, not exact sentence: one short "⚠" line naming a limit/quota being reached, with a reset time or the known switch/upgrade hint.
-function matchAntigravityQuota(text: string): { message: string; individual: boolean; resetDurationMs: number | null } | null {
-  const t = text.trim();
-  if (!t.startsWith("\u26a0") || t.includes("\n") || t.length > 300) return null;
-  if (/\bGemini\s+(?:\w+\s+)?(?:quota|limit)/i.test(t)) return null; // Gemini's own allowance is not a third-party exhaustion; falling back to Gemini would not help
-  if (!/\b(?:limit|quota)\b/i.test(t) || !/\breach(?:ed|es|ing)?\b/i.test(t)) return null;
-  const hasReset = /\bResets?\s+(?:in\s+(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?|at\s+\S+)/i.test(t) || /\b\d{1,2}:\d{2}\b|\b20\d{2}-\d{2}-\d{2}\b/.test(t);
-  if (!hasReset && !/\b(?:switch to Gemini|upgrade your subscription)\b/i.test(t)) return null;
-  return {
-    message: t.replace(/^\u26a0\s*/, ""),
-    individual: /\bindividual\b/i.test(t),
-    resetDurationMs: parseAgyResetDurationMs(/\bResets?\s+in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)\b/i.exec(t)?.[1]),
-  };
-}
-
-function isAcpEndTurnReply(line: string, rpcId: number): boolean {
-  try {
-    const reply = JSON.parse(line);
-    return reply?.jsonrpc === "2.0"
-      && reply.id === rpcId
-      && reply.method === undefined
-      && reply.error === undefined
-      && reply.result?.stopReason === "end_turn";
-  } catch {
-    return false;
-  }
-}
-
-/** opencode-machine: the typed failure of the turn, from the JSON-RPC error reply the host appended just before the record. */
-function applyOpenCodeFailure(observation: AgentWaitObservation, completed: AcpPromptCompletedRecord, replyLine: string | null, eventCursor: number | null): void {
-  let reply: { id?: unknown; method?: unknown; error?: { code?: unknown; message?: unknown; data?: unknown } } | null = null;
-  try { reply = replyLine === null ? null : JSON.parse(replyLine); } catch { /* not a reply */ }
-  if (!reply?.error || reply.method !== undefined || reply.id !== completed.rpc_id) return;
-  const { category, reason } = classifyOpenCodeError(reply.error);
-  if (category === "rate_limited") {
-    observation.outcome = "rate_limited";
-    observation.rate_limit = completed.error;
-    observation.error = null;
-    observation.error_kind = null;
-  }
-  observation.failure = { category, reason, execution: "unknown", terminal: true, future_effects: "unknown",
-    boundary: { event_cursor: eventCursor ?? 0, operation_id: null, turn_id: completed.prompt_id } };
-}
-
 /**
  * Latest live prompt_completed record in the launch's ACP stream (session/load replay never emits prompt_completed).
  * A failed or cancelled prompt is not a completion (no answer); `anyResult` counts it as an ended turn, for idle and hibernate.
@@ -239,7 +145,8 @@ export function acpTurnSettled(meta: AgentMetadata): boolean {
 }
 
 /** Wait for the next durable live prompt_completed record after `cursor` in the launch's ACP stream file. */
-export async function observeAcpDone(
+export async function observeAcpTurn(
+  adapter: AcpAdapter,
   meta: AgentMetadata,
   timeoutSeconds: number,
   cursor?: number | null,
@@ -251,24 +158,11 @@ export async function observeAcpDone(
   const metadataFile = agentMetadataPath(meta.aiterm_session, meta.launch_id);
   let offset = cursor ?? safeStatSize(streamFile);
   let carry: Buffer = Buffer.alloc(0);
-  const isGrok = meta.kind === "grok" && meta.grok_harness === "grok-machine";
-  const isAntigravity = meta.kind === "antigravity" && meta.antigravity_harness === "antigravity-machine";
-  const isCursor = meta.kind === "cursor" && meta.cursor_harness === "cursor-machine";
-  const isOpenCode = meta.kind === "opencode";
-  let errorReplyLine: string | null = null;
-  let quotaCursor = (isGrok || isAntigravity || isCursor) ? cursor ?? null : null;
-  let previousQuotaLine: string | null = null;
-  let previousReplyLine: string | null = null;
-  let agyText = "";
-  let agyDisqualified = false;
+  // A reader serves one turn and only when it read that turn from its start.
+  let reader = adapter.turnReader?.(meta, cursor ?? null);
   const deadline = performance.now() + timeoutSeconds * 1000;
 
-  const makeObservation = (
-    outcome: AgentWaitObservation["outcome"],
-    record: AcpPromptCompletedRecord | null = null,
-    errorOverride: string | null = null,
-    errorKindOverride: string | null = null,
-  ): AgentWaitObservation => ({
+  const makeObservation = (outcome: AgentWaitObservation["outcome"], record: AcpPromptCompletedRecord | null = null): AgentWaitObservation => ({
     schema: "aiterm.agent-wait-result.v1",
     session_id: meta.aiterm_session,
     launch_id: meta.launch_id,
@@ -281,8 +175,8 @@ export async function observeAcpDone(
     malformed_events: 0,
     at: record?.at ?? null,
     rate_limit: null,
-    error: errorOverride ?? (record?.is_error ? (record.error ?? "ACP turn error") : null),
-    error_kind: errorKindOverride ?? (record?.is_error ? (record.transport_error ? "transport_error" : "acp_error") : null),
+    error: record?.is_error ? (record.error ?? "ACP turn error") : null,
+    error_kind: record?.is_error ? (record.transport_error ? "transport_error" : "acp_error") : null,
   });
 
   const changes = fileChanges(signal);
@@ -294,11 +188,8 @@ export async function observeAcpDone(
       if (size < offset) {
         offset = 0;
         carry = Buffer.alloc(0);
-        quotaCursor = null;
-        previousQuotaLine = null;
-        previousReplyLine = null;
-        agyText = "";
-        agyDisqualified = false;
+        cursor = null;
+        reader = adapter.turnReader?.(meta, null);
       }
       if (size > offset) {
         const chunk = readFileRange(streamFile, offset, size);
@@ -311,115 +202,22 @@ export async function observeAcpDone(
           start = nl + 1;
           const completed = parsePromptCompleted(line);
           if (!completed) {
-            if (isOpenCode && line.includes('"error"')) errorReplyLine = line;
-            if (quotaCursor !== null) {
-              if (isGrok) previousQuotaLine = line.includes("subscription:free-usage-exhausted") ? line : null;
-              if (isCursor) previousReplyLine = line;
-              if (isAntigravity) {
-                previousReplyLine = line;
-                if (!agyDisqualified && line.includes("session/update")) {
-                  try {
-                    const msg = JSON.parse(line);
-                    if (msg?.method === "session/update" && msg.params?.sessionId === meta.vendor_session_id) {
-                      const update = msg.params.update;
-                      if (update?.sessionUpdate === "agent_message_chunk") {
-                        if (update.content?.type === "text" && typeof update.content.text === "string") {
-                          agyText += update.content.text;
-                          if (agyText.length > 512) agyDisqualified = true;
-                        } else {
-                          agyDisqualified = true;
-                        }
-                      } else if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update" || update?.sessionUpdate === "agent_thought_chunk") {
-                        agyDisqualified = true;
-                      }
-                    }
-                  } catch { /* ignore malformed update */ }
-                }
-              }
-            }
+            reader?.line(line);
             continue;
           }
           // Read-only observer: never rewrite metadata from a waiter-captured snapshot.
           if (targetPromptId != null) {
             if (completed.prompt_id !== targetPromptId && !completed.superseded_prompt_ids?.includes(targetPromptId)) {
-              previousQuotaLine = null;
-              previousReplyLine = null;
-              agyText = "";
-              agyDisqualified = false;
+              reader = adapter.turnReader?.(meta, cursor ?? null);
               continue;
             }
             // Ids are chronological: only the prompt that started the turn has an answer of its own.
             if (outMeta) outMeta.sameTurn = targetPromptId !== (completed.superseded_prompt_ids?.[0] ?? completed.prompt_id)
               && !completed.next_turn_prompt_ids?.includes(targetPromptId);
           }
-          if (completed.is_error) {
-            if (isCursor && quotaCursor !== null && previousReplyLine !== null && completed.rpc_id !== null
-                && !completed.transport_error && completed.prompt_id && completed.session_id
-                && completed.session_id === meta.vendor_session_id) {
-              const matched = matchCursorAcpQuota(previousReplyLine, completed.rpc_id);
-              if (matched) {
-                const observation = makeObservation("rate_limited", completed, null, null);
-                observation.rate_limit = matched.message;
-                observation.quota_exhaustion = {
-                  source: "cursor_acp",
-                  ...(matched.otherModels ? { group: "Other Models" } : {}),
-                };
-                observation.failure = {
-                  category: "rate_limited",
-                  execution: "unknown",
-                  terminal: true,
-                  future_effects: "unknown",
-                  boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
-                };
-                return observation;
-              }
-            }
-            const observation = makeObservation("error", completed);
-            if (isOpenCode && !completed.transport_error) applyOpenCodeFailure(observation, completed, errorReplyLine, cursor ?? null);
-            if (isGrok && quotaCursor !== null && previousQuotaLine !== null && completed.rpc_id !== null
-                && !completed.transport_error && completed.prompt_id && completed.session_id
-                && completed.session_id === meta.vendor_session_id && isGrokFreeQuotaReply(previousQuotaLine, completed.rpc_id)) {
-              observation.quota_exhaustion = { source: "grok_acp", reason: "subscription:free-usage-exhausted" };
-              observation.failure = {
-                category: "rate_limited",
-                execution: "unknown",
-                terminal: true,
-                future_effects: "unknown",
-                boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
-              };
-            }
-            return observation;
-          }
-          if (completed.stop_reason === "cancelled") {
-            return makeObservation("error", completed, "ACP turn cancelled", "cancelled");
-          }
-          if (isAntigravity && quotaCursor !== null && !agyDisqualified && previousReplyLine !== null
-              && completed.rpc_id !== null && !completed.transport_error && completed.stop_reason === "end_turn"
-              && completed.prompt_id && completed.session_id && completed.session_id === meta.vendor_session_id
-              && isAcpEndTurnReply(previousReplyLine, completed.rpc_id)) {
-            const matched = matchAntigravityQuota(agyText);
-            if (matched) {
-              const atMs = completed.at ? Date.parse(completed.at) : Number.NaN;
-              const resetAt = matched.resetDurationMs !== null && Number.isFinite(atMs)
-                ? new Date(atMs + matched.resetDurationMs).toISOString()
-                : null;
-              const observation = makeObservation("rate_limited", completed, null, null);
-              observation.rate_limit = matched.message;
-              observation.reset_at = resetAt;
-              observation.quota_exhaustion = matched.individual
-                ? { source: "antigravity_acp", group: "individual", reason: "individual_quota_reached" }
-                : { source: "antigravity_acp", group: "third_party", reason: "third_party_quota_reached" };
-              observation.failure = {
-                category: "rate_limited",
-                execution: "unknown",
-                terminal: true,
-                future_effects: "unknown",
-                boundary: { event_cursor: quotaCursor, operation_id: null, turn_id: completed.prompt_id },
-              };
-              return observation;
-            }
-          }
-          return makeObservation("done", completed);
+          if (!completed.is_error && completed.stop_reason === "cancelled")
+            return { ...makeObservation("error", completed), error: "ACP turn cancelled", error_kind: "cancelled" };
+          return { ...makeObservation(completed.is_error ? "error" : "done", completed), ...reader?.ended(completed) };
         }
         carry = joined.subarray(start);
       }
@@ -670,6 +468,35 @@ export interface AcpSettingsResult {
   readback?: { model: string; reasoning_effort: string | null };
 }
 
+/** Reads the stream lines of one turn for what its end record does not say. */
+export interface AcpTurnReader {
+  line(line: string): void;
+  /** What the turn's end adds to the plain observation; null = nothing. */
+  ended(completed: AcpPromptCompletedRecord): Partial<AgentWaitObservation> | null;
+}
+
+/** A failure seen at the end of a turn. What the turn did before it is not known. */
+export function acpTurnFailure(category: "rate_limited" | "auth_required" | "error", eventCursor: number, completed: AcpPromptCompletedRecord): NonNullable<AgentWaitObservation["failure"]> {
+  return { category, execution: "unknown", terminal: true, future_effects: "unknown",
+    boundary: { event_cursor: eventCursor, operation_id: null, turn_id: completed.prompt_id } };
+}
+
+/** A reader of a used-up plan: only an answer of the agent itself, on the seat's own conversation, in a turn read from a known cursor proves one. */
+export function acpQuotaReader(meta: AgentMetadata, cursor: number | null, reader: {
+  line(line: string): void;
+  used(completed: AcpPromptCompletedRecord, rpcId: number): Partial<AgentWaitObservation> | null;
+}): AcpTurnReader | null {
+  if (cursor === null) return null;
+  return {
+    line: reader.line,
+    ended(completed) {
+      if (completed.rpc_id === null || completed.transport_error || !completed.prompt_id || !completed.session_id || completed.session_id !== meta.vendor_session_id) return null;
+      const used = reader.used(completed, completed.rpc_id);
+      return used && { ...used, failure: acpTurnFailure("rate_limited", cursor, completed) };
+    },
+  };
+}
+
 /** What one ACP harness says and expects. Everything else of its seat is in `acpDriver`. */
 export interface AcpAdapter {
   harness: AcpHarness;
@@ -677,6 +504,10 @@ export interface AcpAdapter {
   host(ctx: AcpHostContext): Omit<AcpHostLaunchOptions, "meta" | "mode" | "autoApprove">;
   /** Change a running seat; null = a turn runs and nothing was sent. */
   configure(want: AcpSettings, seat: AcpConfigurableSeat): Promise<AcpSettingsResult | null>;
+  /** Absent or null = the end record of a turn says all. `cursor` = where the turn is read from; null = not known. */
+  turnReader?(meta: AgentMetadata, cursor: number | null): AcpTurnReader | null;
+  /** The cause of a session that did not open, when it is one a caller branches on. */
+  openFailure?(error: unknown): string | null;
 }
 
 export function acpDriver(adapter: AcpAdapter): MachineSeatDriver {

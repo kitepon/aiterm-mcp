@@ -25,9 +25,8 @@ import {
   acpMachineTranscriptText,
   buildAcpMachineUserContent,
   latestAcpCompletion,
-  observeAcpDone,
 } from "../dist/harnesses/acp-seat.js";
-import { machineSeatDriver } from "../dist/machine-seat.js";
+import { machineSeatDriver, observeAcpDone } from "../dist/machine-seat.js";
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",

@@ -14,7 +14,7 @@ import {
   codexMachineLaunchArgv,
   codexMachineResumeArgv,
 } from "./harnesses/codex-machine.js";
-import { acpDriver, type AcpAdapter } from "./harnesses/acp-seat.js";
+import { acpDriver, observeAcpTurn, type AcpAdapter } from "./harnesses/acp-seat.js";
 import { cursorAcp } from "./harnesses/cursor-machine.js";
 import { grokAcp } from "./harnesses/grok-machine.js";
 import { antigravityAcp } from "./harnesses/antigravity-machine.js";
@@ -133,6 +133,10 @@ export const isMachineSeat = (meta: MachineSeatMetaPick | null | undefined): boo
 
 export const isAcpMachineSeat = (meta: MachineSeatMetaPick | null | undefined): boolean =>
   machineSeatDriver(meta)?.protocol === "acp";
+
+/** Wait for the next end of a turn of an ACP seat after `cursor`. */
+export const observeAcpDone = (meta: AgentMetadata, timeoutSeconds: number, cursor?: number | null, signal?: AbortSignal, targetPromptId?: string | null, outMeta?: { sameTurn: boolean }) =>
+  observeAcpTurn(machineSeatDriver(meta)!.acp!, meta, timeoutSeconds, cursor, signal, targetPromptId, outMeta);
 
 export const isMachineSeatArtifact = (filename: string): boolean =>
   MACHINE_SEAT_DRIVERS.some(driver => driver.artifactSuffixes.some(suffix => filename.endsWith(suffix)));

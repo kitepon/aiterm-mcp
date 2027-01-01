@@ -1109,7 +1109,6 @@ export function claudeLimitEnd(meta: AgentMetadata, sinceMs: number): ClaudeLimi
   const end = readClaudeLimitEnd(meta, sinceMs, file, size);
   // A file written within the last second may still change inside the same mtime tick: not cached.
   if (Date.now() - mtimeMs > 1000) {
-    if (limitEndCache.size >= 256) limitEndCache.clear();
     limitEndCache.set(file, { size, mtimeMs, sinceMs, session: meta.vendor_session_id, end: end && { ...end } });
   }
   return end;

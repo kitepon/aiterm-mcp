@@ -2024,8 +2024,8 @@ export interface ListedSession {
 }
 
 /** The usage limit that ended the turn after this launch's last input, or null. Transcript and activity only, no screen. */
-function claudeSeatLimitEnd(meta: AgentMetadata): ClaudeLimitEnd | null {
-  const input = Date.parse(readAgentActivity(meta).last_input_at ?? "");
+function claudeSeatLimitEnd(meta: AgentMetadata, lastInputAt = readAgentActivity(meta).last_input_at): ClaudeLimitEnd | null {
+  const input = Date.parse(lastInputAt ?? "");
   return Number.isFinite(input) ? claudeLimitEnd(meta, input) : null;
 }
 
@@ -2033,8 +2033,9 @@ function claudeSeatLimitEnd(meta: AgentMetadata): ClaudeLimitEnd | null {
 function claudeListedFields(meta: AgentMetadata | null): Pick<ListedSession, "last_input_at" | "limit_end"> {
   if (meta?.kind !== "claude") return {};
   try {
-    const end = claudeSeatLimitEnd(meta);
-    return { last_input_at: readAgentActivity(meta).last_input_at,
+    const { last_input_at } = readAgentActivity(meta);
+    const end = claudeSeatLimitEnd(meta, last_input_at);
+    return { last_input_at,
       limit_end: end && { at: end.at, reset_at: end.reset_at, continued: end.continued, hold: end.hold } };
   } catch { return { last_input_at: null, limit_end: null }; }
 }
@@ -3110,7 +3111,7 @@ function listSessionsResultIn(envKeys: string[], runTmux: typeof tmux, o: { vani
       if (!state && (!(o.vanished || o.all) || row || (meta.kind !== "claude" && !o.all))) continue;
       const environment: Record<string, string | null> = Object.fromEntries(envKeys.map(key => [key, null]));
       let command: string = state ?? "vanished";
-      const recipe = readAgentResumeRecipe(meta);
+      const recipe = envKeys.length ? readAgentResumeRecipe(meta) : null;
       if (recipe?.kind === meta.kind && recipe.vendor_session_id === meta.vendor_session_id)
         for (const key of envKeys) environment[key] = isSecretEnvName(key) ? null : recipe.environment[key] ?? null;
       if (state === "hibernated") {

@@ -1,0 +1,122 @@
+# Seat changes: `pty_list` that waits
+
+Status: design, not built (chart bellteam/aiterm-turn-notices-20270101, d1). Owner of the port: Aiterm (Elegg). First consumer: BellTeam execution (Kilo; code by Bell). Nothing in it is special to BellTeam.
+
+## Why
+
+BellTeam reads every seat with `pty_list {include: ["turn", "own_work"]}` every five seconds, also while nobody works. It needs to hear when a turn starts or ends (self-started turns too), when a seat's own work changes, and when a seat appears, goes dormant or is gone.
+
+## Contract
+
+`pty_list` takes two more arguments, in the manner of `stream_read`.
+
+| Argument | Meaning |
+|---|---|
+| `wait_ms` (0-30000) | asks for a `cursor` in the answer. With a valid `cursor`, waits until an agent seat's row changes, at most this long |
+| `cursor` | the `cursor` of the previous answer |
+
+| Answer field (only with `wait_ms`) | Meaning |
+|---|---|
+| `cursor` | opaque; pass it to the next call |
+| `full` | true: `sessions` is the whole list, replace what you hold. false: `sessions` holds only the agent rows that changed |
+| `gone` | with `full: false`: names of seats that left the list |
+
+- A row is the whole row of today: `current_command` (also `hibernated`, `vanished`), `launch_id`, `turn`, `own_work`, `limit_end` and the rest. There is no second event format. A row replaces the held row of the same `session_id`.
+- No `cursor`, or one this Aiterm process does not know (restart, reconnect, other `include`, other exclusion list, failed file watch): the whole list at once, `full: true`. That is the one full read.
+- Nothing changed until `wait_ms`: `sessions: []`, `gone: []`, `full: false`. It states that the held list is right at `observed_at`.
+- The cursor names a state, not a queue. An answer that never arrived is given again, because the caller repeats its old cursor. Changes between two calls arrive merged, latest row only: turn A ended and B began = one row with B's `turn_id`, and the caller ends A. Order cannot be wrong.
+- `unreadable_sessions` is always complete. Such a seat is neither changed nor gone.
+- Changes of plain terminals (no harness) are not reported.
+- Without `wait_ms` nothing changes, for any caller.
+
+**Terminals.** The same call with `remote` runs on that machine's Aiterm; the relay passes arguments and answer through. `pty_list` already has a warm connection of its own there. That connection is renewed after 10 minutes, which costs one full answer.
+
+**Old and new.** An Aiterm without these arguments ignores them and answers at once without `cursor`. The caller then keeps its timer for that machine alone.
+
+## What Aiterm does
+
+One watch per process and per (`include`, `exclusions`). The first call with `wait_ms` starts it; it ends 60 s after the last one. It holds the rows, and reads a seat again only for a reason:
+
+| Reason | Found by | Cost when idle |
+|---|---|---|
+| seat launched, resumed, hibernated, closed | its record files in the agents directory | none (file events) |
+| turn of a machine seat | its state file, when `state` differs | none |
+| turn of a screen seat | its activity, event and conversation files; while it runs or is unreadable, also every 5 s | none |
+| terminal or host killed, nothing written | signal 0 to the known pane process, every 2 s | no program started |
+| own work | one process table every 5 s, for seats whose turn runs or whose last `own_work` is not zero or not readable, and once after a turn ends | none |
+
+Stream and input files, which grow all through a turn, are not a reason. On Windows, which does not report appends, sizes of the live seats' files are compared as `fileChanges` does today. The reads themselves are the existing ones (`readSeatTurns` on its worker, `seatOwnWork`). The two sweeps that `pty_list` runs today run at the start of each call, so at least every 30 s.
+
+Known limit: a screen seat that starts a turn by itself and writes nothing yet is seen at its first record.
+
+### Function
+
+```mermaid
+flowchart LR
+  C[caller] -->|"cursor, wait_ms"| L[pty_list]
+  L --> W["seat watch: held rows, sequence"]
+  L -->|"no wait_ms"| A[listSessionsResult + withSeatFacts]
+  W -->|"first read"| A
+  W -->|"one seat"| T[readSeatTurns worker]
+  W -->|"seats with work"| O[seatOwnWork]
+  F[fileChanges] --> W
+  P["signal 0, 2 s"] --> W
+  L -.->|remote| R["the terminal's pty_list"]
+```
+
+### Data flow
+
+```mermaid
+sequenceDiagram
+  participant B as caller
+  participant A as Aiterm
+  participant S as seat files
+  B->>A: include, wait_ms
+  A-->>B: full list, cursor c1
+  B->>A: cursor c1, wait_ms
+  S->>A: state busy
+  A->>A: read that seat
+  A-->>B: its row, cursor c2
+  B->>A: cursor c2, wait_ms
+  Note over A: 30 s, nothing
+  A-->>B: no rows, cursor c2
+  Note over B,A: Aiterm restarts
+  B->>A: cursor c2, wait_ms
+  A-->>B: full list, cursor d1
+```
+
+### States of the watch
+
+| State | Event | Next | Effect |
+|---|---|---|---|
+| none | call with `wait_ms` | reading | full read |
+| reading | read done | held | waiting calls answer `full: true` |
+| reading | read failed | none | the call fails as `pty_list` does today |
+| held | reason for a seat | held | read that seat; row differs: new sequence, waiting calls answer |
+| held | seat not readable just now | held | row kept, read again in 5 s |
+| held | call, cursor older than held | held | answers at once with the rows changed since |
+| held | call, cursor current | held | waits for a change, `wait_ms` or cancel |
+| held | file watch fails | none | waiting calls answer with a fresh full list |
+| held | 60 s without a call | none | watchers and timers closed |
+
+Nothing is stored on disk. A restart begins at none, and the caller's cursor is then unknown.
+
+## What the caller does
+
+One call open at a time per machine; on each answer, apply it and call again. On an error, call again after a pause with the same cursor. Two points for BellTeam:
+
+1. The rows are as of the answer's `observed_at`, not of the moment the call was sent. `CurrentWork` today dates a read by its start and drops one that began before a completion; with a call open for 30 s it would drop real changes, and they are not sent again.
+2. An empty answer confirms every held row, so it renews the 15 s freshness.
+
+## Rejected
+
+- MCP notifications: lost with the connection, need a subscription, a sequence and a resend, and the terminal relay does not carry them.
+- A new tool: same rows, same arguments, a second list to keep equal.
+- A digest the caller sends back instead of a sequence: every answer would be the whole list.
+
+## Proof (e1)
+
+- Each of the four needs, on a machine seat and a screen seat: the row arrives within 5 s; for a self-started turn too.
+- An answer lost on the way is given again. Aiterm restarted: full list. Old Aiterm: no `cursor`.
+- A killed host without a last write becomes `vanished` or gone.
+- Cost with about 330 saved seats, none working, and with about 20 working: CPU share and programs started, before and after.

@@ -12,6 +12,7 @@
 - [親配送と記録](parent-delivery.md) / [承認・耐久operation・環境](approval-operation-environment.md)
 - [Runtime generation overlap and graceful adoption](runtime-adoption.md)
 - [private基盤](private-execution.md) / [受付](private-admission.md) / [親配送](private-parent-delivery.md) / [停止](private-stop.md)
+- [席の変化を待つ`pty_list`（設計）](seat-changes.md)
 - [外部コマンドで主スレッドを止めない](main-thread-waits.md)（認証・model一覧・席の観察・process表・停止の記録）
 - [native/OS/process](native-runtime.md) / [導入・更新](setup-update.md) / [旧relay](codex-relay-runtime.md) / [障害記録](runtime-errors.md)
 - [配布と基準失敗](release-verification.md) / [製品間接点](external-contracts.md)

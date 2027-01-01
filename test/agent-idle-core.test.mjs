@@ -413,6 +413,44 @@ test('ordinary core hibernates only the expected idle pane, retaining its resume
  assert.equal(fs.existsSync(agentMetadataPath(f.name,f.meta.launch_id).replace(/\.agent\.json$/,'.resume.json')),false);
 });
 
+// psmux lists a stopped session for a moment after its processes are gone, and no longer answers for it (Windows, 2027-01-02).
+const psmuxNoAnswer=()=>({status:1,stdout:'',stderr:'no server running on session\n',signal:null,pid:0,output:[null,'','']});
+
+for(const [how,reply] of [['failed',psmuxNoAnswer],['blank',()=>({...psmuxNoAnswer(),status:0,stdout:'\t\n',stderr:''})]])
+ test(`a session that leaves during the pane read is observed as missing (${how} read)`,{skip,timeout:30000},async t=>{
+  const [name]=core.openSession('gone-during-read-'+how);t.after(()=>core.killAll());
+  const real=childProcess.spawnSync;let fired=false;
+  t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+   const at=Array.isArray(args)?args.indexOf('display-message'):-1;
+   if(!fired&&at>=0&&args.includes('#{pane_pid}\t#{pane_dead}')){
+    fired=true;real(binary,[...args.slice(0,at),'kill-session','-t',name],options);return reply();
+   }
+   return real(binary,args,options);
+  });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+  assert.equal(core.observeSession(name).state,'missing');assert.equal(fired,true);
+ });
+
+test('hibernation settles when the stopped session is still listed but no longer answers',{skip,timeout:30000},async t=>{
+ const f=await fixture(t);
+ const real=childProcess.spawnSync;let listed=null,failed=false,refused=0;
+ const stopped=()=>{
+  const lifecycle=readAgentLifecycle(f.meta);if(lifecycle?.state!=='stopping')return false;
+  try{process.kill(lifecycle.pane.pid,0);return false;}catch{return true;}
+ };
+ t.mock.method(childProcess,'spawnSync',function(binary,args,options){
+  if(!Array.isArray(args))return real(binary,args,options);
+  if(args.includes('list-sessions')&&args.includes('#{session_id}\t#{session_name}')){
+   // Each read of the gap: still listed, then refused, then gone at the next listing.
+   if(stopped()){if(!failed&&listed)return {...listed};failed=false;return real(binary,args,options);}
+   const result=real(binary,args,options);if(String(result.stdout).includes(f.name))listed=result;return result;
+  }
+  if(args.includes('display-message')&&args.some(word=>String(word).startsWith('#{pane_pid}\t'))&&stopped()){failed=true;refused++;return psmuxNoAnswer();}
+  return real(binary,args,options);
+ });syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+ const result=await core.checkAgentIdle(f.expected);
+ assert.equal(result.outcome,'hibernated',JSON.stringify(result));assert.ok(refused>0,'the gap was reached');
+});
+
 for(const state of ['stopping','resuming','failed','recipe-changed','native-replaced'])test(`public dormant state does not claim confirmed hibernation for ${state}`,{skip,timeout:30000},async t=>{
  const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  const saved=readAgentLifecycle(f.meta);

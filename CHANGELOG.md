@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a Codex seat on a remote terminal with its own `CODEX_HOME` ends its turn and its reply arrives. Aiterm recorded `~/.codex` and looked for the conversation there; it now records the home the seat is started with. The same holds for `CLAUDE_CONFIG_DIR` and `GROK_HOME` given to a terminal seat. Launch a seat that is already stuck again.
+
 ## [0.70.216] - 2027-01-01
 
 - Fixed: when the OS user has no free inotify instance, OpenCode sign-in, `auth list` and the model list answer instead of hanging (seats are unchanged). The model list limit is 50 s, so its error reaches a caller that gives up at 60 s.

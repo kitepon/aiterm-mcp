@@ -33,6 +33,7 @@ import {
   readFileRange,
 } from "../agent-shared.js";
 import type { AgentMetadata, AgentDoneEvent, InitialPromptState, AgentLineageContext } from "../agent-shared.js";
+import { launchEnvValue } from "../private-env.js";
 
 export const OPERATION_ID_RE = /^sha256:[0-9a-f]{64}$/;
 export const CLAUDE_RESULT_MAX_BYTES = 4 * 1024 * 1024;
@@ -906,7 +907,7 @@ export function claudeOwnMcpNames(env: NodeJS.ProcessEnv, cwd: string): Set<stri
 }
 
 export function claudeConfigDir(): string {
-  return process.env.CLAUDE_CONFIG_DIR ?? path.join(process.env.HOME ?? os.homedir(), ".claude");
+  return launchEnvValue("CLAUDE_CONFIG_DIR") ?? path.join(process.env.HOME ?? os.homedir(), ".claude");
 }
 
 // Claude Codeのproject slug: cwdの英数字以外を1文字ずつ "-" にする（実測: "/Users/kite/.throughline-x" → "-Users-kite--throughline-x"）。

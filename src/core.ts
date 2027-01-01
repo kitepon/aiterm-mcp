@@ -7430,6 +7430,12 @@ async function assertCodexFastSupported(bin: string, codexHome: string, model: s
 }
 
 /** 起動の前の確かめ。設定の誤り（対応していないmodel、IDとの食い違い）はここで断り、席を作らない。 */
+/** The environment a Claude seat's settings are read with: a config folder given on the private line counts. */
+function claudeLaunchEnv(): NodeJS.ProcessEnv {
+  const dir = privateEnvValue("CLAUDE_CONFIG_DIR");
+  return dir === undefined ? process.env : { ...process.env, CLAUDE_CONFIG_DIR: dir };
+}
+
 async function planLaunchFast(
   kind: AgentKind,
   o: { model: string | null; effort: string | null; fast: boolean | null; cwd: string | null },
@@ -7447,7 +7453,7 @@ async function planLaunchFast(
   if (!bin) return plan;
   const cwd = o.cwd ?? process.cwd();
   if (kind === "claude") {
-    plan.fast_error = await assertClaudeFastSupported(bin, cwd, o.model, untouched);
+    plan.fast_error = await assertClaudeFastSupported(bin, cwd, o.model, untouched, claudeLaunchEnv());
     plan.switch_after_ready = plan.fast_error === null;
     return plan;
   }
@@ -10956,7 +10962,7 @@ async function prepareAgentLaunch(kind: AgentKind, opts: Parameters<typeof openA
   const claudeRoot = kind === "claude" ? opts.claude_root : undefined;
   if (claudeRoot && envVars.includes("CLAUDE_CONFIG_DIR"))
     throw new AitermError("AGENT_CONFIGURATION_ROOT_REJECTED: CLAUDE_CONFIG_DIR in env_vars and configuration_root cannot be specified together.", 2);
-  const claudeEnv = claudeRoot ? withClaudeConfigRoot(process.env, claudeRoot) : process.env;
+  const claudeEnv = claudeRoot ? withClaudeConfigRoot(process.env, claudeRoot) : claudeLaunchEnv();
   const claudeRootEntries: [string, string | null][] = claudeRoot ? [["CLAUDE_CONFIG_DIR", claudeRoot.selector]] : [];
   // No Claude pre-check (ADR 0020, 2026-11-11): it read this computer's login, not the seat's private-env credential; a logged-out Claude stops at its login screen.
   if (kind === "cursor" && opts.cursor_harness !== "cursor-machine") await assertCursorAuthenticationReady(bin);

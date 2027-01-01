@@ -40,12 +40,13 @@ import {
   assertSessionName,
   agentsDir,
 } from "../agent-shared.js";
+import { launchEnvValue } from "../private-env.js";
 import { fileChanges } from "../machine-stream-wait.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 import { confirmedAgentResumeRecoveryOrigin, readAgentLifecycle, readAgentResumeRecipe, agentResumeRecipeDigest } from "../agent-lifecycle.js";
 
 export function realCodexHome(): string {
-  return process.env.CODEX_HOME || path.join(process.env.HOME ?? os.homedir(), ".codex");
+  return launchEnvValue("CODEX_HOME") || path.join(process.env.HOME ?? os.homedir(), ".codex");
 }
 
 // config.toml の top-level model / model_reasoning_effort ピンを起動報告用に読む。TOML パーサは

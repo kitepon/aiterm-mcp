@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { AitermError } from "./errors.js";
+import { readWhenChanged } from "./machine-stream-wait.js";
 import { codexMachineMarkerLine, type CodexMachinePending, type CodexMachineReason, type CodexMachineState, type CodexMachineStateFile } from "./codex-machine.js";
 import { agentCodexMachineFilePath, readCodexMachineState } from "./harnesses/codex-machine.js";
 import type { AgentMetadata } from "./agent-shared.js";
@@ -76,7 +77,7 @@ export async function readCodexStream(seat: Seat, o: { cursor?: string; max_line
   const deadline = performance.now() + Math.min(Math.max(0, o.wait_ms ?? 0), STREAM_READ_MAX_WAIT_MS);
   const file = agentCodexMachineFilePath(seat.aiterm_session, seat.launch_id, "stream");
   const before = readCodexMachineState(seat)?.at;
-  for (;;) {
+  return readWhenChanged(file, agentCodexMachineFilePath(seat.aiterm_session, seat.launch_id, "state"), deadline, () => {
     let size = 0;
     try { size = fs.statSync(file).size; } catch { /* not created yet */ }
     if (start > size) throw new AitermError("STREAM_CURSOR_INVALID: the cursor is beyond the end of the stream", 2);
@@ -87,8 +88,7 @@ export async function readCodexStream(seat: Seat, o: { cursor?: string; max_line
     const changed = current?.at !== before;
     if (lines.length > 0 || changed || performance.now() >= deadline)
       return { lines, cursor: `${seat.launch_id}:${offset}`, at_end: !more, state };
-    await sleep(100);
-  }
+  });
 }
 
 /** The one stream line that starts at byte `offset` (a pending request's line), as claude wrote it; null if it is not whole yet. */

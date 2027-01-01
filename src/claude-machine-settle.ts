@@ -67,6 +67,14 @@ export function settleMachineTurnWithoutStop(meta: AgentMetadata, hasDone: (inpu
   return run.status === 0;
 }
 
+/** When a waiter has to look again although no file changes: the grace of an idle state ends (performance.now(); Infinity for none). */
+export function machineSettleDueAt(meta: AgentMetadata): number {
+  if (!isClaudeMachine(meta)) return Infinity;
+  const state = readClaudeMachineState(meta);
+  const left = state?.state === "idle" ? Date.parse(state.at) + MACHINE_SETTLE_GRACE_MS - Date.now() : 0;
+  return left > 0 ? performance.now() + left : Infinity;
+}
+
 /** Before the next reservation: an idle host that neither owes nor runs the marker's input will never end it. Settle it when its
  * result is in, otherwise release it and record the release for its input_id, which ends any waiter bound to it. */
 export function releaseStaleMachineMarker(meta: AgentMetadata, hasDone: (inputId?: string) => boolean): void {

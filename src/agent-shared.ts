@@ -378,14 +378,14 @@ export const AGENT_RATE_LIMIT_POLL_MS = 2_000;
 export const CURSOR_SCREEN_POLL_MS = 1_000;
 
 /** 最初の呼び出しと、前にtrueを返してから間隔が空いた呼び出しだけtrueを返す。 */
-export function pollGate(intervalMs: number, now: () => number = () => performance.now()): () => boolean {
+export function pollGate(intervalMs: number, now: () => number = () => performance.now()): (() => boolean) & { dueAt(): number } {
   let last = -Infinity;
-  return () => {
+  return Object.assign(() => {
     const at = now();
     if (at - last < intervalMs) return false;
     last = at;
     return true;
-  };
+  }, { dueAt: () => last + intervalMs });
 }
 export const AGENT_EVENT_MAX_BYTES = 1024 * 1024;
 export const AGENT_EVENT_TAIL_BYTES = 64 * 1024;

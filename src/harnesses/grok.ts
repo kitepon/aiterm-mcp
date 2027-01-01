@@ -35,6 +35,7 @@ import {
   GROK_TRANSCRIPT_INCREMENT_MAX_BYTES,
   agentHarness,
 } from "../agent-shared.js";
+import { fileChanges } from "../machine-stream-wait.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 
 // ---- Caller launch fields (launch-identity-input.md "Caller launch fields"). The text joins the one --rules value;
@@ -381,81 +382,84 @@ export async function observeGrokDone(
     error_kind: null,
   });
 
-  for (;;) {
-    signal?.throwIfAborted();
-    if (!fs.existsSync(metadataFile)) return observation("closed");
-    if (fs.existsSync(transcript)) {
-      if (!initializedBoundary) {
-        if (cursor > 0) {
-          const previous = readFileRange(transcript, cursor - 1, cursor).toString("utf8");
-          discardLeadingFragment = previous !== "\n";
-        }
-        initializedBoundary = true;
-      }
-      const size = safeStatSize(transcript);
-      if (size < cursor) {
-        throw new AitermError("The Grok transcript got shorter while waiting for completion. Close that session and launch again.", 2);
-      }
-      if (size - startOffset > GROK_TRANSCRIPT_INCREMENT_MAX_BYTES) {
-        throw new AitermError("The turn increment of the Grok transcript is too large. Close that session and launch again.", 2);
-      }
-      if (size > cursor) {
-        carry += readFileRange(transcript, cursor, size).toString("utf8");
-        cursor = size;
-        const parts = carry.split("\n");
-        carry = parts.pop() ?? "";
-        if (discardLeadingFragment && parts.length > 0) {
-          parts.shift();
-          discardLeadingFragment = false;
-        }
-        for (const line of parts) {
-          if (!line.trim()) continue;
-          if (Buffer.byteLength(line, "utf8") > AGENT_EVENT_MAX_BYTES) {
-            malformedEvents++;
-            continue;
-          }
-          try {
-            const record = JSON.parse(line);
-            if (record?.type === "turn_started") { turnStarted = true; pendingError = null; }
-            const done = grokCompletionEvent(meta, record);
-            if (done) {
-              const limited = done.done_status === "turn_error"
-                ? detectRateLimit(meta.kind, meta.aiterm_session) : null;
-              if (done.done_status === "turn_error" && !limited && timeout > 0 && performance.now() < deadline)
-                pendingError = { event: done, until: Math.min(deadline, performance.now() + AGENT_DONE_POLL_MS) };
-              else return observation(limited ? "rate_limited" : done.done_status === "turn_error" ? "error" : "done", done, limited);
-            }
-          } catch {
-            malformedEvents++;
-          }
-        }
-      }
-    }
-    if (pendingError) {
-      const remaining = pendingError.until - performance.now();
-      // shortcut: settle one existing poll after the error event; extend only with evidence of a longer native redraw.
-      if (remaining > 0) { await sleep(remaining); continue; }
-      const limited = detectRateLimit(meta.kind, meta.aiterm_session);
+  const changes = fileChanges(signal);
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
       if (!fs.existsSync(metadataFile)) return observation("closed");
-      if (safeStatSize(transcript) !== cursor) {
-        if (performance.now() >= deadline) return observation("timeout");
-        continue;
+      if (fs.existsSync(transcript)) {
+        if (!initializedBoundary) {
+          if (cursor > 0) {
+            const previous = readFileRange(transcript, cursor - 1, cursor).toString("utf8");
+            discardLeadingFragment = previous !== "\n";
+          }
+          initializedBoundary = true;
+        }
+        const size = safeStatSize(transcript);
+        if (size < cursor) {
+          throw new AitermError("The Grok transcript got shorter while waiting for completion. Close that session and launch again.", 2);
+        }
+        if (size - startOffset > GROK_TRANSCRIPT_INCREMENT_MAX_BYTES) {
+          throw new AitermError("The turn increment of the Grok transcript is too large. Close that session and launch again.", 2);
+        }
+        if (size > cursor) {
+          carry += readFileRange(transcript, cursor, size).toString("utf8");
+          cursor = size;
+          const parts = carry.split("\n");
+          carry = parts.pop() ?? "";
+          if (discardLeadingFragment && parts.length > 0) {
+            parts.shift();
+            discardLeadingFragment = false;
+          }
+          for (const line of parts) {
+            if (!line.trim()) continue;
+            if (Buffer.byteLength(line, "utf8") > AGENT_EVENT_MAX_BYTES) {
+              malformedEvents++;
+              continue;
+            }
+            try {
+              const record = JSON.parse(line);
+              if (record?.type === "turn_started") { turnStarted = true; pendingError = null; }
+              const done = grokCompletionEvent(meta, record);
+              if (done) {
+                const limited = done.done_status === "turn_error"
+                  ? detectRateLimit(meta.kind, meta.aiterm_session) : null;
+                if (done.done_status === "turn_error" && !limited && timeout > 0 && performance.now() < deadline)
+                  pendingError = { event: done, until: Math.min(deadline, performance.now() + AGENT_DONE_POLL_MS) };
+                else return observation(limited ? "rate_limited" : done.done_status === "turn_error" ? "error" : "done", done, limited);
+              }
+            } catch {
+              malformedEvents++;
+            }
+          }
+        }
       }
-      return observation(limited ? "rate_limited" : "error", pendingError.event, limited);
+      if (pendingError) {
+        const remaining = pendingError.until - performance.now();
+        // shortcut: settle one existing poll after the error event; extend only with evidence of a longer native redraw.
+        if (remaining > 0) { await sleep(remaining); continue; }
+        const limited = detectRateLimit(meta.kind, meta.aiterm_session);
+        if (!fs.existsSync(metadataFile)) return observation("closed");
+        if (safeStatSize(transcript) !== cursor) {
+          if (performance.now() >= deadline) return observation("timeout");
+          continue;
+        }
+        return observation(limited ? "rate_limited" : "error", pendingError.event, limited);
+      }
+      // 質問カードの確認は画面を読む（tmuxを起動する）。完了の見回りより間隔を空け、最初の周回では必ず見る。
+      if (rateLimitDue()) {
+        const limited = detectRateLimit(meta.kind, meta.aiterm_session);
+        if (limited) return observation("rate_limited", null, limited);
+        // Grokが文を受け取らずに入力欄へ戻した時は、記録に何も出ないので、画面の知らせで終わりを知る。
+        // 送った直後は前の番の知らせがまだ画面に残っている事があるので、この待ちの間に番が始まっておらず、
+        // 間を置いた2回の読みが続けて同じ時だけ、結果なしの終了として返す（1回だけの照会では返さない）。
+        unacceptedSeen = !turnStarted && detectUnacceptedPrompt(meta.aiterm_session) ? unacceptedSeen + 1 : 0;
+        if (unacceptedSeen >= 2) return observation("error", null, null, GROK_UNACCEPTED_PROMPT_ERROR);
+      }
+      if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
+      await changes.next([metadataFile, transcript], Math.min(deadline, rateLimitDue.dueAt()));
     }
-    // 質問カードの確認は画面を読む（tmuxを起動する）。完了の見回りより間隔を空け、最初の周回では必ず見る。
-    if (rateLimitDue()) {
-      const limited = detectRateLimit(meta.kind, meta.aiterm_session);
-      if (limited) return observation("rate_limited", null, limited);
-      // Grokが文を受け取らずに入力欄へ戻した時は、記録に何も出ないので、画面の知らせで終わりを知る。
-      // 送った直後は前の番の知らせがまだ画面に残っている事があるので、この待ちの間に番が始まっておらず、
-      // 間を置いた2回の読みが続けて同じ時だけ、結果なしの終了として返す（1回だけの照会では返さない）。
-      unacceptedSeen = !turnStarted && detectUnacceptedPrompt(meta.aiterm_session) ? unacceptedSeen + 1 : 0;
-      if (unacceptedSeen >= 2) return observation("error", null, null, GROK_UNACCEPTED_PROMPT_ERROR);
-    }
-    if (performance.now() >= deadline) return observation(timeout === 0 ? "running" : "timeout");
-    await sleep(AGENT_DONE_POLL_MS);
-  }
+  } finally { changes.close(); }
 }
 
 export function grokAgentArgv(

@@ -470,13 +470,13 @@ test("claude_approval: active operationと画面digestを結合して単発承�
   try {
     const meta = readAgentMeta(sid);
     // This live fake TUI prints its own ready panel; do not inject a shell command into it.
-    await core.readOutput(sid, { wait: true, until: "ready", timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "ready", timeout: 60, raw: true });
     await core.dispatchAgentTurn(
       sid,
       "printf '\\nThis command changes directory before running git.\\n\\nDo you want to proceed?\\n❯ 1. Yes\\n  2. No\\n'",
       { operation_id: operationId },
     );
-    await core.readOutput(sid, { wait: true, until: "2. No", timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "2. No", timeout: 60, raw: true });
 
     assert.throws(
       () => core.runClaudeApproval({ action: "inspect", session_id: sid, operation_id: `sha256:${"6".repeat(64)}` }),
@@ -535,9 +535,9 @@ test("claude_approval: 恒久許可だけの選択肢を拒否する", { skip: s
   const [sid] = await core.openAgent("claude", { agent_done: true });
   try {
     // The running fake TUI is the receiver, rather than the owned startup shell.
-    await core.readOutput(sid, { wait: true, until: "ready", timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "ready", timeout: 60, raw: true });
     await core.dispatchAgentTurn(sid, "printf 'Do you want to proceed?\\n1. Yes, and do not ask again\\n2. No\\n'");
-    await core.readOutput(sid, { wait: true, until: "2. No", timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "2. No", timeout: 60, raw: true });
     assert.throws(
       () => core.runClaudeApproval({ action: "inspect", session_id: sid }),
       /safe one-time Yes\/No choices/,

@@ -183,7 +183,7 @@ stateDiagram-v2
 ```
 
 - **A goal run is tracked directly (no `prompt: []`).** When a pushed goal is `active`, the host tracks an `ActiveGoalRun` using the `/goal` command's non-null `rpcId` (recording `[goal] <objective>` as `prompt_text` for control-started runs). `working()` stays `busy` while active, steers are allowed, and completion via `_meta["opencode/goal"]` emits `prompt_completed` with that `rpc_id`. Pause/cancel/edit/clear cancel pending permissions, send `/goal pause` (tolerating already-inactive errors), and when `sessionCapabilities.close` and `resume` are advertised, cycle `session/close` → `session/resume` (redacted, passing `cwd` and `mcpServers`, syncing `configOptions`), holding `busy` until settled and self-exiting on error or child exit.
-- **Turn ID.** A successful `/goal` command is not a finished turn: the host waits for its pushed state, and the `[]` prompt takes over the ID of the line. So a typed `/goal G` is answered by the run, not by an empty answer. The wait has no timer: the state follows every success, and child exit or cancel ends it. `pause` and `clear` end without a turn.
+- **Turn ID.** A successful `/goal` command is not a finished turn: the host waits for its pushed state, and the tracked goal run takes over the ID and `rpc_id` of the line. So a typed `/goal G` is answered by the run, not by an empty answer. The wait has no timer: the state follows every success, and child exit or cancel ends it. `pause` and `clear` end without a turn.
 - **Actions.**
 
 | `agent_goal` | Seat idle | The goal is running | Another turn is running |

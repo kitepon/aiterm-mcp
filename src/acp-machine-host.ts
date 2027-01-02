@@ -171,6 +171,7 @@ export class AcpMachineHost {
   private goalRun: InFlightPrompt | null = null;
   /** True while `/goal pause` -> optional `session/close` -> `session/resume` is in progress. */
   private goalInterrupting = false;
+  private goalPauseWaiter: (() => void) | null = null;
   private goalInterruptWaiters: Array<(error: Json | null) => void> = [];
   /** A cancelled goal command was accepted: the run it starts is stopped as soon as it shows. */
   private stopGoalRun = false;
@@ -740,20 +741,50 @@ export class AcpMachineHost {
         || /no goal to pause|not active|not running|no active goal|not paused/i.test(errMsg)
         || this.goal?.status !== "active";
       const pauseError = tolerated ? null : (pauseReply.error as Json);
-      if (!this.sessionCloseResume) { finish(pauseError); return; }
-      this.call("session/close", { sessionId }, closeReply => {
+      const afterPause = () => {
         if (this.exited) return;
-        if (closeReply.error) { finish(closeReply.error as Json); return; }
-        this.call("session/resume", { sessionId, cwd: this.options.cwd, mcpServers: this.options.mcpServers ?? [] }, resumeReply => {
+        if (!this.sessionCloseResume) { finish(pauseError); return; }
+        this.call("session/close", { sessionId }, closeReply => {
           if (this.exited) return;
-          if (resumeReply.error) { finish(resumeReply.error as Json); return; }
-          if (Array.isArray(resumeReply.result?.configOptions)) {
-            this.recordModeConfigIds(resumeReply.result.configOptions);
-            this.syncConfigOptions(resumeReply.result.configOptions);
-          }
-          finish(pauseError);
+          if (closeReply.error) { finish(closeReply.error as Json); return; }
+          this.call("session/resume", { sessionId, cwd: this.options.cwd, mcpServers: this.options.mcpServers ?? [] }, resumeReply => {
+            if (this.exited) return;
+            if (resumeReply.error) {
+              const resumeErrMsg = String(resumeReply.error.message ?? JSON.stringify(resumeReply.error));
+              this.goalInterrupting = false;
+              this.goalPauseWaiter = null;
+              this.resetStep();
+              if (this.goalRun) {
+                const run = this.goalRun;
+                this.goalRun = null;
+                this.complete(run, { stop_reason: null, error: resumeErrMsg, is_error: true, transport_error: true });
+              }
+              const waiters = this.goalInterruptWaiters.splice(0);
+              for (const wait of waiters) wait(resumeReply.error as Json);
+              if (this.goalCommand) {
+                const cmd = this.goalCommand;
+                this.goalCommand = null;
+                if (cmd.entry) this.complete(cmd.entry, { stop_reason: null, error: resumeErrMsg, is_error: true, transport_error: true });
+                cmd.reply?.(resumeReply.error as Json);
+              }
+              this.failOpen("session/resume", resumeReply.error);
+              return;
+            }
+            if (Array.isArray(resumeReply.result?.configOptions)) {
+              this.recordModeConfigIds(resumeReply.result.configOptions);
+              this.syncConfigOptions(resumeReply.result.configOptions);
+            }
+            finish(pauseError);
+          }, { redactStream: true });
         }, { redactStream: true });
-      }, { redactStream: true });
+      };
+      // OpenCode 2.7.0 replies to `/goal pause` before pushing `_meta["opencode/goal"]` status:"paused".
+      // Wait for that push before `session/close` detaches the session and drops pending updates.
+      if (!pauseReply.error && this.goal?.status === "active") {
+        this.goalPauseWaiter = afterPause;
+        return;
+      }
+      afterPause();
     }, { redactStream: true });
   }
 
@@ -795,6 +826,11 @@ export class AcpMachineHost {
         : argument === "pause" ? this.goal?.status === "paused" : this.goal !== null && this.goal.id !== command.priorId;
     }
     if (this.stopGoalRun && this.goal?.status !== "active") this.stopGoalRun = false;
+    if (this.goalPauseWaiter && this.goal?.status !== "active") {
+      const resume = this.goalPauseWaiter;
+      this.goalPauseWaiter = null;
+      resume();
+    }
     this.advanceGoal();
     this.completeGoalRunIfEnded();
     this.joinGoal();
@@ -943,10 +979,14 @@ export class AcpMachineHost {
   private trackStep(update: Json | undefined): void {
     if (update?.sessionUpdate === "agent_message_chunk" || update?.sessionUpdate === "agent_thought_chunk") {
       // A thought or text part's ID is its step's ID plus `:reasoning:<n>` or `:text:<n>`.
-      this.step = typeof update.messageId === "string" ? update.messageId.replace(/:(?:reasoning|text):\d+$/, "") : null;
-      this.stepShown = true;
+      const msgStep = typeof update.messageId === "string" ? update.messageId.replace(/:(?:reasoning|text):\d+$/, "") : null;
+      if (this.stepEndedAfterTools || (msgStep !== null && msgStep !== this.step)) this.stepEpoch += 1;
       this.stepEndedAfterTools = false;
-      for (const text of this.activeTurn()?.steers ?? []) if (this.step !== null && this.step !== text.step) text.read = true;
+      this.step = msgStep;
+      this.stepShown = true;
+      for (const text of this.activeTurn()?.steers ?? []) {
+        if (text.epoch < this.stepEpoch || (this.step !== null && this.step !== text.step)) text.read = true;
+      }
     } else if ((update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") && typeof update.toolCallId === "string") {
       if (update.status === "completed" || update.status === "failed") {
         // The step ends with its last tool: the next one has shown nothing yet.
@@ -959,6 +999,7 @@ export class AcpMachineHost {
           // A new tool-only step started without a text/thought chunk: earlier steers were already read.
           this.stepEpoch += 1;
           this.stepEndedAfterTools = false;
+          this.step = null;
           for (const text of this.activeTurn()?.steers ?? []) if (text.epoch < this.stepEpoch) text.read = true;
         }
         this.openTools.add(update.toolCallId);
@@ -1260,6 +1301,7 @@ export class AcpMachineHost {
     const lost: TurnOutcome = { stop_reason: null, error: "ACP child process exited before queued prompt started", is_error: true, transport_error: true };
     if (this.goalRun) { this.complete(this.goalRun, lost); this.goalRun = null; }
     this.goalInterrupting = false;
+    this.goalPauseWaiter = null;
     for (const wait of this.goalInterruptWaiters.splice(0)) wait({ message: lost.error });
     for (const text of this.unread.splice(0)) this.record(text.promptId, lost);
     if (this.asking) this.record(this.asking.promptId, lost);

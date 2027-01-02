@@ -80,8 +80,12 @@ function acp() {
     if (["pause", "resume", "clear"].includes(argument) && !goal) return fail(-32603, "Internal error: No goal to " + argument);
     if (argument === "pause" && goal.status !== "active") return fail(-32603, "Internal error: No active goal to pause");
     if (argument === "pause") {
-      setGoal({ ...goal, status: "paused", reason: "Paused by the user" });
-      return reply({ stopReason: "end_turn" });
+      clearGoalTimer();
+      reply({ stopReason: "end_turn" });
+      setTimeout(() => {
+        if (goal && goal.status === "active") setGoal({ ...goal, status: "paused", reason: "Paused by the user" });
+      }, 20);
+      return;
     }
     reply({ stopReason: "end_turn" });
     setTimeout(() => {

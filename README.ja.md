@@ -324,7 +324,7 @@ $ aiterm-wait --session codex1 --cursor <event_cursor>   # exit 0=done / 3=timeo
 
 Antigravity CLI 1.4.10は通常ユーザーの認証とproject設定を使う。公式の`agy`を導入・認証してから起動する。modelはeffortを含むcatalogの完成IDを渡す。起動中の設定変更は同じ会話を保ち、端末の既定modelは変更前へ戻す。グローバルMCP設定は`~/.gemini/config/mcp_config.json`、Aitermの完了hookは`~/.gemini/config/hooks.json`の名前付き項目へ加算する。実行中の送信には、その席だけの`queuedMessages: "send-immediately"`設定を使う。Antigravityが親の時は返りの`wait_process`と`pty_read(agent_transcript:true)`で回収する。`/boost`は多エージェント実行であり`fast`切替ではない。`agent_goal`は現在`native_goal_adapter_not_implemented`を返す（CLIの`/goal`自体が無いという意味ではない）。LinuxとmacOSでの再認証は、共有資格とキャッシュを消す公式`/logout`の実行前に個別の確認を求める。作業フォルダーの信頼確認が先に出た場合は、同じ認証セッションで対象フォルダーと公式の選択肢を表示する。フォルダーを信頼できる場合に進むと、入力欄が開いた後に個別のログアウト確認が表示される。端末が消失した`antigravity-machine`席は、有効な保存記録があれば通常の`pty_send`または`agent_launch(require_existing_resume:true)`で元の会話を開く。保存記録が秘密の環境変数を必要とする場合は、先に起動時環境から渡して厳密な再開を行う。
 
-OpenCode（`opencode-machine`）は`opencode acp`をmachine席として起動する。公式のOpenCode CLIを導入し、`agent_auth`（`allowed_providers`に提供元を1つ）で認証するか、提供元のAPI keyを`env_vars`で渡す。`model`は`<provider>/<model>`で必須、`allowed_providers`は席が使う提供元を限定する。ターン実行中の送信は、ほかのACPの席と同じくそのターンへ差し込む。`write_scope: "read-only"`の席はprojectのOpenCode設定を読み込まない（`AGENTS.md`・`CLAUDE.md`は読む）。契約は`docs/architecture/opencode-machine-adapter.md`。
+OpenCode（`opencode-machine`）は`opencode acp`をmachine席として起動する。公式のOpenCode CLIを導入し、`agent_auth`（`allowed_providers`に提供元を1つ）で認証するか、提供元のAPI keyを`env_vars`で渡す。`model`は`<provider>/<model>`で必須、`allowed_providers`は席が使う提供元を限定する。ターン実行中の送信は、ほかのACPの席と同じくそのターンへ差し込む。`write_scope: "read-only"`の席はprojectのOpenCode設定を読み込まない（`AGENTS.md`・`CLAUDE.md`は読む）。`agent_goal`はOpenCode自身の`/goal`を操作し（token_budgetは無し）、`agent_auth`の`action:"logout"`は`allowed_providers`に挙げた1つの提供元の保存済みloginを削除する。契約は`docs/architecture/opencode-machine-adapter.md`。
 
 Antigravity の `agent_models` は、本文を送らずに開いた ACP セッションからモデル系列・系列ごとの effort・既定モデルを取得する。
 
@@ -610,7 +610,7 @@ packageは13個のコマンドを導入します。引数は各コマンドの`-
 | `aiterm-resume-state` | オフライン復帰状態の保存と復元（Linux／Codex） | `checkpoint`は書出し、`restore`は状態を**書込み** |
 | `aiterm-remote-terminal` | リモート端末の接続設定・導入・`serve` | `status`・`probe`・`path-status`・`list-dirs`・`transcript-read`・`export`は読取り。`register`・`trust-confirm`・`credential-load`・`authorize-key`・`install-key`・`install-aiterm`・`provision`・`make-dir`・`retire-stale`・`prune-runtimes`は**変更**。`command`と`serve`は操作内容による |
 | `aiterm-remote` | `aiterm-remote-terminal`と同じprogramの中立名 | 上と同じ |
-| `aiterm-transcript-read` | 席の完了済みtranscriptを読む（ローカル／固定SSH） | 読取り専用 |
+| `aiterm-transcript-read` | 席の完了済みtranscriptを読む（ローカル／固定SSH）。Claude Codeは元の行、ほかのharnessは質問と回答 | 読取り専用 |
 | `aiterm-session-alive` | sessionが生きているか確認 | 読取り専用。exit 0=あり／1=無し／2=不明 |
 
 `diagnostics` は PTY やエージェントを起動しない。パッケージ版、MCP 呼出 readiness、read-only な PTY 一覧要約、bounded runtime-error-store status、任意 vendor launcher の可用性だけを返す。path・環境値・認証情報・コマンド本文・PTY 出力・raw log は意図的に返さない。通常未設定の任意依存は `not_applicable`、安全に確定できない状態は `unverified` と表す。

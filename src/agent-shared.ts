@@ -295,6 +295,16 @@ export function* fileLines(file: string, from = 0): Generator<string> {
   }
 }
 
+/** The JSON records of a harness's own file; a missing file has none, and an unreadable line (one being written) is left out. */
+export function* fileRecords(file: string): Generator<any> {
+  if (safeStatSize(file) === 0) return;
+  for (const line of fileLines(file)) {
+    let record: any;
+    try { record = JSON.parse(line); } catch { continue; }
+    if (record !== null && typeof record === "object") yield record;
+  }
+}
+
 // pty_list reads several record files of every dormant seat on each call; a parsed record is reused while its file is the same one.
 const parsedRecords = new Map<string, { stamp: string; value: unknown }>();
 export function cachedRecord<T>(file: string, stat: fs.Stats, parse: () => T, copy: (value: T) => T = structuredClone): T {

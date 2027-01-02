@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added: `agent_goal` works on OpenCode seats, through OpenCode's own `/goal`: inspect, create, edit, pause, resume and clear. A goal run is a turn of the seat, so stop, steering, approvals and waits work on it, also when `/goal` was typed; before, a typed goal could not be stopped. The result is `aiterm.agent-goal-result.v2` with `kind: "opencode-machine"`. A seat started before this update answers `unsupported` until it is stopped and resumed.
+- Added: `agent_auth` `action: "logout"` for OpenCode, for the one provider named in `allowed_providers`. A seat that is already running sends no credential from its next request on.
+- Added: `aiterm-transcript-read` answers for every harness, not only Claude Code: the completed turns of Codex, Grok, Cursor, Antigravity and OpenCode seats as `aiterm.transcript-turns.v1` (question, answer, time). Claude Code's output is the same.
+- Added: `cli_version`, `cli_install`, `cli_update` and `cli_auth_status` on a terminal take `opencode-machine`, and `diagnostics` lists OpenCode.
+- Fixed: the words an Antigravity, OpenCode, Cursor or Grok machine seat writes during a turn reach the host controller, as from the other seats.
+- Fixed: a Cursor or Grok machine seat whose process vanished goes on in the same conversation, as the other ACP seats do.
+- Fixed: an ACP seat resumes with the settings it had when its agent refused a change just before; a machine conversation is no longer opened with a terminal-screen harness that cannot resume it.
+
 ## [0.70.220] - 2027-01-02
 
 - Fixed: on a busy Windows computer Aiterm no longer loses its error records. Making a file of the error store private started PowerShell about ten times per record, each within 5 seconds; the bundled native helper does it now, and a failure names its code, status and signal.

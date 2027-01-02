@@ -28,6 +28,7 @@ import {
   writeAgentMetadata,
   writeJson0600,
   agentEventPath,
+  fileRecords,
   createEmpty0600,
   agentLineageFields,
   AGENT_DONE_POLL_MS,
@@ -42,6 +43,7 @@ import {
 } from "../agent-shared.js";
 import { launchEnvValue } from "../private-env.js";
 import { fileChanges } from "../machine-stream-wait.js";
+import type { CompletedTurn, ConversationTurns } from "../completed-turns.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 import { confirmedAgentResumeRecoveryOrigin, readAgentLifecycle, readAgentResumeRecipe, agentResumeRecipeDigest } from "../agent-lifecycle.js";
 
@@ -1510,6 +1512,37 @@ function codexTurnAnswer() {
       return (finals.length > 0 ? finals : all).join("\n");
     },
   };
+}
+
+/** The time in a UUIDv7, in ms: Codex names its threads and turns with them. null = another form. */
+function uuidV7Ms(id: unknown): number | null {
+  return typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(id) ? Number.parseInt(id.replace("-", "").slice(0, 12), 16) : null;
+}
+
+/**
+ * The thread's turns that ended with an answer. A turn's number is the time in its ID: a revert moves the thread to another
+ * rollout file, where byte offsets start again. Turns older than the thread itself came with a fork.
+ */
+export function codexCompletedTurns(meta: AgentMetadata): ConversationTurns | null {
+  const transcript = codexRootTranscript(meta);
+  const conversationId = transcript && codexRolloutSessionId(meta, transcript);
+  return conversationId ? { conversationId, turns: codexTurns(transcript!, uuidV7Ms(conversationId) ?? 0) } : null;
+}
+
+function* codexTurns(transcript: string, threadMs: number): Generator<CompletedTurn> {
+  let asked: string[] = [], answer = codexTurnAnswer(), turnId: string | null = null;
+  for (const record of fileRecords(transcript)) {
+    const payload = record.payload;
+    if (record.type === "event_msg" && payload?.type === "task_started") { asked = []; answer = codexTurnAnswer(); turnId = payload.turn_id ?? null; }
+    else if (record.type === "event_msg" && payload?.type === "item_completed" && payload.item?.type === "UserMessage" && Array.isArray(payload.item.content))
+      asked.push(payload.item.content.flatMap((part: any) => part?.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n"));
+    else if (record.type === "event_msg" && payload?.type === "task_complete" && payload.turn_id === turnId) {
+      const turnNumber = uuidV7Ms(turnId), user = asked.filter(Boolean).join("\n\n");
+      const assistant = typeof payload.last_agent_message === "string" ? payload.last_agent_message : answer.text() ?? "";
+      if (turnNumber !== null && turnNumber >= threadMs && user && assistant.trim() && !codexTurnError(record))
+        yield { turnNumber, user, assistant, ...(typeof record.timestamp === "string" ? { completedAt: record.timestamp } : {}) };
+    } else answer.add(record, turnId);
+  }
 }
 
 export function createCodexAgentMetadata(

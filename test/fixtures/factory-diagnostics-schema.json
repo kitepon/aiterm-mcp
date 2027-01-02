@@ -43,7 +43,8 @@
     "claude",
     "codex",
     "cursor",
-    "grok"
+    "grok",
+    "opencode"
   ],
   "vendor_fields": [
     "status",
@@ -65,6 +66,9 @@
     ],
     "grok": [
       "grok_agent"
+    ],
+    "opencode": [
+      "agent_launch"
     ]
   },
   "v2": {

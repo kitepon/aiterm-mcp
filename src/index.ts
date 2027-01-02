@@ -270,11 +270,6 @@ function failResult(e: unknown): ToolResult {
  */
 async function factoryDiagnostics(format: "v1" | "v2" = "v1"): Promise<string> {
   const ptyList = core.readOnlyPtyListDiagnostic(undefined, format === "v2");
-  const claude = core.harnessLauncherDiagnostic("claude");
-  const codex = core.harnessLauncherDiagnostic("codex");
-  const grok = core.harnessLauncherDiagnostic("grok");
-  const cursor = core.harnessLauncherDiagnostic("cursor");
-  const antigravity = core.harnessLauncherDiagnostic("antigravity");
   const runtimeErrors = await runtimeErrorStoreDiagnostic();
   const overall = ptyList.status === "unverified" || runtimeErrors.status === "unverified" ? "unverified" : "ready";
   return JSON.stringify({
@@ -284,33 +279,11 @@ async function factoryDiagnostics(format: "v1" | "v2" = "v1"): Promise<string> {
     mcp: { transport: "stdio", initialize: "ready", tool_call: "ready" },
     pty_list: { access: "read_only", ...ptyList, ...(format === "v2" ? { timeout_ms: 5000 } : {}) },
     runtime_error_store: runtimeErrors,
-    vendor_dependencies: {
-      claude: {
-        status: claude,
-        optional: true,
-        required_for: ["claude_agent"],
-      },
-      codex: {
-        status: codex,
-        optional: true,
-        required_for: ["codex_agent"],
-      },
-      grok: {
-        status: grok,
-        optional: true,
-        required_for: ["grok_agent"],
-      },
-      cursor: {
-        status: cursor,
-        optional: true,
-        required_for: ["agent_launch"],
-      },
-      antigravity: {
-        status: antigravity,
-        optional: true,
-        required_for: ["agent_launch"],
-      },
-    },
+    vendor_dependencies: Object.fromEntries(AGENT_KINDS.map(kind => [kind, {
+      status: core.harnessLauncherDiagnostic(kind),
+      optional: true,
+      required_for: [["claude", "codex", "grok"].includes(kind) ? `${kind}_agent` : "agent_launch"],
+    }])),
   });
 }
 
@@ -1592,7 +1565,7 @@ registerRemoteAwareTool(
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
       cwd: z.string().optional().describe("Absolute path of the working directory where the official CLI runs"),
       env_vars: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).optional().describe("Environment variable names to carry over into the auth PTY at start. Values are not returned in the receipt"),
-      allowed_providers: allowedProvidersSchema.describe("opencode-machine only: exactly one provider to sign in to (start, and status without session_id). After sign-in the browser goes to a 127.0.0.1 address; when the browser is on another computer, send that address with action:\"input\" and submit:true"),
+      allowed_providers: allowedProvidersSchema.describe("opencode-machine only: exactly one provider to sign in to or out of (start, logout, and status without session_id). After sign-in the browser goes to a 127.0.0.1 address; when the browser is on another computer, send that address with action:\"input\" and submit:true"),
       relogin: z.boolean().optional().describe("At start, begin the official login even if the official status is already authenticated. Default false. When true, never returns a result that is authenticated with session_id null"),
       configuration_root: z.string().min(1).optional().describe("claude-code harness only. Settings root (CLAUDE_CONFIG_DIR) to authenticate. The accepted range is the same as agent_launch. Specifying a root different from the one set at start gives AGENT_CONFIGURATION_ROOT_REJECTED"),
       login: z.enum(["oauth_token"]).optional().describe("claude-code harness only, paired with token_file. start always runs `claude setup-token` without asking the status, and Aiterm writes the resulting token to token_file (owned by the user, 0600, replaced). " +

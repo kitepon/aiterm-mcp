@@ -1,6 +1,6 @@
 # OpenCode ACP machine adapter (`opencode-machine`)
 
-Harness identifier: `opencode-machine` (kind `opencode`, protocol `acp`), the one name for launch, configure, `agent_models` and `agent_auth`. There is no `opencode-cli`: OpenCode has no TUI harness in Aiterm. Status: design, audited by Eternity on 2026-12-31 (CONDITIONAL_PASS twice, conditions included here); probed with OpenCode 2.7.0 (`@opencode/cli`, Linux x64) on 2026-12-31 against a mock model.
+Harness identifier: `opencode-machine` (kind `opencode`, protocol `acp`), the one name for launch, configure, `agent_models` and `agent_auth`. There is no `opencode-cli`: OpenCode has no TUI harness in Aiterm. Probed with OpenCode 2.7.0 (`@opencode/cli`, Linux x64) on 2026-12-31 against a mock model.
 
 Modules: `src/harnesses/opencode-machine.ts` (new: argv, environment, failure reading), `src/harnesses/acp-seat.ts`, `src/acp-machine-host.ts`, `src/machine-seat.ts` (driver entry). The [ACP host](acp-machine-host.md) keeps process, stream and cancel; this adapter adds no second host.
 
@@ -66,6 +66,7 @@ flowchart LR
 - **Secrets**: an API key comes only through the existing `env_vars` (names; the value is read from the calling process) and is never written to argv, recipe, stream or an OpenCode file. For provider `google` OpenCode reads `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`. The seat's own tools and MCP servers inherit the environment, so the agent on such a seat can read the key.
 - **Config watcher**: the sign-in, `auth list` and model list children run with `OPENCODE_DISABLE_FILEWATCHER=1`. With no free inotify instance for the OS user, OpenCode 2.7.0's watcher blocks `acp`, and `session/new` and `auth list` never answer. Seats keep the watcher, and so the block, because without it an `AGENTS.md` edited during a session does not reach the next turn (measured on 2.7.0). A model read ends after 50 s, below the 60 s at which an MCP client gives up, so its error reaches the caller.
 - **Updates and free models**: `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_FREE_MODELS=1`. The free models need no sign-in and would send the conversation to other vendors.
+- **Sign-out (`agent_auth` `logout`)**: `allowed_providers` with exactly one provider. Aiterm reads the saved sign-ins of that provider from `auth list` and runs `opencode auth logout <provider> <credential id> --standalone` for each; none saved answers `blocked` at once. It signs out every seat of the OS user. A key of the environment is no saved sign-in and is not touched. Measured on 2.7.0: the next request of a seat that is already running carries no credential any more.
 - **Sign-in (`agent_auth`)**: `opencode auth login <provider> --standalone` in the existing auth PTY; without `--standalone` it would leave a background service. The URL is Google's. After approval the browser goes to a 127.0.0.1 address; when that is another computer, the caller pastes the address with `action: "input"`. While OpenCode asks for it, `auth_ui` is stage `paste_code` with input `authorization_code`, so `action: "respond"` types the whole address too; a rejected address brings the field back with OpenCode's reason. That address holds a one-time code and is masked in every returned screen. Status comes from `opencode auth list --standalone`, which shows a saved sign-in, not that Google still accepts it; an expired one appears as `sign_in_required` on the next turn. Seats of one OS user share one OpenCode data directory. A refresh runs under a file lock across processes and reads the saved credential again first, so seats do not refresh the same token twice (OpenCode v2.7.0 source, `packages/core/src/credential.ts`). Run with a live Google sign-in on Linux: two seats sent to at the same time with an expired token both answered, with one credential update.
 
 ## Failures
@@ -151,7 +152,7 @@ OpenCode 2.7.0 has a goal of its own: the built-in command `/goal <objective> | 
 | `session/fork` | the copy has no goal |
 | mode `plan`; 4000 characters; several lines; an objective that begins with "clear " | work unchanged |
 
-### Design (not built; step 5 of [the harness table](harness-drivers.md))
+### In Aiterm
 
 The goal stays OpenCode's. Aiterm stores and repeats nothing; the host keeps only the last state OpenCode pushed, in its state file. The driver gives the host one value, `goal: { command: "/goal", meta: "opencode/goal" }`; the rest is shared host code that other harnesses leave off by having no such value.
 
@@ -175,7 +176,7 @@ stateDiagram-v2
   Running --> Paused: reviewer, error, cancel, pause
   Running --> Paused: child exit, read after the next load
   Paused --> Commanded: resume or a new objective
-  Complete --> Commanded: a new objective
+  Complete --> Commanded: edit
   Paused --> NoGoal: clear
   Complete --> NoGoal: clear
 ```
@@ -187,19 +188,21 @@ stateDiagram-v2
 | `agent_goal` | Seat idle | The goal is running | Another turn is running |
 |---|---|---|---|
 | inspect | state file | state file | state file |
-| create | `/goal <objective>`; with an active or paused goal `goal_already_exists` | `goal_already_exists` | not issued, `goal_seat_busy` |
+| create | `/goal <objective>`; with any goal, a complete one included, `goal_already_exists` (edit or clear it) | `goal_already_exists` | not issued, `goal_seat_busy` |
 | edit (objective) | `/goal <objective>`: starts a paused goal again, rounds from 0 | cancel, wait for its answer, then the command | `goal_seat_busy` |
 | pause | `goal_not_active` | cancel; OpenCode pauses the goal itself | `goal_not_active` |
 | resume | `/goal resume` | `goal_not_paused` | `goal_seat_busy` |
 | clear | `/goal clear` | cancel, wait, `/goal clear` | `goal_seat_busy` |
 
-- Changes need the user origin and a readback from a state pushed after the command, as for the other harnesses. `token_budget` is unsupported: OpenCode has none. An objective that is exactly `pause`, `resume` or `clear` is refused before input, because OpenCode would run it as the command.
+- Changes need the user origin and a readback from a state pushed after the command, as for the other harnesses. `token_budget` is unsupported: OpenCode has none. An objective that is exactly `pause`, `resume` or `clear` is refused before input (`native_goal_objective_reserved`), because OpenCode would run it as the command. A command OpenCode answers with an error is `native_goal_command_refused`, not issued.
 - **Pause and clear stop the work at once**, because OpenCode takes no goal command while a prompt is in flight. A steer not yet read then follows "Ended" above.
 - **Result**: `aiterm.agent-goal-result.v2` with `goal: { kind: "opencode-machine", native: { id, objective, status, reason, rounds, maxRounds, updatedAt } }`. `status` and `reason` are OpenCode's words, passed through. A limit, a blocked goal and a user's pause are all `paused`; only `reason` tells them apart, so a caller must show it. The turn's own typed failure stays as in the failure table.
 - **After `session/load`** the host sends `/goal` once, before the first prompt, and does not append it as a turn. Only the usage line: no goal. Otherwise the text must begin with the state word and the objective last pushed to the previous launch, whose state file the resume reads; then that goal is shown with the new state and reason. If it does not match, the `goal` field is missing (unknown, not "none"), with reason `native_goal_state_unread`; `resume` and `clear` still work and their push makes it known.
 - **Whole-app stop** (`pauseAgentGoalForStop`) decides by `capabilities.pause`, not by the result version, so an OpenCode goal is confirmed `paused`.
-- **Older sides**: a host started before the update has no goal in its state file, and an older OpenCode lists no `goal` command. Both answer `unsupported` with their own reason. A terminal with an older Aiterm answers `unsupported` as today. A caller that checks the `kind` of a v2 result must learn `opencode-machine` first.
+- **Older sides**: a host started before the update has no goal in its state file, and an older OpenCode lists no `goal` command. They answer `unsupported` with `native_goal_host_outdated` and `native_goal_command_not_offered`. A terminal with an older Aiterm answers `unsupported` as today. A caller that checks the `kind` of a v2 result must learn `opencode-machine` first.
 - **Not covered**: `/goal pause` typed during a run reaches the model as text, like every steer. Use `agent_goal`.
+
+Run through the host against OpenCode 2.7.0 with a scripted model (2027-01-02): every row of the table above, a typed `/goal G` answered by its run, Stop leaving the goal `paused`, a resume after the stop and after a resumed seat, and a steer answered in the run. The extra `[]` step writes the closing text a second time when the first step calls no tool.
 
 ## Seat states
 
@@ -235,7 +238,6 @@ stateDiagram-v2
 - On a read-only seat neither `execute` nor the `subagent` tool can write files or run commands, with an allow-everything agent defined in the project and, separately, in the global configuration. The project's `AGENTS.md` or `CLAUDE.md` is still read. An inherited `OPENCODE_CONFIG_PROJECT_DISABLE=0` changes nothing. The `general` subagent calling `PATCH /api/project/<id>` and `POST /api/worktree` through `execute` is refused and no file appears.
 - On a normal seat the same two calls ask first, and nothing runs after a reject.
 - On the real CLI, through `pty_send`: a text sent while a command runs is answered in that same turn (`same_turn`); a text injected after the last step is answered in a turn of its own (`next_turn`), once; two sends in one input read arrive in order; a rejected approval with a queued text is followed by a turn that answers the text; after a cancel nothing runs until the next send.
-- On the real CLI: Stop during a goal run ends the work and leaves the goal `paused`; `agent_goal` resume continues it after a stop and after a resumed seat; a typed `/goal G` is answered by the run; a steer during the run is answered in it; the extra `[]` step leaves no second answer that a user would take for an error.
 - A replacement resume from a seat with a key to one without: the new process has no key and no resume asks for it.
 - The end of the 429 retries, against the mock, maps to `rate_limit`.
 - macOS and Windows: finding the binary (npm installs `bin/opencode.exe` on every OS; `postinstall.mjs` must have run) and child exit.

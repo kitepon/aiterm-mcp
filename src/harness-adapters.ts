@@ -5,6 +5,7 @@ import * as path from "node:path";
 import type { AgentAuthMetadata, AgentAuthPane, AgentAuthPlan, AgentAuthStatus } from "./agent-auth.js";
 import { isSecretEnvName, type AgentResumeRecipe } from "./agent-lifecycle.js";
 import type { AgentLineageContext, AgentMetadata, InitialPromptState } from "./agent-shared.js";
+import type { runAgentControlCommand } from "./agent-resolver.js";
 import { AitermError } from "./errors.js";
 import type { AgentKind } from "./harness-table.js";
 import type { AgentModelCatalog } from "./model-catalog.js";
@@ -21,7 +22,7 @@ import { checkCursorCallerInput, createCursorAgentMetadata, cursorAuthPane, curs
 import { checkGrokCallerInput, createGrokAgentMetadata, grokAuthPane, grokAuthPlan, grokAuthStatus, grokModelChoices, realGrokHome,
   resolveAndValidateGrokAuth, writeGrokCallerFiles } from "./harnesses/grok.js";
 import { assertOpenCodeOffers, checkOpenCodeCallerInput, checkOpenCodeProviders, createOpenCodeAgentMetadata, openCodeAuthPane, openCodeAuthPlan,
-  openCodeAuthStatus, openCodeDataDir, openCodeModelChoices, writeOpenCodeCallerFiles } from "./harnesses/opencode-machine.js";
+  openCodeAuthStatus, openCodeDataDir, openCodeLogout, openCodeModelChoices, writeOpenCodeCallerFiles } from "./harnesses/opencode-machine.js";
 
 type ValueOf = (name: string) => string | undefined;
 type McpConfig = Record<string, unknown>;
@@ -86,8 +87,8 @@ export interface CliAdapter {
     status(bin: string, cwd: string, env: NodeJS.ProcessEnv, scope: SignInScope): AgentAuthStatus | Promise<AgentAuthStatus>;
     pane(screen: string, meta: AgentAuthMetadata): AgentAuthPane;
     pane_size?: AuthPaneSize;
-    /** The official sign-out command; null = not available. */
-    logout: string[] | null;
+    /** The official sign-out command, or what runs it when it first has to ask the CLI something. */
+    logout: string[] | ((bin: string, cwd: string, env: NodeJS.ProcessEnv, provider: string) => ReturnType<typeof runAgentControlCommand>);
   };
 }
 
@@ -200,7 +201,7 @@ export const HARNESS_ADAPTERS: Record<AgentKind, CliAdapter> = {
       pane: screen => openCodeAuthPane(screen),
       // The sign-in address is one line of about 600 characters in a 400-column pane joined back by capture-pane -J.
       pane_size: ["400", "50", true],
-      logout: null,
+      logout: openCodeLogout,
     },
   },
 };

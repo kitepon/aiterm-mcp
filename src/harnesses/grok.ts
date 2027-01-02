@@ -23,6 +23,7 @@ import {
   writeAgentMetadata,
   writeText0600,
   agentEventPath,
+  fileRecords,
   createEmpty0600,
   agentLineageFields,
   AGENT_DONE_POLL_MS,
@@ -36,6 +37,7 @@ import {
 } from "../agent-shared.js";
 import { launchEnvValue } from "../private-env.js";
 import { fileChanges } from "../machine-stream-wait.js";
+import type { CompletedTurn, ConversationTurns } from "../completed-turns.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 
 // ---- Caller launch fields (launch-identity-input.md "Caller launch fields"). The text joins the one --rules value;
@@ -727,6 +729,45 @@ export function grokTranscriptText(
   // 道具を呼ぶだけの行はcontentが空文字列で残るので、そういう行だけのturnは「回答が空」になる。
   if (replies.length === 0) return null;
   return replies.filter(Boolean).at(-1) ?? "";
+}
+
+/** The session's turns that ended with an answer. The number is the time the turn ended: a rewind gives a prompt_index out again. */
+export function grokCompletedTurns(meta: AgentMetadata): ConversationTurns | null {
+  const directory = grokSessionDirectory(meta);
+  return directory ? { conversationId: meta.vendor_session_id!, turns: grokTurns(directory) } : null;
+}
+
+function* grokTurns(directory: string): Generator<CompletedTurn> {
+  const ended: Array<{ prompts: number[]; at: string }> = [];
+  let prompts: number[] = [];
+  for (const event of fileRecords(path.join(directory, "events.jsonl"))) {
+    if (event.type === "turn_started") { if (Number.isSafeInteger(event.turn_number)) prompts.push(event.turn_number); }
+    else if (event.type === "turn_ended") {
+      // "Send now" ends the turn only to go on in the next one with the new text.
+      if (event.outcome === "cancelled" && event.cancellation_context?.trigger === "send_now") continue;
+      if (event.outcome === "completed" && typeof event.ts === "string" && Number.isFinite(Date.parse(event.ts))) ended.push({ prompts, at: event.ts });
+      prompts = [];
+    }
+  }
+  const asked = new Map<number, { user: string[]; assistant: string }>();
+  let current: { user: string[]; assistant: string } | undefined, index = -1;
+  for (const record of fileRecords(path.join(directory, "chat_history.jsonl"))) {
+    const text = grokUserPrompt(record);
+    if (text !== null) {
+      if (Number.isSafeInteger(record.prompt_index) && record.prompt_index !== index) {
+        index = record.prompt_index;
+        asked.set(index, current = { user: [], assistant: "" });
+      }
+      current?.user.push(text);
+    } else if (current && record.type === "assistant" && typeof record.content === "string" && record.content.trim()) current.assistant = record.content.trim();
+  }
+  // After a rewind the history holds only the newest turn of an index.
+  const newest = new Map(ended.flatMap(turn => turn.prompts.map(prompt => [prompt, turn] as const)));
+  for (const turn of ended) {
+    const parts = turn.prompts.flatMap(prompt => newest.get(prompt) === turn ? asked.get(prompt) ?? [] : []);
+    const user = parts.flatMap(part => part.user).join("\n\n"), assistant = parts.at(-1)?.assistant ?? "";
+    if (user && assistant) yield { turnNumber: Date.parse(turn.at), user, assistant, completedAt: turn.at };
+  }
 }
 
 export function createGrokAgentMetadata(

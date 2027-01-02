@@ -2,10 +2,12 @@ import { z } from "zod";
 import { sameGoalTarget, AgentGoalNotIssuedError, agentGoalResultSchema, nativeGoalSchema, agentGoalInputSchema, type AgentGoalInput, type GoalTarget } from "./agent-goal.js";
 import { claudeCurrentGoalSchema, claudeGoalHistorySchema, type ClaudeGoalObservation } from "./harnesses/claude-goal.js";
 import {grokCurrentGoalSchema} from './harnesses/grok-goal.js';
+import { openCodeCurrentGoalSchema } from "./harnesses/acp-goal.js";
+import type { AgentHarness } from "./harness-table.js";
 export const agentGoalNativeResultSchema = agentGoalResultSchema.extend({
   schema: z.literal("aiterm.agent-goal-result.v2"),
   goal: z.discriminatedUnion("kind", [
-    z.object({kind:z.literal("codex-cli"),native:nativeGoalSchema}).strict(),claudeCurrentGoalSchema,grokCurrentGoalSchema,
+    z.object({kind:z.literal("codex-cli"),native:nativeGoalSchema}).strict(),claudeCurrentGoalSchema,grokCurrentGoalSchema,openCodeCurrentGoalSchema,
   ]).nullable().optional(), native_history:claudeGoalHistorySchema.optional(),
 }).strict();
 export const agentGoalWireResultSchema = z.discriminatedUnion("schema", [agentGoalResultSchema, agentGoalNativeResultSchema]);
@@ -67,39 +69,55 @@ export async function manageGrokAgentGoal(input:AgentGoalInput,runtime:{
     return {...result,outcome:issued?'outcome_unknown':'unavailable',mutation:issued?'outcome_unknown':result.mutation,reason:issued?'native_goal_mutation_unconfirmed':error instanceof AgentGoalNotIssuedError?error.reason:'native_goal_fresh_status_unavailable',readback:'failed'};
   }
 }
-export async function manageClaudeAgentGoal(input: AgentGoalInput, runtime: {
+type NativeGoalObservation<Goal> = { current: Goal|null|undefined; history?: ClaudeGoalObservation["history"] };
+/** A change answers with the state the CLI showed after it, or with nothing; then `applied` decides on fresh reads. */
+type NativeGoalChange<Goal> = Promise<void|NativeGoalObservation<Goal>>;
+export interface NativeGoalRuntime<Goal> {
+  harnesses: readonly AgentHarness[];
   resolve(): GoalTarget|null|Promise<GoalTarget|null>;
-  read(target: GoalTarget): Promise<Pick<ClaudeGoalObservation,"current"|"history">>;
-  clear?(target: GoalTarget): Promise<void>;
-  setObjective?(target: GoalTarget,objective:string): Promise<void>;
-  pause?(ms: number): Promise<void>;
-}, origin: "user"|"automatic"="automatic"): Promise<z.infer<typeof agentGoalNativeResultSchema>> {
+  /** current undefined = the CLI has not said whether there is a goal. */
+  read(target: GoalTarget): Promise<NativeGoalObservation<Goal>>;
+  clear?(target: GoalTarget): NativeGoalChange<Goal>;
+  setObjective?(target: GoalTarget,objective:string,action:"create"|"edit"): NativeGoalChange<Goal>;
+  pause?(target: GoalTarget): NativeGoalChange<Goal>;
+  resume?(target: GoalTarget): NativeGoalChange<Goal>;
+  applied?(input: AgentGoalInput,before:NativeGoalObservation<Goal>,after:NativeGoalObservation<Goal>): boolean;
+  wait?(ms: number): Promise<void>;
+}
+export const manageClaudeAgentGoal = (input: AgentGoalInput, runtime: Omit<NativeGoalRuntime<z.infer<typeof claudeCurrentGoalSchema>>,"harnesses"|"applied">, origin: "user"|"automatic"="automatic") =>
+  manageNativeGoal(input,{...runtime,harnesses:["claude-code","claude-machine"],
+    applied:(wanted,before,after)=>wanted.action==="clear" ? after.current===null && (before.current===null || (after.history?.terminal==="cleared"&&after.history.native.condition===before.current?.native.condition)) : after.current?.phase==="active" && after.current.native.condition===wanted.objective,
+  },origin);
+export async function manageNativeGoal<Goal extends NonNullable<z.infer<typeof agentGoalNativeResultSchema>["goal"]>>(input: AgentGoalInput, runtime: NativeGoalRuntime<Goal>, origin: "user"|"automatic"="automatic"): Promise<z.infer<typeof agentGoalNativeResultSchema>> {
   input=agentGoalInputSchema.parse(input);
-  const result:z.infer<typeof agentGoalNativeResultSchema>={schema:"aiterm.agent-goal-result.v2",session_id:input.session_id,launch_id:input.launch_id,harness:"claude-code",binding:null,
+  const result:z.infer<typeof agentGoalNativeResultSchema>={schema:"aiterm.agent-goal-result.v2",session_id:input.session_id,launch_id:input.launch_id,harness:runtime.harnesses[0]!,binding:null,
     availability:"unavailable",capabilities:{inspect:false,create:false,edit:false,pause:false,resume:false,clear:false},
     field_capabilities:{create:{objective:false,token_budget:false},edit:{objective:false,token_budget:false,combined:false}},
     outcome:"unavailable",mutation:input.action==="inspect"?"not_requested":"not_issued",readback:"not_attempted",reason:"binding_unavailable",observed_at:new Date().toISOString()};
   let issued=false;
   try{
     const target=await runtime.resolve();
-    if(!target||target.session_id!==input.session_id||target.launch_id!==input.launch_id||(target.harness!=="claude-code"&&target.harness!=="claude-machine")||!target.vendor_session_id)return result;
-    result.harness=target.harness as "claude-code"|"claude-machine";
+    if(!target||target.session_id!==input.session_id||target.launch_id!==input.launch_id||!runtime.harnesses.includes(target.harness)||!target.vendor_session_id)return result;
+    result.harness=target.harness;
     if(input.expected_thread_id!==undefined&&input.expected_thread_id!==target.vendor_session_id)return {...result,reason:"thread_binding_mismatch"};
-    if(input.action!=="inspect" && !(input.action==="clear"&&runtime.clear) && !(["create","edit"].includes(input.action)&&runtime.setObjective))return {...result,availability:"unsupported",outcome:"unsupported",reason:"native_goal_operation_unsupported"};
+    const change={clear:runtime.clear,pause:runtime.pause,resume:runtime.resume,create:runtime.setObjective,edit:runtime.setObjective};
+    if(input.action!=="inspect" && !change[input.action])return {...result,availability:"unsupported",outcome:"unsupported",reason:"native_goal_operation_unsupported"};
     if(input.action!=="inspect"&&origin!=="user")return {...result,outcome:"rejected",reason:"user_authorization_required"};
     const observed=await runtime.read(target);
-    const snapshot = (value: Pick<ClaudeGoalObservation,"current"|"history">) => ({goal:value.current,...(value.history?{native_history:value.history}:{})});
-    Object.assign(result,{availability:"available",capabilities:{...result.capabilities,inspect:true,clear:!!runtime.clear,create:!!runtime.setObjective,edit:!!runtime.setObjective},
+    const snapshot = (value: NativeGoalObservation<Goal>) => ({...(value.current===undefined?{}:{goal:value.current}),...(value.history?{native_history:value.history}:{})});
+    Object.assign(result,{availability:"available",capabilities:{...result.capabilities,inspect:true,clear:!!runtime.clear,pause:!!runtime.pause,resume:!!runtime.resume,create:!!runtime.setObjective,edit:!!runtime.setObjective},
       field_capabilities:{create:{objective:!!runtime.setObjective,token_budget:false},edit:{objective:!!runtime.setObjective,token_budget:false,combined:false}},
       binding:{session_id:target.session_id,launch_id:target.launch_id,thread_id:target.vendor_session_id},
-      ...snapshot(observed),outcome:"observed",readback:"confirmed",reason:"native_goal_observed",observed_at:new Date().toISOString()});
+      ...snapshot(observed),outcome:"observed",...(observed.current===undefined?{readback:"failed",reason:"native_goal_state_unread"}:{readback:"confirmed",reason:"native_goal_observed"}),observed_at:new Date().toISOString()});
     if(input.action==="inspect")return agentGoalNativeResultSchema.parse(result);
     if(input.token_budget!==undefined)return {...result,outcome:"unsupported",reason:"native_goal_field_unsupported"};
+    if(input.action==="create"&&observed.current===undefined)return {...result,outcome:"rejected"};
     if(input.action==="create"&&observed.current!==null)return {...result,outcome:"rejected",reason:"goal_already_exists"};
-    if(input.action==="edit"&&observed.current===null)return {...result,outcome:"rejected",reason:"goal_missing"};
+    if(["edit","pause","resume"].includes(input.action)&&observed.current===null)return {...result,outcome:"rejected",reason:"goal_missing"};
     if(!sameGoalTarget(await runtime.resolve(),target))return {...result,availability:"unavailable",outcome:"unavailable",reason:"generation_replaced"};
     issued=true;delete result.goal;delete result.native_history;result.readback="not_attempted";
-    try{if(input.action==="clear")await runtime.clear!(target);else await runtime.setObjective!(target,input.objective!);}catch(error){
+    let after:void|NativeGoalObservation<Goal>;
+    try{after=input.action==="create"||input.action==="edit"?await runtime.setObjective!(target,input.objective!,input.action):await runtime[input.action]!(target);}catch(error){
       if(!(error instanceof AgentGoalNotIssuedError))throw error;
       issued=false;
       try{
@@ -107,12 +125,15 @@ export async function manageClaudeAgentGoal(input: AgentGoalInput, runtime: {
         return {...result,...snapshot(fresh),outcome:error.outcome,mutation:"not_issued",readback:"confirmed",reason:error.reason};
       }catch{return {...result,outcome:error.outcome,mutation:"not_issued",readback:"failed",reason:error.reason};}
     }
-    const matched=(after:Pick<ClaudeGoalObservation,"current"|"history">)=>input.action==="clear" ? after.current===null && (observed.current===null || (after.history?.terminal==="cleared"&&after.history.native.condition===observed.current.native.condition)) : after.current?.phase==="active" && after.current.native.condition===input.objective;
-    // Claude appends the new goal_status row shortly after it takes the command.
-    const pause=runtime.pause??((ms:number)=>new Promise<void>(done=>setTimeout(done,ms)));
-    let after=await runtime.read(target);
-    for(let polls=0;polls<40&&!matched(after);polls++){await pause(50);after=await runtime.read(target);}
-    const matches=matched(after);
+    let matches=!!after;
+    if(!after){
+      const matched=(value:NativeGoalObservation<Goal>)=>runtime.applied?.(input,observed,value)===true;
+      // Claude appends the new goal_status row shortly after it takes the command.
+      const wait=runtime.wait??((ms:number)=>new Promise<void>(done=>setTimeout(done,ms)));
+      after=await runtime.read(target);
+      for(let polls=0;polls<40&&!matched(after);polls++){await wait(50);after=await runtime.read(target);}
+      matches=matched(after);
+    }
     return agentGoalNativeResultSchema.parse({...result,...snapshot(after),mutation:matches?"acknowledged":"outcome_unknown",outcome:matches?"applied":"outcome_unknown",readback:matches?"confirmed":"mismatch",reason:matches?"native_goal_readback_confirmed":"native_goal_changed_before_readback",observed_at:new Date().toISOString()});
 
   }catch(error){

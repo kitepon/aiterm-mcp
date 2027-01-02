@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: `agent_stop` on a seat that is resuming, stopping or hibernated no longer fails with `KEY_SEND_FAILED`. A send that has not written its text yet is cancelled with `AGENT_SEND_STOPPED` (`aiterm/send_effect: "not_started"`), a first prompt of `agent_launch` included; a resume in progress still finishes.
+- Fixed: `agent_stop` decides a machine seat by its host's state, not by a TUI screen, so a seat waiting for an approval (`blocked`) is stopped, and a stop while the host is starting drops the first prompt.
+- Fixed: `agent_stop` on a terminal seat cancels the send this Aiterm has not issued yet, and is forwarded to the terminal also for `blocked`, resuming and starting seats.
+
 ## [0.70.222] - 2027-01-02
 
 - Fixed: OpenCode goals no longer send an empty `session/prompt` (`prompt: []`) after `/goal` becomes `active`, eliminating the round-0 Google Interactions API HTTP 400 (`Requests ending with a model turn are not supported.`) auto-pause. Active goal runs are now tracked via `_meta["opencode/goal"]` with the command's `rpc_id`; pausing, cancelling, editing, or clearing an active goal cancels pending permissions, sends `/goal pause`, and cycles `session/close` → `session/resume` when advertised. Also fixed `trackStep` / `sendPrompt` / `wake` (`step` reset per turn/goal, `:text:<n>` suffix stripping, and advancing `stepEpoch` on zero-text tool-only steps after `openTools` drain) so `wake()` never sends `prompt: []` into an empty inbox.

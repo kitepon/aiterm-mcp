@@ -1000,3 +1000,12 @@ test("host & stream: set_auto_approve separates Plan+Turbo and Plan+Supervised w
     for (const f of [statePath, inputPath]) { try { fs.unlinkSync(f); } catch {} }
   }
 });
+
+test("host: an interrupt before initialize answers drops the first prompt and never reaches claude", () => {
+  const { host, toClaude, stream, ready } = makeHost();
+  host.firstPrompt = "FIRST";
+  input(host, { type: "control_request", request_id: "i1", request: { subtype: "interrupt" } });
+  ready();
+  assert.deepEqual(JSON.parse(stream[0]), { type: "control_response", response: { subtype: "success", request_id: "i1" } });
+  assert.equal(toClaude.some(line => line.type === "user" || line.request?.subtype === "interrupt"), false);
+});

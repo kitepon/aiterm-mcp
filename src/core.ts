@@ -1491,9 +1491,9 @@ export function sendKey(name: string, key: string, o: { preserveAgentOperation?:
  * a launch/conversation identity, or permission to retry a failed delivery.
  */
 /** a471: the stop button of a machine seat is the interrupt control request (no key, no signal: the same on every OS). */
-function interruptMachineSeat(name: string, endCommands = false): void {
+function interruptMachineSeat(name: string): void {
   const meta = loadAgentMetadata(name);
-  machineSeatDriver(meta)?.interrupt(meta, endCommands);
+  machineSeatDriver(meta)?.interrupt(meta);
 }
 function isMachineSeatByName(name: string): boolean {
   return isMachineSeat(tryLoadAgentMetadata(name));
@@ -1555,9 +1555,46 @@ function readInterruptionTarget(name: string): { kind: AgentKind; launch_id: str
  * replacement from receiving the key. This never closes or clears a session. */
 export function interruptSessionNow(name: string, expectedLaunchId?: string): PtyKeyResult | { session_id: string; outcome: "idle" } {
   assertSessionName(name);
-  if (seatNotRunning(name, expectedLaunchId)) return { session_id: name, outcome: "idle" };
+  const meta = tryLoadAgentMetadata(name);
+  if (meta && !launchMatches(name, meta, expectedLaunchId)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+  cancelSessionSendGates(name);
+  const idle = { session_id: name, outcome: "idle" as const };
+  if (seatNotRunning(name, expectedLaunchId)) return idle;
+  const dormant = meta && agentDormantState(meta);
+  if (dormant === "stopping") return idle;
+  // The unwritten send is cancelled above; only a turn the resuming seat already runs is left to stop.
+  if (dormant === "resuming") {
+    const state = machineSeatDriver(meta)?.machineState(meta!);
+    return state === "busy" || state === "blocked" ? interruptMachine(meta!) : idle;
+  }
+  if (dormant === "failed" || dormant === "unknown") throw new ExecutionError("EXECUTION_UNCONFIRMED");
   // The stop button must remain immediate, including during a normal send.
   return withAgentNativeOperation(name, false, () => interruptSessionNowInNative(name, expectedLaunchId));
+}
+/** The expected launch is this one, or the one this launch is resuming (also right after the resume is saved as ready). */
+function launchMatches(name: string, meta: { launch_id: string; resumed_from?: string | null } | null, expectedLaunchId?: string): boolean {
+  if (!expectedLaunchId || meta?.launch_id === expectedLaunchId) return true;
+  return meta?.resumed_from === expectedLaunchId
+    && readAgentResumeAttempt({ aiterm_session: name, launch_id: expectedLaunchId })?.next_launch_id === meta.launch_id;
+}
+/** The stop of a machine seat: the control request, or nothing when the seat has ended meanwhile. */
+function interruptMachine(meta: AgentMetadata): PtyKeyResult | { session_id: string; outcome: "idle" } {
+  beforeConfigurationEffect();
+  try { machineSeatDriver(meta)!.interrupt(meta, true); }
+  catch (error) {
+    if (/^STREAM_SEAT_NOT_RUNNING:/.test((error as Error).message)) return { session_id: meta.aiterm_session, outcome: "idle" };
+    throw error;
+  }
+  return { schema: "aiterm.pty-key-result.v1", session_id: meta.aiterm_session,
+    key: meta.kind === "codex" ? CODEX_INTERRUPT_KEY : meta.kind === "claude" ? CLAUDE_INTERRUPT_KEY : "C-c",
+    outcome: "accepted", interruption: "unconfirmed", session_preserved: "unconfirmed" };
+}
+/** A starting host holds a first prompt that Stop must drop; one launched without a prompt has nothing to stop. */
+function startingWithPrompt(meta: AgentMetadata, driver: MachineSeatDriver): boolean {
+  return !!meta.initial_prompt && meta.initial_prompt !== "none" && meta.initial_prompt !== "done"
+    || safeStatSize(driver.filePath(meta.aiterm_session, meta.launch_id, "input")) > 0
+    || fs.existsSync(`${driver.filePath(meta.aiterm_session, meta.launch_id, "state")}.first-prompt`)
+    || !!meta.claude_settings && fs.existsSync(`${meta.claude_settings}.first-prompt`);
 }
 /** The one "not running" test of the stop key and the goal pause: confirmed hibernation, or a readable native list with no
  * session of that name. It runs before the native-target checks, which refuse a saved seat whose terminal is gone. */
@@ -1567,7 +1604,7 @@ function seatNotRunning(name: string, expectedLaunchId?: string): boolean {
   if (meta && state === "hibernated") {
     const observed = observeSession(name);
     if (observed.state === "hibernated") {
-      if (observed.launch_id !== meta.launch_id || expectedLaunchId && expectedLaunchId !== meta.launch_id)
+      if (observed.launch_id !== meta.launch_id || !launchMatches(name, meta, expectedLaunchId))
         throw new ExecutionError("EXECUTION_STALE_GENERATION");
       return true;
     }
@@ -1583,6 +1620,14 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
   if (!native) return { session_id: name, outcome: "idle" };
   const meta = readInterruptionTarget(name);
   if (!meta || !AGENT_KINDS.includes(meta.kind)) throw new ExecutionError("EXECUTION_UNSUPPORTED");
+  // A machine seat has no TUI composer to read: its host's state decides.
+  const seat = tryLoadAgentMetadata(name), driver = machineSeatDriver(seat);
+  if (seat && driver) {
+    if (!launchMatches(name, seat, expectedLaunchId)) throw new ExecutionError("EXECUTION_STALE_GENERATION");
+    const state = driver.machineState(seat);
+    return state === "idle" || state === "exited" || state === "starting" && !startingWithPrompt(seat, driver)
+      ? { session_id: name, outcome: "idle" } : interruptMachine(seat);
+  }
   const key = meta.kind === "codex" ? CODEX_INTERRUPT_KEY : meta.kind === "claude" ? CLAUDE_INTERRUPT_KEY
     : meta.kind === "cursor" ? CURSOR_INTERRUPT_KEY : meta.kind === "grok" ? GROK_INTERRUPT_KEY : "C-c";
   // A normal Ctrl+C can quit an idle CLI. Use its existing immediate pane
@@ -1593,14 +1638,11 @@ function interruptSessionNowInNative(name: string, expectedLaunchId?: string): P
     if (state === "idle") return { session_id: name, outcome: "idle" };
     if (state !== "busy") throw new ExecutionError("EXECUTION_UNCONFIRMED");
   }
-  if (expectedLaunchId && readInterruptionTarget(name)?.launch_id !== expectedLaunchId)
+  if (!launchMatches(name, tryLoadAgentMetadata(name) ?? readInterruptionTarget(name), expectedLaunchId))
     throw new ExecutionError("EXECUTION_STALE_GENERATION");
   beforeConfigurationEffect();
-  if (isMachineSeatByName(name)) interruptMachineSeat(name, true);
-  else {
-    const result = tmux("send-keys", "-t", native.native_id, key);
-    if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
-  }
+  const result = tmux("send-keys", "-t", native.native_id, key);
+  if (result.code !== 0) throw new ExecutionError("EXECUTION_UNCONFIRMED", "possible");
   return { schema: "aiterm.pty-key-result.v1", session_id: name, key, outcome: "accepted",
     interruption: "unconfirmed", session_preserved: "unconfirmed" };
 }
@@ -4249,14 +4291,28 @@ export function sendLimitMs(requested: unknown): number {
   return Number.isSafeInteger(requested) && (requested as number) > 0 ? Math.min(requested as number, SEND_LIMIT_MS) : SEND_LIMIT_MS;
 }
 
-/** State of one send call, in memory only: open -> written, or open -> expired. */
+// Stop epochs and open gates live in memory only (private-stop.md): a restart leaves no stale stop.
+const sessionStopEpochs = new Map<string, number>();
+const openSendGates = new Map<string, Set<SendGate>>();
+const sessionStopEpoch = (session: string): number => sessionStopEpochs.get(session) ?? 0;
+
+/** agent_stop: no unwritten send of this session writes from now on; their callers are answered on the next turn of the loop. */
+export function cancelSessionSendGates(session: string): void {
+  sessionStopEpochs.set(session, sessionStopEpoch(session) + 1);
+  for (const gate of openSendGates.get(session) ?? []) gate.stopSoon();
+}
+
+/** State of one send call, in memory only: open -> written, expired or stopped. */
 export class SendGate {
-  private state: "open" | "written" | "expired" = "open";
+  private state: "open" | "written" | "expired" | "stopped" = "open";
+  private stopTimer: NodeJS.Immediate | undefined;
+  private rejectAnswer: ((error: unknown) => void) | undefined;
   private readonly deadline: number;
   private tableWaitMs = SEND_TABLE_WAIT_MS;
   private tableUnknown: { error: unknown } | null = null;
 
-  constructor(private readonly session: string, limitMs: number, private readonly signal?: AbortSignal) {
+  constructor(private readonly session: string, limitMs: number, private readonly signal?: AbortSignal,
+    private readonly stopEpoch = sessionStopEpoch(session)) {
     this.deadline = performance.now() + limitMs;
   }
 
@@ -4268,9 +4324,35 @@ export class SendGate {
         AGENT_SEND_UNSENT, 2), { sendEffect: "not_started" as const });
   }
 
-  /** A gate reads the clock itself: after a slow synchronous call it is reached before the overdue timer runs. */
+  private stopRefusal(): AitermError {
+    return Object.assign(new AitermError(
+      `AGENT_SEND_STOPPED: agent session '${this.session}' は停止操作のため本文を書かずに送信を打ち切りました。文字列は送信していません。`, 2),
+    { sendEffect: "not_started" as const });
+  }
+
+  private unregister(): void {
+    const gates = openSendGates.get(this.session);
+    gates?.delete(this);
+    if (gates?.size === 0) openSendGates.delete(this.session);
+    if (this.stopTimer) clearImmediate(this.stopTimer);
+    this.stopTimer = undefined;
+  }
+
+  /** Called by cancelSessionSendGates. The answer waits one turn, so the agent_stop response goes out first. */
+  stopSoon(): void {
+    this.stopTimer ??= setImmediate(() => {
+      if (this.state !== "open" && this.state !== "stopped") return;
+      this.state = "stopped";
+      this.rejectAnswer?.(this.stopRefusal());
+      this.unregister();
+    });
+  }
+
+  /** A gate reads the clock and the stop epoch itself: after a slow synchronous call it is reached before the overdue timer runs. */
   check(): void {
+    if (this.state === "open" && sessionStopEpoch(this.session) > this.stopEpoch) this.state = "stopped";
     if (this.state === "open" && (this.signal?.aborted || performance.now() >= this.deadline)) this.state = "expired";
+    if (this.state === "stopped") throw this.stopRefusal();
     if (this.state === "expired") throw this.refusal();
   }
 
@@ -4278,9 +4360,10 @@ export class SendGate {
   write(): number {
     if (this.state === "written") return 0;
     const left = Math.floor(this.deadline - performance.now());
-    if (left < 1) this.state = "expired";
     this.check();
+    if (left < 1) { this.state = "expired"; this.check(); }
     this.state = "written";
+    this.unregister();
     return left;
   }
 
@@ -4288,15 +4371,19 @@ export class SendGate {
   answer<T>(work: Promise<T>): Promise<T> {
     return new Promise((resolve, reject) => {
       const giveUp = () => {
-        if (this.state === "written") return;
+        if (this.state === "written" || this.state === "stopped") return;
         this.state = "expired";
+        this.unregister();
         reject(this.refusal());
       };
+      this.rejectAnswer = reject;
+      if (this.state === "open") openSendGates.set(this.session, (openSendGates.get(this.session) ?? new Set<SendGate>()).add(this));
       const timer = setTimeout(giveUp, Math.max(0, this.deadline - performance.now()));
       this.signal?.addEventListener("abort", giveUp, { once: true });
       void work.then(resolve, reject).finally(() => {
         clearTimeout(timer);
         this.signal?.removeEventListener("abort", giveUp);
+        this.unregister();
       });
     });
   }
@@ -6007,6 +6094,8 @@ export interface InitialAgentPromptOpts {
   after_ready?: (name: string, meta: AgentMetadata) => Promise<void>;
   /** 検証済みの構造化画像添付。 */
   images?: readonly string[];
+  /** The session's stop epoch when the launch arrived; default is the epoch at this call. */
+  stop_epoch?: number;
 }
 
 /**
@@ -6197,6 +6286,7 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
   let ready = await wait();
   const answeredAt = new Map<string, number>();
   while (!ready.ready && !ready.steer) {
+    sendGate.getStore()?.check();
     const found = meta.kind === "codex" ? codexStartupAction(ready.lastScreen, options.trust_project === true)
       : meta.kind === "claude" ? claudeStartupAction(ready.lastScreen, options.trust_project === true, answerCodeMode)
       : meta.kind === "grok" ? grokStartupAction(ready.lastScreen, options.trust_project === true)
@@ -6256,14 +6346,18 @@ export async function sendInitialAgentPrompt(
 ): Promise<InitialAgentPromptResult> {
   assertSessionName(name);
   loadAgentMetadata(name);
+  const gate = initialPromptGate(name, o.stop_epoch);
   // 起動時promptの準備中に届いたpty_sendは、起動時promptを送り終えてから振り分ける（ADR 0088）。
-  return withAgentSendLock(name, () => sendInitialAgentPromptInLock(name, text, o));
+  return withAgentSendLock(name, () => sendInitialAgentPromptInLock(name, text, o, gate));
 }
+/** A startup prompt has no send limit of its own; only agent_stop ends it before the first write. */
+const initialPromptGate = (name: string, stopEpoch?: number): SendGate => new SendGate(name, Number.POSITIVE_INFINITY, undefined, stopEpoch);
 
 async function sendInitialAgentPromptInLock(
   name: string,
   text: string,
   o: InitialAgentPromptOpts,
+  gate: SendGate,
 ): Promise<InitialAgentPromptResult> {
   const meta = loadAgentMetadata(name);
   if (meta.initial_prompt === "done") {
@@ -6277,7 +6371,16 @@ async function sendInitialAgentPromptInLock(
   }
   setInitialPromptState(meta, "not_sent");
   setInitialDelivery(meta, { status: "not_sent", reason: "preparing", turn_started: false }, null);
-  const startup = await prepareAgentInput(name, meta, o);
+  const stopped = () => {
+    try { gate.check(); }
+    catch (error) {
+      setInitialDelivery(meta, { status: "not_sent", reason: "stopped", turn_started: false }, null);
+      throw error;
+    }
+  };
+  stopped();
+  const startup = await sendGate.run(gate, () => prepareAgentInput(name, meta, o));
+  stopped();
   if (startup.status !== "ready") {
     setInitialDelivery(meta, { status: "not_sent", reason: startup.reason, turn_started: false }, null);
     throw Object.assign(new AitermError(
@@ -6288,6 +6391,7 @@ async function sendInitialAgentPromptInLock(
     ), { startupBlocked: startup.reason, startupScreen: startupScreens.get(startup) });
   }
   await o.after_ready?.(name, meta);
+  stopped();
   const promptText = meta.kind === "cursor" ? cursorPromptWithLineage(meta, text) : text;
   const startOffset = agentCompletionCursor(meta);
   const inputId = meta.kind === "claude" ? randomUUID().replaceAll("-", "") : undefined;
@@ -6311,9 +6415,10 @@ async function sendInitialAgentPromptInLock(
       reserveAnonymousClaudeTurn(meta, startOffset, inputId);
     }
     setInitialDelivery(meta, { status: "submitted_unconfirmed", reason: "dispatch_in_progress", turn_started: null }, startOffset);
-    await sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages, preparedClaudeContent, inputId ? claudeInputUuid(inputId) : undefined);
+    await sendGate.run(gate, () => sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages, preparedClaudeContent, inputId ? claudeInputUuid(inputId) : undefined));
     setInitialPromptState(meta, "pending");
   } catch (e) {
+    if (!gate.written) stopped();
     setInitialPromptState(meta, "failed");
     throw e;
   }
@@ -8231,8 +8336,9 @@ export async function pauseAgentGoalForStop(target: { session_id: string; launch
   const name = target.session_id;
   // A seat that is not running has no goal loop to pause. An unreadable state is not "not running".
   try {
-    if (seatNotRunning(name, target.launch_id)) {
-      if (target.launch_id && interruptionLaunchId(name) !== target.launch_id) return { status: "unavailable", reason: "generation_replaced" };
+    const meta = tryLoadAgentMetadata(name), dormant = meta && agentDormantState(meta);
+    if (dormant === "resuming" || dormant === "stopping" || seatNotRunning(name, target.launch_id)) {
+      if (!launchMatches(name, meta ?? readInterruptionTarget(name), target.launch_id)) return { status: "unavailable", reason: "generation_replaced" };
       return { status: "already_inactive" };
     }
   } catch { return { status: "unavailable", reason: "goal_seat_state_unavailable" }; }
@@ -10018,10 +10124,13 @@ export async function sendAgentMessage(
     catch (error) {
       // A seat that refused before any text was written (a gone ACP seat reads as not ready) is looked at too.
       const missed = error instanceof DirectSendMissed || (!gate.written && (error as AitermError).sendEffect === "not_started");
-      if (!missed) {
+      // An expired or stopped gate ends the send here: it never goes on to the queue.
+      let ended: unknown;
+      if (missed) try { gate.check(); } catch (refusal) { ended = refusal; }
+      if (!missed || ended) {
         // "not_started" after the write: the seat's host refused the line.
-        if (registered && (!gate.written || (error as AitermError).sendEffect === "not_started")) o.unsent?.(error);
-        throw error;
+        if (registered && (!gate.written || (error as AitermError).sendEffect === "not_started")) o.unsent?.(ended ?? error);
+        throw ended ?? error;
       }
       // The seat did not take it. Only now look at the seat: wake it if it is gone, and send again (a duplicate is accepted).
       if (registered) o.unsent?.(error);
@@ -11106,6 +11215,8 @@ export async function openAgentWithInitialPrompt(
     || opts.throughline_supplement_file != null))
     throw new AitermError("require_existing_resume requires session_name and no prompt or Throughline fork", 2);
   const validatedImages = validateAttachedImages(opts.images);
+  // Taken before the launch or resume, so an agent_stop during either keeps the first prompt unwritten.
+  const stopEpoch = opts.session_name ? sessionStopEpoch(opts.session_name) : undefined;
   const mission = normalizeImagePrompt(opts.prompt, validatedImages.length > 0);
   const sourceSessionId = opts.throughline_source_session ?? null;
   const supplementFile = opts.throughline_supplement_file ?? null;
@@ -11252,7 +11363,7 @@ export async function openAgentWithInitialPrompt(
             const initial = await sendInitialAgentPromptInLock(name, prompt, {
               ready_timeout: opts.ready_timeout ?? undefined, before_send: opts.before_send,
               images: validatedImages.length > 0 ? validatedImages : undefined,
-            });
+            }, initialPromptGate(name, stopEpoch));
             return [name, `${hint}\n${initial.text}`, initial.event_cursor, initial.submit_residue, initial.initial_prompt,
               { status: "ready", reason: "composer_ready" }, fastState];
           } catch (error) {
@@ -11380,6 +11491,7 @@ export async function openAgentWithInitialPrompt(
   const [sid, hint] = await launch();
   try {
     const initial = await sendInitialAgentPrompt(sid, prompt, {
+      stop_epoch: stopEpoch,
       ready_timeout: opts.ready_timeout ?? undefined,
       trust_project: opts.trust_project,
       before_send: opts.before_send,

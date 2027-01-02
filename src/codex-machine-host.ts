@@ -66,6 +66,7 @@ export class CodexMachineHost {
   private ready = false;
   private starting = false; // a turn/start request is out and has not answered yet
   private queue: Json[] = []; // user lines that arrived while the thread was not ready or a turn/start was out
+  private pendingInterrupt: { endCommands: boolean } | null = null; // an interrupt that arrived before turn/start answered
   private started: CodexMachineStateFile["started"] | undefined;
   private startedApprovalPolicy: string | null = null;
   private startedServiceTier: string | null = null;
@@ -206,6 +207,9 @@ export class CodexMachineHost {
           this.append(JSON.stringify({ aiterm: "turn_start_failed", error: reply.error }));
           if (this.turnId === null) this.set("idle");
         } else if (typeof reply.result?.turn?.id === "string" && this.turnId === null) this.turnId = reply.result.turn.id;
+        const stop = this.pendingInterrupt;
+        this.pendingInterrupt = null;
+        if (stop && this.turnId !== null) this.interruptTurn(stop.endCommands);
         this.publish();
         this.drain();
       });
@@ -232,22 +236,13 @@ export class CodexMachineHost {
     const reply = (ok: boolean, body: Json) => this.append(JSON.stringify({ aiterm: "control_response", request_id: id, ok, ...body }));
     const forward = (method: string, params: Json) => this.call(method, params, message => message.error ? reply(false, { error: message.error }) : reply(true, { result: message.result ?? {} }));
     switch (request.subtype) {
-      case "interrupt":
-        if (this.turnId === null || this.threadId === null) { reply(true, { result: { interrupted: false, reason: "no_active_turn" } }); return; }
-      {
-        // Codex keeps the turn's command running as a background terminal of the thread after the interrupt (0.180.0), so the host ends those.
-        const threadId = this.threadId, commands = new Set(this.turnCommands);
-        this.call("turn/interrupt", { threadId, turnId: this.turnId }, message => {
-          if (message.error) { reply(false, { error: message.error }); return; }
-          reply(true, { result: message.result ?? {} });
-          // A plain key interrupt (pty_key) ends the turn only; agent_stop asks for the commands too.
-          if (request.end_commands !== true || commands.size === 0) return;
-          this.call("thread/backgroundTerminals/list", { threadId, limit: 100 }, listed => {
-            for (const row of (listed.result?.data ?? []) as Json[])
-              if (commands.has(row.itemId)) this.call("thread/backgroundTerminals/terminate", { threadId, processId: row.processId });
-          });
-        });
-        return;
+      case "interrupt": {
+        if (this.turnId !== null && this.threadId !== null) { this.interruptTurn(request.end_commands === true, reply); return; }
+        // No turn yet: what waits to start one is dropped, and a turn/start already out is interrupted when it answers.
+        const dropped = this.firstPrompt !== null || this.queue.length > 0 || this.starting;
+        this.firstPrompt = null; this.queue.splice(0);
+        if (this.starting) this.pendingInterrupt = { endCommands: request.end_commands === true };
+        reply(true, { result: dropped ? { interrupted: true } : { interrupted: false, reason: "no_active_turn" } }); return;
       }
       case "set_overrides": {
         // Stored for the next turn/start: a turn in flight keeps the model it began with (fact table row 8b).
@@ -329,6 +324,21 @@ export class CodexMachineHost {
       }
       default: reply(false, { error: { message: `unknown control subtype ${String(request.subtype)}` } });
     }
+  }
+
+  /** Codex keeps the turn's command running as a background terminal of the thread after the interrupt (0.180.0), so the host ends those. */
+  private interruptTurn(endCommands: boolean, reply: (ok: boolean, body: Json) => void = () => {}): void {
+    const threadId = this.threadId, commands = new Set(this.turnCommands);
+    this.call("turn/interrupt", { threadId, turnId: this.turnId }, message => {
+      if (message.error) { reply(false, { error: message.error }); return; }
+      reply(true, { result: message.result ?? {} });
+      // A plain key interrupt (pty_key) ends the turn only; agent_stop asks for the commands too.
+      if (!endCommands || commands.size === 0) return;
+      this.call("thread/backgroundTerminals/list", { threadId, limit: 100 }, listed => {
+        for (const row of (listed.result?.data ?? []) as Json[])
+          if (commands.has(row.itemId)) this.call("thread/backgroundTerminals/terminate", { threadId, processId: row.processId });
+      });
+    });
   }
 
   private answer(line: Json): void {

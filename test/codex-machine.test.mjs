@@ -866,3 +866,26 @@ test("host: set_overrides supports approvalPolicy and publishes live current sta
   assert.equal(turn2.params.approvalPolicy, "never");
   assert.equal(turn2.params.collaborationMode?.mode, "default");
 });
+
+test("host: an interrupt before turn/start answers is latched and drops what still waits to start a turn", () => {
+  const { host, out, ready, input, reply, calls, stream } = makeHost();
+  ready();
+  input({ type: "user", message: { content: "one" } });
+  input({ type: "user", message: { content: "two" } });
+  input({ type: "control", request_id: "c1", request: { subtype: "interrupt" } });
+  assert.equal(JSON.parse(stream.at(-1)).result.interrupted, true);
+  assert.equal(calls("turn/interrupt").length, 0);
+  reply(calls("turn/start")[0], { turn: { id: "U1" } });
+  assert.deepEqual(calls("turn/interrupt")[0].params, { threadId: "T1", turnId: "U1" });
+  assert.equal(calls("turn/start").length, 1, "the queued line was dropped");
+  assert.equal(host.firstPrompt, null);
+  assert.ok(out.length > 0);
+});
+
+test("host: an interrupt while the thread opens drops the first prompt", () => {
+  const { host, ready, input, calls } = makeHost();
+  host.firstPrompt = "FIRST";
+  input({ type: "control", request: { subtype: "interrupt" } });
+  ready();
+  assert.equal(calls("turn/start").length, 0);
+});

@@ -2142,3 +2142,15 @@ test("opencode goal host: child exit while waiting for paused push flushes waite
   assert.equal(states.at(-1).state, "exited");
   assert.equal(stream.filter(e => e.aiterm === "control_response" && e.request_id === "c2").at(-1).ok, false);
 });
+
+test("host: a cancel before the session opens drops the first prompt and its text", () => {
+  const { host, sent } = harness();
+  host.start();
+  host.firstPrompt = "FIRST";
+  host.firstPromptText = "FIRST";
+  const line = JSON.stringify({ type: "control", request_id: "c1", request: { subtype: "cancel" } });
+  host.onInputLine(line, Buffer.byteLength(line) + 1);
+  assert.equal(host.firstPrompt, null);
+  assert.equal(host.firstPromptText, null);
+  assert.equal(sent.some(message => message.method === "session/prompt"), false);
+});

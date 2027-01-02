@@ -37,18 +37,25 @@ async function keyTerminalSeat(session: string, given?: RemoteTarget): Promise<T
   }
 }
 
-async function terminalSeatBusy(target: RemoteTarget, session: string): Promise<boolean> {
+async function observeTerminalSeat(target: RemoteTarget, session: string): Promise<{ state?: string; reason?: string }> {
   const observed = await callRemoteTool(target, "pty_observe", { session_id: session }, 60_000);
-  return (observed.structuredContent as { state?: string } | undefined)?.state === "busy";
+  return (observed.structuredContent ?? {}) as { state?: string; reason?: string };
 }
+const terminalSeatBusy = async (target: RemoteTarget, session: string): Promise<boolean> =>
+  (await observeTerminalSeat(target, session)).state === "busy";
+/** States in which the terminal's own agent_stop has something to stop. */
+const stoppable = ({ state, reason }: { state?: string; reason?: string }): boolean =>
+  state === "busy" || state === "blocked" || state === "unknown" && (reason === "agent_resuming" || reason === "machine_starting");
 
 /** A terminal seat is stopped by that terminal's own agent_stop, so the same rules as here hold there: its callees, its goal
  * and the command a Codex turn left running. A terminal that cannot answer (unreachable, or too old to take the relayed
  * origin) still gets the stop key, and an asked-for goal pause stays unconfirmed. */
 async function stopTerminalSeat(session: string, given: RemoteTarget | undefined, pauseGoals: boolean): Promise<Target[]> {
+  // A send this Aiterm has not issued yet is cancelled here; the terminal's agent_stop cancels its own.
+  core.cancelSessionSendGates(session);
   try {
     const target = given ?? boundTerminalTarget(session)!;
-    if (!pauseGoals && !await terminalSeatBusy(target, session)) return [{ session_id: session, status: "idle" }];
+    if (!pauseGoals && !stoppable(await observeTerminalSeat(target, session))) return [{ session_id: session, status: "idle" }];
     const answered = await callRemoteTool(target, "agent_stop", { session_id: session, ...(pauseGoals ? { pause_goals: true } : {}) }, 60_000,
       pauseGoals ? { [GOAL_ORIGIN_PRIVATE_ENV]: "user" } : undefined);
     if (!answered.isError) return immediateStopResultSchema.parse(answered.structuredContent).targets;

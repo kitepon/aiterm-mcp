@@ -55,7 +55,7 @@ flowchart LR
 flowchart LR
   IN["agent_stop 入力 (session_id, expectedLaunchId, pause_goals)"] --> INT["interruptSessionNow / stopTerminalSeat"]
   META[".agent.json / .lifecycle.json / .resume-attempt.json"] --> INT
-  FIRST[".first-prompt ファイル有無・meta.initial"] --> INT
+  FIRST[".first-prompt ファイル有無・meta.initial_prompt・input.jsonl"] --> INT
   MSTATE["driver.machineState (acp/claude/codex state.json)"] --> INT
   INT -->|"stopEpoch++"| MAP["メモリ: sessionStopEpochs / openSendGates"]
   MAP -->|"同期判定 + setImmediate拒否"| SEND["進行中・待機中の pty_send (SendGate)"]
@@ -94,11 +94,20 @@ stateDiagram-v2
 | `agent_stop`（ローカル） | `resuming` | `cancelSessionSendGates` 済み | `accepted`（machine席が `busy`/`blocked`）/ `idle`（その他・TUI） | `resumeArgv` は初回promptを持たないため未書込み `SendGate` 取消で新プロンプト送信を防げる。`pauseAgentGoalForStop` は `already_inactive` |
 | `agent_stop`（ローカル） | `failed`（live native有） / `unknown` | `agent_stop` | 拒否（`EXECUTION_UNCONFIRMED`） | fail-closed。推測で `idle` にしない |
 | `agent_stop`（machine席） | `idle` / `exited` | `agent_stop` | `idle` | `exited` へは `appendInput` しない。競合 `STREAM_SEAT_NOT_RUNNING` も `idle` |
-| `agent_stop`（machine席） | `starting`（初回prompt無し） | `agent_stop` | `idle` | `meta.initial === "none"` かつ `.first-prompt` ファイル不在 |
-| `agent_stop`（machine席） | `starting`（初回prompt有り） | `agent_stop` | `accepted` | `meta.initial === "pending"` または `.first-prompt` 存在時に control `cancel`/`interrupt` を追記。3種ホスト（`acp` / `claude` / `codex`）は `starting` 中の取消でメモリ上の `firstPrompt` と待機queueを破棄する |
+| `agent_stop`（machine席） | `starting`（初回prompt無し） | `agent_stop` | `idle` | `meta.initial_prompt` が `none`/`done`、`input.jsonl` が空、`.first-prompt` ファイル不在 |
+| `agent_stop`（machine席） | `starting`（初回prompt有り） | `agent_stop` | `accepted` | `meta.initial_prompt` が `none`/`done` 以外、`input.jsonl` が非空、または `.first-prompt`（stateファイルか `claude_settings` の隣）存在時に control `cancel`/`interrupt` を追記。ホストの扱いは下の「machine host の開始中の停止」 |
 | `agent_stop`（machine席） | `busy` / `blocked` | `agent_stop` | `accepted` | ACP `session/request_permission` 承認待ち（`blocked`）も TUI `C-c` ゲートを通さず構造化 `cancel` で止める |
 | `agent_stop`（TUI席） | `idle` / `busy` / その他 | `agent_stop`（`C-c` harness） | `idle` / `accepted` / 拒否（`EXECUTION_UNCONFIRMED`） | 既存規則を維持（`Escape` harness は `Escape` 送信） |
 | `agent_stop`（端末席） | `pty_observe` 結果 | `stopTerminalSeat` | 端末側 `agent_stop` / `idle` / フォールバック `pty_key C-c` | 先にローカル中継 `SendGate` を取消。`pause_goals` または `busy`/`blocked`/`agent_resuming`/`machine_starting` は端末側 `agent_stop` へ転送。端末応答不能時の `pty_key C-c` は `busy` のみ |
+
+**machine host の開始中の停止**
+
+- `codex-machine-host`: turn がまだ無い interrupt は `firstPrompt` と待機queueを破棄する。`turn/start` の返事待ち（`starting && turnId === null`）なら `pendingInterrupt` を控え、返事が来た直後に `turn/interrupt`（`end_commands` の後始末を含む）を送る。
+- `acp-machine-host`: `cancel` は `firstPrompt` と `firstPromptText` を消し、消した時は `cancelled: true` を返す。
+- `claude-machine-host`: state が `starting` の `control_request` `interrupt` は `firstPrompt` を消して成功の `control_response` を自分で書き、初期化前の claude の stdin へは渡さない。
+- `sendInitialAgentPrompt`（`agent_launch` の `prompt`）: 起動・復帰の前のstop epochを持つ `SendGate` を通す。停止されると本文を書かずに `AGENT_SEND_STOPPED` で終わり、`initial_prompt_delivery` は `not_sent` / `stopped` になる。
+
+machine席の `idle` は、hostがまだ読んでいない入力が `input.jsonl` に残る間は `busy` として扱う（その入力がturnを始め得る。書込み済みの送信を停止が取りこぼさない）。
 
 再起動時はディスク上の `.lifecycle.json` と `.resume-attempt.json` をそのまま読み直し、メモリ上の `sessionStopEpochs` と `openSendGates` は再構築しないため古い停止指示が残らない。
 

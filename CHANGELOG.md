@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.223] - 2027-01-03
+
 - Fixed: `agent_stop` on a seat that is resuming, stopping or hibernated no longer fails with `KEY_SEND_FAILED`. A send that has not written its text yet is cancelled with `AGENT_SEND_STOPPED` (`aiterm/send_effect: "not_started"`), a first prompt of `agent_launch` included; a resume in progress still finishes.
 - Fixed: `agent_stop` decides a machine seat by its host's state, not by a TUI screen, so a seat waiting for an approval (`blocked`) is stopped, and a stop while the host is starting drops the first prompt.
 - Fixed: `agent_stop` on a terminal seat cancels the send this Aiterm has not issued yet, and is forwarded to the terminal also for `blocked`, resuming and starting seats.
@@ -4279,7 +4281,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.222...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.223...HEAD
+[0.70.223]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.222...v0.70.223
 [0.70.222]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.221...v0.70.222
 [0.70.221]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.220...v0.70.221
 [0.70.220]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.219...v0.70.220

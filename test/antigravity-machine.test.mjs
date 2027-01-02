@@ -7,12 +7,14 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-import { readAgentLifecycle } from "../dist/agent-lifecycle.js";
+import { readAgentLifecycle, readAgentResumeAttempt } from "../dist/agent-lifecycle.js";
 import { tmuxCommand } from "../dist/tmux-runtime.js";
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import {
   closeSession,
   hibernateAgentSession,
+  interruptSessionNow,
+  pauseAgentGoalForStop,
   observeAgentDone,
   observeSession,
   openAgentWithInitialPrompt,
@@ -301,6 +303,26 @@ test("antigravity-machine public launch, thought_level, image send, hibernate/re
     assert.equal(done3.outcome, "done");
     const tx3 = await readAgentTranscript(sid);
     assert.match(tx3, /AGY_T3_RESUMED/);
+
+    // agent_stop during a resume: idle, the unwritten send is refused, the resume still finishes.
+    assert.equal((await hibernateAgentSession(sid)).outcome, "hibernated");
+    const asleep = loadAgentMetadata(sid);
+    const stoppedSend = assert.rejects(sendAgentMessage(sid, "AGY_STOPPED"), error => /^AGENT_SEND_STOPPED:/.test(error.message) && error.sendEffect === "not_started");
+    for (let i = 0; i < 1000 && readAgentResumeAttempt(asleep)?.state !== "resuming"; i++) await new Promise(done => setTimeout(done, 5));
+    assert.equal(readAgentResumeAttempt(asleep)?.state, "resuming");
+    assert.deepEqual(await pauseAgentGoalForStop({ session_id: sid, launch_id: asleep.launch_id }), { status: "already_inactive" });
+    assert.equal(interruptSessionNow(sid, asleep.launch_id).outcome, "idle");
+    await stoppedSend;
+    for (let i = 0; i < 400 && readAgentResumeAttempt(asleep)?.state !== "ready"; i++) await new Promise(done => setTimeout(done, 50));
+    assert.equal(readAgentResumeAttempt(asleep)?.state, "ready");
+    const woken = loadAgentMetadata(sid);
+    const inputFile = machineSeatDriver(woken).filePath(sid, woken.launch_id, "input");
+    assert.doesNotMatch(fs.readFileSync(inputFile, "utf8"), /AGY_STOPPED/);
+    // Right after the resume is saved as ready, the launch the caller saw still names this seat.
+    assert.equal(interruptSessionNow(sid, asleep.launch_id).outcome, "idle");
+    const after = await sendAgentMessage(sid, "AGY_T4_AFTER_STOP");
+    assert.equal(after.schema, "aiterm.agent-dispatch.v1");
+    assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: after.event_cursor })).outcome, "done");
 
     // Fail-closed resume: even though fake agy's session/load silently succeeds for missing IDs,
     // --verify-load-list checks session/list first and MUST fail closed without calling session/new!

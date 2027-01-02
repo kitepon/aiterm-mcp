@@ -48,11 +48,13 @@ isErrorの結果は、そのtoolが宣言したoutputSchemaに合わないstruct
 
 | effect | code |
 | --- | --- |
-| `not_started` | `AGENT_INPUT_NOT_READY` / `AGENT_INPUT_TARGET_UNAVAILABLE` / `AGENT_SEND_BUSY` / `AGENT_SESSION_REQUIRED` / `CLAUDE_SELECT_MENU_OPEN` / `AGENT_TUI_BACKGROUNDED` / `AGENT_TTY_COOKED` / `REMOTE_IMAGE_UNSUPPORTED` / `IMAGE_TOO_LARGE`。AgentResumeUnavailable／Pending／Secretsも同じ |
+| `not_started` | `AGENT_INPUT_NOT_READY` / `AGENT_INPUT_TARGET_UNAVAILABLE` / `AGENT_SEND_BUSY` / `AGENT_SEND_STOPPED` / `AGENT_SESSION_REQUIRED` / `CLAUDE_SELECT_MENU_OPEN` / `AGENT_TUI_BACKGROUNDED` / `AGENT_TTY_COOKED` / `REMOTE_IMAGE_UNSUPPORTED` / `IMAGE_TOO_LARGE`。AgentResumeUnavailable／Pending／Secretsも同じ |
 | `possible` | `STEER_NOT_QUEUED` / `STEER_STILL_QUEUED` / その他の未確認の全部 |
 | 入力の状態に従う | `AgentResumeError`: `input: not_sent`は`not_started`、`unknown`は`possible` |
 
 既存の`aiterm/resume_error`と`aiterm/resume_pending`は変えずに併せて返す。
+
+`AGENT_SEND_STOPPED`は`src/send-effect.ts`の`PRE_SEND_CODES`に登録され、local・端末中継のどちらで`agent_stop`が未書込み`SendGate`を止めても`aiterm/send_effect: "not_started"`を保つ。`agent_stop`は`setImmediate`で拒否を返すため、`agent_stop`の応答が`AGENT_SEND_STOPPED`より先に届く。BellTeamの`classifySendRefusal`は`aiterm/send_effect: "not_started"`を既に未送信として受け入れるため、BellTeam側のコード変更は不要。
 
 `pty_send`の失敗は、local・terminal-bound・`remote`のどれも1つの仕上げ（`send-effect.ts`の`finalizePtySendError`）を通る。型で決まらない時のeffectは、打鍵・machineへの追記・別端末の`pty_send`呼び出しより前に失敗していれば`not_started`、その後は`possible`。別端末が返した`aiterm/error_code`は変えずに通し、欠けている分は足す。別端末の`not_started`は、上の表の`not_started`のcodeか、型の付いた`_meta`が未送信を示す時だけ受け入れ、それ以外は`possible`にする（SEC-303）。
 
@@ -74,6 +76,7 @@ BellTeamは本文の部分一致で失敗を見分けるため、次の文は0.7
 | `AgentResumeError` | 「本文は送信していません。再送せず席の状態を確認してください。」 |
 | 結果の分からない送信・steer | 「再送しないでください」（この場合だけに使う） |
 | `AGENT_SEND_BUSY` | 先頭の「AGENT_SEND_BUSY: agent session '<名前>' は」と「文字列は送信していません。」 |
+| `AGENT_SEND_STOPPED` | 先頭の「AGENT_SEND_STOPPED: agent session '<名前>' は」と「文字列は送信していません。」 |
 | 子の回答の前置き（`CHILD_RESULT_PREFACE`） | 「Aitermの子エージェントからの実行結果です。」 |
 | terminalの起動失敗（`terminal-launch-error.ts`） | `action`の日本語文 |
 

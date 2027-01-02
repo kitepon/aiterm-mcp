@@ -491,7 +491,9 @@ for(const state of ['hibernated','stopping','resuming','failed'])test(`dormant $
  const marker=f.keys+'-unrelated-enter';native('send-keys','-t',f.name,'-l','--',`touch '${marker}'`);
  assert.throws(()=>core.sendKeyResult(f.name,'Enter'),/AGENT_RESUME_UNCONFIRMED/);
  await assert.rejects(core.readOutput(f.name,{screen:true,raw:true}),/AGENT_RESUME_UNCONFIRMED/);
- assert.throws(()=>core.interruptSessionNow(f.name),/AGENT_RESUME_UNCONFIRMED/);
+ // private-stop.md: a stopping or resuming TUI seat has no turn to stop and gets no key; a failed resume with a live native stays refused.
+ if(state==='stopping'||state==='resuming')assert.equal(core.interruptSessionNow(f.name).outcome,'idle');
+ else assert.throws(()=>core.interruptSessionNow(f.name),state==='failed'?/EXECUTION_UNCONFIRMED/:/AGENT_RESUME_UNCONFIRMED/);
  for(const action of ['inspect','respond']){
   const request={action,session_id:f.name,...(action==='respond'?{approval_choice:'approve_once',observed_prompt_digest:'sha256:'+ 'a'.repeat(64)}:{})};
   assert.throws(()=>core.runAgentApproval(request),/AGENT_RESUME_UNCONFIRMED/);

@@ -1016,6 +1016,8 @@ export class AcpMachineHost {
     );
     switch (request.subtype) {
       case "cancel": {
+        const droppedFirst = this.firstPrompt !== null;
+        this.firstPrompt = null; this.firstPromptText = null;
         const dropped = [...this.unread.splice(0), ...this.queue.splice(0).map(entry =>
           ({ promptId: typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null }))];
         for (const { promptId } of dropped) this.record(promptId, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
@@ -1031,7 +1033,7 @@ export class AcpMachineHost {
             reply(true, { result: { cancelled: true, prompt_id: promptId, ...(dropped.length > 0 ? { dropped_queued: dropped.length } : {}) } });
             return;
           }
-          if (dropped.length > 0 || this.asking || goalCommand || this.goalInterrupting) {
+          if (droppedFirst || dropped.length > 0 || this.asking || goalCommand || this.goalInterrupting) {
             reply(true, { result: { cancelled: true, prompt_id: null, dropped_queued: dropped.length } });
           } else {
             reply(true, { result: { cancelled: false, reason: "no_active_turn" } });

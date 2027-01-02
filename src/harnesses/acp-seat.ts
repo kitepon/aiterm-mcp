@@ -600,6 +600,11 @@ export function acpDriver(adapter: AcpAdapter): MachineSeatDriver {
     },
     appendInput: appendAcpInput,
     waitInputConsumed: waitAcpInputConsumed,
+    machineState: seat => {
+      const file = readAcpMachineState(seat);
+      const state = file?.state ?? "starting";
+      return state === "idle" && safeStatSize(agentAcpMachineFilePath(seat.aiterm_session, seat.launch_id, "input")) > (file?.input_bytes_consumed ?? 0) ? "busy" : state;
+    },
     interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
     launchArgv: (bin, model, effort, prompt, meta) => argv("new", bin, model, effort, prompt, meta),
     buildLaunchCmd: (bin, model, effort, prompt, meta) => formatAcpHostLaunchCmd(argv("new", bin, model, effort, prompt, meta)),

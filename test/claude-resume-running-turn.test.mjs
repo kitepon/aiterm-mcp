@@ -58,3 +58,34 @@ for (const fast of [false, true]) test(`resume-only launch accepts a Claude that
     assert.equal(fs.existsSync(keys), false);
   } finally { core.closeSession(name); }
 });
+
+test("agent_stop during a TUI resume answers idle, refuses the unwritten send, and lets the resume finish", { skip, timeout: 60000 }, async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const { SOCK, resolveTmux } = await import("../dist/tmux-runtime.js");
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR, "claude-resume-stop-")));
+  const bin = path.join(base, "claude.sh");
+  fs.writeFileSync(bin, ["#!/bin/sh",
+    "if [ \"$1\" = auth ]; then printf '{\"loggedIn\":true}\\n'; exit 0; fi",
+    "case \"$*\" in *--resume*) sleep 2;; esac",
+    "printf 'Claude Code\\n\\n────────────\\n❯ \\n────────────\\n'",
+    agentFixtureShellCommand, ":", ""].join("\n"), { mode: 0o700 });
+  const saved = process.env.CLAUDE_BIN;
+  process.env.CLAUDE_BIN = bin;
+  t.after(() => { if (saved === undefined) delete process.env.CLAUDE_BIN; else process.env.CLAUDE_BIN = saved; fs.rmSync(base, { recursive: true, force: true }); });
+  const name = "claude_resume_stop";
+  await core.openAgent("claude", { session_name: name, agent_done: true, cwd: base, model: "fixture", reasoning_effort: "high",
+    claude_root: resolveClaudeConfigurationRoot(path.join(process.env.HOME, ".claude")) });
+  try {
+    const first = loadAgentMetadata(name);
+    for (const until = Date.now() + 10000; Date.now() < until && core.observeSession(name).state !== "idle";) await new Promise(r => setTimeout(r, 50));
+    assert.equal(spawnSync(resolveTmux(), ["-S", SOCK, "kill-session", "-t", name]).status, 0);
+    const send = assert.rejects(core.sendAgentMessage(name, "STOPPED-BODY"), /AGENT_SEND_STOPPED/);
+    for (let i = 0; i < 1000 && readAgentResumeAttempt(first)?.state !== "resuming"; i++) await new Promise(r => setTimeout(r, 5));
+    assert.equal(core.interruptSessionNow(name, first.launch_id).outcome, "idle");
+    await send;
+    for (let i = 0; i < 400 && readAgentResumeAttempt(first)?.state !== "ready"; i++) await new Promise(r => setTimeout(r, 50));
+    assert.equal(readAgentResumeAttempt(first)?.state, "ready");
+    await new Promise(r => setTimeout(r, 500));
+    assert.doesNotMatch(spawnSync(resolveTmux(), ["-S", SOCK, "capture-pane", "-p", "-t", name], { encoding: "utf8" }).stdout, /STOPPED-BODY/);
+  } finally { core.closeSession(name); }
+});

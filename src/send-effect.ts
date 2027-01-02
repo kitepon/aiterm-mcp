@@ -12,7 +12,7 @@ function provenEffect(meta: any): SendEffect | null {
 }
 
 // Refusals Aiterm only gives before any keystroke (external-contracts.md). Another machine's "not_started" counts with one of these.
-const PRE_SEND_CODES = new Set(["AGENT_INPUT_NOT_READY", "AGENT_INPUT_TARGET_UNAVAILABLE", "AGENT_SEND_BUSY", "AGENT_SESSION_REQUIRED",
+const PRE_SEND_CODES = new Set(["AGENT_INPUT_NOT_READY", "AGENT_INPUT_TARGET_UNAVAILABLE", "AGENT_SEND_BUSY", "AGENT_SEND_STOPPED", "AGENT_SESSION_REQUIRED",
   "CLAUDE_SELECT_MENU_OPEN", "AGENT_TUI_BACKGROUNDED", "AGENT_TTY_COOKED", "REMOTE_IMAGE_UNSUPPORTED", "IMAGE_TOO_LARGE"]);
 
 /** A remote reply's send effect is never lowered on its word alone: without a typed pre-send refusal it is "possible". */

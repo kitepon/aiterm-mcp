@@ -1,7 +1,6 @@
 // Shared dispatcher for machine-mode seats (claude-machine, codex-machine, and ACP v1 machine seats).
 // Covers only the operations machine adapters expose identically; vendor-specific
 // session identity, completion evidence, approval handling, configuration and goal stay in their own adapters.
-import type { AgentMetadata } from "./agent-shared.js";
 import {
   agentClaudeMachineFilePath,
   buildClaudeMachineAgentCmd,
@@ -26,6 +25,9 @@ import {
   waitClaudeInputConsumed,
   type ClaudeStreamRead,
 } from "./claude-machine-stream.js";
+import { safeStatSize, type AgentMetadata } from "./agent-shared.js";
+import { readClaudeMachineState } from "./harnesses/claude-machine.js";
+import { readCodexMachineState } from "./harnesses/codex-machine.js";
 import {
   appendCodexInput,
   codexMachineObserverScreen,
@@ -36,6 +38,7 @@ import type { AcpStreamSendItem } from "./acp-machine-stream.js";
 import { harnessOf, type AgentKind, type HarnessRecord, type MachineHarness } from "./harness-table.js";
 
 export type MachineSeatRef = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
+export type MachineSeatState = "starting" | "idle" | "busy" | "blocked" | "exited";
 export type MachineSeatFileKind = "stream" | "input" | "state";
 export type MachineStreamRead = ClaudeStreamRead;
 export type MachineStreamSendItem =
@@ -57,11 +60,18 @@ export interface MachineSeatDriver {
   readStream(seat: MachineSeatRef, opts: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number }): Promise<MachineStreamRead>;
   appendInput(seat: MachineSeatRef, lines: unknown[]): MachineStreamSendItem[];
   waitInputConsumed(seat: MachineSeatRef, bytes: number, timeoutMs?: number): Promise<boolean>;
+  /** The host's own state. Idle with input it has not read yet is "busy": that input may start a turn. */
+  machineState(seat: MachineSeatRef): MachineSeatState;
   /** `endCommands`: also end what the turn left running, where the harness can (agent_stop, not pty_key). */
   interrupt(seat: MachineSeatRef, endCommands?: boolean): void;
   launchArgv(bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string[];
   buildLaunchCmd(bin: string, model: string | null, effort: string | null, prompt: string | null, meta: AgentMetadata): string;
   resumeArgv(bin: string, model: string | null, effort: string | null, meta: AgentMetadata): string[];
+}
+
+/** The state file's answer, corrected for input the host has not read yet. */
+function machineStateOf(state: MachineSeatState, consumedBytes: number | undefined, inputFile: string): MachineSeatState {
+  return state === "idle" && safeStatSize(inputFile) > (consumedBytes ?? 0) ? "busy" : state;
 }
 
 const CLAUDE_MACHINE_DRIVER: MachineSeatDriver = {
@@ -79,6 +89,10 @@ const CLAUDE_MACHINE_DRIVER: MachineSeatDriver = {
   readStream: readClaudeStream,
   appendInput: appendClaudeInput,
   waitInputConsumed: waitClaudeInputConsumed,
+  machineState: seat => {
+    const file = readClaudeMachineState(seat);
+    return machineStateOf(file?.state ?? "starting", file?.input_bytes_consumed, agentClaudeMachineFilePath(seat.aiterm_session, seat.launch_id, "input"));
+  },
   interrupt: seat => { appendClaudeInput(seat, [{ type: "control_request", request: { subtype: "interrupt" } }]); },
   launchArgv: claudeMachineAgentArgv,
   buildLaunchCmd: buildClaudeMachineAgentCmd,
@@ -106,6 +120,10 @@ const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
   },
   appendInput: appendCodexInput,
   waitInputConsumed: waitCodexInputConsumed,
+  machineState: seat => {
+    const file = readCodexMachineState(seat);
+    return machineStateOf(file?.state ?? "starting", file?.input_bytes_consumed, agentCodexMachineFilePath(seat.aiterm_session, seat.launch_id, "input"));
+  },
   interrupt: (seat, endCommands) => { appendCodexInput(seat, [{ type: "control", request: { subtype: "interrupt", ...(endCommands ? { end_commands: true } : {}) } }]); },
   launchArgv: codexMachineLaunchArgv,
   buildLaunchCmd: buildCodexMachineAgentCmd,

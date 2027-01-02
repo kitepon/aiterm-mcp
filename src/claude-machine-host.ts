@@ -170,6 +170,13 @@ export class ClaudeMachineHost {
       return;
     }
     const subtype = line?.type === "control_request" ? (line.request as Json | undefined)?.subtype : null;
+    // Before initialize answers, claude has no turn: Stop drops the first prompt here and claude never sees the line.
+    if (subtype === "interrupt" && this.state === "starting") {
+      this.firstPrompt = null;
+      this.append(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: line!.request_id ?? null } }));
+      this.publish();
+      return;
+    }
     if (subtype === "set_model" || subtype === "apply_flag_settings") {
       this.applied = null; this.settingsAsk = null;
       this.settingsOwed.add(String(line!.request_id));

@@ -1564,8 +1564,11 @@ export function interruptSessionNow(name: string, expectedLaunchId?: string): Pt
   if (dormant === "stopping") return idle;
   // The unwritten send is cancelled above; only a turn the resuming seat already runs is left to stop.
   if (dormant === "resuming") {
-    const state = machineSeatDriver(meta)?.machineState(meta!);
-    return state === "busy" || state === "blocked" ? interruptMachine(meta!) : idle;
+    // Until the new generation is published, the loaded metadata still names the old launch.
+    const attempt = readAgentResumeAttempt(meta!);
+    const resuming = attempt?.state === "resuming" && attempt.next_launch_id ? { ...meta!, launch_id: attempt.next_launch_id } : meta!;
+    const state = machineSeatDriver(resuming)?.machineState(resuming);
+    return state === "busy" || state === "blocked" ? interruptMachine(resuming) : idle;
   }
   if (dormant === "failed" || dormant === "unknown") throw new ExecutionError("EXECUTION_UNCONFIRMED");
   // The stop button must remain immediate, including during a normal send.
@@ -4377,7 +4380,9 @@ export class SendGate {
         reject(this.refusal());
       };
       this.rejectAnswer = reject;
-      if (this.state === "open") openSendGates.set(this.session, (openSendGates.get(this.session) ?? new Set<SendGate>()).add(this));
+      // A stop that came before this registration is answered here.
+      if (this.state === "open" && sessionStopEpoch(this.session) > this.stopEpoch) { this.state = "stopped"; this.stopSoon(); }
+      else if (this.state === "open") openSendGates.set(this.session, (openSendGates.get(this.session) ?? new Set<SendGate>()).add(this));
       const timer = setTimeout(giveUp, Math.max(0, this.deadline - performance.now()));
       this.signal?.addEventListener("abort", giveUp, { once: true });
       void work.then(resolve, reject).finally(() => {

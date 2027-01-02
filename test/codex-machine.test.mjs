@@ -889,3 +889,16 @@ test("host: an interrupt while the thread opens drops the first prompt", () => {
   ready();
   assert.equal(calls("turn/start").length, 0);
 });
+
+test("host: an interrupt after turn/started but before the turn/start reply also drops the queued lines", () => {
+  const { ready, input, reply, child, calls } = makeHost();
+  ready();
+  input({ type: "user", message: { content: "one" } });
+  child({ method: "turn/started", params: { threadId: "T1", turn: { id: "U1" } } });
+  input({ type: "user", message: { content: "two" } });
+  input({ type: "control", request: { subtype: "interrupt" } });
+  assert.equal(calls("turn/interrupt").length, 1);
+  reply(calls("turn/start")[0], { turn: { id: "U1" } });
+  assert.equal(calls("turn/start").length, 1);
+  assert.equal(calls("turn/steer").length, 0);
+});

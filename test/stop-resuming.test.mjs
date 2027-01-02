@@ -31,7 +31,7 @@ const core = await import("../dist/core.js");
 const { finalizePtySendError, distrustRemoteSendEffect } = await import("../dist/send-effect.js");
 const { loadAgentMetadata } = await import("../dist/agent-metadata-reader.js");
 const { writeAgentMetadata } = await import("../dist/agent-shared.js");
-const { writeAgentLifecycle } = await import("../dist/agent-lifecycle.js");
+const { writeAgentLifecycle, writeAgentResumeAttempt } = await import("../dist/agent-lifecycle.js");
 const { machineSeatDriver } = await import("../dist/machine-seat.js");
 const { SOCK } = await import("../dist/tmux-runtime.js");
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -110,4 +110,32 @@ test("a stop during a launch keeps the first prompt unwritten", { skip, timeout:
   await sleep(500);
   assert.equal(count("STOPPED-FIRST-PROMPT"), 0);
   assert.equal(loadAgentMetadata(sid).initial_prompt_delivery.status, "not_sent");
+});
+
+test("a stop between the gate's creation and answer() is still answered", async () => {
+  const gate = new core.SendGate("early-seat", 60_000);
+  core.cancelSessionSendGates("early-seat");
+  await assert.rejects(gate.answer(new Promise(() => {})), stoppedRefusal);
+});
+
+test("a stop during a resume reaches the resuming generation before it is published", { skip, timeout: 60000 }, async () => {
+  const sid = "stop_unpublished";
+  await launch(sid);
+  const meta = loadAgentMetadata(sid), driver = machineSeatDriver(meta), next = "e".repeat(32);
+  for (let i = 0; i < 100 && driver.machineState(meta) !== "idle"; i++) await sleep(50);
+  const idle = JSON.parse(fs.readFileSync(driver.filePath(sid, meta.launch_id, "state"), "utf8"));
+  const nextInput = driver.filePath(sid, next, "input");
+  fs.writeFileSync(nextInput, "");
+  const inState = state => fs.writeFileSync(driver.filePath(sid, next, "state"), JSON.stringify({ ...idle, state, input_bytes_consumed: fs.statSync(nextInput).size }));
+  writeAgentResumeAttempt(meta, { schema: "aiterm.agent-resume-attempt.v1", launch_id: meta.launch_id, next_launch_id: next,
+    recipe_digest: "a".repeat(64), state: "resuming", at: new Date().toISOString() });
+  inState("starting");
+  assert.equal(core.interruptSessionNow(sid).outcome, "idle");
+  assert.equal(fs.readFileSync(nextInput, "utf8"), "");
+  for (const state of ["busy", "blocked"]) {
+    inState(state);
+    assert.equal(core.interruptSessionNow(sid).outcome, "accepted", state);
+  }
+  assert.equal(fs.readFileSync(nextInput, "utf8").split('"interrupt"').length - 1, 2);
+  assert.doesNotMatch(fs.readFileSync(driver.filePath(sid, meta.launch_id, "input"), "utf8"), /interrupt/);
 });

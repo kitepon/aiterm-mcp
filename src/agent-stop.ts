@@ -25,11 +25,15 @@ type Target = z.infer<typeof immediateStopResultSchema>["targets"][number];
 export const relayedGoalOrigin = (client: string | undefined): "user" | undefined =>
   client === REMOTE_CLIENT_NAME && privateEnvValue(GOAL_ORIGIN_PRIVATE_ENV) === "user" ? "user" : undefined;
 
+const notStopped = (session: string): Target => ({ session_id: session, status: "failed", error: "TERMINAL_STOP_FAILED" });
+
 /** One stop key to a terminal seat, only while it runs a turn (an idle Claude would take C-c as input). */
 async function keyTerminalSeat(session: string, given?: RemoteTarget): Promise<Target> {
   try {
     const target = given ?? boundTerminalTarget(session)!;
-    if (!await terminalSeatBusy(target, session)) return { session_id: session, status: "idle" };
+    const seen = await observeTerminalSeat(target, session);
+    // Blocked, resuming or starting takes no key, and is not idle either.
+    if (seen.state !== "busy") return stoppable(seen) ? notStopped(session) : { session_id: session, status: "idle" };
     const sent = await callRemoteTool(target, "pty_key", { session_id: session, key: "C-c" }, 60_000);
     return sent.isError ? { session_id: session, status: "failed", error: "TERMINAL_STOP_FAILED" } : { session_id: session, status: "sent" };
   } catch (error) {
@@ -41,26 +45,25 @@ async function observeTerminalSeat(target: RemoteTarget, session: string): Promi
   const observed = await callRemoteTool(target, "pty_observe", { session_id: session }, 60_000);
   return (observed.structuredContent ?? {}) as { state?: string; reason?: string };
 }
-const terminalSeatBusy = async (target: RemoteTarget, session: string): Promise<boolean> =>
-  (await observeTerminalSeat(target, session)).state === "busy";
 /** States in which the terminal's own agent_stop has something to stop. */
 const stoppable = ({ state, reason }: { state?: string; reason?: string }): boolean =>
   state === "busy" || state === "blocked" || state === "unknown" && (reason === "agent_resuming" || reason === "machine_starting");
 
 /** A terminal seat is stopped by that terminal's own agent_stop, so the same rules as here hold there: its callees, its goal
  * and the command a Codex turn left running. A terminal that cannot answer (unreachable, or too old to take the relayed
- * origin) still gets the stop key, and an asked-for goal pause stays unconfirmed. */
+ * origin) still gets the stop key while busy; another state with something to stop is failed. An asked-for goal pause stays unconfirmed. */
 async function stopTerminalSeat(session: string, given: RemoteTarget | undefined, pauseGoals: boolean): Promise<Target[]> {
   // A send this Aiterm has not issued yet is cancelled here; the terminal's agent_stop cancels its own.
   core.cancelSessionSendGates(session);
+  let seen: { state?: string; reason?: string } | undefined;
   try {
     const target = given ?? boundTerminalTarget(session)!;
-    if (!pauseGoals && !stoppable(await observeTerminalSeat(target, session))) return [{ session_id: session, status: "idle" }];
+    if (!pauseGoals && !stoppable(seen = await observeTerminalSeat(target, session))) return [{ session_id: session, status: "idle" }];
     const answered = await callRemoteTool(target, "agent_stop", { session_id: session, ...(pauseGoals ? { pause_goals: true } : {}) }, 60_000,
       pauseGoals ? { [GOAL_ORIGIN_PRIVATE_ENV]: "user" } : undefined);
     if (!answered.isError) return immediateStopResultSchema.parse(answered.structuredContent).targets;
   } catch { /* the key below reports what this terminal can still do */ }
-  const key = await keyTerminalSeat(session, given);
+  const key = seen && seen.state !== "busy" ? notStopped(session) : await keyTerminalSeat(session, given);
   return [pauseGoals ? { ...key, goal_pause: "unavailable", goal_error: "TERMINAL_GOAL_UNCONFIRMED" } : key];
 }
 

@@ -44,6 +44,7 @@ flowchart LR
   OBS -->|"pause_goals または busy/blocked/agent_resuming/machine_starting"| RSTOP["remote agent_stop"]
   OBS -->|"idle/hibernated/missing (pause_goals無し)"| IDLE
   RSTOP -.->|"応答不能・busy時のみ"| RKEY["remote pty_key C-c"]
+  RSTOP -.->|"応答不能・blocked/resuming/starting"| RFAIL["failed: TERMINAL_STOP_FAILED"]
   SG["SendGate (sendAgentMessage / sendRemote)"] -->|"check() / write()"| EPOCH["sessionStopEpochs照合"]
   EPOCH -->|"stop epoch進行済み・未書込み"| STOPPED["AGENT_SEND_STOPPED (PRE_SEND_CODES / not_started)"]
   PG["pauseAgentGoalForStop"] -->|"resuming / stopping"| AINACT["already_inactive (launchMatches不一致は generation_replaced)"]
@@ -98,11 +99,12 @@ stateDiagram-v2
 | `agent_stop`（machine席） | `starting`（初回prompt有り） | `agent_stop` | `accepted` | `meta.initial_prompt` が `none`/`done` 以外、`input.jsonl` が非空、または `.first-prompt`（stateファイルか `claude_settings` の隣）存在時に control `cancel`/`interrupt` を追記。ホストの扱いは下の「machine host の開始中の停止」 |
 | `agent_stop`（machine席） | `busy` / `blocked` | `agent_stop` | `accepted` | ACP `session/request_permission` 承認待ち（`blocked`）も TUI `C-c` ゲートを通さず構造化 `cancel` で止める |
 | `agent_stop`（TUI席） | `idle` / `busy` / その他 | `agent_stop`（`C-c` harness） | `idle` / `accepted` / 拒否（`EXECUTION_UNCONFIRMED`） | 既存規則を維持（`Escape` harness は `Escape` 送信） |
-| `agent_stop`（端末席） | `pty_observe` 結果 | `stopTerminalSeat` | 端末側 `agent_stop` / `idle` / フォールバック `pty_key C-c` | 先にローカル中継 `SendGate` を取消。`pause_goals` または `busy`/`blocked`/`agent_resuming`/`machine_starting` は端末側 `agent_stop` へ転送。端末応答不能時の `pty_key C-c` は `busy` のみ |
+| `agent_stop`（端末席） | `pty_observe` 結果 | `stopTerminalSeat` | 端末側 `agent_stop` / `idle` / フォールバック `pty_key C-c` | 先にローカル中継 `SendGate` を取消。`pause_goals` または `busy`/`blocked`/`agent_resuming`/`machine_starting` は端末側 `agent_stop` へ転送。端末応答不能時の `pty_key C-c` は `busy` のみ。`blocked`/`agent_resuming`/`machine_starting` は鍵を送らず `failed`（`TERMINAL_STOP_FAILED`）で、`idle` を返さない |
 
 **machine host の開始中の停止**
 
 - `codex-machine-host`: turn がまだ無い interrupt は `firstPrompt` と待機queueを破棄する。`turn/start` の返事待ち（`starting && turnId === null`）なら `pendingInterrupt` を控え、返事が来た直後に `turn/interrupt`（`end_commands` の後始末を含む）を送る。
+- `codex-machine-host`: turn がある interrupt でも、開始を待つ行は先に破棄する。
 - `acp-machine-host`: `cancel` は `firstPrompt` と `firstPromptText` を消し、消した時は `cancelled: true` を返す。
 - `claude-machine-host`: state が `starting` の `control_request` `interrupt` は `firstPrompt` を消して成功の `control_response` を自分で書き、初期化前の claude の stdin へは渡さない。
 - `sendInitialAgentPrompt`（`agent_launch` の `prompt`）: 起動・復帰の前のstop epochを持つ `SendGate` を通す。停止されると本文を書かずに `AGENT_SEND_STOPPED` で終わり、`initial_prompt_delivery` は `not_sent` / `stopped` になる。
@@ -147,7 +149,7 @@ flowchart LR
 - TUIの席は app-server がTUIのprocessの中にあり、外から呼べないので、`/stop` を打つ。`/stop` はその席の background terminal を全部終わらせる。止める前に番が動いていなかった席には打たない。
 - 入力欄に下書き（中断で戻った順番待ちの文を含む）があれば、壊さないために打たない。コマンドは残り、返事の `error` が知らせる。
 - TUIの席の `/stop` は、前の番がわざと残した background terminal も終わらせる（Codex にその番の分だけを終わらせる口が TUI に無い。オーナーの裁定 2027-01-02）。
-- 端末の席は、動いていれば `pause_goals` の有無によらず端末の Aiterm の `agent_stop` を呼ぶ。端末が答えられない時だけ `pty_key` の `C-c` を送り、コマンドは残る。
+- 端末の席は、動いていれば `pause_goals` の有無によらず端末の Aiterm の `agent_stop` を呼ぶ。端末が答えられない時だけ、`busy` なら `pty_key` の `C-c` を送り（コマンドは残る）、`blocked`・復帰中・起動中なら `failed` を返す。
 - `pty_key` の停止キーは鍵だけを送る（機械の席も番の中断だけ）。
 
 ### Codex stop: states

@@ -237,10 +237,11 @@ export class CodexMachineHost {
     const forward = (method: string, params: Json) => this.call(method, params, message => message.error ? reply(false, { error: message.error }) : reply(true, { result: message.result ?? {} }));
     switch (request.subtype) {
       case "interrupt": {
-        if (this.turnId !== null && this.threadId !== null) { this.interruptTurn(request.end_commands === true, reply); return; }
-        // No turn yet: what waits to start one is dropped, and a turn/start already out is interrupted when it answers.
+        // What still waits to start a turn is dropped, whether or not one runs already.
         const dropped = this.firstPrompt !== null || this.queue.length > 0 || this.starting;
         this.firstPrompt = null; this.queue.splice(0);
+        if (this.turnId !== null && this.threadId !== null) { this.interruptTurn(request.end_commands === true, reply); return; }
+        // No turn yet: a turn/start already out is interrupted when it answers.
         if (this.starting) this.pendingInterrupt = { endCommands: request.end_commands === true };
         reply(true, { result: dropped ? { interrupted: true } : { interrupted: false, reason: "no_active_turn" } }); return;
       }

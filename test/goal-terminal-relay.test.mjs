@@ -34,10 +34,11 @@ s.setRequestHandler(CallToolRequestSchema, async request => {
   if (request.params.name === "pty_observe" && request.params.arguments.session_id === "busy_seat")
     return { content: [{ type: "text", text: "busy" }], structuredContent: { state: "busy" } };
   const observed = { blocked_seat: { state: "blocked" }, resuming_seat: { state: "unknown", reason: "agent_resuming" },
-    starting_seat: { state: "unknown", reason: "machine_starting" }, unread_seat: { state: "unknown", reason: "screen_unreadable" }, asleep_seat: { state: "hibernated" } }[request.params.arguments.session_id];
+    starting_seat: { state: "unknown", reason: "machine_starting" },
+    failing_blocked: { state: "blocked" }, failing_resuming: { state: "unknown", reason: "agent_resuming" }, failing_starting: { state: "unknown", reason: "machine_starting" }, unread_seat: { state: "unknown", reason: "screen_unreadable" }, asleep_seat: { state: "hibernated" } }[request.params.arguments.session_id];
   if (request.params.name === "pty_observe" && observed)
     return { content: [{ type: "text", text: observed.state }], structuredContent: observed };
-  if (request.params.name === "agent_stop" && request.params.arguments.session_id !== "old_seat") {
+  if (request.params.name === "agent_stop" && request.params.arguments.session_id !== "old_seat" && !request.params.arguments.session_id.startsWith("failing_")) {
     const stopped = { session_id: request.params.arguments.session_id, status: "idle", targets: [{ session_id: request.params.arguments.session_id, status: "idle", goal_pause: "already_inactive" }] };
     return { content: [{ type: "text", text: JSON.stringify(stopped) }], structuredContent: stopped };
   }
@@ -162,4 +163,22 @@ test("agent_stop on a terminal seat cancels the unissued relay send and forwards
   const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   assert.deepEqual(calls.filter(call => call.name === "agent_stop").map(call => call.args.session_id), ["blocked_seat", "resuming_seat", "starting_seat"]);
   assert.equal(calls.filter(call => call.name === "pty_key").length, 0);
+});
+
+test("a terminal that fails agent_stop on a blocked, resuming or starting seat is failed, never idle, and gets no key", { skip }, async t => {
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}${path.delimiter}${savedPath}`;
+  t.after(() => { process.env.PATH = savedPath; });
+  const sessions = ["failing_blocked", "failing_resuming", "failing_starting"];
+  bind("10.9.0.10", sessions);
+  fs.rmSync(log, { force: true });
+  const client = await connect({ goalOrigin: () => "user" });
+  try {
+    for (const pause_goals of [false, true]) for (const session_id of sessions) {
+      const { structuredContent } = await client.callTool({ name: "agent_stop", arguments: { session_id, ...(pause_goals ? { pause_goals } : {}) } });
+      assert.deepEqual(structuredContent.targets, [{ session_id, status: "failed", error: "TERMINAL_STOP_FAILED",
+        ...(pause_goals ? { goal_pause: "unavailable", goal_error: "TERMINAL_GOAL_UNCONFIRMED" } : {}) }]);
+    }
+  } finally { await client.close(); }
+  assert.equal(fs.readFileSync(log, "utf8").includes('"pty_key"'), false);
 });

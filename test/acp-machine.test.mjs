@@ -1973,3 +1973,104 @@ test("send path: stream_send reads an older host's refusal on any ACP seat", asy
   assert.equal(seat.refuse(), true);
   await assert.rejects(() => sent, error => /AGENT_SEND_BUSY/.test(error.message) && error.sendEffect === "not_started");
 });
+
+test("opencode steer: :text:N shares its step ID and zero-text tool-only step marks prior steers read", t => {
+  const textId = steeringSeat(t, "oc-text-part");
+  textId.send("p1");
+  textId.chunk("m1:text:1");
+  textId.send("s1");
+  textId.injected(0);
+  textId.chunk("m1:text:2");
+  textId.answer(0);
+  assert.deepEqual(textId.calls("session/prompt")[1].params.prompt, [], "same step :text:2 does not mark s1 read");
+  textId.answer(1);
+  assert.deepEqual(textId.completions(), [["p1", []], ["s1", []]]);
+
+  const toolOnly = steeringSeat(t, "oc-tool-only");
+  toolOnly.send("p1");
+  toolOnly.update({ sessionUpdate: "tool_call", toolCallId: "t1", status: "pending" });
+  toolOnly.send("s1");
+  toolOnly.injected(0);
+  toolOnly.update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+  toolOnly.update({ sessionUpdate: "tool_call", toolCallId: "t2", status: "pending" });
+  toolOnly.answer(0);
+  assert.equal(toolOnly.calls("session/prompt").length, 1, "zero-text tool_call after drain marks s1 read; no empty prompt:[]");
+  assert.deepEqual(toolOnly.completions(), [["s1", ["p1"]]]);
+
+  const reset = steeringSeat(t, "oc-step-reset");
+  reset.send("p1");
+  reset.chunk("m1");
+  reset.answer(0);
+  reset.send("p2");
+  reset.update({ sessionUpdate: "tool_call", toolCallId: "t1", status: "pending" });
+  reset.send("s1");
+  reset.injected(0);
+  reset.chunk("m1");
+  reset.answer(1);
+  assert.equal(reset.calls("session/prompt").length, 2, "turn 2 reset step=null so chunk m1 reads s1");
+  assert.deepEqual(reset.completions(), [["p1", []], ["s1", ["p2"]]]);
+});
+
+test("opencode goal host: no prompt:[], close->resume on pause, and self-exit on error/child exit", t => {
+  const toChild = [];
+  const stream = [];
+  const states = [];
+  const host = new AcpMachineHost({
+    toChild: line => toChild.push(JSON.parse(line)),
+    appendStream: line => stream.push(JSON.parse(line)),
+    writeState: s => states.push(s),
+  }, {
+    mode: "new",
+    cwd: process.cwd(),
+    steerCall: "_session/steering",
+    goal: { command: "/goal", meta: "opencode/goal" },
+  });
+  const reply = (req, result) => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }));
+  const replyError = (req, error) => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", id: req.id, error }));
+  const update = u => host.onChildLine(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: u } }));
+  const calls = m => toChild.filter(c => c.method === m);
+  const completed = () => stream.filter(e => e.aiterm === "prompt_completed");
+
+  host.start();
+  reply(calls("initialize")[0], { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, resume: {} } } });
+  reply(calls("session/new")[0], { sessionId: "s1", configOptions: [{ id: "model", currentValue: "m1" }] });
+  update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "goal", description: "" }] });
+
+  // Create goal -> active (no prompt: []), error pause completes with non-null rpc_id.
+  host.onInputLine(JSON.stringify({ type: "control", request_id: "c1", request: { subtype: "goal", action: "create", objective: "do work" } }), 1);
+  const createRpc = calls("session/prompt").at(-1);
+  reply(createRpc, { stopReason: "end_turn" });
+  update({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "do work", status: "active", rounds: 1, maxRounds: 50, updatedAt: 1 } } });
+  assert.equal(states.at(-1).state, "busy");
+  assert.equal(calls("session/prompt").filter(c => c.params.prompt.length === 0).length, 0);
+  update({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "do work", status: "paused", reason: "The session failed: boom", rounds: 1, maxRounds: 50, updatedAt: 2 } } });
+  assert.equal(completed().at(-1).is_error, true);
+  assert.equal(completed().at(-1).rpc_id, createRpc.id);
+  assert.equal(states.at(-1).state, "idle");
+
+  // Resume -> pause tolerates already-inactive error, cycles close->resume, syncs configOptions.
+  host.onInputLine(JSON.stringify({ type: "control", request_id: "c2", request: { subtype: "goal", action: "resume" } }), 1);
+  reply(calls("session/prompt").at(-1), { stopReason: "end_turn" });
+  update({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "do work", status: "active", rounds: 2, maxRounds: 50, updatedAt: 3 } } });
+  host.onInputLine(JSON.stringify({ type: "control", request_id: "c3", request: { subtype: "goal", action: "pause" } }), 1);
+  const pauseRpc = calls("session/prompt").at(-1);
+  assert.equal(pauseRpc.params.prompt[0].text, "/goal pause");
+  update({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "do work", status: "paused", reason: "Paused by the user", rounds: 2, maxRounds: 50, updatedAt: 4 } } });
+  replyError(pauseRpc, { code: -32603, message: "Internal error: No active goal to pause" });
+  assert.equal(states.at(-1).state, "busy", "holds busy until close->resume settles");
+  reply(calls("session/close").at(-1), {});
+  reply(calls("session/resume").at(-1), { configOptions: [{ id: "model", currentValue: "m2" }] });
+  assert.equal(states.at(-1).current.model, "m2");
+  assert.equal(states.at(-1).state, "idle");
+  assert.equal(stream.filter(e => e.aiterm === "control_response" && e.request_id === "c3").at(-1).ok, true);
+
+  // Child exit during pause/interrupt self-exits and flushes waiters.
+  host.onInputLine(JSON.stringify({ type: "control", request_id: "c4", request: { subtype: "goal", action: "resume" } }), 1);
+  reply(calls("session/prompt").at(-1), { stopReason: "end_turn" });
+  update({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": { id: "g1", objective: "do work", status: "active", rounds: 3, maxRounds: 50, updatedAt: 5 } } });
+  host.onInputLine(JSON.stringify({ type: "control", request_id: "c5", request: { subtype: "goal", action: "pause" } }), 1);
+  host.onChildExit();
+  assert.equal(states.at(-1).state, "exited");
+  assert.equal(completed().at(-1).transport_error, true);
+  assert.equal(stream.filter(e => e.aiterm === "control_response" && e.request_id === "c5").at(-1).ok, false);
+});

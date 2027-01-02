@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: OpenCode goals no longer send an empty `session/prompt` (`prompt: []`) after `/goal` becomes `active`, eliminating the round-0 Google Interactions API HTTP 400 (`Requests ending with a model turn are not supported.`) auto-pause. Active goal runs are now tracked via `_meta["opencode/goal"]` with the command's `rpc_id`; pausing, cancelling, editing, or clearing an active goal cancels pending permissions, sends `/goal pause`, and cycles `session/close` → `session/resume` when advertised. Also fixed `trackStep` / `sendPrompt` / `wake` (`step` reset per turn/goal, `:text:<n>` suffix stripping, and advancing `stepEpoch` on zero-text tool-only steps after `openTools` drain) so `wake()` never sends `prompt: []` into an empty inbox.
+
 ## [0.70.221] - 2027-01-02
 
 - Fixed: a terminal no longer keeps an empty shell when the connection drops in the middle of a launch. The process waits until the CLI is typed into the created terminal or the creation is rolled back, then exits.

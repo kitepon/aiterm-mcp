@@ -50,7 +50,8 @@ function acp() {
   ];
   // The goal outlives the process, and a restart pauses it without a push.
   const goalFile = ${JSON.stringify(path.join(dir, "goal.json"))};
-  let goal = fs.existsSync(goalFile) ? JSON.parse(fs.readFileSync(goalFile, "utf8")) : null, joined = null;
+  let goal = fs.existsSync(goalFile) ? JSON.parse(fs.readFileSync(goalFile, "utf8")) : null;
+  let goalTimer = null, inboxCount = 0;
   if (goal && goal.status === "active") goal = { ...goal, status: "paused", reason: "The server restarted while the goal was active" };
   const update = update => send({ method: "session/update", params: { sessionId: "ses_fake1", update } });
   const setGoal = next => {
@@ -58,15 +59,35 @@ function acp() {
     fs.writeFileSync(goalFile, JSON.stringify(goal));
     update({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": goal } });
   };
+  const clearGoalTimer = () => { if (goalTimer) { clearTimeout(goalTimer); goalTimer = null; } };
+  const startAutonomousGoal = next => {
+    clearGoalTimer();
+    setGoal(next);
+    update({ sessionUpdate: "agent_message_chunk", messageId: "g1", content: { type: "text", text: "working on " + next.objective } });
+    if (next.objective.includes("QUICK")) {
+      goalTimer = setTimeout(() => {
+        goalTimer = null;
+        if (goal && goal.id === next.id && goal.status === "active") {
+          setGoal({ ...goal, status: "complete", reason: "done" });
+        }
+      }, 20);
+    }
+  };
   const offerCommands = () => update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "goal", description: "" }] });
   const goalCommand = (argument, reply, fail) => {
     const usage = "Usage: /goal <objective> | pause | resume | clear";
     if (!argument) return fail(-32603, "Internal error: " + (goal ? "Goal " + goal.status + ": " + goal.objective + "\\n" + goal.reason + "\\n" : "") + usage);
     if (["pause", "resume", "clear"].includes(argument) && !goal) return fail(-32603, "Internal error: No goal to " + argument);
+    if (argument === "pause" && goal.status !== "active") return fail(-32603, "Internal error: No active goal to pause");
+    if (argument === "pause") {
+      setGoal({ ...goal, status: "paused", reason: "Paused by the user" });
+      return reply({ stopReason: "end_turn" });
+    }
     reply({ stopReason: "end_turn" });
     setTimeout(() => {
-      if (argument === "clear") return setGoal(null);
-      setGoal(argument === "resume" ? { ...goal, status: "active", reason: undefined, rounds: goal.rounds + 1 }
+      if (argument === "clear") { clearGoalTimer(); return setGoal(null); }
+      startAutonomousGoal(argument === "resume"
+        ? { ...goal, status: "active", reason: undefined, rounds: goal.rounds + 1 }
         : { id: "goal_" + Math.random().toString(36).slice(2), objective: argument, status: "active", rounds: 1, maxRounds: 50, boot: "b", updatedAt: 1 });
     }, 20);
   };
@@ -82,7 +103,7 @@ function acp() {
     const reply = result => send({ id: msg.id, result });
     const fail = (code, message, data) => send({ id: msg.id, error: { code, message, data } });
     if (msg.method === "initialize") return reply({ protocolVersion: 1, agentInfo: { version: "2.7.0" },
-      agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { delete: {} } } });
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { delete: {}, close: {}, resume: {} } } });
     if (msg.method === "session/new") {
       if (providers.length === 1 && providers[0] === "google" && !process.env.GEMINI_API_KEY)
         return fail(-32603, "Catalog is not ready", { errorName: "CatalogNotReady" });
@@ -94,6 +115,13 @@ function acp() {
       reply(opened());
       return offerCommands();
     }
+    if (msg.method === "session/close") {
+      clearGoalTimer();
+      return reply({});
+    }
+    if (msg.method === "session/resume") {
+      return reply(opened());
+    }
     if (msg.method === "session/delete") return reply({});
     if (msg.method === "session/set_mode") { mode = msg.params.modeId; return reply({}); }
     if (msg.method === "session/set_config_option") {
@@ -104,15 +132,15 @@ function acp() {
       if (configId === "mode") mode = value;
       return reply({ configOptions: options() });
     }
-    if (msg.method === "_session/steering") return reply({ outcome: "injected" });
-    if (msg.method === "session/cancel") { if (joined !== null) { send({ id: joined, result: { stopReason: "cancelled" } }); joined = null; setTimeout(() => setGoal({ ...goal, status: "paused", reason: "Stopped by the user" }), 5); } if (pending !== null) { send({ id: pending, result: { stopReason: "cancelled" } }); pending = null; } return; }
+    if (msg.method === "_session/steering") { inboxCount += 1; return reply({ outcome: "injected" }); }
+    if (msg.method === "session/cancel") { if (pending !== null) { send({ id: pending, result: { stopReason: "cancelled" } }); pending = null; } return; }
     if (msg.method === "session/prompt") {
       const text = msg.params.prompt.map(block => block.text || "").join(" ");
       if (text.startsWith("/goal")) return goalCommand(text.slice(5).trim(), reply, fail);
-      if (msg.params.prompt.length === 0 && goal && goal.status === "active") {
-        update({ sessionUpdate: "agent_message_chunk", messageId: "g1", content: { type: "text", text: "working on " + goal.objective } });
-        if (!goal.objective.includes("QUICK")) { joined = msg.id; return; }
-        setGoal({ ...goal, status: "complete", reason: "done" });
+      if (msg.params.prompt.length === 0) {
+        if (inboxCount === 0) return fail(-32603, "Internal error: Requests ending with a model turn are not supported.");
+        inboxCount = 0;
+        send({ method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "w1", content: { type: "text", text: "woken" } } } });
         return reply({ stopReason: "end_turn" });
       }
       if (text.includes("SLOW")) { pending = msg.id; return; }

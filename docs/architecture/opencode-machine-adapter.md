@@ -101,7 +101,7 @@ Measured on 2027-01-02 with OpenCode 2.7.0 (`opencode acp`, Linux x64) and a scr
 | a block OpenCode cannot take | JSON-RPC error, nothing stored, the turn goes on |
 | `session/prompt` with `prompt: []` | starts a turn on what is in the inbox; the model sees each waiting text once and no empty message. With an empty inbox it is a useless extra answer, so it is sent only for an unread text |
 
-Nothing in ACP says that a stored text was read. What shows it is the next model step: every text or thought chunk carries its step's `messageId` (a thought adds `:reasoning:<n>`).
+Nothing in ACP says that a stored text was read. What shows it is the next model step: every text or thought chunk carries its step's `messageId` (a thought adds `:reasoning:<n>`, a text part adds `:text:<n>`), or a new `tool_call` after the prior step's tools all finished. At each turn or goal start, the host resets `step`, `stepShown`, `openTools`, and `stepEndedAfterTools` and advances `stepEpoch`; `wake()` never runs while a goal is active, commanded, or interrupting.
 
 ```mermaid
 stateDiagram-v2
@@ -139,7 +139,8 @@ OpenCode 2.7.0 has a goal of its own: the built-in command `/goal <objective> | 
 | state | pushed as `session_info_update` with `_meta["opencode/goal"]`: `id`, `objective`, `status`, `reason`, `rounds`, `maxRounds` (50), `updatedAt`; `null` after a clear. Usually some ms after the command's answer, once before it |
 | rounds | after each turn a hidden reviewer call on the same model judges the conversation: done → `complete`; blocked → `paused` with its reason; otherwise the next round. Three "not yet" in a row ended as `paused`, "Not making progress: ...". What counts as progress, and the end at 50 rounds, were not measured |
 | `session/cancel` while only the goal runs | **ignored**: the work goes on |
-| `session/prompt` with `prompt: []` while the goal runs | joins the run and is answered when the whole run has ended. `session/cancel` then works: answer `cancelled`, goal `paused`, "Stopped by the user". It costs one extra model step when the first step calls no tool, none when it does |
+| `session/prompt` with `prompt: []` while the goal runs | **Do not send.** OpenCode 2.7.0 has no passive-attach mode: `prompt: []` enqueues an empty `{ type: "user", text: "", files: [], delivery: "steer" }` item into `session_inbox`. After Round 0/1 succeeds, promoting that empty item skips `GoalPlugin.judge` and leaves history ending on a model turn, which Google Interactions API rejects with HTTP 400 (`Requests ending with a model turn are not supported.`) |
+| `/goal pause` and `session/close` → `session/resume` | `/goal pause` sets `status: "paused"`, reason `"Paused by the user"` without interrupting the background turn. `session/close` interrupts and detaches; `session/resume` (advertised via `sessionCapabilities.close` & `.resume`) re-attaches without replay, preserving model/config and re-registering MCP servers |
 | `/goal ...` while a prompt is in flight | refused, `Session already has an active ACP prompt`; the goal is unchanged |
 | `_session/steering` during the run | read in the same run, as in any turn |
 | a normal prompt on a paused goal | an ordinary turn; the goal stays paused |
@@ -162,7 +163,7 @@ flowchart LR
   M -->|inspect| S[("host state file: last pushed goal")]
   M -->|"create, edit, pause, resume, clear: goal control line"| H[acp-machine-host]
   T["a typed /goal line (pty_send)"] --> H
-  H -->|"/goal command, then prompt []"| O[opencode acp]
+  H -->|"/goal command; on pause/stop: /goal pause, session/close, session/resume"| O[opencode acp]
   O -->|"_meta opencode/goal"| H --> S
 ```
 
@@ -171,9 +172,9 @@ stateDiagram-v2
   [*] --> NoGoal
   NoGoal --> Commanded: create
   Commanded --> NoGoal: error answer
-  Commanded --> Running: pushed active, host sends prompt []
+  Commanded --> Running: pushed active (tracked by _meta, no prompt [])
   Running --> Complete: reviewer says done
-  Running --> Paused: reviewer, error, cancel, pause
+  Running --> Paused: reviewer, error, or cancel/pause (/goal pause -> close -> resume)
   Running --> Paused: child exit, read after the next load
   Paused --> Commanded: resume or a new objective
   Complete --> Commanded: edit
@@ -181,7 +182,7 @@ stateDiagram-v2
   Complete --> NoGoal: clear
 ```
 
-- **A goal run is a turn.** When a pushed goal is `active` and no prompt is in flight, the host sends one `session/prompt` with `prompt: []`. Stop, steering, approvals, `busy`, the end of the turn and its usage are then the shared code for a running prompt. Without it Stop would do nothing. The extra model step is the price.
+- **A goal run is tracked directly (no `prompt: []`).** When a pushed goal is `active`, the host tracks an `ActiveGoalRun` using the `/goal` command's non-null `rpcId` (recording `[goal] <objective>` as `prompt_text` for control-started runs). `working()` stays `busy` while active, steers are allowed, and completion via `_meta["opencode/goal"]` emits `prompt_completed` with that `rpc_id`. Pause/cancel/edit/clear cancel pending permissions, send `/goal pause` (tolerating already-inactive errors), and when `sessionCapabilities.close` and `resume` are advertised, cycle `session/close` → `session/resume` (redacted, passing `cwd` and `mcpServers`, syncing `configOptions`), holding `busy` until settled and self-exiting on error or child exit.
 - **Turn ID.** A successful `/goal` command is not a finished turn: the host waits for its pushed state, and the `[]` prompt takes over the ID of the line. So a typed `/goal G` is answered by the run, not by an empty answer. The wait has no timer: the state follows every success, and child exit or cancel ends it. `pause` and `clear` end without a turn.
 - **Actions.**
 

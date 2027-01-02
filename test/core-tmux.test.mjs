@@ -170,13 +170,12 @@ test("ensureAgentOwnsPaneInput: cooked ttyをrawにしても出力処理(opost)�
   const session = "selftest_raw_opost";
   core.openSession(session);
   try {
-    // The link makes ps's command column say cursor-agent on both OSes. macOS's #{pane_current_command} is the resolved
-    // target's name (sleep), Linux's the link's.
-    const sleepPath = spawnSync("sh", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
-    const agentLink = path.join(fs.mkdtempSync(path.join(process.env.TMPDIR, "cursor-agent-")), "cursor-agent");
-    fs.symlinkSync(sleepPath, agentLink);
-    core.send(session, `'${agentLink}' 30`, { force: true });
-    assert.ok(await waitForForeground(session, process.platform === "darwin" ? "sleep" : "cursor-agent"));
+    // Launch node (not sleep: uutils-coreutils rejects a renamed symlink) with argv[0]=cursor-agent and wait on stdout
+    // instead of #{pane_current_command} (macOS reports the executable basename, not argv[0]).
+    const shQuote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const inner = `exec -a cursor-agent ${shQuote(process.execPath)} -e 'console.log("AGENT_" + "READY"); setTimeout(() => {}, 30000)'`;
+    core.send(session, `bash -c ${shQuote(inner)}`, { force: true });
+    assert.match(await core.readOutput(session, { wait: true, until: "AGENT_READY", timeout: 10 }), /AGENT_READY/);
     assert.deepEqual(await core.ensureAgentOwnsPaneInput(session, "cursor"), ["stty_raw"]);
     const socket = path.join(SOCKDIR, "claude.sock");
     const tty = spawnSync("tmux", ["-S", socket, "display-message", "-p", "-t", `=${session}:`, "#{pane_tty}"], { encoding: "utf8" }).stdout.trim();

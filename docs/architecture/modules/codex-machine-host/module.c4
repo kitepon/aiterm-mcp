@@ -1,7 +1,23 @@
 model {
   codex-machine-host = module 'Codex machine host' {
     description 'Runs Codex as a machine seat and streams its turns as data.'
+
+    p_codex_machine_stream = port 'codex-machine-stream' { metadata { entry ['src/codex-machine-stream.ts#appendCodexInput', 'src/codex-machine-stream.ts#codexControlRequest', 'src/codex-machine-stream.ts#codexMachineObserverScreen', 'src/codex-machine-stream.ts#readCodexStream', 'src/codex-machine-stream.ts#waitCodexInputConsumed', 'src/codex-machine-stream.ts#withCodexMachineGoal'] } }
+    entry = part 'entry' { metadata { source ['src/codex-machine.ts'] } }
+    host = part 'host' { metadata { source ['src/codex-machine-host.ts'] } }
+    stream = part 'stream' { metadata { source ['src/codex-machine-stream.ts'] } }
   }
+
+  codex-machine-host.entry -[calls]-> claude-machine-host.p_claude_machine
+  codex-machine-host.host -[calls]-> codex-machine-host.entry
+  codex-machine-host.host -[calls]-> machine-seat.p_machine_state_file
+  codex-machine-host.stream -[calls]-> agent-lifecycle.p_agent_shared
+  codex-machine-host.stream -[calls]-> claude-machine-host.p_claude_machine_stream
+  codex-machine-host.stream -[calls]-> codex-machine-host.entry
+  codex-machine-host.stream -[calls]-> goal-config-auth.p_agent_goal
+  codex-machine-host.stream -[calls]-> harnesses.p_harnesses_codex_machine
+  codex-machine-host.stream -[calls]-> machine-seat.p_machine_stream_wait
+  codex-machine-host.stream -[calls]-> mcp-server.p_errors
 }
 
 views {

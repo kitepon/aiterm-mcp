@@ -1,6 +1,10 @@
 model {
   mcp-server = module 'MCP server' {
     description 'The MCP entry: tool surface, relay start, HTTP bridge and the shared error types.'
+
+    p_errors = port 'errors' { metadata { entry 'src/errors.ts' } }
+    p_host_controller = port 'host-controller' { metadata { entry 'src/host-controller.ts' } }
+    p_index = port 'index' { metadata { entry 'src/index.ts#createAitermServer' } }
   }
 }
 

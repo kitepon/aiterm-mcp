@@ -1,7 +1,137 @@
 model {
   session-core = module 'Session core' {
     description 'Terminal sessions: launch, input, output and observation of the tmux or psmux panes, and the send queue.'
+
+    p_core = port 'core' { metadata { entry 'src/core.ts' } }
+    p_sock_dir = port 'sock-dir' { metadata { entry 'src/sock-dir.ts#selectSockDir' } }
+    p_tmux_runtime = port 'tmux-runtime' { metadata { entry 'src/tmux-runtime.ts' } }
+    core = part 'core' { metadata { source ['src/core.ts'] } }
+    tmux = part 'tmux' { metadata { source ['src/tmux-runtime.ts', 'src/psmux-data-dir.ts', 'src/psmux-send-worker.ts', 'src/sock-dir.ts', 'src/pty-output.ts'] } }
+    watch = part 'watch' { metadata { source ['src/seat-watch.ts', 'src/seat-turns-worker.ts', 'src/completed-turns.ts', 'src/background-tasks.ts', 'src/managed-seat-turn.ts', 'src/interim-words.ts'] } }
+    transcript = part 'transcript' { metadata { source ['src/transcript-read.ts', 'src/transcript-read-cli.ts', 'src/transcript-offset.ts', 'src/screen-excerpt.ts'] } }
+    send = part 'send' { metadata { source ['src/send-effect.ts', 'src/post-launch.ts', 'src/terminal-launch-error.ts'] } }
+    cli = part 'cli' { metadata { source ['src/aiterm-wait-cli.ts', 'src/session-alive-cli.ts'] } }
   }
+
+  session-core.cli -[calls]-> agent-lifecycle.p_execution_wire
+  session-core.cli -[calls]-> mcp-server.p_errors
+  session-core.cli -[calls]-> native-runtime.p_process_runtime
+  session-core.cli -[calls]-> session-core.core
+  session-core.cli -[calls]-> session-core.tmux
+  session-core.core -[calls]-> acp-machine-host.p_acp_machine_stream
+  session-core.core -[calls]-> agent-lifecycle.p_agent_activity
+  session-core.core -[calls]-> agent-lifecycle.p_agent_idle
+  session-core.core -[calls]-> agent-lifecycle.p_agent_idle_clock
+  session-core.core -[calls]-> agent-lifecycle.p_agent_lifecycle
+  session-core.core -[calls]-> agent-lifecycle.p_agent_metadata_reader
+  session-core.core -[calls]-> agent-lifecycle.p_agent_resolver
+  session-core.core -[calls]-> agent-lifecycle.p_agent_resume_diagnostic
+  session-core.core -[calls]-> agent-lifecycle.p_agent_screen_observation
+  session-core.core -[calls]-> agent-lifecycle.p_agent_shared
+  session-core.core -[calls]-> agent-lifecycle.p_configuration_effect
+  session-core.core -[calls]-> agent-lifecycle.p_execution_contract
+  session-core.core -[calls]-> agent-lifecycle.p_execution_wire
+  session-core.core -[calls]-> agent-lifecycle.p_started_settings
+  session-core.core -[calls]-> agent-lifecycle.p_state_migration
+  session-core.core -[calls]-> claude-machine-host.p_claude_machine
+  session-core.core -[calls]-> claude-machine-host.p_claude_machine_settle
+  session-core.core -[calls]-> claude-machine-host.p_claude_machine_stream
+  session-core.core -[calls]-> codex-machine-host.p_codex_machine_stream
+  session-core.core -[calls]-> goal-config-auth.p_agent_auth
+  session-core.core -[calls]-> goal-config-auth.p_agent_auth_ui
+  session-core.core -[calls]-> goal-config-auth.p_agent_goal
+  session-core.core -[calls]-> goal-config-auth.p_agent_goal_native_result
+  session-core.core -[calls]-> goal-config-auth.p_agent_goal_ui
+  session-core.core -[calls]-> goal-config-auth.p_configure_goal
+  session-core.core -[calls]-> goal-config-auth.p_settings_env
+  session-core.core -[calls]-> goal-config-auth.p_user_config
+  session-core.core -[calls]-> harnesses.p_agent_model_ui
+  session-core.core -[calls]-> harnesses.p_claude_config_root
+  session-core.core -[calls]-> harnesses.p_claude_operation_marker
+  session-core.core -[calls]-> harnesses.p_fast_mode
+  session-core.core -[calls]-> harnesses.p_harness_adapters
+  session-core.core -[calls]-> harnesses.p_harness_table
+  session-core.core -[calls]-> harnesses.p_harnesses_acp_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_acp_seat
+  session-core.core -[calls]-> harnesses.p_harnesses_antigravity
+  session-core.core -[calls]-> harnesses.p_harnesses_caller_mcp
+  session-core.core -[calls]-> harnesses.p_harnesses_claude
+  session-core.core -[calls]-> harnesses.p_harnesses_claude_configure
+  session-core.core -[calls]-> harnesses.p_harnesses_claude_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_claude_machine
+  session-core.core -[calls]-> harnesses.p_harnesses_codex
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_configure
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_goal_editor
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_machine
+  session-core.core -[calls]-> harnesses.p_harnesses_cursor
+  session-core.core -[calls]-> harnesses.p_harnesses_grok
+  session-core.core -[calls]-> harnesses.p_harnesses_grok_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_idle_settings
+  session-core.core -[calls]-> harnesses.p_harnesses_opencode_machine
+  session-core.core -[calls]-> harnesses.p_harnesses_pane_tokens
+  session-core.core -[calls]-> harnesses.p_model_catalog
+  session-core.core -[calls]-> machine-seat.p_machine_seat
+  session-core.core -[calls]-> machine-seat.p_machine_stream_wait
+  session-core.core -[calls]-> mcp-server.p_errors
+  session-core.core -[calls]-> native-runtime.p_live_node
+  session-core.core -[calls]-> native-runtime.p_native_session
+  session-core.core -[calls]-> native-runtime.p_powershell_quote
+  session-core.core -[calls]-> native-runtime.p_private_env
+  session-core.core -[calls]-> native-runtime.p_process_runtime
+  session-core.core -[calls]-> native-runtime.p_process_start
+  session-core.core -[calls]-> native-runtime.p_process_tree_stop
+  session-core.core -[calls]-> native-runtime.p_rtk
+  session-core.core -[calls]-> native-runtime.p_spawn_collect
+  session-core.core -[calls]-> native-runtime.p_windows_exec
+  session-core.core -[calls]-> native-runtime.p_write_ban
+  session-core.core -[calls]-> parent-delivery.p_parent_delivery_owners
+  session-core.core -[calls]-> parent-delivery.p_steer_follow
+  session-core.core -[calls]-> runtime-errors.p_runtime_error_os
+  session-core.core -[calls]-> runtime-errors.p_runtime_error_store
+  session-core.core -[calls]-> session-core.send
+  session-core.core -[calls]-> session-core.tmux
+  session-core.core -[calls]-> session-core.transcript
+  session-core.core -[calls]-> session-core.watch
+  session-core.send -[calls]-> mcp-server.p_errors
+  session-core.send -[calls]-> native-runtime.p_live_node
+  session-core.send -[calls]-> native-runtime.p_private_env
+  session-core.send -[calls]-> native-runtime.p_windows_exec
+  session-core.send -[calls]-> session-core.tmux
+  session-core.tmux -[calls]-> agent-lifecycle.p_configuration_effect
+  session-core.tmux -[calls]-> agent-lifecycle.p_state_root
+  session-core.tmux -[calls]-> mcp-server.p_errors
+  session-core.tmux -[calls]-> native-runtime.p_native_session
+  session-core.tmux -[calls]-> native-runtime.p_process_runtime
+  session-core.tmux -[calls]-> native-runtime.p_spawn_collect
+  session-core.tmux -[calls]-> native-runtime.p_windows_exec
+  session-core.transcript -[calls]-> agent-lifecycle.p_agent_metadata_reader
+  session-core.transcript -[calls]-> mcp-server.p_errors
+  session-core.transcript -[calls]-> native-runtime.p_windows_exec
+  session-core.transcript -[calls]-> remote-terminal.p_remote
+  session-core.transcript -[calls]-> remote-terminal.p_remote_contract
+  session-core.transcript -[calls]-> remote-terminal.p_remote_terminal
+  session-core.transcript -[calls]-> session-core.watch
+  session-core.watch -[calls]-> acp-machine-host.p_acp_machine_stream
+  session-core.watch -[calls]-> agent-lifecycle.p_agent_screen_observation
+  session-core.watch -[calls]-> agent-lifecycle.p_agent_shared
+  session-core.watch -[calls]-> harnesses.p_harness_table
+  session-core.watch -[calls]-> harnesses.p_harnesses_acp_seat
+  session-core.watch -[calls]-> harnesses.p_harnesses_antigravity
+  session-core.watch -[calls]-> harnesses.p_harnesses_claude
+  session-core.watch -[calls]-> harnesses.p_harnesses_codex
+  session-core.watch -[calls]-> harnesses.p_harnesses_cursor
+  session-core.watch -[calls]-> harnesses.p_harnesses_grok
+  session-core.watch -[calls]-> machine-seat.p_machine_stream_wait
+  session-core.watch -[calls]-> mcp-server.p_errors
+  session-core.watch -[calls]-> mcp-server.p_host_controller
+  session-core.watch -[calls]-> native-runtime.p_process_runtime
+  session-core.watch -[calls]-> session-core.core
+  session-core.send -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/post-launch.ts' } }
+  session-core.tmux -[wire]-> system.p_programs 'node:net' { metadata { caller 'src/psmux-send-worker.ts' } }
+  session-core.watch -[wire]-> system.p_programs 'node:worker_threads' { metadata { caller 'src/seat-turns-worker.ts' } }
+  session-core.tmux -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/tmux-runtime.ts' } }
+  session-core.transcript -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/transcript-read-cli.ts' } }
 }
 
 views {

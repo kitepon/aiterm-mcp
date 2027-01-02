@@ -1,12 +1,41 @@
 model {
   machine-seat = module 'Machine seat' {
     description 'What the machine seats share: the seat contract, the state file and the wait on the stream.'
+
+    p_machine_seat = port 'machine-seat' { metadata { entry 'src/machine-seat.ts' } }
+    p_machine_state_file = port 'machine-state-file' { metadata { entry 'src/machine-state-file.ts#writeMachineStateFile' } }
+    p_machine_stream_wait = port 'machine-stream-wait' { metadata { entry 'src/machine-stream-wait.ts' } }
+    seat = part 'seat' { metadata { source ['src/machine-seat.ts'] } }
+    state_file = part 'state file' { metadata { source ['src/machine-state-file.ts'] } }
+    stream_wait = part 'stream wait' { metadata { source ['src/machine-stream-wait.ts'] } }
   }
+
+  machine-seat.seat -[calls]-> machine-seat.stream_wait
+  machine-seat.stream_wait -[wire]-> system.p_programs 'file system watch' { metadata { caller 'src/machine-stream-wait.ts#fileChanges' } }
+  machine-seat.seat -[calls]-> acp-machine-host.p_acp_machine_stream
+  machine-seat.seat -[calls]-> agent-lifecycle.p_agent_shared
+  machine-seat.seat -[calls]-> claude-machine-host.p_claude_machine_stream
+  machine-seat.seat -[calls]-> codex-machine-host.p_codex_machine_stream
+  machine-seat.seat -[calls]-> harnesses.p_harness_table
+  machine-seat.seat -[calls]-> harnesses.p_harnesses_acp_seat
+  machine-seat.seat -[calls]-> harnesses.p_harnesses_antigravity_machine
+  machine-seat.seat -[calls]-> harnesses.p_harnesses_claude_machine
+  machine-seat.seat -[calls]-> harnesses.p_harnesses_codex_machine
+  machine-seat.seat -[calls]-> harnesses.p_harnesses_cursor_machine
+  machine-seat.seat -[calls]-> harnesses.p_harnesses_grok_machine
+  machine-seat.seat -[calls]-> harnesses.p_harnesses_opencode_machine
 }
 
 views {
   view machine_seat_function of machine-seat {
     title 'Machine seat'
     include *, * -> machine-seat, machine-seat -> *
+  }
+
+  dynamic view machine_seat_wait {
+    title 'A wait of a machine seat reads again when its files change'
+    machine-seat.seat -> machine-seat.stream_wait 'stream file, state file, deadline'
+    machine-seat.stream_wait -> system.p_programs 'directory and file watchers'
+    machine-seat.seat <- machine-seat.stream_wait 'the next answer'
   }
 }

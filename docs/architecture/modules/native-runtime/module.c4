@@ -1,7 +1,58 @@
 model {
   native-runtime = module 'Native runtime' {
     description 'Bundled runtime, processes, native launch, write ban and the operating system calls.'
+
+    p_live_node = port 'live-node' { metadata { entry 'src/live-node.ts#liveNodeExecutable' } }
+    p_native_session = port 'native-session' { metadata { entry 'src/native-session.ts' } }
+    p_powershell_quote = port 'powershell-quote' { metadata { entry 'src/powershell-quote.ts#powershellLiteral' } }
+    p_private_env = port 'private-env' { metadata { entry ['src/private-env.ts#launchEnvValue', 'src/private-env.ts#privateEnvValue'] } }
+    p_process_runtime = port 'process-runtime' { metadata { entry 'src/process-runtime.ts' } }
+    p_process_start = port 'process-start' { metadata { entry 'src/process-start.ts' } }
+    p_process_tree_stop = port 'process-tree-stop' { metadata { entry 'src/process-tree-stop.ts#stopProcessTree' } }
+    p_rtk = port 'rtk' { metadata { entry 'src/rtk.ts' } }
+    p_spawn_collect = port 'spawn-collect' { metadata { entry ['src/spawn-collect.ts#freshShared', 'src/spawn-collect.ts#spawnCollect'] } }
+    p_windows_exec = port 'windows-exec' { metadata { entry ['src/windows-exec.ts#helperExecutable', 'src/windows-exec.ts#whereOptions'] } }
+    p_windows_powershell = port 'windows-powershell' { metadata { entry 'src/windows-powershell.ts#resolveWindowsPowerShell7' } }
+    p_write_ban = port 'write-ban' { metadata { entry 'src/write-ban.ts' } }
+    p_state_machine = port 'state machine loader' { metadata { entry 'src/state-machine.ts#loadMachine' } }
+    machine_file = part 'state machine files' { metadata { source ['src/state-machine.ts'] } }
+    session = part 'session' { metadata { source ['src/native-entry.ts', 'src/native-session.ts', 'src/native-setup.ts'] } }
+    process = part 'process' { metadata { source ['src/process-runtime.ts', 'src/process-start.ts', 'src/process-tree-stop.ts', 'src/spawn-collect.ts', 'src/live-node.ts', 'src/private-env.ts'] } }
+    adoption = part 'adoption' { metadata { source ['src/runtime-adoption.ts', 'src/runtime-compatibility.ts', 'src/runtime-path.ts', 'src/runtime-retire.ts'] } }
+    windows = part 'windows' { metadata { source ['src/powershell-quote.ts', 'src/windows-exec.ts', 'src/windows-powershell.ts'] } }
+    writeban = part 'writeban' { metadata { source ['src/write-ban.ts'] } }
+    rtk = part 'rtk' { metadata { source ['src/rtk.ts'] } }
+    c_process_start = part 'c process start' { metadata { source ['native/process-start/aiterm-process-start-win.c'] } }
+    c_write_ban = part 'c write ban' { metadata { source ['native/write-ban/aiterm-write-ban-win.c', 'native/write-ban/aiterm-write-ban.c'] } }
   }
+
+  native-runtime.adoption -[calls]-> agent-lifecycle.p_agent_shared
+  native-runtime.adoption -[calls]-> agent-lifecycle.p_execution_checkpoint
+  native-runtime.adoption -[calls]-> mcp-server.p_errors
+  native-runtime.adoption -[calls]-> native-runtime.process
+  native-runtime.adoption -[calls]-> session-core.p_core
+  native-runtime.adoption -[calls]-> session-core.p_tmux_runtime
+  native-runtime.process -[calls]-> agent-lifecycle.p_execution_inventory
+  native-runtime.process -[calls]-> mcp-server.p_errors
+  native-runtime.process -[calls]-> native-runtime.windows
+  native-runtime.process -[calls]-> session-core.p_tmux_runtime
+  native-runtime.session -[calls]-> agent-lifecycle.p_agent_shared
+  native-runtime.session -[calls]-> agent-lifecycle.p_agent_stop
+  native-runtime.session -[calls]-> agent-lifecycle.p_execution_wire
+  native-runtime.session -[calls]-> mcp-server.p_index
+  native-runtime.session -[calls]-> native-runtime.adoption
+  native-runtime.session -[calls]-> parent-delivery.p_steer_profile
+  native-runtime.session -[calls]-> session-core.p_tmux_runtime
+  native-runtime.session -[calls]-> setup-update.p_setup_node
+  native-runtime.windows -[calls]-> agent-lifecycle.p_state_root
+  native-runtime.windows -[calls]-> mcp-server.p_errors
+  native-runtime.writeban -[calls]-> mcp-server.p_errors
+  native-runtime.writeban -[calls]-> native-runtime.windows
+  native-runtime.process -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/process-runtime.ts' } }
+  native-runtime.process -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/process-start.ts' } }
+  native-runtime.process -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/spawn-collect.ts' } }
+  native-runtime.windows -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/windows-powershell.ts' } }
+  native-runtime.writeban -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/write-ban.ts' } }
 }
 
 views {

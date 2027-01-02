@@ -1,6 +1,10 @@
 model {
   parent-delivery = module 'Parent delivery' {
     description 'Delivers an answer to the calling conversation through Steer and records the outcome.'
+
+    p_parent_delivery_owners = port 'parent-delivery-owners' { metadata { entry 'src/parent-delivery-owners.ts#pendingChildResultsFor' } }
+    p_steer_follow = port 'steer-follow' { metadata { entry 'src/steer-follow.ts' } }
+    p_steer_profile = port 'steer-profile' { metadata { entry 'src/steer-profile.ts' } }
   }
 }
 

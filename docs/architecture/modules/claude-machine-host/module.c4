@@ -1,7 +1,28 @@
 model {
   claude-machine-host = module 'Claude machine host' {
     description 'Runs Claude Code as a machine seat and streams its turns as data.'
+
+    p_claude_machine_host = port 'claude-machine-host' { metadata { entry 'src/claude-machine-host.ts' } }
+    p_claude_machine_settle = port 'claude-machine-settle' { metadata { entry ['src/claude-machine-settle.ts#machineSettleDueAt', 'src/claude-machine-settle.ts#releaseStaleMachineMarker', 'src/claude-machine-settle.ts#settleMachineTurnWithoutStop'] } }
+    p_claude_machine_stream = port 'claude-machine-stream' { metadata { entry 'src/claude-machine-stream.ts' } }
+    p_claude_machine = port 'claude-machine' { metadata { entry 'src/claude-machine.ts' } }
+    entry = part 'entry' { metadata { source ['src/claude-machine.ts'] } }
+    host = part 'host' { metadata { source ['src/claude-machine-host.ts', 'src/claude-machine-settle.ts'] } }
+    stream = part 'stream' { metadata { source ['src/claude-machine-stream.ts'] } }
   }
+
+  claude-machine-host.host -[calls]-> agent-lifecycle.p_agent_shared
+  claude-machine-host.host -[calls]-> claude-machine-host.entry
+  claude-machine-host.host -[calls]-> harnesses.p_claude_operation_marker
+  claude-machine-host.host -[calls]-> harnesses.p_harnesses_claude
+  claude-machine-host.host -[calls]-> harnesses.p_harnesses_claude_machine
+  claude-machine-host.host -[calls]-> machine-seat.p_machine_state_file
+  claude-machine-host.stream -[calls]-> agent-lifecycle.p_agent_shared
+  claude-machine-host.stream -[calls]-> claude-machine-host.entry
+  claude-machine-host.stream -[calls]-> harnesses.p_harnesses_claude_machine
+  claude-machine-host.stream -[calls]-> machine-seat.p_machine_stream_wait
+  claude-machine-host.stream -[calls]-> mcp-server.p_errors
+  claude-machine-host.host -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/claude-machine-settle.ts' } }
 }
 
 views {

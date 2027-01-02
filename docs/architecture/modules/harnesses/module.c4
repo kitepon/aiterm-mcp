@@ -1,6 +1,36 @@
 model {
   harnesses = module 'Harnesses' {
     description 'One driver per agent CLI and the table that picks it: launch, completion, model and mode settings.'
+
+    p_agent_model_ui = port 'agent-model-ui' { metadata { entry 'src/agent-model-ui.ts' } }
+    p_claude_config_root = port 'claude-config-root' { metadata { entry 'src/claude-config-root.ts' } }
+    p_claude_operation_marker = port 'claude-operation-marker' { metadata { entry 'src/claude-operation-marker.ts' } }
+    p_fast_mode = port 'fast-mode' { metadata { entry 'src/fast-mode.ts' } }
+    p_harness_adapters = port 'harness-adapters' { metadata { entry 'src/harness-adapters.ts' } }
+    p_harness_table = port 'harness-table' { metadata { entry 'src/harness-table.ts' } }
+    p_harnesses_acp_goal = port 'acp-goal' { metadata { entry ['src/harnesses/acp-goal.ts#changeAcpGoal', 'src/harnesses/acp-goal.ts#readAcpGoal'] } }
+    p_harnesses_acp_seat = port 'acp-seat' { metadata { entry 'src/harnesses/acp-seat.ts' } }
+    p_harnesses_antigravity_machine = port 'antigravity-machine' { metadata { entry 'src/harnesses/antigravity-machine.ts' } }
+    p_harnesses_antigravity = port 'antigravity' { metadata { entry ['src/harnesses/antigravity.ts#antigravityAgentArgv', 'src/harnesses/antigravity.ts#antigravityAuthChoiceKey', 'src/harnesses/antigravity.ts#antigravityAuthPane', 'src/harnesses/antigravity.ts#antigravityAuthStatus', 'src/harnesses/antigravity.ts#antigravityBinding', 'src/harnesses/antigravity.ts#antigravityCompletedTurns', 'src/harnesses/antigravity.ts#antigravityCurrentModel', 'src/harnesses/antigravity.ts#antigravityModelChoices', 'src/harnesses/antigravity.ts#antigravityModelRows', 'src/harnesses/antigravity.ts#antigravityPaneObservation', 'src/harnesses/antigravity.ts#antigravityQuotaLimit', 'src/harnesses/antigravity.ts#antigravityStartupAction', 'src/harnesses/antigravity.ts#antigravityTranscriptText', 'src/harnesses/antigravity.ts#bindAntigravitySession', 'src/harnesses/antigravity.ts#checkAntigravityCallerInput', 'src/harnesses/antigravity.ts#mergeAntigravityHooks', 'src/harnesses/antigravity.ts#resolveAntigravityModel'] } }
+    p_harnesses_caller_mcp = port 'caller-mcp' { metadata { entry 'src/harnesses/caller-mcp.ts' } }
+    p_harnesses_claude_configure = port 'claude-configure' { metadata { entry 'src/harnesses/claude-configure.ts#configureClaudeForSessionOnly' } }
+    p_harnesses_claude_goal = port 'claude-goal' { metadata { entry ['src/harnesses/claude-goal.ts#claudeCurrentSessionOwner', 'src/harnesses/claude-goal.ts#clearClaudeGoal', 'src/harnesses/claude-goal.ts#observeClaudeGoalRows', 'src/harnesses/claude-goal.ts#setClaudeGoalObjective'] } }
+    p_harnesses_claude_machine = port 'claude-machine' { metadata { entry 'src/harnesses/claude-machine.ts' } }
+    p_harnesses_claude = port 'claude' { metadata { entry 'src/harnesses/claude.ts' } }
+    p_harnesses_codex_configure = port 'codex-configure' { metadata { entry 'src/harnesses/codex-configure.ts#configureCodexModel' } }
+    p_harnesses_codex_goal_editor = port 'codex-goal-editor' { metadata { entry 'src/harnesses/codex-goal-editor.ts' } }
+    p_harnesses_codex_goal = port 'codex-goal' { metadata { entry 'src/harnesses/codex-goal.ts#withCodexGoal' } }
+    p_harnesses_codex_machine = port 'codex-machine' { metadata { entry 'src/harnesses/codex-machine.ts' } }
+    p_harnesses_codex = port 'codex' { metadata { entry 'src/harnesses/codex.ts' } }
+    p_harnesses_cursor_machine = port 'cursor-machine' { metadata { entry 'src/harnesses/cursor-machine.ts' } }
+    p_harnesses_cursor = port 'cursor' { metadata { entry 'src/harnesses/cursor.ts' } }
+    p_harnesses_grok_goal = port 'grok-goal' { metadata { entry ['src/harnesses/grok-goal.ts#clearGrokGoal', 'src/harnesses/grok-goal.ts#grokCurrentSessionOwner', 'src/harnesses/grok-goal.ts#grokGoalClearReady', 'src/harnesses/grok-goal.ts#readFreshGrokGoal', 'src/harnesses/grok-goal.ts#readSavedGrokGoal'] } }
+    p_harnesses_grok_machine = port 'grok-machine' { metadata { entry 'src/harnesses/grok-machine.ts' } }
+    p_harnesses_grok = port 'grok' { metadata { entry 'src/harnesses/grok.ts' } }
+    p_harnesses_idle_settings = port 'idle-settings' { metadata { entry 'src/harnesses/idle-settings.ts' } }
+    p_harnesses_opencode_machine = port 'opencode-machine' { metadata { entry 'src/harnesses/opencode-machine.ts' } }
+    p_harnesses_pane_tokens = port 'pane-tokens' { metadata { entry 'src/harnesses/pane-tokens.ts#paneTokenHint' } }
+    p_model_catalog = port 'model-catalog' { metadata { entry 'src/model-catalog.ts' } }
   }
 }
 

@@ -1,7 +1,84 @@
 model {
   agent-lifecycle = module 'Agent lifecycle' {
     description 'Keeps the saved state of agent seats: idle hibernation, resume, stop, execution records and configuration effects.'
+
+    p_agent_activity = port 'agent-activity' { metadata { entry 'src/agent-activity.ts' } }
+    p_agent_idle_clock = port 'agent-idle-clock' { metadata { entry 'src/agent-idle-clock.ts' } }
+    p_agent_idle = port 'agent-idle' { metadata { entry 'src/agent-idle.ts' } }
+    p_agent_lifecycle = port 'agent-lifecycle' { metadata { entry 'src/agent-lifecycle.ts' } }
+    p_agent_metadata_reader = port 'agent-metadata-reader' { metadata { entry ['src/agent-metadata-reader.ts#loadAgentMetadata', 'src/agent-metadata-reader.ts#tryLoadAgentMetadata'] } }
+    p_agent_resolver = port 'agent-resolver' { metadata { entry ['src/agent-resolver.ts#agentBinForPaneShell', 'src/agent-resolver.ts#isUsableAgentExecutableFile', 'src/agent-resolver.ts#isUsableExecutableFile', 'src/agent-resolver.ts#isWindowsNativeExecutable', 'src/agent-resolver.ts#resolveAgentBin', 'src/agent-resolver.ts#resolveThroughlineBin', 'src/agent-resolver.ts#resolveWinPaneShell', 'src/agent-resolver.ts#runAgentControlCommand', 'src/agent-resolver.ts#runThroughlineHandoffContext', 'src/agent-resolver.ts#windowsAgentArgv', 'src/agent-resolver.ts#windowsAgentLaunchLine', 'src/agent-resolver.ts#windowsLaunchIndirection'] } }
+    p_agent_resume_diagnostic = port 'agent-resume-diagnostic' { metadata { entry 'src/agent-resume-diagnostic.ts' } }
+    p_agent_screen_observation = port 'agent-screen-observation' { metadata { entry 'src/agent-screen-observation.ts' } }
+    p_agent_shared = port 'agent-shared' { metadata { entry 'src/agent-shared.ts' } }
+    p_agent_stop = port 'agent-stop' { metadata { entry 'src/agent-stop.ts' } }
+    p_configuration_effect = port 'configuration-effect' { metadata { entry ['src/configuration-effect.ts#beforeConfigurationEffect', 'src/configuration-effect.ts#hasConfigurationEffects'] } }
+    p_execution_checkpoint = port 'execution-checkpoint' { metadata { entry 'src/execution-checkpoint.ts#writeExecutionCheckpoint' } }
+    p_execution_contract = port 'execution-contract' { metadata { entry 'src/execution-contract.ts' } }
+    p_execution_inventory = port 'execution-inventory' { metadata { entry 'src/execution-inventory.ts' } }
+    p_execution_wire = port 'execution-wire' { metadata { entry 'src/execution-wire.ts#ExecutionError' } }
+    p_started_settings = port 'started-settings' { metadata { entry 'src/started-settings.ts#claudeBannerSettings' } }
+    p_state_migration = port 'state-migration' { metadata { entry 'src/state-migration.ts#setMigrationProbes' } }
+    p_state_root = port 'state-root' { metadata { entry ['src/state-root.ts#currentUid', 'src/state-root.ts#runtimeStateBase'] } }
+    idle = part 'idle' { metadata { source ['src/agent-activity.ts', 'src/agent-idle.ts', 'src/agent-idle-cli.ts', 'src/agent-idle-clock.ts', 'src/agent-lifecycle.ts'] } }
+    agent = part 'agent' { metadata { source ['src/agent-metadata-reader.ts', 'src/agent-resolver.ts', 'src/agent-screen-observation.ts', 'src/agent-shared.ts', 'src/agent-stop.ts'] } }
+    resume = part 'resume' { metadata { source ['src/agent-resume-diagnostic.ts', 'src/resume-checkpoint.ts', 'src/resume-checkpoint-files.ts', 'src/resume-state-cli.ts'] } }
+    execution = part 'execution' { metadata { source ['src/execution-checkpoint.ts', 'src/execution-contract.ts', 'src/execution-immediate-stop.ts', 'src/execution-inventory.ts', 'src/execution-wire.ts'] } }
+    configure = part 'configure' { metadata { source ['src/configuration-effect.ts', 'src/configuration-lock.ts', 'src/configure-request.ts', 'src/started-settings.ts'] } }
+    state = part 'state' { metadata { source ['src/state-migration.ts', 'src/state-root.ts'] } }
   }
+
+  agent-lifecycle.agent -[calls]-> agent-lifecycle.execution
+  agent-lifecycle.agent -[calls]-> agent-lifecycle.state
+  agent-lifecycle.agent -[calls]-> claude-machine-host.p_claude_machine
+  agent-lifecycle.agent -[calls]-> goal-config-auth.p_agent_goal
+  agent-lifecycle.agent -[calls]-> harnesses.p_harness_table
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_acp_seat
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_antigravity
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_claude
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_claude_machine
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_codex
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_codex_machine
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_cursor
+  agent-lifecycle.agent -[calls]-> harnesses.p_harnesses_grok
+  agent-lifecycle.agent -[calls]-> mcp-server.p_errors
+  agent-lifecycle.agent -[calls]-> native-runtime.p_powershell_quote
+  agent-lifecycle.agent -[calls]-> native-runtime.p_private_env
+  agent-lifecycle.agent -[calls]-> native-runtime.p_spawn_collect
+  agent-lifecycle.agent -[calls]-> native-runtime.p_windows_exec
+  agent-lifecycle.agent -[calls]-> native-runtime.p_windows_powershell
+  agent-lifecycle.agent -[calls]-> remote-terminal.p_remote
+  agent-lifecycle.agent -[calls]-> remote-terminal.p_remote_contract
+  agent-lifecycle.agent -[calls]-> remote-terminal.p_remote_terminal
+  agent-lifecycle.agent -[calls]-> session-core.p_core
+  agent-lifecycle.agent -[calls]-> session-core.p_tmux_runtime
+  agent-lifecycle.configure -[calls]-> agent-lifecycle.agent
+  agent-lifecycle.configure -[calls]-> agent-lifecycle.execution
+  agent-lifecycle.configure -[calls]-> harnesses.p_harness_table
+  agent-lifecycle.configure -[calls]-> mcp-server.p_errors
+  agent-lifecycle.configure -[calls]-> session-core.p_core
+  agent-lifecycle.execution -[calls]-> mcp-server.p_host_controller
+  agent-lifecycle.idle -[calls]-> agent-lifecycle.agent
+  agent-lifecycle.idle -[calls]-> agent-lifecycle.execution
+  agent-lifecycle.idle -[calls]-> harnesses.p_harness_table
+  agent-lifecycle.idle -[calls]-> mcp-server.p_errors
+  agent-lifecycle.idle -[calls]-> native-runtime.p_live_node
+  agent-lifecycle.idle -[calls]-> native-runtime.p_powershell_quote
+  agent-lifecycle.idle -[calls]-> native-runtime.p_private_env
+  agent-lifecycle.idle -[calls]-> native-runtime.p_process_runtime
+  agent-lifecycle.idle -[calls]-> native-runtime.p_windows_powershell
+  agent-lifecycle.idle -[calls]-> session-core.p_core
+  agent-lifecycle.resume -[calls]-> agent-lifecycle.agent
+  agent-lifecycle.resume -[calls]-> agent-lifecycle.execution
+  agent-lifecycle.resume -[calls]-> agent-lifecycle.idle
+  agent-lifecycle.resume -[calls]-> claude-machine-host.p_claude_machine_host
+  agent-lifecycle.resume -[calls]-> harnesses.p_harnesses_claude_machine
+  agent-lifecycle.resume -[calls]-> harnesses.p_harnesses_codex
+  agent-lifecycle.resume -[calls]-> mcp-server.p_errors
+  agent-lifecycle.resume -[calls]-> native-runtime.p_process_runtime
+  agent-lifecycle.resume -[calls]-> session-core.p_core
+  agent-lifecycle.resume -[calls]-> session-core.p_sock_dir
+  agent-lifecycle.agent -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/agent-resolver.ts' } }
 }
 
 views {

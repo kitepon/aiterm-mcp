@@ -1,7 +1,21 @@
 model {
   acp-machine-host = module 'ACP machine host' {
     description 'Runs an ACP agent as a machine seat and streams its turns as data.'
+
+    p_acp_machine_stream = port 'acp-machine-stream' { metadata { entry 'src/acp-machine-stream.ts' } }
+    entry = part 'entry' { metadata { source ['src/acp-machine.ts'] } }
+    host = part 'host' { metadata { source ['src/acp-machine-host.ts'] } }
+    stream = part 'stream' { metadata { source ['src/acp-machine-stream.ts'] } }
   }
+
+  acp-machine-host.entry -[calls]-> claude-machine-host.p_claude_machine
+  acp-machine-host.host -[calls]-> acp-machine-host.entry
+  acp-machine-host.host -[calls]-> machine-seat.p_machine_state_file
+  acp-machine-host.stream -[calls]-> acp-machine-host.entry
+  acp-machine-host.stream -[calls]-> agent-lifecycle.p_agent_shared
+  acp-machine-host.stream -[calls]-> claude-machine-host.p_claude_machine_stream
+  acp-machine-host.stream -[calls]-> machine-seat.p_machine_stream_wait
+  acp-machine-host.stream -[calls]-> mcp-server.p_errors
 }
 
 views {

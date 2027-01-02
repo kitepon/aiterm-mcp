@@ -1,6 +1,15 @@
 model {
   goal-config-auth = module 'Goal, configuration and authentication' {
     description 'Reads and changes the goal, the settings and the sign-in of a seat.'
+
+    p_agent_auth_ui = port 'agent-auth-ui' { metadata { entry 'src/agent-auth-ui.ts' } }
+    p_agent_auth = port 'agent-auth' { metadata { entry 'src/agent-auth.ts' } }
+    p_agent_goal_native_result = port 'agent-goal-native-result' { metadata { entry 'src/agent-goal-native-result.ts' } }
+    p_agent_goal_ui = port 'agent-goal-ui' { metadata { entry 'src/agent-goal-ui.ts#nativeGoalClickBytes' } }
+    p_agent_goal = port 'agent-goal' { metadata { entry 'src/agent-goal.ts' } }
+    p_configure_goal = port 'configure-goal' { metadata { entry 'src/configure-goal.ts#configureWithPausedGoal' } }
+    p_settings_env = port 'settings-env' { metadata { entry 'src/settings-env.ts' } }
+    p_user_config = port 'user-config' { metadata { entry 'src/user-config.ts' } }
   }
 }
 

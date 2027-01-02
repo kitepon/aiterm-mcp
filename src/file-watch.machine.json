@@ -1,0 +1,35 @@
+{
+  "id": "file-watch",
+  "version": "1",
+  "initial": "watched",
+  "states": {
+    "watched": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "how one file of a wait is observed; ends when the wait is closed",
+      "on": {
+        "WATCH_FAILED": {
+          "target": "compared"
+        },
+        "CLOSE": {
+          "target": "closed"
+        }
+      }
+    },
+    "compared": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "size and time are compared every 100 ms (Windows, or a watcher that failed); ends when the wait is closed",
+      "on": {
+        "CLOSE": {
+          "target": "closed"
+        }
+      }
+    },
+    "closed": {
+      "type": "final"
+    }
+  }
+}

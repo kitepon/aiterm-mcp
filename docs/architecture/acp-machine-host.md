@@ -37,11 +37,15 @@ host ─ state derived from events ─> <launch>.acp-machine-state.json ─> acp
 
 ## エージェント自身の goal（`--goal-command <命令> --goal-meta <鍵>`）
 
-driver の値 `goal` がある席だけで働く（今は OpenCode だけ）。goal の仕事は prompt の外で走り、`session/cancel` が効かない。host は、押し出された goal が `active` で prompt が走っていない時に `session/prompt`（`prompt: []`）を1本送って、その仕事を普通の番にする。命令の成功は番の終わりではなく、続いて押し出される状態を待ち、打たれた行の ID をその番へ渡す。待ちに時間切れは無く、状態・cancel・子プロセス終了のどれかで終わる。`session/load` の後は命令を引数なしで1度送って状態を読み、番として記録しない。前の起動が最後に知っていた goal は `--goal-prior-state` の state file から読む。動作の表と実測は [OpenCode](opencode-machine-adapter.md#goal)。
+driver の値 `goal` がある席だけで働く（今は OpenCode だけ）。OpenCode 2.7.0 では goal は prompt の外で自律的に走り、`prompt: []` を送ると `session_inbox` へ空の user turn が入り、ラウンド完了後に Google Interactions API が HTTP 400（`Requests ending with a model turn are not supported.`）で失敗する。そのため host は `prompt: []` を送らず、押し出された `_meta["opencode/goal"]` で実行中（`goalRun`）を直接追跡する。命令の成功は番の終わりではなく、続いて押し出される状態が `active` になるのを待ち、打たれた行の ID と命令の `rpcId`（非 null）をその番へ渡す（`control` 起動時は `[goal] <objective>` を `prompt_text` に記録する）。`goalRun` 中は `busy` を維持し、`_session/steering` での差し込みも受ける。
+
+実行中の pause・cancel・edit・clear（およびキャンセル後の `stopGoalRun`）では、未回答の `session/request_permission` を cancel して `/goal pause` を送り（直前に終了していた場合はエラーを許容）、`initialize` が `sessionCapabilities.close` と `resume` の両方を宣言している場合は `session/close` → `session/resume`（`redactStream: true`、`cwd` と `mcpServers` を渡し、`configOptions` を同期）を実行して完了まで `busy` を維持する。エラーまたは子プロセス終了時は必ず状態を確定して抜ける。`session/load` の後は命令を引数なしで1度送って状態を読み、番として記録しない。前の起動が最後に知っていた goal は `--goal-prior-state` の state file から読む。動作の表と実測は [OpenCode](opencode-machine-adapter.md#goal)。
 
 ## `_session/steering` の差し込みの帰属
 
-この呼び出しの応答は受付で、番の終わりではない。番の終わりは走っている `session/prompt` の応答だけが表す。host は差し込みを走っている prompt の連なりに持ち、完了時に `session/prompt` で差し込む席と同じ形で記録する：`prompt_id` は最後に読まれた差し込み、`superseded_prompt_ids` は番を始めた prompt からの送信順。`active_prompt_id` も最後の差し込みを指す。
+この呼び出しの応答は受付で、番の終わりではない。番の終わりは走っている `session/prompt` の応答（または goal 実行の終了状態）だけが表す。host は差し込みを走っている prompt の連なりに持ち、完了時に `session/prompt` で差し込む席と同じ形で記録する：`prompt_id` は最後に読まれた差し込み、`superseded_prompt_ids` は番を始めた prompt からの送信順。`active_prompt_id` も最後の差し込みを指す。
+
+番・goal の開始時に `step = null`・`stepShown = false`・`openTools`・`stepEndedAfterTools = false` を初期化して `stepEpoch` を進める。`trackStep` は `messageId` の `/:(?:reasoning|text):\d+$/` を落として段 ID を揃え、tool 群完了後（`openTools` が空）に本文・思考なしで次の `tool_call` が始まった場合は `stepEpoch` を進めてそれ以前の差し込みを既読扱いにする。また goal が `active`・コマンド実行中・中断中の間は `wake()` を動かさず、空の inbox へ `prompt: []` を送らない。
 
 | 差し込みの状態 | 事象 | 次の状態・記録 |
 | --- | --- | --- |

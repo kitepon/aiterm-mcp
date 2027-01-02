@@ -122,7 +122,7 @@ test("goal: create, pause, resume, edit and clear use OpenCode's own goal, and a
     assert.equal(observeSession(sid).state, "busy");
     assert.equal((await goalOf(sid, "create", "two")).reason, "goal_already_exists");
     assert.equal((await goalOf(sid, "resume")).reason, "goal_not_paused");
-    assert.equal((await goalOf(sid, "pause")).goal.native.reason, "Stopped by the user");
+    assert.equal((await goalOf(sid, "pause")).goal.native.reason, "Paused by the user");
     assert.equal(observeSession(sid).state, "idle");
     assert.equal((await goalOf(sid, "pause")).reason, "goal_not_active");
     assert.equal((await goalOf(sid, "resume")).goal.native.status, "active");
@@ -135,13 +135,15 @@ test("goal: create, pause, resume, edit and clear use OpenCode's own goal, and a
     await hibernateAgentSession(sid, target.launch_id);
     assert.equal((await turn(sid, "T1")).outcome, "done");
     const loaded = await goalOf(sid, "inspect");
-    assert.deepEqual([loaded.goal.native.objective, loaded.goal.native.status, loaded.goal.native.reason], ["LONG two", "paused", "Stopped by the user"]);
+    assert.deepEqual([loaded.goal.native.objective, loaded.goal.native.status, loaded.goal.native.reason], ["LONG two", "paused", "Paused by the user"]);
+    assert.equal(events().filter(e => e.method === "session/prompt" && e.params.prompt.length === 0).length, 0, "no empty prompt:[] sent during goal lifecycle");
+    assert.ok(events().some(e => e.method === "session/close") && events().some(e => e.method === "session/resume"), "pause/edit cycles session/close -> session/resume");
     assert.deepEqual(events().filter(e => e.method === "session/prompt").map(e => e.params.prompt[0]?.text).slice(-2), ["/goal", "T1"]);
     assert.equal((await goalOf(sid, "clear")).goal, null);
   }));
 
 test("a typed /goal is answered by its run, and Stop ends the run", () =>
-  withFake("typedgoal", async ({ dir, sid }) => {
+  withFake("typedgoal", async ({ dir, sid, events }) => {
     await launch(sid, dir);
     await until("the command is offered", async () => (await goalOf(sid, "inspect")).availability === "available");
     assert.equal((await turn(sid, "/goal QUICK")).outcome, "done");
@@ -153,6 +155,7 @@ test("a typed /goal is answered by its run, and Stop ends the run", () =>
     await streamSend(sid, [{ type: "control", request: { subtype: "cancel" } }]);
     assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: sent.event_cursor })).error_kind, "cancelled");
     await until("OpenCode pauses it", async () => (await goalOf(sid, "inspect")).goal.native.status === "paused");
+    assert.equal(events().filter(e => e.method === "session/prompt" && e.params.prompt.length === 0).length, 0, "no empty prompt:[] sent");
     assert.equal((await turn(sid, "/goal clear")).outcome, "done");
     assert.equal((await goalOf(sid, "inspect")).goal, null);
     assert.match((await turn(sid, "/goal")).error, /Usage:/);

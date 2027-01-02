@@ -62,6 +62,8 @@ interface SteerText {
   promptId: string;
   /** The step running when the text was stored; a chunk of any other step means the agent has read it. */
   step: string | null;
+  /** The step epoch when the text was stored; a newer epoch means a new tool-only step started after openTools drained. */
+  epoch: number;
   read: boolean;
 }
 
@@ -71,6 +73,7 @@ interface GoalCommand {
   text: string | null;
   entry: InFlightPrompt | null;
   reply: ((error: Json | null) => void) | null;
+  rpcId: number | null;
   sent: boolean;
   /** The agent has accepted it; its state is pushed separately, before or after that answer. */
   accepted: boolean;
@@ -145,21 +148,31 @@ export class AcpMachineHost {
   private asking: { line: Json; seq: number; promptId: string; turn: InFlightPrompt; cancelled: boolean } | null = null;
   /** Stored texts the ended turn did not read, held until the call out has answered. */
   private unread: SteerText[] = [];
-  /** The running step: its message ID, whether it has produced a chunk, and the tool calls still open. */
+  /** The running step: its message ID, whether it has produced a chunk, the tool calls still open, and epoch. */
   private step: string | null = null;
   private stepShown = false;
   private readonly openTools = new Set<string>();
+  private stepEndedAfterTools = false;
+  private stepEpoch = 0;
   private started: AcpMachineStarted | undefined;
   private autoApprove: boolean;
   private currentModel: string | null = null;
   private currentMode: string | null = null;
   private currentEffort: string | null = null;
   private readonly modeConfigIds = new Set<string>(["mode"]);
+  /** Whether initialize advertised both sessionCapabilities.close and sessionCapabilities.resume. */
+  private sessionCloseResume = false;
   /** undefined = not known (after a load, until the agent has said it). */
   private goal: AcpNativeGoal | null | undefined;
   private goalOffered = false;
   private goalUnread: boolean;
   private goalCommand: GoalCommand | null = null;
+  /** Active goal run tracked via `_meta[goal.meta]` without sending `prompt: []`. */
+  private goalRun: InFlightPrompt | null = null;
+  /** True while `/goal pause` -> optional `session/close` -> `session/resume` is in progress. */
+  private goalInterrupting = false;
+  private goalPauseWaiter: (() => void) | null = null;
+  private goalInterruptWaiters: Array<(error: Json | null) => void> = [];
   /** A cancelled goal command was accepted: the run it starts is stopped as soon as it shows. */
   private stopGoalRun = false;
   private queue: Json[] = [];
@@ -185,10 +198,22 @@ export class AcpMachineHost {
     return latest;
   }
 
-  /** The prompt the running turn answers: the last text stored into it, else the latest prompt sent. */
+  private activeTurn(): InFlightPrompt | null {
+    return this.latestPrompt() ?? this.goalRun;
+  }
+
+  /** The prompt the running turn answers: the last text stored into it, else the latest prompt or goal run. */
   private activePromptId(): string | null {
-    const turn = this.latestPrompt();
+    const turn = this.activeTurn();
     return turn ? turn.steers.at(-1)?.promptId ?? turn.promptId : this.asking?.promptId ?? this.goalCommand?.entry?.promptId ?? null;
+  }
+
+  private resetStep(): void {
+    this.step = null;
+    this.stepShown = false;
+    this.openTools.clear();
+    this.stepEndedAfterTools = false;
+    this.stepEpoch += 1;
   }
 
   private publish(): void {
@@ -267,6 +292,8 @@ export class AcpMachineHost {
       const caps = (initReply.result?.agentCapabilities ?? {}) as Json;
       const loadSession = caps.loadSession === true || caps.load_session === true;
       const imageCapable = caps.promptCapabilities?.image === true;
+      this.sessionCloseResume = caps.sessionCapabilities?.close != null && caps.sessionCapabilities?.close !== false
+        && caps.sessionCapabilities?.resume != null && caps.sessionCapabilities?.resume !== false;
 
       const sanitizeOpenError = (stage: "session/new" | "session/load", err: unknown): Json => {
         const rec = err && typeof err === "object" ? (err as Json) : {};
@@ -538,7 +565,7 @@ export class AcpMachineHost {
     const prompt = this.promptBlocks(line);
     const prior = this.latestPrompt();
     const entry = this.newPrompt(line);
-    if (this.inFlight.size === 0) { this.stepShown = false; this.openTools.clear(); }
+    if (this.inFlight.size === 0) this.resetStep();
     if (this.pending.length === 0) this.set("busy");
     entry.rpcId = this.call("session/prompt", { sessionId: entry.sessionId, prompt }, reply => this.onPromptReply(entry.rpcId, reply));
     if (prior) {
@@ -551,19 +578,20 @@ export class AcpMachineHost {
 
   private steer(line: Json): void {
     const promptId = typeof line.uuid === "string" && line.uuid ? line.uuid : this.id();
-    this.asking = { line: { ...line, uuid: promptId }, seq: ++this.promptSeq, promptId, turn: this.latestPrompt()!, cancelled: false };
+    this.asking = { line: { ...line, uuid: promptId }, seq: ++this.promptSeq, promptId, turn: this.activeTurn()!, cancelled: false };
     this.call("_session/steering", { sessionId: this.sessionId, prompt: this.promptBlocks(line) }, reply => this.onSteerReply(reply));
   }
 
-  /** The reply is a receipt, never a turn's end: only the running session/prompt's reply is. */
+  /** The reply is a receipt, never a turn's end: only the running session/prompt's reply or goal completion is. */
   private onSteerReply(reply: Json): void {
     const asked = this.asking;
     if (!asked) return;
     this.asking = null;
     const injected = !reply.error && reply.result?.outcome === "injected";
-    const text: SteerText = { seq: asked.seq, promptId: asked.promptId, step: this.step, read: false };
+    const text: SteerText = { seq: asked.seq, promptId: asked.promptId, step: this.step, epoch: this.stepEpoch, read: false };
     const outcome = asked.turn.outcome;
-    if (injected && this.inFlight.has(asked.turn.rpcId)) asked.turn.steers.push(text);
+    const turnOpen = this.inFlight.has(asked.turn.rpcId) || this.goalRun === asked.turn;
+    if (injected && turnOpen) asked.turn.steers.push(text);
     else if (asked.cancelled) this.record(asked.promptId, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
     else if (injected && outcome?.is_error) this.record(asked.promptId, outcome);
     else if (injected) this.unread.push(text);
@@ -571,7 +599,7 @@ export class AcpMachineHost {
       asked.turn.noSteer = true;
       this.queue.unshift(asked.line);
     }
-    if (this.inFlight.size === 0) this.wake();
+    if (this.inFlight.size === 0 && !this.goalRun) this.wake();
     this.drain();
     this.settle();
     this.publish();
@@ -579,7 +607,7 @@ export class AcpMachineHost {
 
   /** One `prompt: []` turn for every stored text no turn read, before the rest of the queue. */
   private wake(): void {
-    if (this.asking || this.unread.length === 0) return;
+    if (this.asking || this.unread.length === 0 || this.goal?.status === "active" || this.goalRun !== null || this.goalCommand !== null || this.goalInterrupting) return;
     const texts = this.unread.splice(0);
     const last = texts.pop()!;
     const entry = this.sendPrompt({ uuid: last.promptId, message: { content: [] } });
@@ -596,7 +624,7 @@ export class AcpMachineHost {
   }
 
   private startGoalCommand(command: Pick<GoalCommand, "text" | "entry" | "reply">): void {
-    this.goalCommand = { ...command, sent: false, accepted: false, pushed: false, cancelled: false, priorId: null };
+    this.goalCommand = { ...command, rpcId: null, sent: false, accepted: false, pushed: false, cancelled: false, priorId: null };
     this.advanceGoal();
   }
 
@@ -605,8 +633,8 @@ export class AcpMachineHost {
     const command = this.goalCommand;
     if (!command) return;
     if (!command.sent) {
-      // The agent takes no goal command while a prompt is in flight, and pauses a stopped goal itself just after its answer.
-      if (!command.cancelled && (this.inFlight.size > 0 || this.goal?.status === "active")) return;
+      // Wait for any in-flight prompt, active goal run, or ongoing goal interrupt before sending the next goal command.
+      if (!command.cancelled && (this.inFlight.size > 0 || this.goal?.status === "active" || this.goalRun !== null || this.goalInterrupting)) return;
       if (command.cancelled || command.text === null) { this.endGoalCommand(command, null); return; }
       command.sent = true;
       command.priorId = this.goal?.id ?? null;
@@ -619,6 +647,7 @@ export class AcpMachineHost {
         this.settle();
         this.publish();
       }, { redactStream: !command.entry });
+      command.rpcId = rpcId;
       if (command.entry) command.entry.rpcId = rpcId;
       return;
     }
@@ -636,23 +665,151 @@ export class AcpMachineHost {
       this.stopGoalRun = command.sent;
       if (command.entry) this.complete(command.entry, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
       command.reply?.({ message: "cancelled", code: "goal_cancelled" });
-      this.joinGoal();
+      if (this.stopGoalRun && this.goal?.status === "active") {
+        this.stopGoalRun = false;
+        this.interruptGoalRun();
+      }
       return;
     }
-    if (!this.joinGoal(command.entry) && command.entry)
+    if (!this.joinGoal(command.entry, command.rpcId) && command.entry)
       this.complete(command.entry, { stop_reason: "end_turn", error: null, is_error: false, transport_error: false });
     command.reply?.(null);
   }
 
-  /** The agent runs a goal outside every prompt, where a cancel does nothing: `prompt: []` joins the run and is answered at its end. */
-  private joinGoal(line: InFlightPrompt | null = null): boolean {
-    if (this.goal?.status !== "active" || !this.ready || this.inFlight.size > 0 || this.asking || this.goalCommand) return false;
-    const entry = this.sendPrompt({ uuid: line?.promptId, message: { content: [] } });
-    if (line) entry.seq = line.seq;
-    else this.recordPromptText(entry.promptId, `[goal] ${this.goal.objective}`);
-    if (this.stopGoalRun) { entry.callerCancelled = true; this.notify("session/cancel", { sessionId: this.sessionId }); }
-    this.stopGoalRun = false;
+  /**
+   * OpenCode 2.7.0 runs an active goal autonomously outside `session/prompt` (and sending `prompt: []` injects an
+   * empty user turn into `session_inbox`). Track the run directly via `_meta[goal.meta]` using the command's rpcId.
+   */
+  private joinGoal(line: InFlightPrompt | null = null, rpcId: number | null = null): boolean {
+    if (this.goal?.status !== "active" || !this.ready || this.inFlight.size > 0 || this.goalRun !== null || this.asking || this.goalCommand || this.goalInterrupting) return false;
+    const entry = line ?? this.newPrompt({});
+    entry.rpcId = line?.rpcId || rpcId || 0;
+    entry.sessionId = this.sessionId;
+    if (!line) this.recordPromptText(entry.promptId, `[goal] ${this.goal.objective}`);
+    this.resetStep();
+    this.goalRun = entry;
+    if (this.stopGoalRun) {
+      this.stopGoalRun = false;
+      this.interruptGoalRun();
+    }
     return true;
+  }
+
+  /** Cancel pending permissions, send `/goal pause`, and when supported cycle `session/close` -> `session/resume`. */
+  private interruptGoalRun(onDone?: (error: Json | null) => void): void {
+    if (onDone) this.goalInterruptWaiters.push(onDone);
+    if (this.goalInterrupting) return;
+    if (this.exited || this.sessionId === null) {
+      const waiters = this.goalInterruptWaiters.splice(0);
+      for (const wait of waiters) wait({ message: "session exited" });
+      return;
+    }
+    this.goalInterrupting = true;
+    const kept: PendingEntry[] = [];
+    for (const entry of this.pending) {
+      if (entry.method === "session/request_permission") {
+        this.ports.toChild(JSON.stringify({ jsonrpc: "2.0", id: entry.rpcId, result: { outcome: { outcome: "cancelled" } } }));
+      } else {
+        kept.push(entry);
+      }
+    }
+    this.pending = kept;
+    if (this.goalRun) this.goalRun.callerCancelled = true;
+    this.settle();
+    const sessionId = this.sessionId;
+    const finish = (error: Json | null) => {
+      if (this.exited) return;
+      this.goalInterrupting = false;
+      this.resetStep();
+      if (this.goalRun) {
+        const run = this.goalRun;
+        this.goalRun = null;
+        this.complete(run, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
+      }
+      const waiters = this.goalInterruptWaiters.splice(0);
+      for (const wait of waiters) wait(error);
+      this.advanceGoal();
+      this.drain();
+      this.settle();
+      this.publish();
+    };
+    const pauseCmd = `${this.options.goal?.command ?? "/goal"} pause`;
+    this.call("session/prompt", { sessionId, prompt: [{ type: "text", text: pauseCmd }] }, pauseReply => {
+      if (this.exited) return;
+      const errMsg = String(pauseReply.error?.message ?? "");
+      const tolerated = !pauseReply.error
+        || /no goal to pause|not active|not running|no active goal|not paused/i.test(errMsg)
+        || this.goal?.status !== "active";
+      const pauseError = tolerated ? null : (pauseReply.error as Json);
+      const afterPause = () => {
+        if (this.exited) return;
+        if (!this.sessionCloseResume) { finish(pauseError); return; }
+        this.call("session/close", { sessionId }, closeReply => {
+          if (this.exited) return;
+          if (closeReply.error) { finish(closeReply.error as Json); return; }
+          this.call("session/resume", { sessionId, cwd: this.options.cwd, mcpServers: this.options.mcpServers ?? [] }, resumeReply => {
+            if (this.exited) return;
+            if (resumeReply.error) {
+              const resumeErrMsg = String(resumeReply.error.message ?? JSON.stringify(resumeReply.error));
+              this.goalInterrupting = false;
+              this.goalPauseWaiter = null;
+              this.resetStep();
+              if (this.goalRun) {
+                const run = this.goalRun;
+                this.goalRun = null;
+                this.complete(run, { stop_reason: null, error: resumeErrMsg, is_error: true, transport_error: true });
+              }
+              const waiters = this.goalInterruptWaiters.splice(0);
+              for (const wait of waiters) wait(resumeReply.error as Json);
+              if (this.goalCommand) {
+                const cmd = this.goalCommand;
+                this.goalCommand = null;
+                if (cmd.entry) this.complete(cmd.entry, { stop_reason: null, error: resumeErrMsg, is_error: true, transport_error: true });
+                cmd.reply?.(resumeReply.error as Json);
+              }
+              this.failOpen("session/resume", resumeReply.error);
+              return;
+            }
+            if (Array.isArray(resumeReply.result?.configOptions)) {
+              this.recordModeConfigIds(resumeReply.result.configOptions);
+              this.syncConfigOptions(resumeReply.result.configOptions);
+            }
+            finish(pauseError);
+          }, { redactStream: true });
+        }, { redactStream: true });
+      };
+      // OpenCode 2.7.0 replies to `/goal pause` before pushing `_meta["opencode/goal"]` status:"paused".
+      // Wait for that push before `session/close` detaches the session and drops pending updates.
+      if (!pauseReply.error && this.goal?.status === "active") {
+        this.goalPauseWaiter = afterPause;
+        return;
+      }
+      afterPause();
+    }, { redactStream: true });
+  }
+
+  private completeGoalRunIfEnded(): void {
+    const run = this.goalRun;
+    if (!run || this.goal?.status === "active" || this.goalInterrupting) return;
+    this.goalRun = null;
+    const status = this.goal?.status ?? null;
+    const reason = this.goal?.reason ?? null;
+    let outcome: TurnOutcome;
+    if (status === "complete") {
+      outcome = { stop_reason: "end_turn", error: null, is_error: false, transport_error: false };
+    } else if (run.callerCancelled) {
+      outcome = { stop_reason: "cancelled", error: null, is_error: false, transport_error: false };
+    } else if (status === "paused" && reason && /^The (?:session failed:|goal stopped after an error\b)/i.test(reason)) {
+      outcome = { stop_reason: null, error: reason, is_error: true, transport_error: false };
+    } else {
+      outcome = { stop_reason: "end_turn", error: null, is_error: false, transport_error: false };
+    }
+    if (!run.callerCancelled && !outcome.is_error) {
+      this.unread.push(...run.steers.filter(text => !text.read));
+      run.steers = run.steers.filter(text => text.read);
+    }
+    this.complete(run, outcome);
+    this.wake();
   }
 
   private onGoalPushed(value: unknown): void {
@@ -668,7 +825,14 @@ export class AcpMachineHost {
       command.pushed = argument === "clear" ? this.goal === null : argument === "resume" ? this.goal?.status === "active"
         : argument === "pause" ? this.goal?.status === "paused" : this.goal !== null && this.goal.id !== command.priorId;
     }
+    if (this.stopGoalRun && this.goal?.status !== "active") this.stopGoalRun = false;
+    if (this.goalPauseWaiter && this.goal?.status !== "active") {
+      const resume = this.goalPauseWaiter;
+      this.goalPauseWaiter = null;
+      resume();
+    }
     this.advanceGoal();
+    this.completeGoalRunIfEnded();
     this.joinGoal();
     this.drain();
     this.settle();
@@ -691,16 +855,27 @@ export class AcpMachineHost {
     const option = this.options.goal;
     const refuse = (code: string) => reply(false, { error: { code, message: code } });
     if (!option || !this.goalOffered) return refuse("native_goal_unsupported");
-    const running = this.goal?.status === "active" && this.inFlight.size > 0;
+    const running = this.goal?.status === "active" || this.goalRun !== null;
     const { action, objective } = request;
     if (action === "create" && this.goal !== null) return refuse(this.goal ? "goal_already_exists" : "native_goal_state_unread");
     if (action === "pause" && !running) return refuse("goal_not_active");
     if (action !== "create" && this.goal === null) return refuse("goal_missing");
     if (action === "resume" && this.goal && this.goal.status !== "paused") return refuse("goal_not_paused");
-    if (!this.ready || this.goalCommand || this.asking || this.queue.length > 0 || (this.inFlight.size > 0 && !running)) return refuse("goal_seat_busy");
-    if (running) this.control({ type: "control", request: { subtype: "cancel" } });
+    if (!this.ready || this.goalCommand || this.goalInterrupting || this.asking || this.queue.length > 0 || (this.inFlight.size > 0 && !running)) return refuse("goal_seat_busy");
+    if (action === "pause") {
+      if (this.inFlight.size > 0) this.control({ type: "control", request: { subtype: "cancel" } });
+      this.interruptGoalRun(error => { this.publish(); error ? reply(false, { error }) : reply(true, { result: { goal: this.goal } }); });
+      this.settle();
+      return;
+    }
+    if (running) {
+      if (this.inFlight.size > 0) this.control({ type: "control", request: { subtype: "cancel" } });
+      this.interruptGoalRun(error => {
+        if (error && this.goalCommand && !this.goalCommand.sent) this.endGoalCommand(this.goalCommand, error);
+      });
+    }
     this.startGoalCommand({
-      text: action === "pause" ? null : `${option.command} ${action === "create" || action === "edit" ? objective : action}`,
+      text: `${option.command} ${action === "create" || action === "edit" ? objective : action}`,
       entry: null,
       reply: error => { this.publish(); error ? reply(false, { error }) : reply(true, { result: { goal: this.goal } }); },
     });
@@ -803,15 +978,32 @@ export class AcpMachineHost {
   /** opencode acp: what shows that a step is running and can no longer read a text stored from now on. */
   private trackStep(update: Json | undefined): void {
     if (update?.sessionUpdate === "agent_message_chunk" || update?.sessionUpdate === "agent_thought_chunk") {
-      // A thought's ID is its step's ID plus `:reasoning:<n>`.
-      this.step = typeof update.messageId === "string" ? update.messageId.replace(/:reasoning:\d+$/, "") : null;
+      // A thought or text part's ID is its step's ID plus `:reasoning:<n>` or `:text:<n>`.
+      const msgStep = typeof update.messageId === "string" ? update.messageId.replace(/:(?:reasoning|text):\d+$/, "") : null;
+      if (this.stepEndedAfterTools || (msgStep !== null && msgStep !== this.step)) this.stepEpoch += 1;
+      this.stepEndedAfterTools = false;
+      this.step = msgStep;
       this.stepShown = true;
-      for (const text of this.latestPrompt()?.steers ?? []) if (this.step !== null && this.step !== text.step) text.read = true;
+      for (const text of this.activeTurn()?.steers ?? []) {
+        if (text.epoch < this.stepEpoch || (this.step !== null && this.step !== text.step)) text.read = true;
+      }
     } else if ((update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") && typeof update.toolCallId === "string") {
       if (update.status === "completed" || update.status === "failed") {
         // The step ends with its last tool: the next one has shown nothing yet.
-        if (this.openTools.delete(update.toolCallId) && this.openTools.size === 0) this.stepShown = false;
-      } else if (update.sessionUpdate === "tool_call" || update.status) this.openTools.add(update.toolCallId);
+        if (this.openTools.delete(update.toolCallId) && this.openTools.size === 0) {
+          this.stepShown = false;
+          this.stepEndedAfterTools = true;
+        }
+      } else if (update.sessionUpdate === "tool_call" || update.status) {
+        if (this.stepEndedAfterTools && this.openTools.size === 0) {
+          // A new tool-only step started without a text/thought chunk: earlier steers were already read.
+          this.stepEpoch += 1;
+          this.stepEndedAfterTools = false;
+          this.step = null;
+          for (const text of this.activeTurn()?.steers ?? []) if (text.epoch < this.stepEpoch) text.read = true;
+        }
+        this.openTools.add(update.toolCallId);
+      }
     }
   }
 
@@ -831,8 +1023,15 @@ export class AcpMachineHost {
         const goalCommand = this.goalCommand?.entry || this.goalCommand?.reply ? this.goalCommand : null;
         if (goalCommand) { goalCommand.cancelled = true; this.advanceGoal(); }
         for (const entry of this.inFlight.values()) entry.callerCancelled = true;
+        if (this.goalRun) this.goalRun.callerCancelled = true;
         if (this.sessionId === null || this.inFlight.size === 0) {
-          if (dropped.length > 0 || this.asking || goalCommand) {
+          if (this.goalRun && this.sessionId !== null) {
+            const promptId = this.activePromptId();
+            this.interruptGoalRun();
+            reply(true, { result: { cancelled: true, prompt_id: promptId, ...(dropped.length > 0 ? { dropped_queued: dropped.length } : {}) } });
+            return;
+          }
+          if (dropped.length > 0 || this.asking || goalCommand || this.goalInterrupting) {
             reply(true, { result: { cancelled: true, prompt_id: null, dropped_queued: dropped.length } });
           } else {
             reply(true, { result: { cancelled: false, reason: "no_active_turn" } });
@@ -952,7 +1151,7 @@ export class AcpMachineHost {
 
   /** The read after a load is no work of the seat's: it stays idle and only holds the queue. */
   private working(): boolean {
-    return this.inFlight.size > 0 || this.asking !== null || Boolean(this.goalCommand?.entry || this.goalCommand?.reply);
+    return this.inFlight.size > 0 || this.goalRun !== null || this.goalInterrupting || this.asking !== null || Boolean(this.goalCommand?.entry || this.goalCommand?.reply);
   }
 
   private settle(): void {
@@ -973,19 +1172,21 @@ export class AcpMachineHost {
   }
 
   private drain(): void {
-    if (this.goalUnread && this.goalOffered && this.ready && this.inFlight.size === 0 && !this.asking && !this.goalCommand) {
+    if (this.goalUnread && this.goalOffered && this.ready && this.inFlight.size === 0 && !this.goalRun && !this.asking && !this.goalCommand && !this.goalInterrupting) {
       this.goalUnread = false;
       this.startGoalCommand({ text: this.options.goal!.command, entry: null, reply: null });
     }
     // One steer call at a time, and nothing overtakes it: the texts keep the caller's order.
-    while (this.ready && this.sessionId !== null && this.pending.length === 0 && this.queue.length > 0 && !this.asking && !this.goalCommand) {
-      const turn = this.latestPrompt();
+    while (this.ready && this.sessionId !== null && this.pending.length === 0 && this.queue.length > 0 && !this.asking && !this.goalCommand && !this.goalInterrupting) {
+      const turn = this.activeTurn();
       const goal = turn ? null : this.typedGoal(this.queue[0]!);
       if (goal !== null) {
         this.startGoalCommand({ text: goal, entry: this.newPrompt(this.queue.shift()!), reply: null });
         this.settle();
-      } else if (!turn || this.options.steerCall === "session/prompt") this.sendPrompt(this.queue.shift()!);
-      else if (this.options.steerCall === "_session/steering" && !turn.noSteer && (this.stepShown || this.openTools.size > 0)) this.steer(this.queue.shift()!);
+      } else if (!turn || this.options.steerCall === "session/prompt") {
+        if (this.goalRun) break;
+        this.sendPrompt(this.queue.shift()!);
+      } else if (this.options.steerCall === "_session/steering" && !turn.noSteer && (this.stepShown || this.openTools.size > 0)) this.steer(this.queue.shift()!);
       else break;
     }
   }
@@ -1098,6 +1299,10 @@ export class AcpMachineHost {
     }
     this.inFlight.clear();
     const lost: TurnOutcome = { stop_reason: null, error: "ACP child process exited before queued prompt started", is_error: true, transport_error: true };
+    if (this.goalRun) { this.complete(this.goalRun, lost); this.goalRun = null; }
+    this.goalInterrupting = false;
+    this.goalPauseWaiter = null;
+    for (const wait of this.goalInterruptWaiters.splice(0)) wait({ message: lost.error });
     for (const text of this.unread.splice(0)) this.record(text.promptId, lost);
     if (this.asking) this.record(this.asking.promptId, lost);
     this.asking = null;

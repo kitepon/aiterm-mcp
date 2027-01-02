@@ -1487,6 +1487,26 @@ test('stdin end after an early answer waits for the resume behind it',{skip,time
  assert.equal(fs.existsSync(f.keys),false);
 });
 
+test('a client lost in the middle of a launch does not stop the launch',{skip,timeout:90000},async t=>{
+ const f=await hibernatedSlowResume(t);
+ const child=spawn(process.execPath,[fileURLToPath(new URL('../dist/index.js',import.meta.url))],{stdio:['pipe','pipe','inherit']});
+ t.after(()=>child.kill('SIGKILL'));
+ let exited=false;const exit=new Promise(resolve=>child.once('exit',()=>{exited=true;resolve();}));
+ const write=message=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',...message})+'\n');
+ write({id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'lost-test',version:'1'}}});
+ await new Promise(resolve=>child.stdout.once('data',resolve));
+ write({method:'notifications/initialized'});
+ write({id:2,method:'tools/call',params:{name:'agent_launch',arguments:{harness:'codex-cli',session_name:f.name}}});
+ while(resumeReason(f.name)!=='agent_resuming')await sleep(100);
+ // The connection drops: the next answer cannot be written, while stdin stays open.
+ child.stdout.destroy();
+ write({id:3,method:'ping'});
+ await sleep(5000);assert.equal(exited,false,'the process waits for the launch');
+ f.finishResume();
+ await exit;
+ assert.notEqual(resumeReason(f.name),'agent_resuming','the seat is not left resuming');
+});
+
 test('one seat-turns read takes every hibernated seat from a single session listing',{skip,timeout:90000},async t=>{
  const seats=[];
  for(let i=0;i<3;i++){const f=await fixture(t);assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');seats.push(f);}

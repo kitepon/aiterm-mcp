@@ -324,6 +324,37 @@ Tests: a `ps` that never answers: the send succeeds with one 10 s wait in total;
 
 The shared `process-start.ts` birth reader gives the bundled Windows helper (`native/process-start`, no PowerShell) a default 10000 ms per read, retaining explicit caller deadlines; the batched macOS/BSD `/bin/ps` read has the same 10000 ms default, and Linux reads `/proc` without a deadline; the once-per-send birth comparison on macOS bounds its `ps` to 1000 ms (`readProcessStartsAsync`); the synchronous reader remains for paths outside send, read, observe, list, launch and resume. It still returns null for unreadable identities. Managed creation and verification follow the [launch identity contract](launch-identity-input.md): a missing identity is distinct from a known replacement, and neither authorizes an operation on an unproven target.
 
+## Leaving after the client is gone
+
+The MCP process leaves once its client is gone: 2 s after stdout closes or fails, or after stdin ends and the answers are written (15 s at most). It does not leave while a terminal is being created for a launch or a resume (`withNativeSessionCreation`): first the CLI is typed or the creation is rolled back (a resume also finishes), so no empty shell stays. An abandoned `agent_wait` does not hold the process. There is no signal handler and no sweeper: a killed process leaves what it had.
+
+### Leaving function
+
+```mermaid
+flowchart LR
+  L[stdin ends / stdout closes or fails] --> C[closeNow: close the server, 2 s] --> Q{creation unsettled}
+  Q -->|yes| W[wait for it] --> Q
+  Q -->|no| X[exit]
+```
+
+### Leaving data flow
+
+```mermaid
+flowchart LR
+  N[withNativeSessionCreation] -->|promise of a creation still running| S[unsettled set] --> E[closeNow exit check]
+```
+
+### Leaving state
+
+```mermaid
+stateDiagram-v2
+  [*] --> Serving
+  Serving --> Leaving: client gone
+  Leaving --> Holding: grace over, creation unsettled
+  Holding --> Leaving: creations settled
+  Leaving --> [*]: grace over, none unsettled
+```
+
 ## 表示縮約
 
 `src/rtk.ts`の読取縮約はcontrol除去とshell frame除去後の観測済みtextを受ける。pytest・grep/rg・git status/log・既定filterを分類し、未知出力はnullでcaller側へ戻す。失敗/収集errorを成功へ畳まず、上限で省いた行やcommit件数を表示する。入力やstateを保存し直さず、推定token数が増える縮約は採用しない。raw出力・parent返送本文の保持とは別の表示面である。

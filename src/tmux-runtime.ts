@@ -95,10 +95,19 @@ export function hasVerifiedNativeSessionTarget(name: string): boolean {
   verifyNativeTarget(frame);
   return true;
 }
+const unsettledCreations = new Set<Promise<unknown>>();
+/** Creations whose CLI is still to be typed or rolled back: a server whose client is gone waits for them before it exits. */
+export function unsettledNativeCreations(): Promise<unknown>[] { return [...unsettledCreations]; }
 export function withNativeSessionCreation<T>(session: string | null, created: (receipt: NativeSessionReceipt) => void,
   verify: () => void, body: () => T): T {
   if (nativeTargets.getStore()) throw nativeTargetUnavailable("nested_creation");
-  return nativeTargets.run({ session, target: null, created, verify, issuance: { issued: false } }, body);
+  const result = nativeTargets.run({ session, target: null, created, verify, issuance: { issued: false } }, body);
+  if (result instanceof Promise) {
+    unsettledCreations.add(result);
+    const settled = () => { unsettledCreations.delete(result); };
+    result.then(settled, settled);
+  }
+  return result;
 }
 
 const CREATION_TOKEN_OPTION = "@aiterm_create_token";

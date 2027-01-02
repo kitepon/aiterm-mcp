@@ -1,0 +1,50 @@
+{
+  "id": "session-core-send-gate",
+  "version": "1",
+  "initial": "open",
+  "states": {
+    "open": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "One send call, in memory. Ends when the first byte is written, the send limit passes or the caller cancels (EXPIRE), or agent_stop raises the session stop epoch (STOP).",
+      "on": {
+        "WRITE": {
+          "target": "written"
+        },
+        "EXPIRE": {
+          "target": "expired"
+        },
+        "STOP": {
+          "target": "stopped"
+        }
+      }
+    },
+    "written": {
+      "type": "final",
+      "description": "The first write was admitted; neither the limit nor a stop refuses the send any more."
+    },
+    "expired": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Refused with AGENT_SEND_BUSY at every later gate. Ends with the send call.",
+      "on": {
+        "EXPIRE": {
+          "target": "expired"
+        }
+      }
+    },
+    "stopped": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Refused with AGENT_SEND_STOPPED at every later gate. Ends with the send call.",
+      "on": {
+        "STOP": {
+          "target": "stopped"
+        }
+      }
+    }
+  }
+}

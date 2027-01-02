@@ -16,13 +16,6 @@
       "png": true
     },
     {
-      "file": "close-interrupt.dot",
-      "width": 1716,
-      "height": 819,
-      "svg": true,
-      "png": true
-    },
-    {
       "file": "codex-relay.dot",
       "width": 995,
       "height": 873,
@@ -44,44 +37,9 @@
       "png": true
     },
     {
-      "file": "launch-identity-input.dot",
-      "width": 1161,
-      "height": 1189,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "lifecycle-states.dot",
-      "width": 1172,
-      "height": 1237,
-      "svg": true,
-      "png": true
-    },
-    {
       "file": "metadata-reader.dot",
       "width": 1624,
       "height": 501,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "model-configuration.dot",
-      "width": 868,
-      "height": 1012,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "native-runtime.dot",
-      "width": 1200,
-      "height": 920,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "observation-results.dot",
-      "width": 1701,
-      "height": 849,
       "svg": true,
       "png": true
     },
@@ -117,13 +75,6 @@
       "file": "runtime-errors.dot",
       "width": 2104,
       "height": 836,
-      "svg": true,
-      "png": true
-    },
-    {
-      "file": "send-admission.dot",
-      "width": 1683,
-      "height": 965,
       "svg": true,
       "png": true
     },

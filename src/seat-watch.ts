@@ -1,6 +1,9 @@
 // `pty_list` that waits: held agent rows, and which seat to read again (docs/architecture/seat-changes.md).
 import { createHash, randomUUID } from "node:crypto";
 import { fileStamp } from "./machine-stream-wait.js";
+import { loadMachine } from "./state-machine.js";
+
+const watchNext = loadMachine(new URL("./seat-watch.machine.json", import.meta.url));
 
 export interface WatchRow { session_id: string; harness: string | null; current_command: string; turn?: { state: string } | null; own_work?: OwnWorkCounts; [key: string]: unknown }
 interface OwnWorkCounts { processes: number | null; child_results: number | null; tasks: number | null }
@@ -68,7 +71,9 @@ class SeatWatch<R extends WatchRow> {
   private lastCall = Date.now();
   private timer: NodeJS.Timeout | undefined;
   private queue: Promise<unknown> = Promise.resolve();
-  dead = false;
+  private state = "none";
+  get dead(): boolean { return this.state === "ended"; }
+  private move(event: "READ_DONE" | "READ_FAILED" | "LOOK_FAILED" | "UNUSED"): void { this.state = watchNext(this.state, event) ?? this.state; }
 
   constructor(private readonly deps: SeatWatchDeps<R>, private readonly lookMs: number, private readonly end: () => void) {}
 
@@ -79,8 +84,8 @@ class SeatWatch<R extends WatchRow> {
     return run;
   }
 
-  private stop(error?: unknown): void {
-    this.dead = true;
+  private stop(event: "READ_FAILED" | "LOOK_FAILED" | "UNUSED", error?: unknown): void {
+    this.move(event);
     clearTimeout(this.timer);
     this.end();
     for (const wake of [...this.waiters]) wake(error);
@@ -89,8 +94,8 @@ class SeatWatch<R extends WatchRow> {
   private schedule(): void {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      if (!this.calls && Date.now() - this.lastCall >= IDLE_END_MS) { this.stop(); return; }
-      this.serial(() => this.look()).then(() => { if (!this.dead) this.schedule(); }, error => this.stop(error));
+      if (!this.calls && Date.now() - this.lastCall >= IDLE_END_MS) { this.stop("UNUSED"); return; }
+      this.serial(() => this.look()).then(() => { if (!this.dead) this.schedule(); }, error => this.stop("LOOK_FAILED", error));
     }, this.lookMs);
     this.timer.unref?.();
   }
@@ -109,7 +114,8 @@ class SeatWatch<R extends WatchRow> {
     try {
       let at = this.since(cursor);
       if (at === null) {
-        const whole = await this.serial(() => this.readAll()).catch(error => { this.stop(error); throw error; });
+        const whole = await this.serial(() => this.readAll()).catch(error => { this.stop("READ_FAILED", error); throw error; });
+        this.move("READ_DONE");
         if (!this.timer) this.schedule();
         return { ...whole, cursor: `${this.id}.${this.seq}`, full: true, gone: [] };
       }

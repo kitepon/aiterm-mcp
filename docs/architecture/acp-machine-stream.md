@@ -20,42 +20,9 @@
 
 ## 状態遷移
 
-```mermaid
-stateDiagram-v2
-  [*] --> starting: host 起動
-  starting --> idle: session/new・session/load 成功
-  starting --> exited: open 失敗
-  idle --> busy: user 送信
-  busy --> blocked: server request 受信
-  blocked --> busy: response（ターン中）
-  blocked --> idle: response・cancel
-  busy --> idle: session/prompt 終端応答（last_result コミット後）
-  starting --> exited: 子プロセス終了
-  idle --> exited: 子プロセス終了
-  busy --> exited: 子プロセス終了（transport_error）
-  blocked --> exited: 子プロセス終了
-  exited --> starting: 次回 wake
-```
-
-| 状態 | 入る事象 | 出る事象 |
-| --- | --- | --- |
-| starting | host 起動 | `initialize`（＋任意 `authenticate`）＋`session/new` / `session/load` 成功 → `idle`。失敗 → `exited` |
-| idle | session open 完了、`session/prompt` 終端応答（`pending` 空） | `user` 送信 → `busy` |
-| busy | 応答の無い `session/prompt` が1本以上 | server request 受信 → `blocked`。`session/prompt` 終端応答 → `last_result` コミット後に `idle`（またはキューの次ターン） |
-| blocked | server request（`pending` 先行公開） | `response` 受信または `cancel` による permission 取消 → `busy`（ターン中）または `idle` |
-| exited | open 失敗、または子プロセス終了（実行中 prompt があれば `transport_error: true` を記録） | 次回 wake で新起動 |
+hostがstate fileに書く状態と、その遷移は [`acp-seat-state.machine.json`](../../src/acp-seat-state.machine.json)（流れは `diagrams show acp_machine_host_send`）。`session/prompt` の終端応答は `last_result` をコミットしてから状態を進める。server request は `pending` を先に公開する。実行中の prompt がある子プロセス終了は `transport_error: true` を記録する。`exited` の席は次回 wake で新起動する。
 
 ## Grok subscription exhaustion
-
-```mermaid
-flowchart LR
-  CLI["grok agent stdio"] -->|"session/prompt error reply"| Host["acp-machine-host"]
-  Host -->|"raw reply, then prompt_completed"| Stream["acp-stream.jsonl"]
-  Stream -->|"from the dispatch cursor"| Wait["observeAcpDone"]
-  Wait --> Match{"isGrokFreeQuotaReply:\nsame rpc_id, code -32003,\nfree-usage marker"}
-  Match -->|yes| Evidence["error/acp_error + quota_exhaustion\n+ terminal boundary"]
-  Match -->|no| Plain["error/acp_error"]
-```
 
 The shared `observeAcpDone` reader follows the existing dispatch cursor in the launch stream. The host appends a raw `session/prompt` reply immediately before its `prompt_completed` row. The Grok matcher checks that the reply ID equals the completion's `rpc_id` and that the completion carries the bound session and a prompt ID. The error must carry xAI's explicit `subscription:free-usage-exhausted` detail with code `-32003`. The wait result keeps `error/acp_error` and adds the exhaustion evidence and its terminal boundary. A truncated stream, generic throttle, transport failure or context-usage update supplies no exhaustion evidence. The contract and recovery scope are in [Observation results](observation-results.md#subscription-exhaustion-evidence).
 

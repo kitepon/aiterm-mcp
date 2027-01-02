@@ -1,0 +1,25 @@
+{
+  "id": "agent-resume-restore",
+  "version": "1",
+  "initial": "fresh",
+  "states": {
+    "fresh": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No <session>.resume-restore.json: no restore was admitted for this checkpoint. Ends when the journal is published.",
+      "on": {
+        "JOURNAL": {
+          "target": "journaled"
+        }
+      }
+    },
+    "journaled": {
+      "type": "final",
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The journal names this checkpoint digest. A later run of the same checkpoint only writes the missing records; another digest is refused. Ends when the seat is closed."
+    }
+  }
+}

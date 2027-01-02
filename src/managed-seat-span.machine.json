@@ -1,0 +1,81 @@
+{
+  "id": "session-core-managed-seat-span",
+  "version": "1",
+  "initial": "unseen",
+  "states": {
+    "unseen": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No saved record for this launch binding (span.json). Ends with the first busy or ready frame that is accepted.",
+      "on": {
+        "BUSY": {
+          "target": "working"
+        },
+        "CLOSED": {
+          "target": "no_span"
+        },
+        "READY_FRAME": {
+          "target": "no_span"
+        }
+      }
+    },
+    "working": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A span is open and the last frame was busy. Ends with an accepted ready frame or a recorded end of the turn (CLOSED).",
+      "on": {
+        "BUSY": {
+          "target": "working"
+        },
+        "CLOSED": {
+          "target": "no_span"
+        },
+        "READY_FRAME": {
+          "target": "settling"
+        }
+      }
+    },
+    "settling": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A span is open and a ready frame started the settle clock (250 ms). Ends with SETTLED, BUSY or CLOSED.",
+      "on": {
+        "BUSY": {
+          "target": "working"
+        },
+        "CLOSED": {
+          "target": "no_span"
+        },
+        "READY_FRAME": {
+          "target": "settling"
+        },
+        "SETTLED": {
+          "target": "no_span"
+        }
+      }
+    },
+    "no_span": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No open span; the record keeps the terminal, the settle clock and where the next span's words begin. Ends with BUSY.",
+      "on": {
+        "BUSY": {
+          "target": "working"
+        },
+        "CLOSED": {
+          "target": "no_span"
+        },
+        "READY_FRAME": {
+          "target": "no_span"
+        },
+        "SETTLED": {
+          "target": "no_span"
+        }
+      }
+    }
+  }
+}

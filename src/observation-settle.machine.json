@@ -1,0 +1,57 @@
+{
+  "id": "session-core-observation-settle",
+  "version": "1",
+  "initial": "first_read",
+  "states": {
+    "first_read": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "pty_observe on the worker thread: launch, lifecycle state and pane are read before and after the observation.",
+      "on": {
+        "SAME": {
+          "target": "accepted"
+        },
+        "CHANGED": {
+          "target": "second_read"
+        }
+      }
+    },
+    "second_read": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The identity changed during the first read; the result was dropped. Ends with the second comparison.",
+      "on": {
+        "SAME": {
+          "target": "accepted"
+        },
+        "CHANGED": {
+          "target": "third_read"
+        }
+      }
+    },
+    "third_read": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Last read. Ends with the third comparison.",
+      "on": {
+        "SAME": {
+          "target": "accepted"
+        },
+        "CHANGED": {
+          "target": "gave_up"
+        }
+      }
+    },
+    "accepted": {
+      "type": "final",
+      "description": "The observation, or its own error, is answered."
+    },
+    "gave_up": {
+      "type": "final",
+      "description": "Answered with the error: Cannot get the pane activity observation."
+    }
+  }
+}

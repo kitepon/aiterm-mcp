@@ -62,55 +62,13 @@ Why a look every 2 s and not file events: 300 stamps take 0.25 ms (main-server, 
 
 Known limits: a screen seat that starts a turn by itself and writes nothing yet is seen at its first record. A start or end is seen up to 2 s late, and up to 5 s late where only the screen or the rollout shows it; the read itself comes on top. Reading the end of one managed turn takes about 0.6 s (0.3 s of it is the settle pause of `readManagedSeatTurn`), one seat after another, so when 7 turns end within a few seconds the last is seen up to 10 s late.
 
-### Function
+### Function and data flow
 
-```mermaid
-flowchart LR
-  C[caller] -->|"cursor, wait_ms"| L[pty_list]
-  L --> W["seat watch: held rows, sequence"]
-  L -->|"no wait_ms"| A[listSessionsResult + withSeatFacts]
-  W -->|"first read"| A
-  W -->|"seats with a reason"| N["terminal list, rows of those seats"]
-  W -->|"seats with a reason"| T[readSeatTurns worker]
-  W -->|"seats with work"| O[seatOwnWork]
-  F["every 2 s: file stamps, signal 0"] --> W
-  L -.->|remote| R["the terminal's pty_list"]
-```
-
-### Data flow
-
-```mermaid
-sequenceDiagram
-  participant B as caller
-  participant A as Aiterm
-  participant S as seat files
-  B->>A: include, wait_ms
-  A-->>B: full list, cursor c1
-  B->>A: cursor c1, wait_ms
-  S->>A: state busy
-  A->>A: read that seat
-  A-->>B: its row, cursor c2
-  B->>A: cursor c2, wait_ms
-  Note over A: 30 s, nothing
-  A-->>B: no rows, cursor c2
-  Note over B,A: Aiterm restarts
-  B->>A: cursor c2, wait_ms
-  A-->>B: full list, cursor d1
-```
+View [session_core_seat_watch](modules/session-core/module.c4).
 
 ### States of the watch
 
-| State | Event | Next | Effect |
-|---|---|---|---|
-| none | call with `wait_ms` | reading | full read |
-| reading | read done | held | waiting calls answer `full: true` |
-| reading | read failed | none | the call fails as `pty_list` does today |
-| held | look finds a reason for a seat | held | read that seat; row differs: new sequence, waiting calls answer |
-| held | turn not readable just now | held | row kept, read again in 5 s; still not readable: the row changes to `turn: null` |
-| held | call, cursor older than held | held | answers at once with the rows changed since |
-| held | call, cursor current | held | waits for a change, `wait_ms` or cancel |
-| held | the list cannot be read | none | waiting calls fail as `pty_list` does today; the next call reads in full |
-| held | 60 s without a call | none | the timer ends |
+[seat-watch.machine.json](../../src/seat-watch.machine.json). In a held watch a seat with a reason is read again and a changed row answers the waiting calls; a turn that is not readable keeps its row once and is read again in 5 s, then becomes `turn: null`. A call with an older cursor is answered at once; a current cursor waits for a change, `wait_ms` or cancel. A failed read or look fails the waiting calls, and the next call reads in full. After 60 s without a call the watch ends.
 
 Nothing is stored on disk. A restart begins at none, and the caller's cursor is then unknown.
 

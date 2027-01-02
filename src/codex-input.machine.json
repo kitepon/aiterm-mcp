@@ -1,0 +1,64 @@
+{
+  "id": "codex-input",
+  "version": "1",
+  "initial": "opening",
+  "description": "Where a user line goes: queued until the thread is open and no turn/start is out.",
+  "states": {
+    "opening": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "user lines queue; ends when thread/start, resume or fork answers with a thread",
+      "on": {
+        "THREAD_OPENED": {
+          "target": "free"
+        }
+      }
+    },
+    "free": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "a user line is sent at once; ends when a turn/start is sent",
+      "on": {
+        "TURN_START_SENT": {
+          "target": "starting"
+        }
+      }
+    },
+    "starting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "user lines queue; ends when turn/start answers",
+      "on": {
+        "TURN_START_SENT": {
+          "target": "starting"
+        },
+        "INTERRUPT": {
+          "target": "starting_stop"
+        },
+        "TURN_START_ANSWERED": {
+          "target": "free"
+        }
+      }
+    },
+    "starting_stop": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "an interrupt is held for the turn that is starting; ends when turn/start answers",
+      "on": {
+        "TURN_START_SENT": {
+          "target": "starting_stop"
+        },
+        "INTERRUPT": {
+          "target": "starting_stop"
+        },
+        "TURN_START_ANSWERED": {
+          "target": "free"
+        }
+      }
+    }
+  }
+}

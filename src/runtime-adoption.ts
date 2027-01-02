@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { writeExecutionCheckpoint } from "./execution-checkpoint.js";
+import { loadMachine } from "./state-machine.js";
 import { RUNTIME_ADOPTION_ABI, decideRuntimeOverlap, type RuntimeOverlapDecision } from "./runtime-compatibility.js";
 
 export const RUNTIME_ADOPTION_SCHEMA = RUNTIME_ADOPTION_ABI;
@@ -21,6 +22,7 @@ export class RuntimeAdoptionError extends Error {
     | "RUNTIME_ADOPTION_UNSUPPORTED" | "RUNTIME_ADOPTION_UNAVAILABLE" | "RUNTIME_ADOPTION_NOT_SERVING") { super(code); }
 }
 
+const adoptionNext = loadMachine(new URL("./runtime-adoption.machine.json", import.meta.url));
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const token = (value: unknown): string => {
   if (typeof value !== "string" || !TOKEN.test(value)) throw new RuntimeAdoptionError("RUNTIME_ADOPTION_INVALID");
@@ -64,12 +66,15 @@ export interface RuntimeAdoptionHooks {
 }
 
 export function createRuntimeAdoption(config: RuntimeAdoptionConfig, hooks: RuntimeAdoptionHooks) {
-  let state: RuntimeAdoptionState = config.mode;
+  // "prepared" is a standby holding an overlap decision; callers only see "standby".
+  let state: RuntimeAdoptionState | "prepared" = config.mode;
+  const shown = (): RuntimeAdoptionState => state === "prepared" ? "standby" : state;
+  const move = (event: string) => { state = (adoptionNext(state, event) ?? state) as typeof state; };
   let prepared: { expected: string; decision: RuntimeOverlapDecision } | null = null;
   let retirement: Promise<void> | null = null;
   let serial: Promise<unknown> = Promise.resolve();
   const inflight = new Set<Promise<unknown>>();
-  const identity = () => ({ schema: RUNTIME_ADOPTION_SCHEMA, generation: config.generation, scope: config.scope, state });
+  const identity = () => ({ schema: RUNTIME_ADOPTION_SCHEMA, generation: config.generation, scope: config.scope, state: shown() });
   const serialize = <T>(work: () => T | Promise<T>): Promise<T> => {
     const next = serial.then(work, work);
     serial = next.catch(() => undefined);
@@ -78,12 +83,13 @@ export function createRuntimeAdoption(config: RuntimeAdoptionConfig, hooks: Runt
 
   function prepare(input: { expected?: unknown; live?: unknown }) {
     return serialize(() => {
-      if (state !== "standby") throw new RuntimeAdoptionError("RUNTIME_ADOPTION_STATE");
+      if (shown() !== "standby") throw new RuntimeAdoptionError("RUNTIME_ADOPTION_STATE");
       const expected = token(input.expected);
       let decision: RuntimeOverlapDecision;
       try { decision = decideRuntimeOverlap(hooks.declaration(), input.live as unknown[]); }
       catch { throw new RuntimeAdoptionError("RUNTIME_ADOPTION_INVALID"); }
       prepared = decision.supported ? { expected, decision } : null;
+      move(decision.supported ? "supported" : "refused");
       return { ...identity(), action: "prepare" as const, expected, overlap: decision };
     });
   }
@@ -94,11 +100,11 @@ export function createRuntimeAdoption(config: RuntimeAdoptionConfig, hooks: Runt
       const existing = readActivationRecord(config, jobId);
       if (existing) {
         if (existing.candidate !== config.generation || existing.expected !== expected) throw new RuntimeAdoptionError("RUNTIME_ADOPTION_CONFLICT");
-        if (state === "standby") { state = "active"; try { hooks.onActivate?.(); } catch { /* lazy per request */ } }
+        if (shown() === "standby") { move("recorded"); try { hooks.onActivate?.(); } catch { /* lazy per request */ } }
         if (state !== "active") throw new RuntimeAdoptionError("RUNTIME_ADOPTION_STATE");
         return { ...identity(), action: "activate" as const, disposition: "activated" as const, record: existing };
       }
-      if (state !== "standby") throw new RuntimeAdoptionError("RUNTIME_ADOPTION_STATE");
+      if (shown() !== "standby") throw new RuntimeAdoptionError("RUNTIME_ADOPTION_STATE");
       if (!prepared || prepared.expected !== expected) throw new RuntimeAdoptionError("RUNTIME_ADOPTION_UNSUPPORTED");
       const record: RuntimeActivationRecord = { schema: RUNTIME_ADOPTION_SCHEMA, job_id: jobId, scope: config.scope,
         expected, candidate: config.generation, common_formats: prepared.decision.common_formats, phase: "activated" };
@@ -107,7 +113,7 @@ export function createRuntimeAdoption(config: RuntimeAdoptionConfig, hooks: Runt
       catch { throw new RuntimeAdoptionError("RUNTIME_ADOPTION_UNAVAILABLE"); }
       // Durable before ACK. A failed directory flush may still leave the record visible: status decides.
       try { writeExecutionCheckpoint(file, record); } catch { throw new RuntimeAdoptionError("RUNTIME_ADOPTION_UNAVAILABLE"); }
-      state = "active";
+      move("activate");
       try { hooks.onActivate?.(); } catch { /* lazy per request */ }
       return { ...identity(), action: "activate" as const, disposition: "activated" as const, record };
     });
@@ -122,17 +128,17 @@ export function createRuntimeAdoption(config: RuntimeAdoptionConfig, hooks: Runt
 
   function retire() {
     retirement ??= serialize(async () => {
-      state = "retiring";
+      move("retire");
       // Real handler completion, not client cancellation. New ordinary requests are refused meanwhile.
       while (inflight.size) await Promise.allSettled([...inflight]);
       await hooks.onRetire();
-      state = "retired";
+      move("closed");
     }).catch(error => { retirement = null; throw error; });
     return retirement.then(() => ({ ...identity(), action: "retire" as const, owner_closed: true }));
   }
 
   return {
-    get state() { return state; },
+    get state() { return shown(); },
     config: Object.freeze({ ...config }),
     /** Ordinary tools only while active. Standby/retiring never mutate production state. */
     admit() { if (state !== "active") throw new RuntimeAdoptionError("RUNTIME_ADOPTION_NOT_SERVING"); },

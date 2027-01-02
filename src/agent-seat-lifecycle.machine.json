@@ -1,0 +1,56 @@
+{
+  "id": "agent-seat-lifecycle",
+  "version": "1",
+  "initial": "running",
+  "states": {
+    "running": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No <launch>.lifecycle.json: the seat is not being stopped. Ends when an idle check or an explicit hibernate begins (BEGIN), or when session-core records a seat lost with a restart (RESTART_HIBERNATE).",
+      "on": {
+        "BEGIN": {
+          "target": "stopping"
+        },
+        "RESTART_HIBERNATE": {
+          "target": "hibernated"
+        }
+      }
+    },
+    "stopping": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Record state \"stopping\", no stop signal known to be issued. A failure here cancels the record (CANCEL). A record left here by a process that died stays until session-core proves the pane is gone and writes hibernated (FINISH).",
+      "on": {
+        "EFFECT_ISSUED": {
+          "target": "effect_issued"
+        },
+        "CANCEL": {
+          "target": "running"
+        },
+        "FINISH": {
+          "target": "hibernated"
+        }
+      }
+    },
+    "effect_issued": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Record state still \"stopping\", the stop signal was issued. A failure here answers stop_unconfirmed and keeps the record; it ends when the exit is confirmed (FINISH).",
+      "on": {
+        "FINISH": {
+          "target": "hibernated"
+        }
+      }
+    },
+    "hibernated": {
+      "type": "final",
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Record state \"hibernated\". Ends only when a resume publishes a new launch, which has its own record, or the seat is closed."
+    }
+  }
+}

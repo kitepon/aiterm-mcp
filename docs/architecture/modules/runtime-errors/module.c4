@@ -1,6 +1,9 @@
 model {
   runtime-errors = module 'Runtime errors' {
     description 'Records product failures on disk and reports them.'
+
+    p_runtime_error_os = port 'runtime-error-os' { metadata { entry 'src/runtime-error-os.ts' } }
+    p_runtime_error_store = port 'runtime-error-store' { metadata { entry 'src/runtime-error-store.ts' } }
   }
 }
 

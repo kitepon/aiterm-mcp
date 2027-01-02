@@ -1,0 +1,60 @@
+{
+  "id": "session-core-startup-input",
+  "version": "1",
+  "initial": "sampled",
+  "states": {
+    "sampled": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The screen was sampled during startup and the wait ended. Decided at once: ready or a selectable steer, a known screen with an answer, a screen that may leave by itself while the ready budget lasts, or neither.",
+      "on": {
+        "READY": {
+          "target": "input_ready"
+        },
+        "ANSWERABLE": {
+          "target": "answering"
+        },
+        "LEAVES_BY_ITSELF": {
+          "target": "waiting_out"
+        },
+        "UNANSWERABLE": {
+          "target": "unanswered"
+        }
+      }
+    },
+    "answering": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The keys of the harness startup action are being sent. Ends when they are sent and the screen is sampled again, or the selection does not move.",
+      "on": {
+        "KEYS_SENT": {
+          "target": "sampled"
+        },
+        "SELECTION_STUCK": {
+          "target": "unanswered"
+        }
+      }
+    },
+    "waiting_out": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting for an unanswered blocking screen to leave. Ends at the next sample, at most the rest of the ready budget.",
+      "on": {
+        "SAMPLED": {
+          "target": "sampled"
+        }
+      }
+    },
+    "unanswered": {
+      "type": "final",
+      "description": "Startup is reported blocked with the reason of the last screen."
+    },
+    "input_ready": {
+      "type": "final",
+      "description": "The composer (or a steerable running turn) was seen; the pane process is still checked before the prompt is written."
+    }
+  }
+}

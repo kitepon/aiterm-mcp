@@ -1,0 +1,38 @@
+{
+  "id": "agent-configuration-lock",
+  "version": "1",
+  "initial": "unlocked",
+  "states": {
+    "unlocked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No <launch>.configuration-lock.json: any caller may change model and effort. Ends when the launcher locks with its key.",
+      "on": {
+        "LOCK": {
+          "target": "locked"
+        },
+        "UNLOCK": {
+          "target": "unlocked"
+        },
+        "MODEL_INPUT": {
+          "target": "unlocked"
+        }
+      }
+    },
+    "locked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The key hash is saved: input that changes model or effort is refused (no MODEL_INPUT transition) and agent_configure needs the key. Ends by unlock with the key, or when the seat is closed or relaunched.",
+      "on": {
+        "LOCK": {
+          "target": "locked"
+        },
+        "UNLOCK": {
+          "target": "unlocked"
+        }
+      }
+    }
+  }
+}

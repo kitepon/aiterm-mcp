@@ -1,0 +1,46 @@
+{
+  "id": "native-runtime-shared-read",
+  "version": "1",
+  "initial": "idle",
+  "states": {
+    "idle": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No run is in flight. Ends when a caller arrives.",
+      "on": {
+        "call": {
+          "target": "running"
+        }
+      }
+    },
+    "running": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "One run is in flight. Ends when it settles or another caller arrives.",
+      "on": {
+        "call": {
+          "target": "queued"
+        },
+        "ended": {
+          "target": "idle"
+        }
+      }
+    },
+    "queued": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Callers wait for the next run; it starts when the one in flight settles.",
+      "on": {
+        "call": {
+          "target": "queued"
+        },
+        "start": {
+          "target": "running"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "id": "session-core-initial-prompt",
+  "version": "1",
+  "initial": "none",
+  "states": {
+    "none": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A seat launched without a startup prompt. Ends when a startup prompt is given (PREPARE) or the seat is closed.",
+      "on": {
+        "PREPARE": {
+          "target": "not_sent"
+        }
+      }
+    },
+    "not_sent": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The prompt is being prepared, or was refused before it was written. Ends with SUBMITTED, FAILED, another PREPARE or close.",
+      "on": {
+        "PREPARE": {
+          "target": "not_sent"
+        },
+        "SUBMITTED": {
+          "target": "pending"
+        },
+        "FAILED": {
+          "target": "failed"
+        }
+      }
+    },
+    "pending": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Submitted; a normal pty_send is refused. Ends when a completion of the startup turn is read (COMPLETED) or the send is judged failed. A saved value \"sent\" from an older Aiterm is looked up as pending.",
+      "on": {
+        "COMPLETED": {
+          "target": "done"
+        },
+        "FAILED": {
+          "target": "failed"
+        }
+      }
+    },
+    "done": {
+      "type": "final",
+      "description": "The startup turn ended; a second startup prompt is refused."
+    },
+    "failed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Sending failed. A normal send is not refused. Ends with another PREPARE or close.",
+      "on": {
+        "PREPARE": {
+          "target": "not_sent"
+        }
+      }
+    }
+  }
+}

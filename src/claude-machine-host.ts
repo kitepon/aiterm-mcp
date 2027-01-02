@@ -13,6 +13,11 @@ import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { CLAUDE_MACHINE_FLAGS, type ClaudeMachineState, type ClaudeMachineReason, type ClaudeMachineStateFile, type ClaudeMachinePending, type MachineAppliedSettings } from "./claude-machine.js";
 import { writeMachineStateFile } from "./machine-state-file.js";
+import { loadMachine } from "./state-machine.js";
+
+const seatNext = loadMachine(new URL("./claude-seat-state.machine.json", import.meta.url));
+const turnNext = loadMachine(new URL("./claude-turn.machine.json", import.meta.url));
+const processNext = loadMachine(new URL("./claude-process.machine.json", import.meta.url));
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -89,7 +94,7 @@ export class ClaudeMachineHost {
   private streamBytes = 0;
   private exited = false;
   private startupPolicyRefusal = false; // the last result is claude's "could not read the organization policy" refusal of a resume
-  private turnOpen = false; // a result is still owed for something claude accepted or started
+  private turn = "closed"; // claude-turn.machine.json: open while a result is still owed
   private owed = new Set<string>(); // uuids of user messages sent that no result has covered yet
   private unnamed = 0; // the same for user lines sent without a uuid
   private startedCommands = new Set<string>(); // command_lifecycle started since the last result
@@ -112,6 +117,16 @@ export class ClaudeMachineHost {
   constructor(private readonly ports: ClaudeMachineHostPorts, private readonly options: ClaudeMachineHostOptions = {}) {
     this.id = ports.id ?? (() => randomUUID());
     this.now = ports.now ?? (() => new Date().toISOString());
+  }
+
+  private get turnOpen(): boolean { return this.turn === "open"; }
+
+  private moveTurn(event: string): void { this.turn = turnNext(this.turn, event) ?? this.turn; }
+
+  /** Takes the next seat state from claude-seat-state.machine.json; an event it does not draw changes nothing. */
+  private move(event: string, reason: ClaudeMachineReason | null = null): void {
+    const next = seatNext(this.state, event) as ClaudeMachineState | undefined;
+    if (next) this.set(next, reason);
   }
 
   private get awaiting(): number { return this.owed.size + this.unnamed; }
@@ -182,7 +197,7 @@ export class ClaudeMachineHost {
       this.settingsOwed.add(String(line!.request_id));
     }
     this.ports.toClaude(raw);
-    if (line?.type === "user") { this.beginTurn(); this.owe(line.uuid); this.turnOpen = true; if (this.pending.length === 0) this.set("busy"); }
+    if (line?.type === "user") { this.beginTurn(); this.owe(line.uuid); this.moveTurn("INPUT_SENT"); if (this.pending.length === 0) this.move("INPUT_SENT"); }
     else if (line?.type === "control_request") {
       const req = line.request as Json | undefined;
       if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
@@ -234,10 +249,10 @@ export class ClaudeMachineHost {
   private settleAfterAnswer(): void {
     if (this.pending.length > 0) {
       const next = this.pending[0];
-      this.set("blocked", next.subtype === "elicitation" || next.tool_name === "AskUserQuestion" ? "unknown_dialog" : "tool_approval");
+      this.move("REQUEST_WAITS", next.subtype === "elicitation" || next.tool_name === "AskUserQuestion" ? "unknown_dialog" : "tool_approval");
       return;
     }
-    this.set(this.turnOpen || this.stopHooks.size > 0 ? "busy" : "idle");
+    this.move(this.turnOpen || this.stopHooks.size > 0 ? "ANSWERED_TURN_GOES_ON" : "TURN_SETTLED");
   }
 
   private append(line: string): void {
@@ -282,14 +297,14 @@ export class ClaudeMachineHost {
       const tool = String(ctrlReq!.tool_name ?? "");
       this.pending = [...this.pending, { request_id: String(event!.request_id), subtype: "can_use_tool", tool_name: tool || null,
         stream_offset: lineStart, stream_end: lineStart + Buffer.byteLength(raw) + 1 }];
-      this.set("blocked", tool === "AskUserQuestion" ? "unknown_dialog" : "tool_approval");
+      this.move("REQUEST_WAITS", tool === "AskUserQuestion" ? "unknown_dialog" : "tool_approval");
       this.publish();
     } else if (isElicitation) {
       // MCP elicitation requests require caller input; never auto-answer them.
       const server = String(ctrlReq!.mcp_server_name ?? ctrlReq!.server_name ?? "");
       this.pending = [...this.pending, { request_id: String(event!.request_id), subtype: "elicitation", tool_name: server || null,
         stream_offset: lineStart, stream_end: lineStart + Buffer.byteLength(raw) + 1 }];
-      this.set("blocked", "unknown_dialog");
+      this.move("REQUEST_WAITS", "unknown_dialog");
       this.publish();
     }
     this.append(raw);
@@ -321,9 +336,9 @@ export class ClaudeMachineHost {
             this.ports.toClaude(JSON.stringify({ type: "control_request", request_id: `host-${this.id()}`,
               request: { subtype: "set_max_thinking_tokens", max_thinking_tokens: null, thinking_display: "summarized" } }));
             this.askSettings();
-            this.set("idle");
+            this.move("INITIALIZED");
             if (this.firstPrompt !== null) { const text = this.firstPrompt; this.firstPrompt = null; this.sendUser(text); }
-          } else { this.exited = true; this.set("exited"); }
+          } else { this.exited = true; this.move("INITIALIZE_REFUSED"); }
         }
         return;
       }
@@ -365,7 +380,8 @@ export class ClaudeMachineHost {
         return;
       }
       case "assistant": case "stream_event": case "user": {
-        if (event.type !== "user" && (this.state === "idle" || this.state === "starting")) { this.turnOpen = true; this.set("busy"); }
+        const next = event.type !== "user" ? seatNext(this.state, "CLAUDE_ANSWERS") as ClaudeMachineState | undefined : undefined;
+        if (next) { this.moveTurn("CLAUDE_ANSWERS"); this.set(next); }
         return;
       }
       case "result": {
@@ -377,11 +393,11 @@ export class ClaudeMachineHost {
           && Array.isArray(event.errors) && event.errors.some((e: unknown) => TRANSIENT_POLICY_READ.test(String(e)));
         this.askSettings(); // a turn can change settings too ("/effort ultracode" is a user line)
         this.cover(covered);
-        this.turnOpen = this.awaiting > 0;
+        this.moveTurn(this.awaiting > 0 ? "RESULT_OWES_MORE" : "RESULT_COVERS_ALL");
         if (this.startupPolicyRefusal && this.state === "starting" && this.inputBytes === 0) { this.publish(); return; } // claude exits next; the seat never looks idle
         // Independent MCP elicitations can outlive an unrelated user turn; keep them pending until answered, cancelled, or exit.
         this.pending = this.pending.filter(p => p.subtype === "elicitation");
-        if (this.pending.length > 0) this.set("blocked", "unknown_dialog");
+        if (this.pending.length > 0) this.move("REQUEST_WAITS", "unknown_dialog");
         else this.settle();
         this.publish();
         return;
@@ -392,7 +408,7 @@ export class ClaudeMachineHost {
 
   private sendUser(text: string): void {
     const uuid = this.id();
-    this.beginTurn(); this.owe(uuid); this.turnOpen = true; this.set("busy");
+    this.beginTurn(); this.owe(uuid); this.moveTurn("INPUT_SENT"); this.move("INPUT_SENT");
     this.ports.toClaude(JSON.stringify({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid }));
   }
 
@@ -403,7 +419,7 @@ export class ClaudeMachineHost {
   /** Idle only once the turn's result is in AND its Stop hooks have answered: Throughline has recorded the turn by then. */
   private settle(): void {
     if (this.turnOpen || this.stopHooks.size > 0 || this.pending.length > 0) return;
-    this.set("idle");
+    this.move("TURN_SETTLED");
   }
 
   /** True when the child died at startup on the transient policy-read refusal with nothing of the caller's sent: the caller starts the same
@@ -412,13 +428,13 @@ export class ClaudeMachineHost {
     if (this.exited) return false;
     if (canRetry && this.startupPolicyRefusal && this.inputBytes === 0 && this.awaiting === 0) {
       this.startupPolicyRefusal = false;
-      this.state = "starting"; this.reason = null; this.pending = []; this.lastResult = null; this.turnOpen = false; this.stopHooks.clear(); this.startedCommands.clear();
+      this.state = (seatNext(this.state, "RESTART") ?? this.state) as ClaudeMachineState; this.reason = null; this.pending = []; this.lastResult = null; this.moveTurn("RESTART"); this.stopHooks.clear(); this.startedCommands.clear();
       this.applied = null; this.settingsAsk = null; this.settingsOwed.clear();
       this.publish();
       return true;
     }
     this.exited = true;
-    this.state = "exited"; this.reason = null; this.pending = [];
+    this.state = (seatNext(this.state, "CHILD_EXITED") ?? this.state) as ClaudeMachineState; this.reason = null; this.pending = [];
     this.publish();
     return false;
   }
@@ -441,7 +457,8 @@ async function main(): Promise<void> {
   const extra = ["--replay-user-messages", "--include-partial-messages"].filter(flag => args.has(flag));
   const spawnClaude = (): ChildProcess => spawn(bin, [...rest.filter(a => a !== ""), ...CLAUDE_MACHINE_FLAGS, ...extra], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
   let child = spawnClaude();
-  let retries = 0, restarting = false, stopping = false;
+  let retries = 0, claude = "running"; // claude-process.machine.json
+  const moveClaude = (event: string): void => { claude = processNext(claude, event) ?? claude; };
   let restartTimer: NodeJS.Timeout | null = null;
   const isResume = rest.includes("--resume");
   const streamFd = fs.openSync(streamFile, "a", 0o600);
@@ -458,9 +475,9 @@ async function main(): Promise<void> {
     c.stdin!.on("error", () => {});
     createInterface({ input: c.stdout! }).on("line", line => host.onChildLine(line));
     c.on("exit", code => {
-      if (isResume && !stopping && host.onChildExit(true)) {
-        restarting = true; retries++;
-        restartTimer = setTimeout(() => { restartTimer = null; if (stopping) return; child = spawnClaude(); attach(child); restarting = false; host.start(); }, startupRetryDelayMs(retries));
+      if (isResume && claude !== "stopping" && host.onChildExit(true)) {
+        moveClaude("POLICY_REFUSAL_EXIT"); retries++;
+        restartTimer = setTimeout(() => { restartTimer = null; if (claude === "stopping") return; child = spawnClaude(); attach(child); moveClaude("BACKOFF_OVER"); host.start(); }, startupRetryDelayMs(retries));
         return;
       }
       host.onChildExit(); process.exit(code ?? 1);
@@ -471,7 +488,7 @@ async function main(): Promise<void> {
   // The input file: Aiterm appends whole lines; each is read once, in order, and forwarded unchanged.
   let offset = 0, carry = Buffer.alloc(0);
   const readInput = (): void => {
-    if (restarting) return; // no claude to write to until the new child is up; the lines stay in the file
+    if (claude === "restart_wait") return; // no claude to write to until the new child is up; the lines stay in the file
     let size: number;
     try { size = fs.statSync(inputFile).size; } catch { return; }
     if (size <= offset) return;
@@ -492,7 +509,7 @@ async function main(): Promise<void> {
   };
   setInterval(readInput, 100);
   process.on("SIGTERM", () => {
-    stopping = true;
+    moveClaude("SIGTERM");
     if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; host.onChildExit(); process.exit(143); } // between two claudes: nothing to kill, nothing to start
     child.kill("SIGTERM");
   });

@@ -1,5 +1,8 @@
 import { spawn, type SpawnSyncReturns } from "node:child_process";
 import path from "node:path";
+import { loadMachine } from "./state-machine.js";
+
+const sharedNext = loadMachine(new URL("./spawn-collect.machine.json", import.meta.url));
 
 /** spawnSync と同じ形の結果を、event loop を止めずに返す。timeout（省略なら無し）は ETIMEDOUT、出力の上限超えは ENOBUFS の error にする。
  * 期限は timer 自身が結果を確定する: macOSの止まった ps（U状態）は SIGKILL でも終わらず close が来ないので、待たない。
@@ -45,12 +48,20 @@ export function spawnCollect(bin: string, args: readonly string[],
  */
 export function freshShared<T>(run: () => Promise<T>): () => Promise<T> {
   let running: Promise<T> | null = null, queued: Promise<T> | null = null;
+  let state = "idle";
+  const move = (event: string) => { state = sharedNext(state, event) ?? state; };
   const start = (): Promise<T> => {
     queued = null;
-    const current = running = run();
-    const clear = () => { if (running === current) running = null; };
+    move("start");
+    let current: Promise<T>;
+    try { current = running = run(); }
+    catch (error) { move("ended"); throw error; }
+    const clear = () => { if (running === current) { running = null; move("ended"); } };
     current.then(clear, clear);
     return current;
   };
-  return () => queued ?? (running ? (queued = running.then(start, start)) : start());
+  return () => {
+    move("call");
+    return state === "running" ? start() : (queued ??= running!.then(start, start));
+  };
 }

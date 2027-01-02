@@ -5,6 +5,12 @@
   "source": [
     "src/acp-machine.ts",
     "src/acp-machine-host.ts",
-    "src/acp-machine-stream.ts"
+    "src/acp-machine-stream.ts",
+    "src/acp-seat-state.machine.json",
+    "src/acp-session-open.machine.json",
+    "src/acp-prompt.machine.json",
+    "src/acp-steer.machine.json",
+    "src/acp-goal-command.machine.json",
+    "src/acp-goal-interrupt.machine.json"
   ]
 }

@@ -1,12 +1,91 @@
 model {
   claude-machine-host = module 'Claude machine host' {
     description 'Runs Claude Code as a machine seat and streams its turns as data.'
+
+    p_claude_machine_host = port 'claude-machine-host' { metadata { entry 'src/claude-machine-host.ts' } }
+    p_claude_machine_settle = port 'claude-machine-settle' { metadata { entry ['src/claude-machine-settle.ts#machineSettleDueAt', 'src/claude-machine-settle.ts#releaseStaleMachineMarker', 'src/claude-machine-settle.ts#settleMachineTurnWithoutStop'] } }
+    p_claude_machine_stream = port 'claude-machine-stream' { metadata { entry 'src/claude-machine-stream.ts' } }
+    p_claude_machine = port 'claude-machine' { metadata { entry 'src/claude-machine.ts' } }
+    entry = part 'entry' { metadata { source ['src/claude-machine.ts'] } }
+    host = part 'host' { metadata { source ['src/claude-machine-host.ts', 'src/claude-machine-settle.ts'] } }
+    stream = part 'stream' { metadata { source ['src/claude-machine-stream.ts'] } }
+    stream_file = store '<launch>.claude-stream.jsonl'
+    input_file = store '<launch>.claude-input.jsonl'
+    transcript = store 'claude session transcript (written by claude)'
   }
+
+  claude-machine-host.host -[calls]-> agent-lifecycle.p_agent_shared
+  claude-machine-host.host -[calls]-> claude-machine-host.entry
+  claude-machine-host.host -[calls]-> harnesses.p_claude_operation_marker
+  claude-machine-host.host -[calls]-> harnesses.p_harnesses_claude
+  claude-machine-host.host -[calls]-> harnesses.p_harnesses_claude_machine
+  claude-machine-host.host -[calls]-> machine-seat.p_machine_state_file
+  claude-machine-host.stream -[calls]-> agent-lifecycle.p_agent_shared
+  claude-machine-host.stream -[calls]-> claude-machine-host.entry
+  claude-machine-host.stream -[calls]-> harnesses.p_harnesses_claude_machine
+  claude-machine-host.stream -[calls]-> machine-seat.p_machine_stream_wait
+  claude-machine-host.stream -[calls]-> mcp-server.p_errors
+  claude-machine-host.host -[wire]-> system.p_programs 'runs claude -p, stream-json over its pipes' { metadata { caller 'src/claude-machine-host.ts#main' } }
+  claude-machine-host.host -[wire]-> system.p_programs 'runs the claude Stop hook script for a turn that lost its Stop' { metadata { caller 'src/claude-machine-settle.ts#settleMachineTurnWithoutStop' } }
+  claude-machine-host.host -[calls]-> native-runtime.p_state_machine
+  claude-machine-host.host -[writes]-> claude-machine-host.stream_file { metadata { caller 'src/claude-machine-host.ts#main' } }
+  claude-machine-host.stream -[reads]-> claude-machine-host.stream_file { metadata { caller 'src/claude-machine-stream.ts#readStreamLines' } }
+  claude-machine-host.host -[reads]-> claude-machine-host.stream_file { metadata { caller 'src/claude-machine-settle.ts#lastStreamResult' } }
+  claude-machine-host.stream -[writes]-> claude-machine-host.input_file { metadata { caller 'src/claude-machine-stream.ts#appendClaudeInput' } }
+  claude-machine-host.host -[reads]-> claude-machine-host.input_file { metadata { caller 'src/claude-machine-host.ts#main' } }
+  claude-machine-host.host -[reads]-> claude-machine-host.transcript { metadata { caller 'src/claude-machine-host.ts#ReminderTail.poll' } }
+  claude-machine-host.stream -[reads]-> machine-seat.state_files { metadata { caller 'src/claude-machine-stream.ts#claudeMachineView' } }
+  claude-machine-host.host -[injected]-> session-core.p_core { metadata { caller 'src/claude-machine-settle.ts#settleMachineTurnWithoutStop' callee 'src/core.ts#latestAgentDoneEvent' } }
 }
 
 views {
   view claude_machine_host_function of claude-machine-host {
     title 'Claude machine host'
     include *, * -> claude-machine-host, claude-machine-host -> *
+  }
+
+  dynamic view claude_machine_host_send {
+    title 'Input from a caller to claude'
+    session-core.core -> claude-machine-host.p_claude_machine_stream 'lines (stream_send, pty_send, interrupt, settings)'
+    claude-machine-host.stream -> claude-machine-host.input_file 'checked lines in one write; refused when the host says exited'
+    claude-machine-host.host -> claude-machine-host.input_file 'whole lines, once, every 100 ms'
+    claude-machine-host.host -> system.p_programs 'the line unchanged to claude stdin (set_auto_approve stays in the host)'
+    claude-machine-host.host -> machine-seat.p_machine_state_file 'input_bytes_consumed'
+    claude-machine-host.stream -> machine-seat.state_files 'wait until consumed (5 s)'
+    session-core.core <- claude-machine-host.p_claude_machine_stream 'receipt; STREAM_SEND_FAILED when the file cannot be written'
+  }
+
+  dynamic view claude_machine_host_read {
+    title 'Output of claude to a caller'
+    claude-machine-host.host <- system.p_programs 'one stdout line'
+    claude-machine-host.host -> claude-machine-host.transcript 'before an answer: a new silent_turn_reminder puts a marker line first'
+    claude-machine-host.host -> machine-seat.p_machine_state_file 'a waiting request is listed before its line (N102)'
+    claude-machine-host.host -> claude-machine-host.stream_file 'the line unchanged'
+    session-core.core -> claude-machine-host.p_claude_machine_stream 'cursor, max_lines, wait_ms'
+    claude-machine-host.stream -> machine-seat.p_machine_stream_wait 'read until a line, a state change or the deadline'
+    claude-machine-host.stream -> claude-machine-host.stream_file 'whole lines from the cursor'
+    claude-machine-host.stream -> machine-seat.state_files 'state, pending requests'
+    session-core.core <- claude-machine-host.p_claude_machine_stream 'lines, cursor, state; STREAM_CURSOR_STALE or INVALID'
+  }
+
+  dynamic view claude_machine_host_start {
+    title 'Start of the host, refused resume and exit of claude'
+    claude-machine-host.host -> native-runtime.p_state_machine 'load the three machines'
+    claude-machine-host.host -> system.p_programs 'spawn claude, control_request initialize'
+    claude-machine-host.host <- system.p_programs 'initialize answered: idle, first prompt sent; refused: exited'
+    claude-machine-host.host <- system.p_programs 'resume exits on the policy read refusal before any input'
+    claude-machine-host.host -> system.p_programs 'spawn the same claude again after 1 s doubling to 30 s'
+    claude-machine-host.host -> machine-seat.p_machine_state_file 'any other exit: exited, and the host ends'
+  }
+
+  dynamic view claude_machine_host_settle {
+    title 'A finished turn whose Stop hook failed'
+    session-core.core -> claude-machine-host.p_claude_machine_settle 'seat record, hasDone'
+    claude-machine-host.host -> harnesses.p_harnesses_claude_machine 'state is idle for 3 s with a result'
+    claude-machine-host.host -> harnesses.p_claude_operation_marker 'open marker still holds the input'
+    claude-machine-host.host -> session-core.p_core 'no agent_done for this input'
+    claude-machine-host.host -> claude-machine-host.stream_file 'text of the last result'
+    claude-machine-host.host -> system.p_programs 'Stop hook with that text'
+    session-core.core <- claude-machine-host.p_claude_machine_settle 'true when the hook succeeded; else the marker stays'
   }
 }

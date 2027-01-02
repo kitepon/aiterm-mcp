@@ -4,6 +4,8 @@ import {selectSockDir} from './sock-dir.js';
 import {resumeCheckpointSchema,resumeCheckpointSuffixes,resumeCheckpointRecord,resumeCheckpointRecordPath,
   validateResumeCheckpoint,encodeResumeCheckpoint,decodeResumeCheckpoint,resumeCheckpointDigest,RESUME_CHECKPOINT_FILE_BYTES,
   RESUME_CHECKPOINT_MAX_BYTES,type ResumeCheckpoint} from './resume-checkpoint.js';
+import {loadMachine} from './state-machine.js';
+const restoreState=loadMachine(new URL('./agent-resume-restore.machine.json',import.meta.url));
 function refuse():never {throw new Error('RESUME_STATE_UNCONFIRMED');}
 function directory(file:string,uid:number):void {
   const st=fs.lstatSync(file);
@@ -111,7 +113,7 @@ export function restoreOfflineResumeCheckpoint(bytes:Buffer,expected:{session_id
     try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
     try{fs.linkSync(tmp,file);syncDir();}finally{fs.unlinkSync(tmp);}
   };
-  if(!prior)publish(journal,Buffer.from(JSON.stringify(state)+'\n'),'journal.pending');
+  if(restoreState(prior?'journaled':'fresh','JOURNAL'))publish(journal,Buffer.from(JSON.stringify(state)+'\n'),'journal.pending');
   const pointer=bundle.records.find(r=>r.kind==='generation')!;
   const current=bundle.records.find(r=>r.kind==='metadata'&&r.launch_id===scope.launch_id)!;
   const ordered=[pointer,...bundle.records.filter(r=>r!==pointer&&r!==current),current];

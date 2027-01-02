@@ -1,6 +1,10 @@
 model {
   remote-terminal = module 'Remote terminal' {
     description 'Runs the terminal tools on another host over SSH.'
+
+    p_remote_contract = port 'remote-contract' { metadata { entry 'src/remote-contract.ts' } }
+    p_remote_terminal = port 'remote-terminal' { metadata { entry 'src/remote-terminal.ts' } }
+    p_remote = port 'remote' { metadata { entry 'src/remote.ts' } }
   }
 }
 

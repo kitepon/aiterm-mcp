@@ -3,12 +3,14 @@
 // a launch reads them by name through env_vars, exactly like inherited values.
 import type { Readable } from "node:stream";
 import { AitermError } from "./errors.js";
+import { loadMachine } from "./state-machine.js";
 
 export const PRIVATE_ENV_SCHEMA = "aiterm.private-env.v1";
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_LINE = 256 * 1024;
 const values = new Map<string, string>();
-let loaded = false;
+const envNext = loadMachine(new URL("./private-env.machine.json", import.meta.url));
+let state = "not_loaded";
 
 export function parsePrivateEnvLine(line: string): Record<string, string> {
   let parsed: unknown;
@@ -26,13 +28,13 @@ export function parsePrivateEnvLine(line: string): Record<string, string> {
 }
 
 export function setPrivateEnv(env: Record<string, string>): void {
-  loaded = true;
+  state = envNext(state, "set") ?? state;
   for (const [name, value] of Object.entries(env)) values.set(name, value);
 }
 
 /** Whether this process was started with the private env line (a bound terminal's Aiterm), even when the line was empty. */
 export function privateEnvLoaded(): boolean {
-  return loaded;
+  return state === "loaded";
 }
 
 /** A value that came only on the private stdin line, never this process's env. */

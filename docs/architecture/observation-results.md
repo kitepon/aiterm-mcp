@@ -16,7 +16,7 @@ Stop hookはv3 markerのinput_idをagent_doneへ保持し、bound waiterは成�
 
 限界: `claude-code`（TUI）席は印だけで数えるので、claude が自分で始めた番の Stop が、待っている入力の完了になり得る。新しい呼出元は返りのwait_processをそのまま実行する。remoteも同じinput IDを転送し、親watch/beforeChange/再構築は保存した元IDを保持する。
 
-基準Aiterm ce575ce8。図は [観測と結果](observation-results.svg) / [PNG](observation-results.png)。公開index全文、agent-shared/resolver/screen-observationとwait CLIを初読し、coreの観測・metadata・完了・回答取得の該当本体を辿った。通常5harnessとsteer-follow/interimの全parserも初読し、[vendor詳細](harness-contracts.md)へ分岐を追記した。全fixture照合は未完。
+基準Aiterm ce575ce8。図は [session_core_observe / session_core_wait_cli](modules/session-core/module.c4)。公開index全文、agent-shared/resolver/screen-observationとwait CLIを初読し、coreの観測・metadata・完了・回答取得の該当本体を辿った。通常5harnessとsteer-follow/interimの全parserも初読し、[vendor詳細](harness-contracts.md)へ分岐を追記した。全fixture照合は未完。
 
 | 問い | 窓口と所有 | 何を返すか / 何を確定しないか |
 | --- | --- | --- |
@@ -58,56 +58,16 @@ hibernatedはlifecycle/recipe、native不在、metadata不変を再確認した�
 
 Port: `pty_observe` (`pane_alive`, `harness_alive`, `state`, `reason`). Owner: `core.observeSessionNative`. The launcher is the pane's own PowerShell; its `finally` writes the launch ID to `<metadata>.launch-exited` once the CLI command returns. Every Windows launch and resume writes it, with the same rule for each harness. Cursor's launcher (`cursor-agent.cmd` → PowerShell → `node.exe`) waits for the CLI. "CLI found" means found below the pane process: after `cmd.exe` is gone, a surviving `node.exe` is no longer below the pane, so the answer is `dead` / `harness_exited` (the pane is back at its shell). Cursor is found by its launcher path or by its own `cursor-agent\versions\<ver>\node.exe`.
 
-### Function diagram: CLI exit
+View [session_core_observe](modules/session-core/module.c4). The answer is worked out on each read:
 
-```mermaid
-flowchart LR
-  launch["agent_launch / resume\nsets windows_launch_exit_tracked"] --> line["windowsAgentLaunchLine\ntry: CLI / finally: write exit record"]
-  observe["pty_observe\nobserveSessionNative"] --> select["selectHarnessProcesses"]
-  select -- none found --> absent["absentHarnessAlive"]
-  select -- found --> alive["harness_alive true"]
-  absent --> answer["false: dead / harness_exited\nnull: unknown"]
-  close["pty_close / killAll"] --> remove["remove exit record"]
-```
+| When | pty_observe answers |
+|---|---|
+| the pane is dead | `dead / pane_dead` |
+| the CLI is found below the pane (wins over the record) | the screen state, `harness_alive: true` |
+| not found and the record holds this launch ID | `dead / harness_exited` (false) |
+| not found and the record is missing or different | `unknown / harness_start_unconfirmed` (null) |
 
-### Data flow: CLI exit
-
-```mermaid
-flowchart LR
-  L[launch] -->|flag| M[(per-launch metadata)]
-  L -->|command| P[pane PowerShell]
-  P -->|launch ID after CLI returns| E[(metadata.launch-exited)]
-  M --> O[pty_observe]
-  E --> O
-  T[(process table)] --> O
-  O -->|harness_alive, state, reason| C[caller, e.g. BellTeam]
-```
-
-### Seat states: CLI exit
-
-```mermaid
-stateDiagram-v2
-  [*] --> Unconfirmed: launch or resume (new launch ID, no record)
-  Unconfirmed: unknown / harness_start_unconfirmed (null)
-  Running: screen state (true)
-  Exited: dead / harness_exited (false)
-  PaneDead: dead / pane_dead
-  Unconfirmed --> Running: CLI found
-  Unconfirmed --> Exited: CLI not found, record holds this launch ID
-  Unconfirmed --> Unconfirmed: CLI not found, record missing or different
-  Running --> Exited: CLI not found, record holds this launch ID
-  Running --> Unconfirmed: CLI not found, record missing or different
-  Running --> Running: CLI found (wins over the record)
-  Exited --> Running: CLI found
-  Exited --> Unconfirmed: record missing or different
-  Unconfirmed --> PaneDead: pane dead
-  Running --> PaneDead: pane dead
-  Exited --> PaneDead: pane dead
-  Unconfirmed --> [*]: close (record removed)
-  Running --> [*]: close (record removed)
-  Exited --> [*]: close (record removed)
-  PaneDead --> [*]: close (record removed)
-```
+`pty_close` and killAll remove the record.
 
 The record is a file, so a restart of the Aiterm process reads the same state. A resume is a new launch ID with its own record. A seat launched without the record keeps its earlier answer: Cursor `unknown` / `harness_process_unresolved`, the others `dead` / `harness_exited`.
 
@@ -215,27 +175,11 @@ Applies to the four managed harnesses in the A-1 table. One `readSeatTurns` call
 
 #### Function diagram: seat-turns process reads
 
-```mermaid
-flowchart LR
-turns["core.readSeatTurns"] --> table["process-runtime<br/>readRuntimeProcesses (once per call)"]
-turns --> seat["core.readManagedSeatTurn"]
-seat --> span["managed-seat-turn.withManagedSpan"]
-span --> own["own identity<br/>readProcessIdentities (once per process)"]
-seat --> before["core.observeSessionNative"]
-before --> pane["core.readPaneProcess (tmux)"]
-seat --> after["core.readPaneProcess (tmux)"]
-seat --> states["process-runtime.readProcessStates<br/>pane and harness only"]
-```
+View [session_core_observe](modules/session-core/module.c4).
 
 #### Data flow: seat-turns process reads
 
-```mermaid
-flowchart LR
-T[(process table)] --> S[rows held for the call] --> B[pane and harness identity before the capture]
-P[("Linux /proc/pid/stat, /proc/stat<br/>elsewhere ps or Windows, two pids")] --> A[still the same process, stopped]
-B --> A
-A --> R[turn or null]
-```
+View [session_core_observe](modules/session-core/module.c4).
 
 #### States: one seat inside a seat-turns read
 
@@ -316,43 +260,14 @@ Other harnesses: Codex records its limit in the turn (existing rate_limited), Gr
 
 ### own_work の機能図
 
-```mermaid
-flowchart LR
-  list["pty_list include own_work"] --> work["core.seatOwnWork"]
-  work --> table["process-runtime: process表を1回"]
-  work --> panes["tmux-runtime.sessionPaneReader: 1回の読みで全席へ答える"]
-  panes -->|"POSIX"| all["tmux list-panes -a を1回"]
-  panes -->|"Windows psmux / native target frame"| each["席ごとの display-message"]
-  work --> select["core.selectHarnessProcesses: launch_id を含む行だけ照合する"]
-  work --> exec["core.ownExecProcesses"]
-```
+View [session_core_observe](modules/session-core/module.c4).
 
 ### own_work のデータの流れ
 
-```mermaid
-flowchart LR
-  ps[("OS process表")] --> rows["rows"]
-  mux[("tmux: 全ペイン")] --> pane["席ごとの pane_pid と pane_dead"]
-  record[("席のmetadata・lifecycle")] --> seat["席の行"]
-  rows --> seat
-  pane --> seat
-  seat --> out["OwnWork: processes, child_results, tasks"]
-```
+View [session_core_observe](modules/session-core/module.c4).
 
 ### own_work の状態遷移（1回の読み）
 
 保存する状態はない。
 
-```mermaid
-stateDiagram-v2
-  [*] --> process表
-  process表 --> ペイン: 読めた
-  process表 --> 席の判定: 読めない（ペインは読まない）
-  ペイン --> 席の判定: 全席の答え
-  席の判定 --> 休止の答え: 休止している（processes 0）
-  席の判定 --> 件数の答え: ペインが生きていてharnessが1つに決まる
-  席の判定 --> null: ペインが無い・死んでいる・読めない・harnessが決まらない・process表が無い
-  休止の答え --> [*]
-  件数の答え --> [*]
-  null --> [*]
-```
+View [session_core_observe](modules/session-core/module.c4).

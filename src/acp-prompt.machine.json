@@ -1,0 +1,91 @@
+{
+  "id": "acp-prompt",
+  "version": "1",
+  "initial": "alone",
+  "description": "One session/prompt that has no response yet. parked = its successor was sent after it had finished answering.",
+  "states": {
+    "alone": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends with its response, a successor, or the exit of the child",
+      "on": {
+        "SUCCESSOR_SENT": {
+          "target": "followed"
+        },
+        "SUCCESSOR_SENT_WHILE_PARKED": {
+          "target": "parked"
+        },
+        "ANSWERED_NO_SUCCESSOR": {
+          "target": "completed"
+        },
+        "CHILD_EXITED": {
+          "target": "completed"
+        }
+      }
+    },
+    "followed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "the successor carries the turn on; ends with either response or the exit of the child",
+      "on": {
+        "SUCCESSOR_SENT": {
+          "target": "followed"
+        },
+        "SUCCESSOR_SENT_WHILE_PARKED": {
+          "target": "parked"
+        },
+        "ANSWERED_END_TURN": {
+          "target": "absorbed"
+        },
+        "ANSWERED_OTHERWISE": {
+          "target": "absorbed"
+        },
+        "ANSWERED_NO_SUCCESSOR": {
+          "target": "completed"
+        },
+        "SUCCESSOR_ANSWERED_FIRST": {
+          "target": "absorbed"
+        },
+        "CHILD_EXITED": {
+          "target": "absorbed"
+        }
+      }
+    },
+    "parked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "the late response is its own turn end; ends with it or the exit of the child",
+      "on": {
+        "SUCCESSOR_SENT": {
+          "target": "followed"
+        },
+        "SUCCESSOR_SENT_WHILE_PARKED": {
+          "target": "parked"
+        },
+        "ANSWERED_END_TURN": {
+          "target": "completed"
+        },
+        "ANSWERED_OTHERWISE": {
+          "target": "absorbed"
+        },
+        "ANSWERED_NO_SUCCESSOR": {
+          "target": "completed"
+        },
+        "CHILD_EXITED": {
+          "target": "completed"
+        }
+      }
+    },
+    "completed": {
+      "description": "a prompt_completed row records it",
+      "type": "final"
+    },
+    "absorbed": {
+      "description": "its ID is listed in the record of the successor (superseded_prompt_ids)",
+      "type": "final"
+    }
+  }
+}

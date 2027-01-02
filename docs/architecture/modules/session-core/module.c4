@@ -1,12 +1,273 @@
 model {
   session-core = module 'Session core' {
     description 'Terminal sessions: launch, input, output and observation of the tmux or psmux panes, and the send queue.'
+
+    p_core = port 'core' { metadata { entry 'src/core.ts' } }
+    p_sock_dir = port 'sock-dir' { metadata { entry 'src/sock-dir.ts#selectSockDir' } }
+    p_tmux_runtime = port 'tmux-runtime' { metadata { entry 'src/tmux-runtime.ts' } }
+    core = part 'core' { metadata { source ['src/core.ts'] } }
+    tmux = part 'tmux' { metadata { source ['src/tmux-runtime.ts', 'src/psmux-data-dir.ts', 'src/sock-dir.ts', 'src/pty-output.ts'] } }
+    watch = part 'watch' { metadata { source ['src/seat-watch.ts', 'src/seat-turns-worker.ts', 'src/completed-turns.ts', 'src/background-tasks.ts', 'src/managed-seat-turn.ts', 'src/interim-words.ts'] } }
+    transcript = part 'transcript' { metadata { source ['src/transcript-read.ts', 'src/transcript-read-cli.ts', 'src/transcript-offset.ts', 'src/screen-excerpt.ts'] } }
+    send = part 'send' { metadata { source ['src/send-effect.ts', 'src/post-launch.ts', 'src/terminal-launch-error.ts'] } }
+    psmux_worker = part 'psmux send worker process' { metadata { source ['src/psmux-send-worker.ts'] } }
+    cli = part 'cli' { metadata { source ['src/aiterm-wait-cli.ts', 'src/session-alive-cli.ts'] } }
+
+    pane_files = store 'pane log, offset, last command, completion mark'
+    send_locks = store 'send lock files'
+    seat_span = store '<seat>.seat-span.d/span.json'
+    interim_boundary = store 'interim-words boundary file'
+    fork_sources = store '<seat>.fork-source.json'
+    claude_marker = store 'Claude operation marker'
+    approval_receipts = store 'Claude approval receipts'
+    auth_sessions = store 'auth session records'
   }
+
+  session-core.cli -[calls]-> agent-lifecycle.p_execution_wire
+  session-core.cli -[calls]-> mcp-server.p_errors
+  session-core.cli -[calls]-> native-runtime.p_process_runtime
+  session-core.cli -[calls]-> session-core.core
+  session-core.cli -[calls]-> session-core.tmux
+  session-core.core -[calls]-> acp-machine-host.p_acp_machine_stream
+  session-core.core -[calls]-> agent-lifecycle.p_agent_activity
+  session-core.core -[calls]-> agent-lifecycle.p_agent_idle
+  session-core.core -[calls]-> agent-lifecycle.p_agent_idle_clock
+  session-core.core -[calls]-> agent-lifecycle.p_agent_lifecycle
+  session-core.core -[calls]-> agent-lifecycle.p_agent_metadata_reader
+  session-core.core -[calls]-> agent-lifecycle.p_agent_resolver
+  session-core.core -[calls]-> agent-lifecycle.p_agent_resume_diagnostic
+  session-core.core -[calls]-> agent-lifecycle.p_agent_screen_observation
+  session-core.core -[calls]-> agent-lifecycle.p_agent_shared
+  session-core.core -[calls]-> agent-lifecycle.p_configuration_effect
+  session-core.core -[calls]-> agent-lifecycle.p_execution_contract
+  session-core.core -[calls]-> agent-lifecycle.p_execution_wire
+  session-core.core -[calls]-> agent-lifecycle.p_started_settings
+  session-core.core -[calls]-> agent-lifecycle.p_state_migration
+  session-core.core -[calls]-> claude-machine-host.p_claude_machine
+  session-core.core -[calls]-> claude-machine-host.p_claude_machine_settle
+  session-core.core -[calls]-> claude-machine-host.p_claude_machine_stream
+  session-core.core -[calls]-> codex-machine-host.p_codex_machine_stream
+  session-core.core -[calls]-> goal-config-auth.p_agent_auth
+  session-core.core -[calls]-> goal-config-auth.p_agent_auth_ui
+  session-core.core -[calls]-> goal-config-auth.p_agent_goal
+  session-core.core -[calls]-> goal-config-auth.p_agent_goal_native_result
+  session-core.core -[calls]-> goal-config-auth.p_agent_goal_ui
+  session-core.core -[calls]-> goal-config-auth.p_configure_goal
+  session-core.core -[calls]-> goal-config-auth.p_settings_env
+  session-core.core -[calls]-> goal-config-auth.p_user_config
+  session-core.core -[calls]-> harnesses.p_agent_model_ui
+  session-core.core -[calls]-> harnesses.p_claude_config_root
+  session-core.core -[calls]-> harnesses.p_claude_operation_marker
+  session-core.core -[calls]-> harnesses.p_fast_mode
+  session-core.core -[calls]-> harnesses.p_harness_adapters
+  session-core.core -[calls]-> harnesses.p_harness_table
+  session-core.core -[calls]-> harnesses.p_harnesses_acp_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_acp_seat
+  session-core.core -[calls]-> harnesses.p_harnesses_antigravity
+  session-core.core -[calls]-> harnesses.p_harnesses_caller_mcp
+  session-core.core -[calls]-> harnesses.p_harnesses_claude
+  session-core.core -[calls]-> harnesses.p_harnesses_claude_configure
+  session-core.core -[calls]-> harnesses.p_harnesses_claude_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_claude_machine
+  session-core.core -[calls]-> harnesses.p_harnesses_codex
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_configure
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_goal_editor
+  session-core.core -[calls]-> harnesses.p_harnesses_codex_machine
+  session-core.core -[calls]-> harnesses.p_harnesses_cursor
+  session-core.core -[calls]-> harnesses.p_harnesses_grok
+  session-core.core -[calls]-> harnesses.p_harnesses_grok_goal
+  session-core.core -[calls]-> harnesses.p_harnesses_idle_settings
+  session-core.core -[calls]-> harnesses.p_harnesses_opencode_machine
+  session-core.core -[calls]-> harnesses.p_harnesses_pane_tokens
+  session-core.core -[calls]-> harnesses.p_model_catalog
+  session-core.core -[calls]-> machine-seat.p_machine_seat
+  session-core.core -[calls]-> machine-seat.p_machine_stream_wait
+  session-core.core -[calls]-> mcp-server.p_errors
+  session-core.core -[calls]-> native-runtime.p_live_node
+  session-core.core -[calls]-> native-runtime.p_native_session
+  session-core.core -[calls]-> native-runtime.p_powershell_quote
+  session-core.core -[calls]-> native-runtime.p_private_env
+  session-core.core -[calls]-> native-runtime.p_process_runtime
+  session-core.core -[calls]-> native-runtime.p_process_start
+  session-core.core -[calls]-> native-runtime.p_process_tree_stop
+  session-core.core -[calls]-> native-runtime.p_rtk
+  session-core.core -[calls]-> native-runtime.p_spawn_collect
+  session-core.core -[calls]-> native-runtime.p_windows_exec
+  session-core.core -[calls]-> native-runtime.p_write_ban
+  session-core.core -[calls]-> parent-delivery.p_parent_delivery_owners
+  session-core.core -[calls]-> parent-delivery.p_steer_follow
+  session-core.core -[calls]-> runtime-errors.p_runtime_error_os
+  session-core.core -[calls]-> runtime-errors.p_runtime_error_store
+  session-core.core -[calls]-> session-core.send
+  session-core.core -[calls]-> session-core.tmux
+  session-core.core -[calls]-> session-core.transcript
+  session-core.core -[calls]-> session-core.watch
+  session-core.send -[calls]-> mcp-server.p_errors
+  session-core.send -[calls]-> native-runtime.p_live_node
+  session-core.send -[calls]-> native-runtime.p_private_env
+  session-core.send -[calls]-> native-runtime.p_windows_exec
+  session-core.send -[calls]-> session-core.tmux
+  session-core.tmux -[calls]-> agent-lifecycle.p_configuration_effect
+  session-core.tmux -[calls]-> agent-lifecycle.p_state_root
+  session-core.tmux -[calls]-> mcp-server.p_errors
+  session-core.tmux -[calls]-> native-runtime.p_native_session
+  session-core.tmux -[calls]-> native-runtime.p_process_runtime
+  session-core.tmux -[calls]-> native-runtime.p_spawn_collect
+  session-core.tmux -[calls]-> native-runtime.p_windows_exec
+  session-core.transcript -[calls]-> agent-lifecycle.p_agent_metadata_reader
+  session-core.transcript -[calls]-> mcp-server.p_errors
+  session-core.transcript -[calls]-> native-runtime.p_windows_exec
+  session-core.transcript -[calls]-> remote-terminal.p_remote
+  session-core.transcript -[calls]-> remote-terminal.p_remote_contract
+  session-core.transcript -[calls]-> remote-terminal.p_remote_terminal
+  session-core.transcript -[calls]-> session-core.watch
+  session-core.watch -[calls]-> acp-machine-host.p_acp_machine_stream
+  session-core.watch -[calls]-> agent-lifecycle.p_agent_screen_observation
+  session-core.watch -[calls]-> agent-lifecycle.p_agent_shared
+  session-core.watch -[calls]-> harnesses.p_harness_table
+  session-core.watch -[calls]-> harnesses.p_harnesses_acp_seat
+  session-core.watch -[calls]-> harnesses.p_harnesses_antigravity
+  session-core.watch -[calls]-> harnesses.p_harnesses_claude
+  session-core.watch -[calls]-> harnesses.p_harnesses_codex
+  session-core.watch -[calls]-> harnesses.p_harnesses_cursor
+  session-core.watch -[calls]-> harnesses.p_harnesses_grok
+  session-core.watch -[calls]-> machine-seat.p_machine_stream_wait
+  session-core.watch -[calls]-> mcp-server.p_errors
+  session-core.watch -[calls]-> mcp-server.p_host_controller
+  session-core.watch -[calls]-> native-runtime.p_process_runtime
+  session-core.watch -[calls]-> session-core.core
+
+  session-core.core -[calls]-> native-runtime.p_state_machine
+  session-core.watch -[calls]-> native-runtime.p_state_machine
+  session-core.psmux_worker -[calls]-> native-runtime.p_native_session
+  session-core.psmux_worker -[calls]-> session-core.tmux
+
+  session-core.core -[wire]-> system.p_programs 'ps and stty: who owns the pane input' { metadata { caller 'src/core.ts#ensureAgentOwnsPaneInput' } }
+  session-core.core -[wire]-> system.p_programs 'ps: auth pane process' { metadata { caller 'src/core.ts#assertAuthProcessOwned' } }
+  session-core.core -[wire]-> system.p_programs 'ps and stty: before a goal input' { metadata { caller 'src/core.ts#agentGoalInContext' } }
+  session-core.core -[wire]-> system.p_programs 'rtk rewrite' { metadata { caller 'src/core.ts#rtkRewrite' } }
+  session-core.tmux -[wire]-> system.p_programs 'tmux or psmux command' { metadata { caller 'src/tmux-runtime.ts#runTmux' } }
+  session-core.tmux -[wire]-> system.p_programs 'tmux read, awaited' { metadata { caller 'src/tmux-runtime.ts#tmuxReadAsync' } }
+  session-core.tmux -[wire]-> system.p_programs 'launchctl job outside Aqua (macOS)' { metadata { caller 'src/tmux-runtime.ts#startMacGuiJob' } }
+  session-core.tmux -[wire]-> system.p_programs 'PowerShell psmux server access' { metadata { caller 'src/tmux-runtime.ts#runPsmuxServerAccessScript' } }
+  session-core.tmux -[wire]-> session-core.psmux_worker 'node child process: paste payload' { metadata { caller 'src/tmux-runtime.ts#sendPsmuxPayload' callee 'src/psmux-send-worker.ts' } }
+  session-core.psmux_worker -[wire]-> system.p_programs 'TCP to the psmux server' { metadata { caller 'src/psmux-send-worker.ts#sendCommand' } }
+  session-core.watch -[wire]-> session-core.core 'worker thread: seat turns and pty_observe' { metadata { caller 'src/seat-turns-worker.ts#start' callee 'src/core.ts#observeSettledSession' } }
+  session-core.send -[wire]-> system.p_programs 'caller post-launch command' { metadata { caller 'src/post-launch.ts#runPostLaunch' } }
+  session-core.transcript -[wire]-> system.p_internet 'ssh to the terminal: transcript read' { metadata { caller 'src/transcript-read-cli.ts#run' } }
+
+  session-core.watch -[injected]-> mcp-server.p_index { metadata { caller 'src/seat-watch.ts#SeatWatch' callee 'src/index.ts#readPtyList' } }
+  session-core.core -[injected]-> parent-delivery.p_before_send { metadata { caller 'src/core.ts#sendAgentMessage' callee 'src/parent-delivery.ts#ParentDeliveryManager.request' } }
+  session-core.core -[injected]-> mcp-server.p_index { metadata { caller 'src/core.ts#sendInitialAgentPromptInLock' callee 'src/index.ts#launchAgent' } }
+
+  session-core.core -[writes]-> session-core.pane_files { metadata { caller 'src/core.ts#writeOffset' } }
+  session-core.core -[writes]-> session-core.pane_files { metadata { caller 'src/core.ts#writeLastcmd' } }
+  session-core.core -[writes]-> session-core.pane_files { metadata { caller 'src/core.ts#removeSessionState' } }
+  session-core.core -[reads]-> session-core.pane_files { metadata { caller 'src/core.ts#waitCompletion' } }
+  session-core.core -[writes]-> session-core.send_locks { metadata { caller 'src/core.ts#acquireSessionSendFileLock' } }
+  session-core.core -[writes]-> session-core.send_locks { metadata { caller 'src/core.ts#tryCreateOwnedLock' } }
+  session-core.watch -[writes]-> session-core.seat_span { metadata { caller 'src/managed-seat-turn.ts#observeManagedSpan' } }
+  session-core.watch -[writes]-> session-core.seat_span { metadata { caller 'src/managed-seat-turn.ts#closeManagedSpan' } }
+  session-core.watch -[reads]-> session-core.seat_span { metadata { caller 'src/managed-seat-turn.ts#managedSpanSettling' } }
+  session-core.watch -[writes]-> session-core.interim_boundary { metadata { caller 'src/interim-words.ts#recordInterimBoundary' } }
+  session-core.watch -[reads]-> session-core.interim_boundary { metadata { caller 'src/interim-words.ts#readInterimBoundary' } }
+  session-core.core -[writes]-> session-core.fork_sources { metadata { caller 'src/core.ts#saveForkSource' } }
+  session-core.core -[writes]-> session-core.claude_marker { metadata { caller 'src/core.ts#writeClaudeOperationMarker' } }
+  session-core.core -[writes]-> session-core.approval_receipts { metadata { caller 'src/core.ts#runClaudeApprovalInNative' } }
+  session-core.core -[writes]-> session-core.approval_receipts { metadata { caller 'src/core.ts#claudeMachineApproval' } }
+  session-core.core -[writes]-> session-core.auth_sessions { metadata { caller 'src/core.ts#authenticateAgent' } }
+  session-core.core -[writes]-> session-core.auth_sessions { metadata { caller 'src/core.ts#sweepAuthSessions' } }
 }
 
 views {
   view session_core_function of session-core {
     title 'Session core'
     include *, * -> session-core, session-core -> *
+  }
+
+  dynamic view session_core_send {
+    title 'A send: one writer per seat, refused by limit or stop before the first byte'
+    session-core.core -> session-core.send_locks 'take the seat send lock'
+    session-core.core -> session-core.tmux 'paste the text, then Enter'
+    session-core.tmux -> system.p_programs 'paste-buffer, send-keys'
+    session-core.tmux -> session-core.psmux_worker 'Windows: payload'
+    session-core.psmux_worker -> system.p_programs 'psmux server'
+    session-core.core -> session-core.claude_marker 'Claude: reserve the turn before the paste'
+    session-core.core -> session-core.watch 'record the interim-words boundary'
+    session-core.watch -> session-core.interim_boundary 'saved'
+  }
+
+  dynamic view session_core_startup_prompt {
+    title 'Startup prompt (startup-input and initial-prompt machines)'
+    session-core.core -> session-core.tmux 'capture the screen, send startup answer keys'
+    session-core.tmux -> system.p_programs 'capture-pane, send-keys'
+    session-core.core -> mcp-server.p_index 'before_send: register parent delivery'
+    session-core.core <- mcp-server.p_index 'registered, or the error fails the send'
+    session-core.core -> session-core.tmux 'paste the prompt; on failure the state is failed'
+  }
+
+  dynamic view session_core_observe {
+    title 'pty_observe and seat turns on a worker thread'
+    session-core.watch -> session-core.core 'observe or read seat turns'
+    session-core.core -> session-core.tmux 'pane identity before and after'
+    session-core.tmux -> system.p_programs 'display-message, list-panes'
+    session-core.core -> session-core.watch 'project the managed span'
+    session-core.watch -> session-core.seat_span 'read and save the span'
+    session-core.watch <- session-core.core 'observation; after three identity changes an error'
+  }
+
+  dynamic view session_core_seat_watch {
+    title 'pty_list that waits (seat-watch.machine.json)'
+    session-core.watch -> mcp-server.p_index 'read all rows, or the rows with a reason'
+    session-core.watch <- mcp-server.p_index 'rows; a failure ends the watch and fails the waiting calls'
+  }
+
+  dynamic view session_core_wait_cli {
+    title 'aiterm-wait: wait for one turn from another process'
+    session-core.cli -> session-core.core 'observeAgentDone'
+    session-core.core -> session-core.tmux 'screen: usage limit'
+    session-core.cli <- session-core.core 'outcome and exit code, or the failure envelope'
+  }
+
+  dynamic view session_core_close {
+    title 'pty_close: refuse a foreign owner, close the native seat, clean up'
+    session-core.core -> session-core.send_locks 'a live wait or send of another process refuses the close'
+    session-core.core -> session-core.tmux 'kill-session, unless dormant or the native is proven absent'
+    session-core.tmux -> system.p_programs 'kill-session; failure keeps native_close_unconfirmed'
+    session-core.core -> session-core.fork_sources 'keep the fork source'
+    session-core.core -> session-core.pane_files 'remove the seat files, best effort'
+  }
+
+  dynamic view session_core_interrupt {
+    title 'Immediate stop: cancel unwritten sends, then one cancel key'
+    session-core.core -> session-core.tmux 'after the send gates are stopped: check the native, send Escape or C-c when busy'
+    session-core.tmux -> system.p_programs 'send-keys; an unknown screen is refused'
+  }
+
+  dynamic view session_core_hibernate {
+    title 'Hibernate: idle check, then stop the process tree'
+    session-core.core -> session-core.send_locks 'hold the seat send lock'
+    session-core.core -> agent-lifecycle.p_agent_idle 'checkIdleSeat: read the process table, verify launch, lifecycle, input and pane'
+    session-core.core <- agent-lifecycle.p_agent_idle 'stopped, or refused with no signal'
+  }
+
+  dynamic view session_core_configure {
+    title 'agent_configure under the send lock'
+    session-core.core -> session-core.send_locks 'hold the seat send lock'
+    session-core.core -> session-core.tmux 'TUI seat: open the picker and choose'
+    session-core.core -> acp-machine-host.p_acp_machine_stream 'machine seat: one bound control request; a missing reply is outcome_unknown'
+    session-core.core <- acp-machine-host.p_acp_machine_stream 'correlated reply'
+  }
+
+  dynamic view session_core_post_launch {
+    title 'Post-launch command'
+    session-core.send -> system.p_programs 'run once, 10 s limit; failure never fails the launch'
+  }
+
+  dynamic view session_core_transcript {
+    title 'Transcript read on a terminal'
+    session-core.transcript -> system.p_internet 'ssh: aiterm transcript-read'
+    session-core.transcript <- system.p_internet 'lines and cursor, or an error'
   }
 }

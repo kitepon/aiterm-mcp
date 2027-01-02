@@ -1,0 +1,41 @@
+{
+  "id": "agent-resume-template",
+  "version": "1",
+  "initial": "confirmed",
+  "states": {
+    "confirmed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Launch settings are known: a resume recipe may be built from the template (REFRESH). Ends when a settings change cannot be read back.",
+      "on": {
+        "REFRESH": {
+          "target": "confirmed"
+        },
+        "SETTINGS_KNOWN": {
+          "target": "confirmed"
+        },
+        "SETTINGS_UNKNOWN": {
+          "target": "unconfirmed"
+        },
+        "INVALIDATE": {
+          "target": "unconfirmed"
+        }
+      }
+    },
+    "unconfirmed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No recipe is built from the template, so the seat is not hibernated. Ends when both model and effort are read back.",
+      "on": {
+        "SETTINGS_KNOWN": {
+          "target": "confirmed"
+        },
+        "SETTINGS_UNKNOWN": {
+          "target": "unconfirmed"
+        }
+      }
+    }
+  }
+}

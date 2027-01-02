@@ -1,0 +1,45 @@
+{
+  "id": "session-core-seat-watch",
+  "version": "1",
+  "initial": "none",
+  "states": {
+    "none": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A watch was created and its first full read is running. Ends when that read ends.",
+      "on": {
+        "READ_DONE": {
+          "target": "held"
+        },
+        "READ_FAILED": {
+          "target": "ended"
+        }
+      }
+    },
+    "held": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Rows are held in memory and looked at every 2 s. Ends when a read or a look fails, or 60 s pass without a call.",
+      "on": {
+        "READ_DONE": {
+          "target": "held"
+        },
+        "READ_FAILED": {
+          "target": "ended"
+        },
+        "LOOK_FAILED": {
+          "target": "ended"
+        },
+        "UNUSED": {
+          "target": "ended"
+        }
+      }
+    },
+    "ended": {
+      "type": "final",
+      "description": "The watch was removed; its waiting calls were woken. The next call with this cursor reads in full."
+    }
+  }
+}

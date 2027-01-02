@@ -1,0 +1,40 @@
+{
+  "id": "agent-configure-request",
+  "version": "1",
+  "initial": "not_issued",
+  "states": {
+    "not_issued": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Receipt native_effect \"not_issued\": no input reached the CLI. Ends when the first input is about to be issued, or the receipt gets terminal_at.",
+      "on": {
+        "INPUT": {
+          "target": "possible"
+        }
+      }
+    },
+    "possible": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "native_effect \"possible\", saved before the first input: later effects cannot be excluded unless the adapter read the picker closed before any selecting key.",
+      "on": {
+        "SELECTION_EXCLUDED": {
+          "target": "selection_excluded"
+        }
+      }
+    },
+    "selection_excluded": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "native_effect \"selection_excluded\": the terminal receipt excludes a later effect. The request directory stays claimed, so it is never applied again.",
+      "on": {
+        "INPUT": {
+          "target": "possible"
+        }
+      }
+    }
+  }
+}

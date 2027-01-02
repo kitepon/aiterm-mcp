@@ -1,12 +1,81 @@
 model {
   acp-machine-host = module 'ACP machine host' {
     description 'Runs an ACP agent as a machine seat and streams its turns as data.'
+
+    p_acp_machine = port 'acp-machine' { metadata { entry 'src/acp-machine.ts' } }
+    p_acp_machine_host = port 'acp-machine-host' { metadata { entry 'src/acp-machine-host.ts#resolveAcpChildSpawn' } }
+    p_acp_machine_stream = port 'acp-machine-stream' { metadata { entry 'src/acp-machine-stream.ts' } }
+    entry = part 'entry' { metadata { source ['src/acp-machine.ts'] } }
+    host = part 'host' { metadata { source ['src/acp-machine-host.ts'] } }
+    stream = part 'stream' { metadata { source ['src/acp-machine-stream.ts'] } }
+    stream_file = store '<launch>.acp-stream.jsonl'
+    input_file = store '<launch>.acp-input.jsonl'
   }
+
+  acp-machine-host.entry -[calls]-> claude-machine-host.p_claude_machine
+  acp-machine-host.host -[calls]-> acp-machine-host.entry
+  acp-machine-host.host -[calls]-> machine-seat.p_machine_state_file
+  acp-machine-host.stream -[calls]-> acp-machine-host.entry
+  acp-machine-host.stream -[calls]-> agent-lifecycle.p_agent_shared
+  acp-machine-host.stream -[calls]-> claude-machine-host.p_claude_machine_stream
+  acp-machine-host.stream -[calls]-> machine-seat.p_machine_stream_wait
+  acp-machine-host.stream -[calls]-> mcp-server.p_errors
+  acp-machine-host.host -[calls]-> native-runtime.p_state_machine
+  acp-machine-host.host -[wire]-> system.p_programs 'runs the ACP agent, JSON-RPC over its pipes' { metadata { caller 'src/acp-machine-host.ts#main' } }
+  acp-machine-host.host -[writes]-> acp-machine-host.stream_file { metadata { caller 'src/acp-machine-host.ts#main' } }
+  acp-machine-host.stream -[reads]-> acp-machine-host.stream_file { metadata { caller 'src/acp-machine-stream.ts#readAcpStream' } }
+  acp-machine-host.stream -[writes]-> acp-machine-host.input_file { metadata { caller 'src/acp-machine-stream.ts#appendAcpInput' } }
+  acp-machine-host.host -[reads]-> acp-machine-host.input_file { metadata { caller 'src/acp-machine-host.ts#main' } }
+  acp-machine-host.stream -[reads]-> machine-seat.state_files { metadata { caller 'src/acp-machine-stream.ts#readAcpMachineState' } }
+  acp-machine-host.host -[reads]-> machine-seat.state_files { metadata { caller 'src/acp-machine-host.ts#priorGoal' } }
 }
 
 views {
   view acp_machine_host_function of acp-machine-host {
     title 'ACP machine host'
     include *, * -> acp-machine-host, acp-machine-host -> *
+  }
+
+  dynamic view acp_machine_host_start {
+    title 'Opening the ACP session'
+    acp-machine-host.host -> native-runtime.p_state_machine 'load the six machines'
+    acp-machine-host.host -> system.p_programs 'spawn the agent; initialize, authenticate (never written to the stream)'
+    acp-machine-host.host -> system.p_programs 'session/new, or session/load (checked against session/list when asked), then initial mode, model, configs'
+    acp-machine-host.host <- system.p_programs 'opened: session_opened, then the first prompt'
+    acp-machine-host.host -> acp-machine-host.stream_file 'refused: session_open_failed; no fall back to session/new'
+    acp-machine-host.host -> machine-seat.p_machine_state_file 'starting, then idle or exited'
+  }
+
+  dynamic view acp_machine_host_send {
+    title 'A user line, steering and the end of the turn'
+    session-core.core -> acp-machine-host.p_acp_machine_stream 'user, control or response lines'
+    acp-machine-host.stream -> acp-machine-host.input_file 'checked lines in one write'
+    acp-machine-host.host -> acp-machine-host.input_file 'whole lines, every 50 ms'
+    acp-machine-host.host -> system.p_programs 'session/prompt, or _session/steering during a turn; queued until it can go'
+    acp-machine-host.host <- system.p_programs 'response of the prompt: stopReason or error'
+    acp-machine-host.host -> acp-machine-host.stream_file 'prompt_completed, before the state moves'
+    acp-machine-host.host -> machine-seat.p_machine_state_file 'last_result, busy or idle'
+    acp-machine-host.host <- system.p_programs 'child exit: every prompt in flight or queued is completed with transport_error'
+  }
+
+  dynamic view acp_machine_host_read {
+    title 'Lines of the agent to a caller'
+    acp-machine-host.host <- system.p_programs 'one line'
+    acp-machine-host.host -> machine-seat.p_machine_state_file 'a server request is listed before its line, unless auto-approved'
+    acp-machine-host.host -> acp-machine-host.stream_file 'the line unchanged, except redacted replies and load replay'
+    session-core.core -> acp-machine-host.p_acp_machine_stream 'cursor, wait_ms'
+    acp-machine-host.stream -> machine-seat.p_machine_stream_wait 'read until a line, a state change or the deadline'
+    acp-machine-host.stream -> acp-machine-host.stream_file 'whole lines'
+    acp-machine-host.stream -> machine-seat.state_files 'state, pending requests'
+    session-core.core <- acp-machine-host.p_acp_machine_stream 'lines, cursor, state; STREAM_CURSOR_STALE or INVALID'
+  }
+
+  dynamic view acp_machine_host_goal {
+    title 'A goal run and stopping it'
+    acp-machine-host.host -> system.p_programs 'goal command as session/prompt'
+    acp-machine-host.host <- system.p_programs 'pushed goal state: the run is the turn while active'
+    acp-machine-host.host -> system.p_programs 'to stop: /goal pause, then session/close and session/resume'
+    acp-machine-host.host -> acp-machine-host.stream_file 'prompt_completed of the run; a failed resume: session_open_failed'
+    acp-machine-host.host -> machine-seat.p_machine_state_file 'goal, state'
   }
 }

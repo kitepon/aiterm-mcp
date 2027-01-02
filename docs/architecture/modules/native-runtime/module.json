@@ -23,6 +23,7 @@
     "src/private-env.ts",
     "native/process-start/aiterm-process-start-win.c",
     "native/write-ban/aiterm-write-ban-win.c",
-    "native/write-ban/aiterm-write-ban.c"
+    "native/write-ban/aiterm-write-ban.c",
+    "src/state-machine.ts", "src/runtime-adoption.machine.json", "src/private-env.machine.json", "src/spawn-collect.machine.json"
   ]
 }

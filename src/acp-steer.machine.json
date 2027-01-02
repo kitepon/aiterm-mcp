@@ -1,0 +1,85 @@
+{
+  "id": "acp-steer",
+  "version": "1",
+  "initial": "asking",
+  "description": "One text sent with _session/steering into a running turn.",
+  "states": {
+    "asking": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when the call answers or the child exits",
+      "on": {
+        "CANCEL": {
+          "target": "cancelling"
+        },
+        "INJECTED_TURN_RUNNING": {
+          "target": "unread"
+        },
+        "INJECTED_TURN_OVER": {
+          "target": "held"
+        },
+        "INJECTED_TURN_FAILED": {
+          "target": "failed"
+        },
+        "REFUSED": {
+          "target": "queued"
+        }
+      }
+    },
+    "cancelling": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "the caller cancelled while the call was out; ends when the call answers or the child exits",
+      "on": {
+        "CANCEL": {
+          "target": "cancelling"
+        },
+        "INJECTED_TURN_RUNNING": {
+          "target": "unread"
+        },
+        "INJECTED_TURN_OVER": {
+          "target": "cancelled"
+        },
+        "INJECTED_TURN_FAILED": {
+          "target": "cancelled"
+        },
+        "REFUSED": {
+          "target": "cancelled"
+        }
+      }
+    },
+    "unread": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "stored in the turn; ends when a later step shows, or with the turn: a turn that ends without cancel or error hands it to one prompt: []",
+      "on": {
+        "STEP_MOVED_ON": {
+          "target": "read"
+        }
+      }
+    },
+    "read": {
+      "description": "recorded with its turn",
+      "type": "final"
+    },
+    "held": {
+      "description": "the turn had already ended: one prompt: [] is started for it",
+      "type": "final"
+    },
+    "queued": {
+      "description": "back at the head of the queue; goes as session/prompt after the turn",
+      "type": "final"
+    },
+    "cancelled": {
+      "description": "recorded as cancelled",
+      "type": "final"
+    },
+    "failed": {
+      "description": "recorded with the error of the turn",
+      "type": "final"
+    }
+  }
+}

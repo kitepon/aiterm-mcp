@@ -10,6 +10,9 @@ import { readAgentIdleClock, readAgentResumeNative, writeAgentIdleClock, type Ag
 import { ensureStateRoot, type AgentMetadata } from "./agent-shared.js";
 import type { IdleCheckResult } from "./agent-idle.js";
 import { powershellLiteral } from "./powershell-quote.js";
+import { loadMachine } from "./state-machine.js";
+
+const clockState = loadMachine(new URL("./agent-idle-clock.machine.json", import.meta.url));
 
 // Test fixtures drive the controller explicitly, without arming unattended timers.
 export const AGENT_IDLE_ENABLED = !process.env.NODE_TEST_CONTEXT;
@@ -74,8 +77,9 @@ export async function armAgentIdleClock(meta: AgentMetadata, anchor: string | nu
   replaceToken?: string): Promise<"armed" | "existing" | "superseded"> {
   const previous = readAgentIdleClock(meta);
   if (replaceToken !== undefined && previous?.token !== replaceToken) return "superseded";
-  if (replaceToken === undefined && previous && (await readProcessIdentitiesAsync([previous.owner.pid]))
-    .some(row => row.started_identity === previous.owner.started_identity)) return "existing";
+  const state = !previous ? "absent" : replaceToken !== undefined || (await readProcessIdentitiesAsync([previous.owner.pid]))
+    .some(row => row.started_identity === previous.owner.started_identity) ? "armed" : "orphaned";
+  if (!clockState(state, replaceToken === undefined ? "ARM" : "REARM")) return "existing";
   const token = randomBytes(16).toString("hex");
   const owner = await detached(idleClockCommand(wakeAt - Date.now(), liveNodeExecutable(), [CLI,
     "--session", meta.aiterm_session, "--launch", meta.launch_id, "--clock", token]));

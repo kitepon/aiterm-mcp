@@ -5,6 +5,8 @@
   "source": [
     "src/codex-machine.ts",
     "src/codex-machine-host.ts",
-    "src/codex-machine-stream.ts"
+    "src/codex-machine-stream.ts",
+    "src/codex-seat-state.machine.json",
+    "src/codex-input.machine.json"
   ]
 }

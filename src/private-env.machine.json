@@ -1,0 +1,22 @@
+{
+  "id": "native-runtime-private-env",
+  "version": "1",
+  "initial": "not_loaded",
+  "states": {
+    "not_loaded": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "This process was not given a private env line. Ends when one is read and set.",
+      "on": {
+        "set": {
+          "target": "loaded"
+        }
+      }
+    },
+    "loaded": {
+      "type": "final",
+      "description": "Started with the private env line (also an empty one); later values are merged."
+    }
+  }
+}

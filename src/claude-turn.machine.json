@@ -1,0 +1,54 @@
+{
+  "id": "claude-turn",
+  "version": "1",
+  "initial": "closed",
+  "description": "Whether claude still owes a result for something it accepted or started.",
+  "states": {
+    "closed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends with input or output claude starts",
+      "on": {
+        "INPUT_SENT": {
+          "target": "open"
+        },
+        "CLAUDE_ANSWERS": {
+          "target": "open"
+        },
+        "RESULT_OWES_MORE": {
+          "target": "open"
+        },
+        "RESULT_COVERS_ALL": {
+          "target": "closed"
+        },
+        "RESTART": {
+          "target": "closed"
+        }
+      }
+    },
+    "open": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends with a result that covers every input sent",
+      "on": {
+        "INPUT_SENT": {
+          "target": "open"
+        },
+        "CLAUDE_ANSWERS": {
+          "target": "open"
+        },
+        "RESULT_OWES_MORE": {
+          "target": "open"
+        },
+        "RESULT_COVERS_ALL": {
+          "target": "closed"
+        },
+        "RESTART": {
+          "target": "closed"
+        }
+      }
+    }
+  }
+}

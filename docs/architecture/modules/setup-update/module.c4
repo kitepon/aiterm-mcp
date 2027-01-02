@@ -1,6 +1,8 @@
 model {
   setup-update = module 'Setup and update' {
     description 'Installs, registers and updates the product on a host.'
+
+    p_setup_node = port 'setup-node' { metadata { entry 'src/setup-node.ts#setupNodeExecutable' } }
   }
 }
 

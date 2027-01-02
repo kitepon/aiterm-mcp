@@ -5,6 +5,7 @@
   "source": [
     "src/machine-seat.ts",
     "src/machine-state-file.ts",
-    "src/machine-stream-wait.ts"
+    "src/machine-stream-wait.ts",
+    "src/file-watch.machine.json"
   ]
 }

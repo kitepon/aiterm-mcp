@@ -5,6 +5,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { migratedFromMarker, pinStateBase, runtimeStateBase, stateBasePinned, type DefaultStateRoots, ownedPrivately, usableLegacyRoot } from "./state-root.js";
+import { loadMachine } from "./state-machine.js";
+
+const migrationState = loadMachine(new URL("./agent-state-migration.machine.json", import.meta.url));
 
 const DELIVERY_DIRECTORIES = ["parent-deliveries", "claude-parent-deliveries", "cursor-parent-deliveries"];
 const PREFIXES = ["", "remote-"];
@@ -562,14 +565,15 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
   const { durableBase, newRoot, legacyRoot } = roots;
   const stageBase = stageBaseOf(roots), mine = `${stageBase}.work-${process.pid}-${randomBytes(16).toString("hex")}`;
   const committing = committingFile(roots);
-  let staging: string | null = null, park = false;
+  let staging: string | null = null, phase = "legacy";
+  const advance = (event: string) => { phase = migrationState(phase, event) ?? phase; };
   const created: Created[] = [];
   try {
     if (fs.existsSync(migratedFromMarker(newRoot, legacyRoot))) { sweepStages(stageBase); return; }
     // Not there, or not this user's own directory (SEC-301): nothing is read from it, and the durable root is used from this start.
     if (!usableLegacyRoot(legacyRoot)) {
       if (lstatOrNull(legacyRoot)) log(`${legacyRoot} is not a private directory of this user: it is neither used nor imported`);
-      sweepStages(stageBase); stamp(newRoot, legacyRoot); return;
+      sweepStages(stageBase); stamp(newRoot, legacyRoot); advance("STAMP"); return;
     }
     yield 0;
     for (const item of entries(durableBase)) if (item.name.startsWith(`${path.basename(newRoot)}.migrate-`)) fs.rmSync(path.join(durableBase, item.name), { recursive: true, force: true });
@@ -577,7 +581,8 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
     // An attempt that was killed is resumed instead of starting over: its tree is claimed as this process's own.
     staging = mine;
     claimWork(stageBase, mine);
-    if (legacyRootBusy(legacyRoot)) return;
+    advance("CLAIM");
+    if (legacyRootBusy(legacyRoot)) { advance("GIVE_UP"); return; }
     const skipped = yield* copyTree(legacyRoot, staging, legacyRoot, newRoot, { files: 0 });
     rewriteDeliveries(staging, legacyRoot, newRoot);
     // A marked new root holds another legacy root's seats (or fresh ones): merge into it, never set it aside.
@@ -588,15 +593,17 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
     // probe cooldown), we write this file and then look at the old root. Within that bound at least one of us sees the other; a commit
     // slower than the bound is covered by the late look before the old root is deleted. It stays until the old root is gone or kept.
     const commitStartedAt = performance.now();
+    advance("COMMIT");
     replaceFile(committing, JSON.stringify({ pid: process.pid, started_identity: inUtc(() => probes?.identities([process.pid]).find(row => row.pid === process.pid)?.started_identity) }));
     // A seat that started while we copied wrote to the old root only: give up and take it next time.
-    if (legacyRootBusy(legacyRoot)) return;
+    if (legacyRootBusy(legacyRoot)) { advance("GIVE_UP"); return; }
     let collisions = 0;
     if (merge) {
       collisions = mergeTree(staging, newRoot, created);
-      if (legacyRootBusy(legacyRoot)) { removeCreated(created); return; }
+      if (legacyRootBusy(legacyRoot)) { removeCreated(created); advance("GIVE_UP"); return; }
       stamp(newRoot, legacyRoot);
     } else fs.renameSync(staging, newRoot);
+    advance("PUBLISHED");
     if (skipped || collisions) log(`${skipped} file(s) were not copied and ${collisions} already existed; the old state is kept at ${legacyRoot}`);
     else {
       // A commit that took more than half a probe cooldown may have outlasted the wait of a server that could not take the lock and wrote
@@ -607,17 +614,17 @@ function* migrateWork(roots: DefaultStateRoots): Work<void> {
     }
   } catch (error) {
     removeCreated(created);
-    park = true;
+    advance("FAILED");
     log(`failed, staying on ${legacyRoot} (retried at a later start): ${(error as Error).message}`);
   } finally {
     try { fs.rmSync(committing, { force: true }); } catch { /* a dead process's file is ignored (lockState) */ }
     // A renamed staging is gone already. A killed process never gets here: its work directory is claimed by the next start.
     if (staging) {
-      if (park) try { fs.renameSync(staging, stageBase); } catch { try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next start claims it */ } }
+      if (phase === "parked") try { fs.renameSync(staging, stageBase); } catch { try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next start claims it */ } }
       else try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* the next start claims it */ }
     }
     // Published or given up: a resting copy of an earlier attempt is stale.
-    if (!park && staging) try { fs.rmSync(stageBase, { recursive: true, force: true }); } catch { /* the next start retries */ }
+    if (phase !== "parked" && staging) try { fs.rmSync(stageBase, { recursive: true, force: true }); } catch { /* the next start retries */ }
   }
 }
 

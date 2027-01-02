@@ -68,36 +68,7 @@ BellTeam reads the words of a running turn without an observation. A request tha
 
 With `max_lines: 1` the first read window is 64 KiB (otherwise up to 8 MiB); it doubles until the line is whole.
 
-##### Interim words parts
-
-```mermaid
-flowchart LR
-  B[BellTeam followInterim] -->|_meta| S[stream_read]
-  B -.->|screen seat, older Aiterm| O[pty_observe]
-  S --> W[interimWordsMeta]
-  O --> W
-  W --> T[seat transcript]
-```
-
-##### Interim words data flow
-
-```mermaid
-flowchart LR
-  T[transcript + boundary record] --> W[interimWordsMeta] --> R[result _meta]
-  F[stream file, first 64 KiB window] --> S[lines] --> R
-```
-
-No state is added in Aiterm: the words are read from the transcript and the boundary record on every call. The caller keeps one choice per follower:
-
-##### Interim words port states
-
-```mermaid
-stateDiagram-v2
-  [*] --> Stream: follow starts
-  Stream --> Stream: answer has the words key
-  Stream --> Observe: no words key, STREAM_UNSUPPORTED or REMOTE_AITERM_TOO_OLD
-  Observe --> Observe: every later read
-```
+No state is added in Aiterm: the words are read from the transcript and the boundary record on every call. The caller keeps one choice per follower: it stays on `stream_read` while the answers carry the words key, and uses `pty_observe` from the first answer without it, `STREAM_UNSUPPORTED` or `REMOTE_AITERM_TOO_OLD`.
 
 #### Waiting (all machine harnesses)
 
@@ -105,13 +76,7 @@ A `stream_read` with `wait_ms` reads the stream and the state file when one of t
 
 ##### Wait parts
 
-```mermaid
-flowchart TB
-  readers["readClaudeStream / readCodexStream / readAcpStream"] --> wait["readWhenChanged (machine-stream-wait.ts)"]
-  wait --> fsw["OS file and directory watchers"]
-  wait --> cmp["100 ms size and time comparison"]
-  host["claude / codex / acp machine host"] --> files["stream and state files"]
-```
+The data flow is `diagrams show machine_seat_wait`; how one file is observed is [`file-watch.machine.json`](../../src/file-watch.machine.json).
 
 | Part | Does | Owns |
 | --- | --- | --- |
@@ -119,37 +84,7 @@ flowchart TB
 | `readWhenChanged` | calls that read again only when the stream or state file changed, or at the deadline | its watchers and timers, until it returns |
 | host | appends the stream through a handle it keeps open, and replaces the state file by rename | the two files |
 
-##### Wait data flow
-
-```mermaid
-flowchart LR
-  host["host (holds the stream open, replaces the state file)"] -- appends --> stream[(stream file)]
-  host -- renames into place --> state[(state file)]
-  readers["readClaudeStream / readCodexStream / readAcpStream"] -- read, deadline --> wait[readWhenChanged]
-  wait -- "read()" --> readers
-  readers --> stream
-  readers --> state
-  stream -- "file watcher (macOS, Linux)" --> wait
-  state -- "one shared directory watcher, filtered by file name (macOS, Linux)" --> wait
-  stream -. "size and time every 100 ms (Windows, or a failed watcher)" .-> wait
-  state -. "same" .-> wait
-```
-
-##### Wait states
-
-States of one wait:
-
-| State | Event | Next |
-| --- | --- | --- |
-| first read | new line, state change, or deadline already passed (`wait_ms` 0) | answered; nothing is watched |
-| first read | nothing new | arming (watchers set, or the 100 ms comparison) |
-| arming | two event loop turns passed | reading |
-| reading | new line, state change, or deadline passed | answered, watchers closed |
-| reading | the stream watcher could only now be set (file just created) | arming |
-| reading | nothing new | waiting |
-| waiting | one of the two files changed, or the deadline came | reading |
-| waiting | a watcher failed | reading, and from then on the 100 ms comparison |
-| arming, reading, waiting | the read throws (for example `STREAM_CURSOR_INVALID`) | error to the caller, watchers closed |
+A wait reads once before anything is watched, reads again two event loop turns after it set a watcher, then after each change of one of the two files and at the deadline. On macOS and Linux the stream has a file watcher and the state file a shared directory watcher filtered by name; on Windows, and for a failed watcher, size and time are compared every 100 ms. A new line, a state change or the deadline answers and closes the watchers; so does a read that throws (for example `STREAM_CURSOR_INVALID`).
 
 Every wait ends by its own deadline (at most 30 s). Nothing is saved, so a restart leaves nothing behind.
 
@@ -184,13 +119,7 @@ The optional `expected_launch_id` binds an answer to the launch that produced it
 
 ## 状態遷移（hostが事象から決める）
 
-| 状態 | 入る事象 | 出る事象 |
-| --- | --- | --- |
-| starting | host起動 | `control_response`（initialize）→ idle。失敗 → exited |
-| idle | initialize済み。`result` を受け、今のturnで始まったStop hookが全部 `hook_response` を返した | 入力の `user`、または入力なしの `assistant`／`stream_event`（asyncRewake等）→ busy |
-| busy | 同上 | `control_request`（`can_use_tool`）→ blocked。`result`＋Stop hook応答 → idle |
-| blocked | `can_use_tool` を受けた（`pending` に載る） | 答えの `control_response` → busy。`control_cancel_request`・`result` → idle |
-| exited | claudeのprocess終了 | wakeは新しい起動（今と同じ） |
+状態と遷移は [`claude-seat-state.machine.json`](../../src/claude-seat-state.machine.json)、result がまだ要るかは [`claude-turn.machine.json`](../../src/claude-turn.machine.json)。idle は initialize 済みで、`result` を受け、今のturnで始まったStop hookが全部 `hook_response` を返した時。入力の `user`、または入力なしの `assistant`／`stream_event`（asyncRewake等）で busy。`can_use_tool` の待ちは blocked（`pending` に載る）。claudeのprocess終了は exited で、wakeは新しい起動。
 
 resumeの起動失敗の再試行（0.70.160）: `--resume` で起こしたclaudeが、入力を1行も受けないうちに `result`（`subtype: "error_during_execution"`、`num_turns: 0`、`errors[]` に「organization's settings or policy を読めない」という一時的な拒否: Code Modeのsessionを再開できない旨）を返して終了した時だけ、hostは同じargvでclaudeをもう一度起こす。回数の上限は無く、待ちは1秒から倍々で30秒まで（1・2・4・8・16・30・30…秒）。止まるのは、claudeが起きた時、別の終了になった時、または席が閉じられた時（SIGTERM。待ちの最中ならtimerを消してそのまま終わり、その後にclaudeは起こさない）。席を閉じるのはAitermだが、この拒否で再起動中の間は閉じず、固定の待ち時間も持たない（0.70.168。以前の180秒・600秒の窓 `RESUME_POLICY_RETRY_WINDOW_MS` は無効な守り: 組織設定の判定が済む時間は一定でなく〔3秒・1分45秒・180秒超・600秒超を実測〕、窓で切ると会話が失われた）。readiness待ち（`resumeAgentInLock`）の長さは、既定 `AGENT_TUI_READY_TIMEOUT_MS` = 30秒、呼び手が `ready_timeout` を渡せばその値。その待ちが終わった時にclaude-machine席のhostが今のrefusal（上の一時的な拒否: `machine_state: starting`、`machine_exited: false`、直近のresultがその拒否）で再起動中なら、復帰は失敗にせず **pending（保留）** で返す。他のharness、他の起動失敗、他の終了は今まで通り `AGENT_RESUME_FAILED`（`resume_failure` 付き）で席を閉じる。
 
@@ -201,19 +130,9 @@ pending復帰（0.70.168）: attemptは `resuming` のまま、席（新しいla
 
 測定（BodyのStart直後に組織設定の判定が済むまでの時間、stampのidentityの変化）: 未計測。Claude Code 2.1.337 のsourceでは、Code Modeのopt-in確認が5000msだけ managed settings と署名付きpolicy verdict（`~/.claude/policy-limits.json` と `.signature`/`.stamp`、stampは認証identityに結び付く）を待ち、済んでいなければ `admin_unread` で拒否する。
 
-```
-state: starting ─ claude result refusal(num_turns 0, input 0) + exit ─> starting (timer: delay(n)=min(1s·2^n, 30s))
-       timer ─ spawn claude, host.start() ─> starting ─ initialize reply ─> idle
-       starting ─ any other exit / exit after input ─> exited (process exits with claude's code)
-       timer pending ─ SIGTERM ─> process exits (143), no spawn   ; claude running ─ SIGTERM ─> claude killed, exits
-Aiterm resume wait: ready(ready_timeout or 30s) ─ ready ─> ready_save, attempt=ready
-  ─ not ready & host starting on the refusal ─> PENDING (attempt=resuming, seat open, input refused AGENT_RESUME_PENDING, agent_launch returns startup.status=pending)
-  PENDING ─ settlePendingResume every 5s under the send lock (or next launch/send/dispatch) ─ ready ─> ready_save, attempt=ready
-  PENDING ─ still refused ─> PENDING ; PENDING ─ any other end ─> AGENT_RESUME_FAILED + attempt=failed + seat closed (SIGTERM above)
-  not ready & anything else ─> AGENT_RESUME_FAILED + seat closed
-```
+claude の process の状態は [`claude-process.machine.json`](../../src/claude-process.machine.json)（再起動の待ちは delay(n)=min(1s·2^n, 30s)）。Aiterm 側の復帰待ちと pending は上の段落のとおり。
 
-Stop hookが失敗した番（a535、0.70.121）: `agent_done` を書くのはStop hookだけなので、hookが落ちた（入れ替えで消えた置き場を指した、など）番は、待つ側にとって終わらない。hostの状態が `idle`（`pending` 空、`last_result` が今の入力の印より新しく、状態の更新から3秒以上）で、番の印（`claude-operation.json`）が残り、印の uuid がその `result` にあり（上の対応）、`last_result` が中断（`aborted…`）でなく、その `input_id` の `agent_done` が無い時、待つ側と `agent_transcript` の読み手（`claude-machine-settle.settleMachineTurnWithoutStop`）は、streamの最後の `result` の本文を `last_assistant_message` にして、現行codeのStop hookを一度走らせる。書かれるeventと結果fileと印の消費はhookの通常の出力と同じ。hostがidleと出すのは、その番のStop hookが全部答えた後（上の表）なので、生きたhookとは競合しない。
+Stop hookが失敗した番（a535、0.70.121）: `agent_done` を書くのはStop hookだけなので、hookが落ちた（入れ替えで消えた置き場を指した、など）番は、待つ側にとって終わらない。hostの状態が `idle`（`pending` 空、`last_result` が今の入力の印より新しく、状態の更新から3秒以上）で、番の印（`claude-operation.json`）が残り、印の uuid がその `result` にあり（上の対応）、`last_result` が中断（`aborted…`）でなく、その `input_id` の `agent_done` が無い時、待つ側と `agent_transcript` の読み手（`claude-machine-settle.settleMachineTurnWithoutStop`）は、streamの最後の `result` の本文を `last_assistant_message` にして、現行codeのStop hookを一度走らせる。書かれるeventと結果fileと印の消費はhookの通常の出力と同じ。hostがidleと出すのは、その番のStop hookが全部答えた後（上の状態遷移）なので、生きたhookとは競合しない。
 
 自力で出る道: 前のturnのStop hookが答えないまま次のturnが始まったら、hostはその答えを待たない（次のturnが始まる＝前のturnのhookは古い）。次のturnの始まりは、claudeの `command_lifecycle`（`state:"started"`）、または、turnが開いていない時にhostが受けた入力の `user`。その時、hostは未応答のStop hookを捨てる。未応答のhookは claude が応答しないまま残る事がある（本番の席4つ、2026-11-24、キロ氏の測定。`hook_started` 4つ・応答2つ・`result`・応答1つ・次の `command_lifecycle started`、1つは最後まで無応答）。それまでは、idleに戻る道が無く、席はbusyのまま残り、BellTeamは稼働中と出す。interruptはclaudeが `result` を返す。hostに時計は無い（inboxの見張りは、fileの変化と低頻度の読みで、何も断らない）。
 

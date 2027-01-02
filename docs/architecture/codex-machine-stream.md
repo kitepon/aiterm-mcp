@@ -33,13 +33,7 @@
 
 ## 状態遷移（hostが事象から決める）
 
-| 状態 | 入る事象 | 出る事象 |
-| --- | --- | --- |
-| starting | host起動 | thread openと `hooks/list` の返事 → idle。openの失敗 → exited |
-| idle | thread open済み、`turn/completed` | 入力の `user`、または入力なしの `turn/started`（goal・hookの継続）→ busy |
-| busy | `turn/start` を送った、`turn/started` | server request → blocked。`turn/completed`（このthreadの）→ idle |
-| blocked | server requestを受けた（`pending` に載る） | `response` → busy（pendingが空で、turnが続くなら）。`serverRequest/resolved`・`turn/completed` → pendingを外す |
-| exited | codex processの終了 | wakeは新しい起動（同じ会話IDで `thread/resume`） |
+状態と遷移は [`codex-seat-state.machine.json`](../../src/codex-seat-state.machine.json)、発言の行が待つか送られるかは [`codex-input.machine.json`](../../src/codex-input.machine.json)。idle は thread open 済み、または `turn/completed`。入力の `user`、入力なしの `turn/started`（goal・hookの継続）で busy。server request は blocked（`pending` に載る）で、`response`、`serverRequest/resolved`、`turn/completed` で pending を外す。codex processの終了は exited で、wakeは同じ会話IDで `thread/resume`。
 
 自力で出る道: blockedは呼び手の答えか `turn/interrupt`（→ `turn/completed` interrupted）で出る。時間切れも自動の答えも足さない（ruling b、新しいguardは無い）。
 

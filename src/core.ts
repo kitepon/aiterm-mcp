@@ -91,6 +91,7 @@ import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLog
 import { probeWriteBan, writeBanPrefix, windowsWriteBanArgv, type WriteBan } from "./write-ban.js";
 import { startupScreenExcerpt } from "./screen-excerpt.js";
 import { vendorLauncherDetail } from "./terminal-launch-error.js";
+import { loadMachine } from "./state-machine.js";
 import { AitermError, PaneReadFailure, AgentWaitInputError, AgentWaitInputChangedError, launchAuthRequired, launchInputRefusal, launchStartupBlocked, AgentResumeUnavailableError, AgentResumeError, AgentResumePendingError, AgentResumeSecretsError, NativeIdentityError, StreamLaunchMismatchError, TelemetryOwnedError, telemetryOwnedFailure, ownTelemetryFailure, ptyDependencyError, formatVendorLauncherDiagnostic, vendorLauncherFailureCode, type VendorLauncherStage } from "./errors.js";
 import { helperExecutable } from "./windows-exec.js";
 import { writePaneFile } from "./sock-dir.js";
@@ -2171,15 +2172,17 @@ export function observeSettledSession(name: string, cursor?: string, table?: Pro
     return JSON.stringify([meta?.launch_id ?? null, meta ? agentDormantState(meta) : null, pane.code === 0 ? pane.stdout.trim() : "absent"]);
   };
   let before = identity();
-  for (let attempt = 1; ; attempt++) {
+  let settle = "first_read";
+  for (;;) {
     let read: { result: SessionObservation } | { error: unknown };
     try { read = { result: observeSession(name, cursor, table) }; } catch (error) { read = { error }; }
     const after = identity();
-    if (after === before) {
+    settle = observationSettleNext(settle, after === before ? "SAME" : "CHANGED")!;
+    if (settle === "accepted") {
       if ("error" in read) throw read.error;
       return read.result;
     }
-    if (attempt === 3) throw new AitermError("Cannot get the pane activity observation", 2);
+    if (settle === "gave_up") throw new AitermError("Cannot get the pane activity observation", 2);
     before = after;
   }
 }
@@ -2660,7 +2663,7 @@ export function deliveryChildGone(boundary: { session_id: string; launch_id: str
   } catch { return null; }
 }
 
-// ---------------------------------------------------------------- saved-session retention (p12, diagrams/lifecycle-states.dot)
+// ---------------------------------------------------------------- saved-session retention (p12, lifecycle-state-ownership.md)
 
 const SAVED_SESSION_GRACE_DAYS = 3;
 const SAVED_SESSION_SWEEP_MIN_INTERVAL_MS = 300_000;
@@ -4062,8 +4065,9 @@ function hasClaudeDispatchReceipt(meta: AgentMetadata, operationId: string): boo
 }
 
 
-function setInitialPromptState(meta: AgentMetadata, state: InitialPromptState): void {
-  meta.initial_prompt = state;
+function advanceInitialPrompt(meta: AgentMetadata, event: "PREPARE" | "SUBMITTED" | "FAILED" | "COMPLETED"): void {
+  const next = initialPromptNext(meta.initial_prompt === "sent" ? "pending" : meta.initial_prompt ?? "none", event) as InitialPromptState | undefined;
+  if (next) meta.initial_prompt = next;
   writeAgentMetadata(meta);
 }
 
@@ -4305,7 +4309,12 @@ export function cancelSessionSendGates(session: string): void {
   for (const gate of openSendGates.get(session) ?? []) gate.stopSoon();
 }
 
-/** State of one send call, in memory only: open -> written, expired or stopped. */
+const sendGateNext = loadMachine(new URL("./send-gate.machine.json", import.meta.url));
+const initialPromptNext = loadMachine(new URL("./initial-prompt.machine.json", import.meta.url));
+const startupInputNext = loadMachine(new URL("./startup-input.machine.json", import.meta.url));
+const observationSettleNext = loadMachine(new URL("./observation-settle.machine.json", import.meta.url));
+
+/** State of one send call, in memory only (send-gate.machine.json). */
 export class SendGate {
   private state: "open" | "written" | "expired" | "stopped" = "open";
   private stopTimer: NodeJS.Immediate | undefined;
@@ -4320,6 +4329,13 @@ export class SendGate {
   }
 
   get written(): boolean { return this.state === "written"; }
+
+  /** False, and the state stays, when the machine has no such transition. */
+  private move(event: "WRITE" | "EXPIRE" | "STOP"): boolean {
+    const next = sendGateNext(this.state, event) as SendGate["state"] | undefined;
+    if (next) this.state = next;
+    return !!next;
+  }
 
   private refusal(): AitermError {
     return Object.assign(new AitermError(
@@ -4344,8 +4360,7 @@ export class SendGate {
   /** Called by cancelSessionSendGates. The answer waits one turn, so the agent_stop response goes out first. */
   stopSoon(): void {
     this.stopTimer ??= setImmediate(() => {
-      if (this.state !== "open" && this.state !== "stopped") return;
-      this.state = "stopped";
+      if (!this.move("STOP")) return;
       this.rejectAnswer?.(this.stopRefusal());
       this.unregister();
     });
@@ -4353,8 +4368,8 @@ export class SendGate {
 
   /** A gate reads the clock and the stop epoch itself: after a slow synchronous call it is reached before the overdue timer runs. */
   check(): void {
-    if (this.state === "open" && sessionStopEpoch(this.session) > this.stopEpoch) this.state = "stopped";
-    if (this.state === "open" && (this.signal?.aborted || performance.now() >= this.deadline)) this.state = "expired";
+    if (this.state === "open" && sessionStopEpoch(this.session) > this.stopEpoch) this.move("STOP");
+    if (this.state === "open" && (this.signal?.aborted || performance.now() >= this.deadline)) this.move("EXPIRE");
     if (this.state === "stopped") throw this.stopRefusal();
     if (this.state === "expired") throw this.refusal();
   }
@@ -4364,8 +4379,8 @@ export class SendGate {
     if (this.state === "written") return 0;
     const left = Math.floor(this.deadline - performance.now());
     this.check();
-    if (left < 1) { this.state = "expired"; this.check(); }
-    this.state = "written";
+    if (left < 1) { this.move("EXPIRE"); this.check(); }
+    this.move("WRITE");
     this.unregister();
     return left;
   }
@@ -4374,14 +4389,13 @@ export class SendGate {
   answer<T>(work: Promise<T>): Promise<T> {
     return new Promise((resolve, reject) => {
       const giveUp = () => {
-        if (this.state === "written" || this.state === "stopped") return;
-        this.state = "expired";
+        if (!this.move("EXPIRE")) return;
         this.unregister();
         reject(this.refusal());
       };
       this.rejectAnswer = reject;
       // A stop that came before this registration is answered here.
-      if (this.state === "open" && sessionStopEpoch(this.session) > this.stopEpoch) { this.state = "stopped"; this.stopSoon(); }
+      if (this.state === "open" && sessionStopEpoch(this.session) > this.stopEpoch) { this.move("STOP"); this.stopSoon(); }
       else if (this.state === "open") openSendGates.set(this.session, (openSendGates.get(this.session) ?? new Set<SendGate>()).add(this));
       const timer = setTimeout(giveUp, Math.max(0, this.deadline - performance.now()));
       this.signal?.addEventListener("abort", giveUp, { once: true });
@@ -4693,7 +4707,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
     const state = readClaudeMachineState(meta);
     // An exited host can never end its startup turn, so there is nothing to wait for.
     if (state?.exited || (state?.started_commands && state.state === "idle" && state.last_result && !readClaudeOperationMarker(meta) && !latestAgentDoneEvent(meta))) {
-      setInitialPromptState(meta, "done");
+      advanceInitialPrompt(meta, "COMPLETED");
       return;
     }
   }
@@ -4706,7 +4720,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
       );
     }
     bindAgentHarnessSession(meta, done);
-    setInitialPromptState(meta, "done");
+    advanceInitialPrompt(meta, "COMPLETED");
     return;
   }
   if (isAcpMachineSeat(meta)) {
@@ -4718,7 +4732,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
       );
     }
     bindAgentHarnessSession(meta, done);
-    setInitialPromptState(meta, "done");
+    advanceInitialPrompt(meta, "COMPLETED");
     return;
   }
   if (meta.kind === "cursor" && meta.completion_route === "cursor_transcript") {
@@ -4730,7 +4744,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
       );
     }
     bindAgentHarnessSession(meta, done);
-    setInitialPromptState(meta, "done");
+    advanceInitialPrompt(meta, "COMPLETED");
     return;
   }
   if (meta.kind === "grok" && meta.completion_route === "grok_transcript") {
@@ -4740,7 +4754,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
         2,
       );
     }
-    setInitialPromptState(meta, "done");
+    advanceInitialPrompt(meta, "COMPLETED");
     return;
   }
   const size = safeStatSize(meta.event_file);
@@ -4773,7 +4787,7 @@ function bindCompletedInitialPrompt(meta: AgentMetadata): void {
     );
   }
   bindAgentHarnessSession(meta, scanned.event);
-  setInitialPromptState(meta, "done");
+  advanceInitialPrompt(meta, "COMPLETED");
 }
 
 
@@ -4810,7 +4824,7 @@ function recoverAgentHarnessSession(meta: AgentMetadata): void {
   if (isAcpMachineSeat(meta)) {
     const sid = bindAcpMachineSession(meta);
     if (!sid) return;
-    if (meta.initial_prompt === "pending" && latestAcpCompletion(meta)) setInitialPromptState(meta, "done");
+    if (meta.initial_prompt === "pending" && latestAcpCompletion(meta)) advanceInitialPrompt(meta, "COMPLETED");
     return;
   }
   if (meta.kind === "antigravity") { bindAntigravitySession(meta); return; }
@@ -4818,13 +4832,13 @@ function recoverAgentHarnessSession(meta: AgentMetadata): void {
   if (meta.kind === "codex") {
     const transcript = bindCodexTranscriptSession(meta);
     if (!transcript) return;
-    if (meta.initial_prompt === "pending" && latestCodexCompletion(meta, readTranscriptLines)) setInitialPromptState(meta, "done");
+    if (meta.initial_prompt === "pending" && latestCodexCompletion(meta, readTranscriptLines)) advanceInitialPrompt(meta, "COMPLETED");
     return;
   }
   if (meta.kind === "cursor") {
     const transcript = bindCursorTranscriptSession(meta);
     if (!transcript) return;
-    if (meta.initial_prompt === "pending" && latestCursorCompletion(meta, readTranscriptLines)) setInitialPromptState(meta, "done");
+    if (meta.initial_prompt === "pending" && latestCursorCompletion(meta, readTranscriptLines)) advanceInitialPrompt(meta, "COMPLETED");
     return;
   }
   const size = safeStatSize(meta.event_file);
@@ -6305,13 +6319,15 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     // (Centi train W F2). Look until the ready budget ends; only a screen that stays refuses. Claude's first-run steps never
     // leave without the account owner, so they refuse at once.
     const unanswered = agentPaneObservation(meta.kind, ready.lastScreen);
-    if (!action && budget > 0 && performance.now() < deadline - AGENT_TUI_READY_POLL_MS
-      && unanswered.state === "blocked" && unanswered.reason !== "vendor_onboarding_required") {
+    const step = startupInputNext("sampled", action ? "ANSWERABLE"
+      : budget > 0 && performance.now() < deadline - AGENT_TUI_READY_POLL_MS
+        && unanswered.state === "blocked" && unanswered.reason !== "vendor_onboarding_required" ? "LEAVES_BY_ITSELF" : "UNANSWERABLE");
+    if (step === "waiting_out") {
       await sleep(AGENT_TUI_READY_POLL_MS);
       ready = await wait(Math.max(1, deadline - performance.now()));
       continue;
     }
-    if (!action) break;
+    if (step !== "answering" || !action) break;
     answeredAt.set(action.kind, performance.now());
     const keys = action.selected ? action.keys.slice(0, -1) : action.keys;
     for (const key of keys) {
@@ -6328,7 +6344,7 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
         }
         moved = await waitStartupSelection(name, action.selected);
       }
-      if (!moved) break;
+      if (!moved && startupInputNext(step, "SELECTION_STUCK") === "unanswered") break;
       await sendKey(name, action.keys.at(-1)!, { preserveAgentOperation: true });
       await sleep(AGENT_SUBMIT_DELAY_MS);
     }
@@ -6374,7 +6390,7 @@ async function sendInitialAgentPromptInLock(
       2,
     );
   }
-  setInitialPromptState(meta, "not_sent");
+  advanceInitialPrompt(meta, "PREPARE");
   setInitialDelivery(meta, { status: "not_sent", reason: "preparing", turn_started: false }, null);
   const stopped = () => {
     try { gate.check(); }
@@ -6421,10 +6437,10 @@ async function sendInitialAgentPromptInLock(
     }
     setInitialDelivery(meta, { status: "submitted_unconfirmed", reason: "dispatch_in_progress", turn_started: null }, startOffset);
     await sendGate.run(gate, () => sendAgentPromptText(name, effectiveText, meta.kind, meta, machineImages, preparedClaudeContent, inputId ? claudeInputUuid(inputId) : undefined));
-    setInitialPromptState(meta, "pending");
+    advanceInitialPrompt(meta, "SUBMITTED");
   } catch (e) {
     if (!gate.written) stopped();
-    setInitialPromptState(meta, "failed");
+    advanceInitialPrompt(meta, "FAILED");
     throw e;
   }
   let residue = isMachineSeat(meta) ? { residue: null, samples: 0 } : await detectAgentSubmitResidue(name, meta.kind, promptText);
@@ -6432,7 +6448,7 @@ async function sendInitialAgentPromptInLock(
   // dispatchと同じ一度の再送（同じEnter）を行う。再送後も残る時は、起動時promptの失敗として返す。
   residue = await retryCursorSubmitIfResidue(name, meta.kind, promptText, residue);
   if (meta.kind === "cursor" && residue.residue === true) {
-    setInitialPromptState(meta, "failed");
+    advanceInitialPrompt(meta, "FAILED");
     throw new AitermError(
       `initial_prompt=failed vendor=cursor harness=${agentHarness(meta)}\n` +
         `The startup prompt remained in Cursor's composer, and the turn could not be started even after resending Enter.`,
@@ -6454,7 +6470,7 @@ async function sendInitialAgentPromptInLock(
     }
     if (state.state === "blocked" && state.reason === "user_hook_blocked") {
       setInitialDelivery(meta, { status: "submitted_unconfirmed", reason: "user_hook_blocked", turn_started: false }, startOffset);
-      setInitialPromptState(meta, "failed");
+      advanceInitialPrompt(meta, "FAILED");
       throw new AitermError(userHookBlockedMessage(`initial_prompt=failed vendor=${meta.kind} harness=${agentHarness(meta)}`, "startup prompt", state.detail), 2);
     }
     const completed = await observeAgentDone(name, { cursor: startOffset, timeout: 0, input_id: inputId });

@@ -1,0 +1,69 @@
+{
+  "id": "agent-idle-clock",
+  "version": "1",
+  "initial": "absent",
+  "states": {
+    "absent": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No <launch>.idle-clock.json. Ends when a check arms a sleeper (ARM) or a sweep starts a checker for it (SWEEP_START).",
+      "on": {
+        "ARM": {
+          "target": "armed"
+        },
+        "SWEEP_START": {
+          "target": "backing_off"
+        }
+      }
+    },
+    "armed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Record with a token and a sleeping owner process. A second arm without the token answers existing. Ends when the owner wakes and rearms or retires the record, or the owner is gone.",
+      "on": {
+        "REARM": {
+          "target": "armed"
+        },
+        "RETIRE": {
+          "target": "absent"
+        },
+        "OWNER_GONE": {
+          "target": "orphaned"
+        }
+      }
+    },
+    "orphaned": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Record whose owner process is gone. Ends when it is armed again, retired, or a sweep starts a checker.",
+      "on": {
+        "ARM": {
+          "target": "armed"
+        },
+        "RETIRE": {
+          "target": "absent"
+        },
+        "SWEEP_START": {
+          "target": "backing_off"
+        }
+      }
+    },
+    "backing_off": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "In memory only: a sweep started a checker for this seat and waits 1 min, doubling to 10 min, before the next one. Ends when a live owner is seen, the seat leaves the sweep, or the process exits.",
+      "on": {
+        "SWEEP_START": {
+          "target": "backing_off"
+        },
+        "OWNER_ALIVE": {
+          "target": "armed"
+        }
+      }
+    }
+  }
+}

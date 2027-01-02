@@ -54,6 +54,7 @@ const scope = process.env.PRODUCT_CI_TEST_SCOPE;
 const build = () => {
   run(process.execPath, ['scripts/clean-build.mjs']);
   run(process.execPath, ['node_modules/typescript/bin/tsc']);
+  run(process.execPath, ['scripts/copy-machines.mjs']);
   run(process.execPath, ['scripts/run-seat-tests.mjs', '--test', 'test/seat-env.test.mjs']);
 };
 if (!['all', 'metadata', 'selected'].includes(scope)) throw new Error(`PRODUCT_CI_TEST_SCOPE が不正です: ${scope || '未指定'}`);

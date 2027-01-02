@@ -1,5 +1,8 @@
 import type { AgentActivity } from "./agent-activity.js";
 import type { ProcessTable } from "./process-runtime.js";
+import { loadMachine } from "./state-machine.js";
+
+const seatState = loadMachine(new URL("./agent-seat-lifecycle.machine.json", import.meta.url));
 
 export interface IdleSeatSnapshot {
   launch_id: string;
@@ -92,8 +95,7 @@ export type IdleCheckResult = Omit<IdleDecision, "outcome"> & { outcome: IdleDec
 export async function checkIdleSeat(runtime: IdleCheckRuntime, expectedLaunch: string, minutes = 30,
   expectedAnchor?: string, immediate = false): Promise<IdleCheckResult> {
   return runtime.exclusive(async () => {
-    let issued = false;
-    let effectIssued = false;
+    let seat = "running";
     let preparation: { seat: IdleSeatSnapshot; anchor: string } | null = null;
     let result: IdleCheckResult;
     try {
@@ -110,23 +112,25 @@ export async function checkIdleSeat(runtime: IdleCheckRuntime, expectedLaunch: s
           const decision = decideIdleSeat(current, runtime.now(), minutes, anchor, immediate);
           // After the stop signal, an explicit hibernate only requires that no new input arrived (the stopping CLI may redraw anything).
           if (current.launch_id !== expectedLaunch || current.activity.last_input_at !== lastInputAt
-            || (effectIssued ? !immediate && (current.attached === true || ["busy", "blocked"].includes(current.state)) : decision.outcome !== "ready"))
+            || (seat === "effect_issued" ? !immediate && (current.attached === true || ["busy", "blocked"].includes(current.state)) : decision.outcome !== "ready"))
             throw new Error("idle_precondition_changed");
         };
         verify(first);
         preparation = { seat: before, anchor };
-        issued = true;
+        seat = seatState(seat, "BEGIN")!;
         runtime.begin(before, anchor);
-        const stopped = await runtime.stop(verify, () => { effectIssued = true; });
+        const stopped = await runtime.stop(verify, () => { seat = seatState(seat, "EFFECT_ISSUED") ?? seat; });
         if (!stopped) throw new Error("process_tree_exit_unconfirmed");
         verify(await runtime.table?.());
         runtime.finish(before, anchor);
+        seat = seatState(seat, "FINISH")!;
         result = { ...result, outcome: "hibernated" };
       }
     } catch {
-      if (issued && !effectIssued && preparation) {
-        try { runtime.cancel(preparation.seat, preparation.anchor); issued = false; } catch { /* Keep an uncertain stopping record. */ }
+      if (seat === "stopping" && preparation) {
+        try { runtime.cancel(preparation.seat, preparation.anchor); seat = seatState(seat, "CANCEL")!; } catch { /* Keep an uncertain stopping record. */ }
       }
+      const issued = seat !== "running";
       result = { outcome: issued ? "unconfirmed" : "skipped", reason: issued ? "stop_unconfirmed" : "observation_unconfirmed",
         anchor: null, due_at: null, stalled: false };
     }

@@ -1,0 +1,90 @@
+{
+  "id": "acp-goal-interrupt",
+  "version": "1",
+  "initial": "none",
+  "description": "Stopping a goal run: /goal pause, then session/close and session/resume.",
+  "states": {
+    "none": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when a running goal has to stop",
+      "on": {
+        "START": {
+          "target": "pausing"
+        }
+      }
+    },
+    "pausing": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "/goal pause is out; ends with its response or the exit of the child",
+      "on": {
+        "PAUSE_NOT_PUSHED_YET": {
+          "target": "awaiting_push"
+        },
+        "CLOSE_SENT": {
+          "target": "closing"
+        },
+        "FINISHED": {
+          "target": "none"
+        },
+        "CHILD_EXITED": {
+          "target": "none"
+        }
+      }
+    },
+    "awaiting_push": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "waits for the goal state to leave active; ends with that push or the exit of the child",
+      "on": {
+        "CLOSE_SENT": {
+          "target": "closing"
+        },
+        "FINISHED": {
+          "target": "none"
+        },
+        "CHILD_EXITED": {
+          "target": "none"
+        }
+      }
+    },
+    "closing": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "session/close is out",
+      "on": {
+        "CLOSED": {
+          "target": "resuming"
+        },
+        "FINISHED": {
+          "target": "none"
+        },
+        "CHILD_EXITED": {
+          "target": "none"
+        }
+      }
+    },
+    "resuming": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "session/resume is out",
+      "on": {
+        "FINISHED": {
+          "target": "none"
+        },
+        "RESUME_FAILED": {
+          "target": "none"
+        },
+        "CHILD_EXITED": {
+          "target": "none"
+        }
+      }
+    }
+  }
+}

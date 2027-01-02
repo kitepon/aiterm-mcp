@@ -22,20 +22,7 @@
 
 ## データの流れ
 
-```
-caller ─ agent_launch(harness) ─> core.prepareAgentLaunch ─> metadata.claude_harness, recipe.harness
-core ─ typed launch line ─> native shell ─> node claude-machine-host.js ─ spawn ─> claude -p (stdin/stdout pipes)
-claude stdout ─ line, unchanged ─> host ─> <launch>.claude-stream.jsonl ─> stream_read (cursor) ─> caller
-claude stdout ─ system/status permissionMode ─> host (remembers) ; can_use_tool while permissionMode=plan (not AskUserQuestion) ─> host ─ control_response allow, input unchanged ─> claude stdin (nothing reaches state.pending)
-claude stdout ─ can_use_tool that waits (not auto-answered) ─> host ─ state.pending (offset/end = where the line will sit) published first ─> <launch>.claude-state.json ; then the line ─> <launch>.claude-stream.jsonl  (a reader that sees the line in the stream, then reads the state, always finds it pending; N102)
-host ─ after the initialize reply, control_request get_settings ─> claude ─ control_response applied {model, effort} ─> host ─ state.started ─> <launch>.claude-state.json ─> core.recordStartedSettings (a seat launched with no model/effort; also run by the idle check) ─> meta.model + resume template ─> resume recipe (a seat without it cannot hibernate or wake; a TUI seat gets the same from its start banner)  (a477)
-host ─ after each answered set_model / apply_flag_settings and after each result, get_settings again ─> claude ─ applied {model, effort} + effective.fastMode ─> host ─ state.applied (null while owed) ─> <launch>.claude-machine-state.json ─> core idle check (lifecycle-state-ownership.md)
-claude transcript (<config>/projects/<slug>/<session_id>.jsonl) ─ new attachment silent_turn_reminder ─> host ─ one marker line, before the answer's first assistant/message_start line ─> <launch>.claude-stream.jsonl
-caller ─ stream_send / pty_send / agent_stop … ─> <launch>.claude-input.jsonl ─ line, unchanged ─> host ─> claude stdin
-host ─ state derived from events ─> <launch>.claude-machine-state.json ─> stream_read.state, pty_observe, send gates
-claude ─ Stop hook (settings) ─> claude-stop-hook ─> result/event files ─> wait / parent delivery (unchanged)
-claude ─ system/hook_started·hook_response (Stop) ─> host (the set of Stop hooks the turn waits for) ; claude ─ command_lifecycle started, or the caller's user line while no turn is open ─> host ─ drops the previous turn's unanswered Stop hooks ─> state (idle after the new turn's result)
-```
+図は module `claude-machine-host` のデータの流れ（`diagrams show claude_machine_host_start`・`_send`・`_read`・`_settle`）。プランモードの自動許可、適用中の設定、Stop hook の扱いは [claude-machine-stream](claude-machine-stream.md)。
 
 ## 状態遷移・失敗の扱い
 
@@ -45,39 +32,7 @@ claude ─ system/hook_started·hook_response (Stop) ─> host (the set of Stop 
 
 closeはnative席を終わらせて席のfileを消し、hostはその後でCLIの終了を受けて最後の状態を書く。消えた席のfileを書き戻さないように、closeはstreamを先に消し、hostは状態を書いた後でstreamが無ければ今書いたfileを消す。どちらが先でもfileは残らない。待ち・lock・時間は持たない。agent記録・lifecycle・resume attemptが無く、生きた席でもない名前に残った機械席のfileは、保存席の整理（`retireSavedAgentSessions`）が消す（`fork-source.json` は対象外）。
 
-### 閉じた席のfileの機能図
-
-```mermaid
-flowchart LR
-  close[core cleanupAgentState] -->|streamを先に削除| files[(agents dir)]
-  host[machine host] -->|writeMachineStateFile| files
-  sweep[core retireSavedAgentSessions] -->|記録の無い名前の機械席file| files
-```
-
-### 閉じた席のfileのデータの流れ
-
-```mermaid
-sequenceDiagram
-  participant C as close
-  participant H as host
-  participant D as agents dir
-  C->>H: native席を終了（hangup）
-  C->>D: stream、続けて他のfileを削除
-  H->>D: CLIの終了を受けてstateを書く
-  H->>D: streamが無ければstateを削除
-```
-
-### 閉じた席のfileの状態遷移
-
-```mermaid
-stateDiagram-v2
-  [*] --> live: launch（agent記録、続けてhost）
-  live --> live: 状態の書込（streamあり）
-  live --> removed: close / retire
-  removed --> removed: 遅れた状態の書込（書いて消す）
-  live --> leftover: 記録だけが失われた
-  leftover --> removed: 保存席の整理（生きた席でない）
-```
+図は `diagrams show machine_seat_state_file`。
 
 ## 範囲外・未測定
 

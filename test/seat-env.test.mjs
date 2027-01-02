@@ -514,6 +514,7 @@ test('CIの入口は、端末全体のgitの設定を確かめられない時、
     ['scripts/clean-build.mjs', module('clean-build')],
     // 拡張子の無いfileは、CommonJSとして読まれる。
     ['node_modules/typescript/bin/tsc', `require('node:fs').appendFileSync(${JSON.stringify(launched)}, 'tsc\\n');\n`],
+    ['scripts/copy-machines.mjs', module('copy-machines')],
     ['test/seat-env.mjs', ''],
     ['test/seat-env.test.mjs', module('test')],
   ]) {
@@ -537,7 +538,7 @@ test('CIの入口は、端末全体のgitの設定を確かめられない時、
   try {
     // 前提の確かめ: 本物のgitでは、入口は先へ進み、並べたfileが起きる（この置き方で、起きた事が分かる）。
     const usual = entry('metadata', {});
-    assert.deepEqual(started().slice(0, 3), ['clean-build', 'tsc', 'test'], usual.stdout + usual.stderr);
+    assert.deepEqual(started().slice(0, 4), ['clean-build', 'tsc', 'copy-machines', 'test'], usual.stdout + usual.stderr);
     assert.match(usual.stdout, /^git system core\.hooksPath: (?:set|unset)$/m);
     assert.match(usual.stdout, /^git system init\.templateDir: (?:set|unset)$/m);
     rmSync(launched);

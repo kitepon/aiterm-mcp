@@ -41,9 +41,12 @@ after(() => { if (hasTmux) { try { core.killAll(); } catch {} } });
 
 // 前面コマンドが cmd になるまでポーリングする（固定 sleep は負荷の高い runner で不安定＝C8）。
 // listSessions の各行は "name\tcurrent_command\t...\t..."。
+let lastForegroundListing = "";
 async function waitForForeground(name, cmd, timeoutMs = 15000) { // a poll that returns at once when it holds: the bound only matters on a loaded runner (windows-native, 2026-11-23)
   const t0 = performance.now();
   while (performance.now() - t0 < timeoutMs) {
+    const listed = core.listSessionsResult();
+    lastForegroundListing = JSON.stringify({ sessions: listed.sessions, unreadable_sessions: listed.unreadable_sessions }); // says a wrong command from an unread server
     const line = core.listSessions().split("\n").find((l) => l.startsWith(name + "\t"));
     if (line && line.split("\t")[1] === cmd) return true;
     await new Promise((r) => setTimeout(r, 50));
@@ -503,7 +506,7 @@ test("read wait: 短命コマンドは quiescent で完了", { skip }, async () 
     // Git prompt helpers are foreground processes too; this test needs a plain, idle bash.
     core.send(q, "unset PROMPT_COMMAND; PS1='$ '", { mark: true });
     assert.match(await core.readOutput(q, { wait: true, timeout: 5 }), /is_complete=True via mark/);
-    assert.ok(await waitForForeground(q, "bash"), "plain bash is not in the foreground");
+    assert.ok(await waitForForeground(q, "bash"), "plain bash is not in the foreground: " + lastForegroundListing);
     core.send(q, "echo QUIET_OK");
     const out = await core.readOutput(q, { wait: true, timeout: 5 });
     assert.ok(out.includes("QUIET_OK"));
@@ -613,7 +616,7 @@ test("read screen+wait: wait を尊重し完了後の画面＋is_complete を返
     // This completion check requires idle bash, without foreground Git prompt helpers.
     core.send(sw, "unset PROMPT_COMMAND; PS1='$ '", { mark: true });
     assert.match(await core.readOutput(sw, { wait: true, timeout: 5 }), /is_complete=True via mark/);
-    assert.ok(await waitForForeground(sw, "bash"), "plain bash is not in the foreground");
+    assert.ok(await waitForForeground(sw, "bash"), "plain bash is not in the foreground: " + lastForegroundListing);
     core.send(sw, "echo SCREENWAIT_OK");
     // 従来 screen は wait ブロックの手前で return し完了検出が黙殺されていた。今は待ってから撮る。
     const out = await core.readOutput(sw, { screen: true, wait: true, timeout: 5 });

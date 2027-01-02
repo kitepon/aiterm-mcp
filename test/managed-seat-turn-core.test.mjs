@@ -77,7 +77,7 @@ test('real metadata producer projects four original rows from mocked live native
   }
   if(bin===tmux){
    if(args.includes('-V'))return result(process.platform==='win32'?'psmux 3.3.9\n':'tmux 3.5\n');
-   if(args.includes('list-sessions'))return result(Object.values(metas).map((m,i)=>args.at(-1).includes('#{pane_current_command}')
+   if(args.includes('list-sessions'))return result(Object.values(metas).map((m,i)=>args.at(-1).includes('#{session_attached}')
     ?`${m.aiterm_session}\t${m.kind}\t0\t80\t24`:`$${i}\t${m.aiterm_session}`).join('\n')+'\n');
    const target=args[args.indexOf('-t')+1]?.replace(/^=|:$/g,'');activeKind=Object.keys(metas).find(k=>metas[k].aiterm_session===target)??activeKind;
    if(args.includes('display-message'))return result(`${panePid(activeKind)}\t0\n`);

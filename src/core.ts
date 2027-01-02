@@ -83,7 +83,7 @@ import { isCursorMcpClient } from "aiterm-steer-delivery";
 import { antigravityBinding, antigravityAuthChoiceKey, antigravityCurrentModel, antigravityStartupAction, antigravityAgentArgv, resolveAntigravityModel, antigravityModelRows, checkAntigravityCallerInput, antigravityQuotaLimit, antigravityModelChoices, antigravityAuthStatus, antigravityAuthPane, antigravityTranscriptText, bindAntigravitySession, mergeAntigravityHooks } from "./harnesses/antigravity.js";
 import { paneTokenHint } from "./harnesses/pane-tokens.js";
 import { pendingChildResultsFor } from "./parent-delivery-owners.js";
-import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, readRuntimeProcessesShared, readRuntimeProcessesWithin, readSessionTableShared, readProcessTableAhead, type ProcessTable, readProcessIdentities, readProcessStates, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
+import { readLinuxProcessRegistrationIdentity, readClaudeRegistrationIdentity, readProcessEnvironment, readRuntimeProcesses, windowsPaneForegrounds, windowsPaneForeground, readRuntimeProcessesShared, readRuntimeProcessesWithin, readSessionTableShared, readProcessTableAhead, type ProcessTable, readProcessIdentities, readProcessStates, processSubtree, parentProcess, processIdentity, signalRuntimeProcess, signalRuntimeProcesses, backgroundProcesses, processElapsedSeconds, ProcessProbeError, type NativeProcessIdentity, type RuntimeProcess } from "./process-runtime.js";
 import { recordRuntimeError, type RuntimeErrorCode } from "./runtime-error-store.js";
 import { liveNodeExecutable } from "./live-node.js";
 import { resolveClaudeConfigurationRoot, withClaudeConfigRoot, withClaudeSlotLogin, type ClaudeConfigRoot } from "./claude-config-root.js";
@@ -426,9 +426,10 @@ function sessionExists(name: string): boolean {
 }
 
 function paneCurrentCommand(name: string): string {
-  const r = tmux("display-message", "-p", "-t", name, "#{pane_current_command}");
+  // Windows: psmux's #{pane_current_command} follows recycled parent PIDs (psmux 3.3.8), so read the pane pid and walk the table.
+  const r = tmux("display-message", "-p", "-t", name, isWin ? "#{pane_pid}" : "#{pane_current_command}");
   if (r.code !== 0) return "";
-  return normalizePaneCommand(r.stdout.trim());
+  return isWin ? windowsPaneForeground(r.stdout) : normalizePaneCommand(r.stdout.trim());
 }
 
 // ---- pane 入力の到達性（agent が tty の前面か・tty が raw か）----
@@ -2568,7 +2569,7 @@ const SESSION_LIST_SERVER_EXITING_RE = /server exited unexpectedly/i;
 /** The native session rows, unenriched (each is [name, command, attached, width, height]), and on Windows the names whose
  * server was not read. */
 function listNativeSessionRows(runTmux: typeof tmux = tmux): { rows: string[][]; unread: string[] } {
-  const list = () => runTmux("list-sessions", "-F", "#{session_name}\t#{pane_current_command}\t#{session_attached}\t#{window_width}\t#{window_height}");
+  const list = () => runTmux("list-sessions", "-F", "#{session_name}\t" + (isWin ? "#{pane_pid}" : "#{pane_current_command}") + "\t#{session_attached}\t#{window_width}\t#{window_height}");
   for (let attempt = 1; ; attempt++) {
     let r = list();
     for (const deadline = performance.now() + SESSION_LIST_EXITING_RETRY_MS;
@@ -2587,6 +2588,7 @@ function listNativeSessionRows(runTmux: typeof tmux = tmux): { rows: string[][];
     // tmux 3.7+ blanks the rest of a format that ran past its 100 ms budget: a blank or cut row is unread, never absent.
     if (rows.every(row => row.length === 5 && row[0] && row.slice(2).every(value => /^\d+$/.test(value)))) {
       for (const [name] of rows) assertSessionName(name);
+      if (isWin && rows.length) windowsPaneForegrounds(rows.map(row => row[1])).forEach((name, i) => { rows[i][1] = name; });
       return { rows, unread: unreadPsmuxSessions(rows.map(row => row[0])) };
     }
     if (attempt >= 4) throw new PaneReadFailure("Cannot get the session list: a row was not read", 2);

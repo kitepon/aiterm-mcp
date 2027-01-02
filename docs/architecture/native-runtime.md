@@ -291,16 +291,17 @@ A gate is one synchronous check: monotonic now >= deadline, or `signal.aborted`.
 | open | first text is about to be written, inside the native admission, after the last seat check, and the gate passes | written | gate and write are one synchronous step, so no timer or cancel can come between |
 | open (relay) | the seat order and the connection are done, and the gate passes | written | gate, remaining time and `callTool` are one synchronous step |
 | open | `SEND_LIMIT_MS` ends | expired | the caller is answered at once: `AGENT_SEND_BUSY`, `aiterm/send_effect` = `not_started`, with the fixed words of [external-contracts.md](external-contracts.md) |
+| open | `agent_stop` (`interruptSessionNow` / `stopTerminalSeat`) bumps `sessionStopEpochs[session]` | stopped | synchronously blocks any later `gate.check()` / `gate.write()` for this gate; rejects the caller on `setImmediate` (so the `agent_stop` response precedes it, for both roots and cascaded children) with `AGENT_SEND_STOPPED`, `aiterm/send_effect` = `not_started`, and the fixed words `"文字列は送信していません。"` |
 | open | the caller cancels or its connection closes (`extra.signal`) | expired | nothing to answer |
 | open | any existing refusal | closed | unchanged |
-| written | `SEND_LIMIT_MS` ends, or the caller cancels | written | ignored: the submit is finished, never cut in half. The result or `possible` is returned as today |
+| written | `SEND_LIMIT_MS` ends, `agent_stop` arrives, or the caller cancels | written | ignored by `SendGate`: the submit is finished, never cut in half. Already-written turns are interrupted by `interruptSessionNow`. The result or `possible` is returned as today |
 | written (relay) | `SEND_LIMIT_MS` ends | written | ignored: only the terminal's answer counts, and no answer is `possible`, never `not_started` |
 | written (relay) | the caller cancels | written | forwarded to the terminal, whose own gate decides |
 | written | the send returns or fails | closed | unchanged |
-| expired | the work reaches a gate | closed | it stops there. Gates: its turn in the seat queue, after the resume, each ready sample, before `before_send`, before the steer record, and the last check before the first text |
-| expired | a resume is running | expired | the resume is finished, not abandoned (an abandoned one would leave the seat in `resuming`); the next gate then stops the send |
-| expired | the caller was answered and the work goes on | expired | the work, not the answered request, is what shutdown counts: retire waits until it has ended, and stdin end waits for it inside the existing 15 s grace ([runtime-adoption.md](runtime-adoption.md)) |
-| expired | the process ends | closed | nothing is stored, so nothing is replayed after a restart |
+| expired / stopped | the work reaches a gate | closed | it stops there. Gates: its turn in the seat queue, after the resume, each ready sample, before `before_send`, before the steer record, and the last check before the first text. `direct()` does not fall through to `ordered()` once the gate is `expired` or `stopped` |
+| expired / stopped | a resume is running | expired / stopped | the resume is finished, not abandoned (an abandoned one would leave the seat in `resuming`); the next gate then stops the send |
+| expired / stopped | the caller was answered and the work goes on | expired / stopped | the work, not the answered request, is what shutdown counts: retire waits until it has ended, and stdin end waits for it inside the existing 15 s grace ([runtime-adoption.md](runtime-adoption.md)) |
+| expired / stopped | the process ends | closed | nothing is stored (stop epochs and `openSendGates` live in memory only and unregister on `write` / `giveUp` / `finally`), so nothing is replayed after a restart |
 
 The state belongs to one call and lives in memory only. The seat lock is held until the work has stopped at its gate, so a retry waits its turn and cannot overtake it. A send that stops at a gate after `before_send` ran ends in this order: the work stops, `core` calls the `unsent(error)` hook, `index` marks the registration failed there (`delivery.failed`, synchronous, releases the claim), then `core` releases the seat lock. Otherwise the resend would meet the claim and be refused with `PARENT_RESULT_PENDING`. `before_send` gets no deadline of its own: for a local seat it reads and writes local files only (`beforeChange` observes with timeout 0). The optional `execution.bind` port, which the shipped server does not wire, must bring its own deadline.
 
@@ -312,6 +313,7 @@ Relay to another machine: the first Aiterm starts the clock. When it issues the 
 |---|---|---|
 | `readProcessTableAhead(waitMs?)` | `process-runtime` | rows, or `{error: ProcessProbeError ETIMEDOUT}` after `waitMs`; the shared run goes on for its other callers |
 | `sendAgentMessage(name, text, {limit_ms, signal, unsent, behind, ...})` | `core` | owns the state above; `pty_send` in `index` passes all four |
+| `cancelSessionSendGates(session)` | `core` -> `interruptSessionNow` / `agent-stop.ts` `stopTerminalSeat` | increments per-session in-memory stop epoch and triggers `setImmediate` `AGENT_SEND_STOPPED` (`not_started`) rejection on every open (unwritten) `SendGate` for `session` |
 | `behind(work)` | `core` and the relay in `index` -> `index` | the send's own promise, given before the early answer can happen; `index` hands it to the retire drain and, through `createAitermServer({behind})`, to the stdin-end wait |
 | `callRemoteTool(..., beforeIssue)` | `remote` | called synchronously right before `callTool`; returns the `_meta` to add, or throws the refusal and nothing is issued |
 | `_meta["aiterm/send_limit_ms"]` | `index` (relay writes, terminal reads) | positive integer |

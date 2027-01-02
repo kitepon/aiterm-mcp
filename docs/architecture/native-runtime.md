@@ -135,6 +135,43 @@ stateDiagram-v2
 
 どの断りも終端で、再送はしない。保存する状態は無く、再起動後は次の呼び出しが読み直す。
 
+## 打鍵前のpane ttyの回復（POSIX）
+
+`ensureAgentOwnsPaneInput` はagentへ打鍵する前に、agentがpane ttyの前面でrawで読める状態にする。起動中のCLIはまだ自分のmodeを設定しておらずttyはcookedなので、この回復は起動でも走る。`stty raw` は出力処理（`opost`）も切り、CLIはそれを戻さない（Nodeのraw modeは `opost` を設定しない）ので、改行が行頭へ戻らず再描画が古い行を残す。そのため入力側だけを変え、`opost` は残す（`stty raw -echo opost`、指定は順に効くので `raw` の後）。
+
+### 打鍵前の回復の機能
+
+```mermaid
+flowchart LR
+  S[送信・起動の最初のprompt] --> E[ensureAgentOwnsPaneInput]
+  E -->|agentが背面・停止| F[fgで前面へ戻す]
+  E -->|ttyがcooked| R["stty raw -echo opost"]
+  E -->|toolの子shellが前面| N[何もしない]
+  F --> R
+```
+
+### 打鍵前の回復のデータの流れ
+
+```mermaid
+flowchart LR
+  T[tmux server] -->|pane_tty| E[ensureAgentOwnsPaneInput]
+  P[ps -t tty] -->|前面process| E
+  Q[stty -a] -->|icanon・echo| E
+  E -->|"raw -echo opost"| K[pane tty]
+  E -->|回復の記録| S[送信の受け取り pane_input_recovery]
+```
+
+### 打鍵前の回復の状態遷移（tty）
+
+```mermaid
+stateDiagram-v2
+  [*] --> cooked: CLIが起動中
+  cooked --> raw出力処理あり: stty raw -echo opost
+  cooked --> raw出力処理あり: CLI自身のraw mode
+  raw出力処理あり --> cooked: 子processがcookedへ戻す
+  raw出力処理あり --> [*]
+```
+
 ## 環境・GUI・起動とcleanup
 
 tmux clientのUTF-8 localeが未指定/C/POSIXの時だけLC_CTYPEを補い、明示charset設定は維持する。AITERMの自席名札/TMUX値は新sessionへ継がせず、そのcallerの環境をsessionへ写す。既serverのglobal環境自体を入れ替えない。一時的なupdate-environmentをnew-session command queue内で戻し、途中失敗時も解除する。

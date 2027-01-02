@@ -514,3 +514,34 @@ stateDiagram-v2
   Read --> [*]
   Unknown --> [*]
 ```
+
+### Windows pane foreground: psmux does not name it (0.70.221)
+
+Cause (CI run 53224316805): psmux 3.3.8 answers `#{pane_current_command}` by walking a machine-wide process snapshot by parent PID with no birth check. A new `bash.exe` that got a recycled PID is read as the older survivor that still names that PID as its parent, for as long as that survivor lives. Aiterm now asks psmux only for `#{pane_pid}` (no process scan in the server) and walks one `aiterm-process-start.exe --foreground` read: every live process (threads > 0, birth known) from the system list alone, with no `OpenProcess`, so elevated and other users' processes are in it. `windowsForegroundName` takes, below `pane_pid`, the child with the latest birth (ties: higher pid) that was born no earlier than its parent and is not console plumbing (`conhost`, `openconsole`, `csrss`, `dwm`, `services`, `svchost`, `wininit`, `winlogon`, `runtimebroker`), down to the leaf (depth 64). An empty or non-positive `pane_pid`, a failed or late helper read, or a `pane_pid` not in the list gives `""`, never a guessed shell.
+
+#### Windows pane foreground: functions
+
+```mermaid
+flowchart LR
+  L["listNativeSessionRows / paneCurrentCommand / paneShellForSubmission"] -->|"#{pane_pid}"| P[psmux]
+  L --> T["windowsPaneForegrounds: one --foreground read"] --> W[windowsForegroundName] --> F["foreground name"]
+```
+
+#### Windows pane foreground: data flow
+
+```mermaid
+flowchart LR
+  pid["pane_pid"] --> W[windowsForegroundName]
+  rows["--foreground rows: pid, parent_pid, create (FILETIME), name"] --> W
+  W --> name["lowercase name without .exe; empty when pane_pid is not in the table"]
+```
+
+#### Windows pane foreground: state
+
+```mermaid
+stateDiagram-v2
+  [*] --> Level: pane_pid found
+  Level --> Level: a genuine non-plumbing child exists (depth below 64)
+  Level --> [*]: no such child: this process's name
+  [*] --> [*]: pane_pid absent: empty
+```

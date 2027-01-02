@@ -5,6 +5,8 @@
 //   readable command line and birth.
 // `--identities pid...`: [{"pid","started_identity"|null}], absent pids left out.
 // Non-ASCII is written as \uXXXX, so the output is plain ASCII.
+// `--foreground`: [{"pid","parent_pid","create","name"}] of every live process from the system list alone (no OpenProcess, so
+//   elevated and other users' processes are included); `create` is the FILETIME in decimal, `name` the image name.
 // `--dacl-apply` / `--dacl-verify`: owner-only DACL of the path in AITERMMCP_ACL_PATH (AITERMMCP_ACL_KIND "file" or "directory").
 //   Exit 0: the current user owns it and one explicit ACE grants that user full control. Exit 9: it does not. Exit 1: a Win32 call failed.
 #define WIN32_LEAN_AND_MEAN
@@ -166,6 +168,27 @@ static int from_table(int count, char **pids) {
   return fflush(stdout) || ferror(stdout) ? 1 : 0;
 }
 
+static int foreground(void) {
+  const unsigned char *buf = processes();
+  const char *separator = "";
+  putchar('[');
+  for (const unsigned char *at = buf;;) {
+    const PROCESS_ROW *p = (const PROCESS_ROW *)at;
+    if (p->threads && p->create.QuadPart) {
+      char number[21];
+      printf("%s{\"pid\":%lu,\"parent_pid\":%lu,\"create\":\"%s\",\"name\":", separator,
+        (DWORD)(uintptr_t)p->pid, (DWORD)(uintptr_t)p->parent, decimal((uint64_t)p->create.QuadPart, number));
+      json_string(p->name, p->name ? p->name_length / sizeof(WCHAR) : 0);
+      putchar('}');
+      separator = ",";
+    }
+    if (!p->next) break;
+    at += p->next;
+  }
+  putchar(']');
+  return fflush(stdout) || ferror(stdout) ? 1 : 0;
+}
+
 static int dacl_failed(const char *call, DWORD error) {
   fprintf(stderr, "%s failed: %lu\n", call, error);
   return 1;
@@ -210,6 +233,7 @@ static int dacl(int apply) {
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--dacl-apply")) return dacl(1);
   if (argc > 1 && !strcmp(argv[1], "--dacl-verify")) return dacl(0);
+  if (argc > 1 && !strcmp(argv[1], "--foreground")) return foreground();
   if (argc > 1 && !strcmp(argv[1], "--table")) return from_table(0, NULL);
   if (argc > 1 && !strcmp(argv[1], "--identities")) return from_table(argc - 2, argv + 2);
   putchar('[');

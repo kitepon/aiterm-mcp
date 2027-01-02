@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { posixTableRun, parsePosixProcessTable, parseCpuTime, processSubtree, processIdentity, readRuntimeProcesses, readProcessIdentities, backgroundProcesses, parsePosixElapsed, processElapsedSeconds, readRuntimeProcessesShared } from "../dist/process-runtime.js";
+import { posixTableRun, parsePosixProcessTable, parseCpuTime, processSubtree, windowsForegroundName, windowsPaneForegrounds, parseForegroundRows, processIdentity, readRuntimeProcesses, readProcessIdentities, backgroundProcesses, parsePosixElapsed, processElapsedSeconds, readRuntimeProcessesShared } from "../dist/process-runtime.js";
 import { spawnCollect } from "../dist/spawn-collect.js";
 
 test("POSIX process表の開始識別とargv digestを保持する", () => {
@@ -124,4 +124,22 @@ test("the POSIX process table read has no time limit: a ps slower than the old 1
   assert.equal(slow.status, 0); assert.equal(slow.error, undefined); assert.equal(slow.stdout.trim(), "late row");
   const limited = await spawnCollect(process.execPath, ["-e", "setTimeout(() => console.log('late row'), 400)"], { timeout: 100, maxBuffer });
   assert.equal(limited.error?.code, "ETIMEDOUT"); // a caller that asks for a limit still gets one
+});
+
+test("Windows foreground: recycled pids, console plumbing, the newest child and an empty pane_pid", () => {
+  const row = (pid, parent_pid, name, create) => ({ pid, parent_pid, name, create: BigInt(create) });
+  const rows = [
+    row(500, 1, "explorer.exe", 1),
+    row(900, 500, "bash.exe", 10),
+    row(700, 900, "psmux.exe", 5),        // born before bash: a recycled parent pid, not its child
+    row(950, 900, "conhost.exe", 11),     // plumbing
+    row(951, 900, "OpenConsole.EXE", 12), // plumbing
+  ];
+  assert.equal(windowsForegroundName(rows, 900), "bash");
+  rows.push(row(960, 900, "Sleep.EXE", 20), row(961, 900, "other.exe", 20), row(962, 961, "leaf.exe", 21));
+  assert.equal(windowsForegroundName(rows, 900), "leaf"); // same birth: the higher pid wins, then its subtree
+  assert.equal(windowsForegroundName(rows, 12345), "");
+  assert.deepEqual(windowsPaneForegrounds(["", "0", " "]), ["", "", ""]); // no helper start for an empty pane_pid
+  assert.equal(windowsForegroundName([row(1, 1, "loop.exe", 1)], 1), "loop");
+  assert.equal(parseForegroundRows('[{"pid":1,"parent_pid":0,"create":"134000000000000001","name":"a.exe"}]')[0].create, 134000000000000001n);
 });

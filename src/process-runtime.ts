@@ -427,6 +427,61 @@ export function processSubtree(rows: RuntimeProcess[], rootPid: number): Runtime
   return rows.filter(row => selected.has(row.pid));
 }
 
+// Windows console plumbing that a shell's ConPTY can parent; it is never the command the user runs.
+const CONSOLE_PLUMBING = new Set(["conhost", "openconsole", "csrss", "dwm", "services", "svchost", "wininit", "winlogon", "runtimebroker"]);
+
+/** One row of `aiterm-process-start.exe --foreground`: every live process, from the system list alone. */
+export interface ForegroundRow { pid: number; parent_pid: number; create: bigint; name: string }
+
+const imageName = (name: string) => name.replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
+
+/** The foreground command of a Windows pane: below pane_pid, the newest genuine non-plumbing child at each level.
+ * A genuine child was born no earlier than its parent; an older one only names a recycled pid (psmux 3.3.8 fell for that).
+ * "" when pane_pid is not in the list. */
+export function windowsForegroundName(rows: ForegroundRow[], panePid: number): string {
+  let current = rows.find(row => row.pid === panePid);
+  const seen = new Set<number>();
+  for (let depth = 0; current && depth < 64; depth++) {
+    seen.add(current.pid);
+    const at = current;
+    const next = rows
+      .filter(row => row.parent_pid === at.pid && row.pid !== at.pid && !seen.has(row.pid) && row.create >= at.create
+        && !CONSOLE_PLUMBING.has(imageName(row.name)))
+      .reduce<ForegroundRow | undefined>((best, row) =>
+        !best || row.create > best.create || row.create === best.create && row.pid > best.pid ? row : best, undefined);
+    if (!next) break;
+    current = next;
+  }
+  return current ? imageName(current.name) : "";
+}
+
+export function parseForegroundRows(text: string): ForegroundRow[] {
+  const rows: unknown = JSON.parse(text);
+  if (!Array.isArray(rows)) throw new AitermError("Windows foreground list is not an array", 2);
+  return rows.map(row => {
+    if (!row || !Number.isSafeInteger(row.pid) || !Number.isSafeInteger(row.parent_pid)
+      || typeof row.name !== "string" || typeof row.create !== "string" || !/^\d+$/.test(row.create))
+      throw new AitermError("Invalid fields in the Windows foreground list", 2);
+    return { pid: row.pid, parent_pid: row.parent_pid, create: BigInt(row.create), name: row.name };
+  });
+}
+
+/** Foreground names of the given `#{pane_pid}` texts from one helper read (no PowerShell). "" for an empty/non-positive
+ * pid or a failed read: never a guessed shell. */
+export function windowsPaneForegrounds(panePids: string[]): string[] {
+  const pids = panePids.map(text => /^\s*\d+\s*$/.test(text) ? Number(text) : 0);
+  if (!pids.some(pid => pid > 0)) return pids.map(() => "");
+  try {
+    const result = spawnSync(windowsProcessHelper(), ["--foreground"],
+      { encoding: "utf8", timeout: 15000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    if (result.error || result.status !== 0) return pids.map(() => "");
+    const rows = parseForegroundRows(result.stdout);
+    return pids.map(pid => pid > 0 ? windowsForegroundName(rows, pid) : "");
+  } catch { return pids.map(() => ""); }
+}
+
+export const windowsPaneForeground = (panePid: string): string => windowsPaneForegrounds([panePid])[0];
+
 export function backgroundProcesses(rows: RuntimeProcess[], root: RuntimeProcess): RuntimeProcess[] {
   // 起動時の足場processを除く既存契約。pane開始から60秒以上後に生成された子孫だけを集計する。
   const rootStart = Date.parse(root.started_identity);

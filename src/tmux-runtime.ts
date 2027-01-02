@@ -17,6 +17,7 @@ import { parseNativeSessionReceipt, nativePaneTarget, nativeSessionTarget, nativ
 import { helperExecutable } from "./windows-exec.js";
 import { psmuxDataDir } from "./psmux-data-dir.js";
 import { ensureOwnerSockDir, selectSockDir } from "./sock-dir.js";
+import { windowsPaneForeground } from "./process-runtime.js";
 export type { NativeSessionReceipt } from "./native-session.js";
 type NativeTarget = { session: string | null; target: NativeSessionReceipt | null; verify: () => void;
   created?: (receipt: NativeSessionReceipt) => void; checking?: boolean; allowExitedPane?: boolean;
@@ -1283,8 +1284,8 @@ export function rememberPaneShell(name: string, shell: string): void {
 
 /** The runtime owns platform foreground queries and shell-dialect reconciliation. */
 export function paneShellForSubmission(name: string): string {
-  const r = tmuxCommand(true, "display-message", "-p", "-t", name, "#{pane_current_command}");
-  const foreground = r.code === 0 ? normalizePaneCommand(r.stdout.trim()) : "";
+  const r = tmuxCommand(true, "display-message", "-p", "-t", name, isWin ? "#{pane_pid}" : "#{pane_current_command}");
+  const foreground = r.code !== 0 ? "" : isWin ? windowsPaneForeground(r.stdout) : normalizePaneCommand(r.stdout.trim());
   if (!isWin && foreground !== "ssh") return foreground;
   const screen = tmuxCommand(true, "capture-pane", "-p", "-J", "-t", name, "-S", "-4");
   const text = screen.code === 0 ? screen.stdout : "";

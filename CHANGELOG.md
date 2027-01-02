@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: the words an Antigravity, OpenCode, Cursor or Grok machine seat writes during a turn reach the host controller, as from the other seats.
 - Fixed: a Cursor or Grok machine seat whose process vanished goes on in the same conversation, as the other ACP seats do.
 - Fixed: an ACP seat resumes with the settings it had when its agent refused a change just before; a machine conversation is no longer opened with a terminal-screen harness that cannot resume it.
+- Fixed: on Windows, reading a pane's foreground command no longer relies on psmux's `#{pane_current_command}` (which on psmux 3.3.8 could report an older unrelated process when a PID was recycled). Aiterm now reads `#{pane_pid}` and walks its own birth-checked process list from the bundled native helper.
 
 ## [0.70.220] - 2027-01-02
 

@@ -8,7 +8,7 @@
 - psmuxはAiterm所有のterminal/session multiplexer backendであってshellではない。
 - Git Bashはharness launcherが明示する内部shellに限定する。他製品はpsmuxへ直接依存せず、
   永続端末をAiterm公開APIから利用する。
-- DACL・process identity・Throughline shimも同じWindows PowerShell resolverを使う。
+- process identity・Throughline shimも同じWindows PowerShell resolverを使う。runtime error storeのDACLはPowerShellを使わず、同梱のnative helperが適用・確認する（[runtime errors](../architecture/runtime-errors.md)）。
 
 ## 原因と境界
 

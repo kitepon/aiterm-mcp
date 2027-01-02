@@ -56,6 +56,7 @@ A Codex stdio definition over a user http server is dropped here too. The `env_v
 
 | 状態 | 入る条件 | 出る先（条件） |
 | --- | --- | --- |
+| SB 起動shell待ち（Windows） | 起動行を打ったが、paneのPowerShellがまだ実行していない（`.launch.ps1` が残っている） | S0（shellが起動行を実行してfileを消した、または打ってから30秒たった）。この待ちは `ready_timeout` に数えない。`ready_timeout: 0` は待たない |
 | S0 見本待ち | 起動直後、または鍵を送った後 | S5 入力欄が空いた（`ready` / Codexの`steer`）／S1 答えのある画面／S3 答えの無い・答え済みの画面／S4 Claudeの初回案内／S6 待ち時間切れ |
 | S1 答えのある画面（未回答） | `*StartupAction` が答え（鍵）を返し、その種類にまだ答えていない | S2（鍵を送る。`answeredAt[kind]` に時刻） |
 | S2 答えた直後 | 鍵を送った（選ぶ行のある答えは行が動いたのを確かめてから決める鍵） | S0（同じ見本の取り直し。描き直し前の古い画面が出ることがある） |
@@ -68,7 +69,8 @@ A Codex stdio definition over a user http server is dropped here too. The `env_v
 
 ```mermaid
 flowchart LR
-  prepare["prepareAgentInput"] --> wait["waitAgentTuiReady\n画面の見本"]
+  prepare["prepareAgentInput"] --> shell["awaitLaunchShell\nWindowsの起動shell待ち"]
+  prepare --> wait["waitAgentTuiReady\n画面の見本"]
   wait --> observe["agentPaneObservation\nstate / reason"]
   prepare --> action["harness の *StartupAction\n画面の認識と答えの鍵"]
   action --> send["鍵を送る"]
@@ -79,6 +81,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
+  launchFile[(".launch.ps1 の有無")] --> shell["awaitLaunchShell"]
   pane[(pane の画面)] --> wait["waitAgentTuiReady"]
   wait --> action["*StartupAction(screen, trust_project)"]
   action -->|鍵| pane
@@ -90,7 +93,10 @@ flowchart LR
 
 ```mermaid
 stateDiagram-v2
+  [*] --> SB: Windowsの起動
   [*] --> S0
+  SB: SB 起動shell待ち
+  SB --> S0
   S0: S0 見本待ち
   S1: S1 答えのある画面
   S2: S2 答えた直後

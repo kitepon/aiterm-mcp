@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import os from "node:os";
-import {processStartIdentity, safeErrorCode} from "./process-start.js";
+import {processStartIdentity, safeErrorCode, windowsProcessHelper} from "./process-start.js";
 // OSのprocess表とnative PIDの所有者。argvは相関にだけ使い、公開identityにはdigestだけを載せる。
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { freshShared, spawnCollect } from "./spawn-collect.js";
@@ -108,8 +108,6 @@ const POSIX_SESSION_TABLE_ARGS = ["-axww", "-o", "pid=,ppid=,pgid=,sess=,stat=,l
 const POSIX_IDENTITY_ARGS = ["-o", "pid=,lstart=", "-p"];
 const POSIX_ELAPSED_ARGS = ["-o", "etime=", "-p"];
 const POSIX_STATE_ARGS = ["-o", "pid=,stat=,lstart=", "-p"];
-const WINDOWS_PROBE_HEADER = ["$ErrorActionPreference='Stop'", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)"];
-const WINDOWS_PROBE_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"];
 
 export class ProcessProbeError extends AitermError {
   constructor(message: string, readonly processFailure: Readonly<{ code: string | null; status: number | null; signal: NodeJS.Signals | null; probe?: string }>) {
@@ -131,13 +129,7 @@ export function posixTableRun(includeSession: boolean) {
     { encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024 }] as const; // no timeout: a slow ps on a starved host is slow, not refused
 }
 function windowsTableRun() {
-  const script = [
-    ...WINDOWS_PROBE_HEADER,
-    "@(Get-CimInstance Win32_Process | Where-Object { $null -ne $_.CreationDate -and $null -ne $_.CommandLine } | ForEach-Object {",
-    "[ordered]@{ pid=[int]$_.ProcessId; parent_pid=[int]$_.ParentProcessId; executable=[string]$_.ExecutablePath; started_identity=$_.CreationDate.ToUniversalTime().ToString('o'); command=$_.CommandLine; cpu_seconds=([double]$_.KernelModeTime+[double]$_.UserModeTime)/10000000 }",
-    "}) | ConvertTo-Json -Compress",
-  ].join("\n");
-  return [resolveWindowsPowerShell7(), [...WINDOWS_PROBE_ARGS, Buffer.from(script, "utf16le").toString("base64")],
+  return [windowsProcessHelper(), ["--table"],
     { encoding: "utf8" as const, timeout: 15000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }] as const;
 }
 function parseRuntimeTable(result: SpawnSyncReturns<string>, includeSession: boolean): RuntimeProcess[] {
@@ -195,7 +187,7 @@ export function readRuntimeProcessesWithin(waitMs?: number): Promise<RuntimeProc
   });
 }
 
-/** One table read ahead for synchronous checks, so ps (or PowerShell) does not hold the main thread. */
+/** One table read ahead for synchronous checks, so ps (or the helper) does not hold the main thread. */
 export type ProcessTable = { rows: RuntimeProcess[] } | { error: unknown };
 export async function readProcessTableAhead(waitMs?: number): Promise<ProcessTable> {
   return readRuntimeProcessesWithin(waitMs).then(rows => ({ rows }), error => ({ error }));
@@ -269,31 +261,9 @@ function identityQuery(pids: number[]): number[] {
   // macOSのpsは、範囲の外のpidが1つ混ざると、居るprocessの分も出さずに誤りで終わる。
   return [...new Set(pids)].filter(pidExists);
 }
+// A process of another user keeps its row: its birth is what tells a reused pid apart.
 function windowsIdentityRun(wanted: number[]) {
-  // CommandLineの読めないprocess（別の権限のserviceなど）も返す。pidが使い回された先を「別のprocess」と確かめるのに要る。
-  // 開始時刻を読めない行も、pidがprocess表にある印として返す。
-  // WMI（Win32_Process）は使わない。絞っても1回に0.1〜0.3秒かかり、WMIの側のprocess（wmiprvse）のCPUを使う
-  // （process 1300個のWindowsで測った 2026-10-12。ADR 0112）。.NETのprocessの読み（OpenProcessとGetProcessTimes）は1個1.5ミリ秒。
-  // 開始時刻は同じ値になる（WMIはマイクロ秒で切り捨てた値を返し、どちらも1ミリ秒で切り捨てて使う。888個のprocessで食い違いは0）。
-  // 権限が無くて読めないprocessだけ、WMIへ聞き直す。
-  const script = [
-    ...WINDOWS_PROBE_HEADER,
-    "$rows=@()",
-    `foreach ($id in @(${wanted.join(",")})) {`,
-    "  try { $p=[Diagnostics.Process]::GetProcessById($id) } catch [ArgumentException] { continue }",
-    "  $started=$null",
-    "  try { $started=$p.StartTime.ToUniversalTime().ToString('o') }",
-    "  catch [InvalidOperationException] { continue }",
-    "  catch {",
-    "    $w=Get-CimInstance Win32_Process -Filter \"ProcessId=$id\" -Property CreationDate",
-    "    if ($null -eq $w) { continue }",
-    "    if ($null -ne $w.CreationDate) { $started=$w.CreationDate.ToUniversalTime().ToString('o') }",
-    "  }",
-    "  $rows += [ordered]@{ pid=[int]$id; started_identity=$started }",
-    "}",
-    "ConvertTo-Json -Compress -InputObject $rows",
-  ].join("\n");
-  return [resolveWindowsPowerShell7(), [...WINDOWS_PROBE_ARGS, Buffer.from(script, "utf16le").toString("base64")],
+  return [windowsProcessHelper(), ["--identities", ...wanted.map(String)],
     { encoding: "utf8" as const, timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true }] as const;
 }
 function parseWindowsIdentities(result: SpawnSyncReturns<string>): { pid: number; started_identity: string | null }[] {

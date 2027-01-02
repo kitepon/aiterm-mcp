@@ -50,6 +50,11 @@ export async function readProcessStartsAsync(pids: number[], platform: NodeJS.Pl
   return posixStarts(pids, platform, present, listed);
 }
 
+/** The bundled helper that reads Windows processes, so no read waits for PowerShell to start. */
+export function windowsProcessHelper(): string {
+  return fileURLToPath(new URL(`../native/process-start/win32-${process.arch === "arm64" ? "arm64" : "x64"}/aiterm-process-start.exe`, import.meta.url));
+}
+
 export function readProcessStarts(pids: number[], platform: NodeJS.Platform, timeoutMs = 10000): ProcessStart[] {
   if (platform === "linux") return pids.map(pid => {
     if (!Number.isInteger(pid) || pid < 1) return lost("missing_pid");
@@ -70,8 +75,7 @@ export function readProcessStarts(pids: number[], platform: NodeJS.Platform, tim
     return posixStarts(pids, platform, present, listed);
   }
   // Native helper instead of PowerShell: a cold pwsh start per read cost several seconds on every launch.
-  const helper = fileURLToPath(new URL(`../native/process-start/win32-${process.arch === "arm64" ? "arm64" : "x64"}/aiterm-process-start.exe`, import.meta.url));
-  const result = spawnSync(helper, wanted.map(String), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 4096, windowsHide: true });
+  const result = spawnSync(windowsProcessHelper(), wanted.map(String), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 4096, windowsHide: true });
   if (result.status !== 0) return pids.map(() => failed(result));
   let rows: unknown;
   try { rows = JSON.parse(result.stdout ?? ""); } catch { rows = null; }

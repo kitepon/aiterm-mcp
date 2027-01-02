@@ -16,7 +16,39 @@ storeはowner-onlyの正規file・上限・exact key・sequence/ack単調性・f
 
 書込はChoosing/ticket queueで順序を決める。同先頭ownerが進まない時間を測り、先頭交代で待ち予算を更新する。通常pollはkill(0)、stall時だけ出生を照合し、死んだ/置換ownerのentryだけを除く。1.5秒はgraphの期限や仕事失効ではない。消失/置換の内部typed例外と、不正fileを区別する。finallyは自分のtoken/PID/出生に一致するticketだけを消す。
 
-state保存はtemp独占作成→file fsync→rename→mode/DACL確認。private execution checkpointの祖先directory fsyncとは別責務で、同じ耐久保証とは記さない。WindowsのreadState/diagnosticも既directory/file DACLの適用とreadbackを行う。snapshot/診断を全OSで副作用なしと扱わない。資格fileを読むreporter側はverifyだけで修理しない。
+state保存はtemp独占作成→file fsync→（POSIX）rename→mode設定、（Windows）tempへのDACL適用→rename。renameの後で失敗しても、storeがdirectoryの継承DACLのまま残らない。private execution checkpointの祖先directory fsyncとは別責務で、同じ耐久保証とは記さない。WindowsのreadState/diagnosticも既directory/file DACLの適用とreadbackを行う。snapshot/診断を全OSで副作用なしと扱わない。資格fileを読むreporter側はverifyだけで修理しない。
+
+### Windowsのprivate DACL
+
+DACLの適用と読み返しは同梱の `aiterm-process-start.exe`（`--dacl-apply` / `--dacl-verify`）が行い、PowerShellは起こさない。1回の記録はこれを10回ほど呼ぶ。起動のたびに数秒かかるPowerShellでは、混んだ端末で5秒の期限と記録workerの30秒を超え、記録が失われた。条件は「所有者が今の利用者」「利用者へのfull controlの明示ACEが1つだけ」。期限は1回5秒。失敗の文には `code`・`status`（9はDACLの不一致）・`signal` だけを載せる。
+
+#### 機能図：private DACL
+
+```mermaid
+flowchart LR
+  store["RuntimeErrorStore.applyWindowsDacl"] -->|--dacl-apply| helper["aiterm-process-start.exe"]
+  read["readBoundedFile（requirePrivate）"] -->|--dacl-verify| helper
+```
+
+#### データの流れ：private DACL
+
+```mermaid
+flowchart LR
+  env["AITERMMCP_ACL_PATH / AITERMMCP_ACL_KIND（UTF-16の環境変数）"] --> helper["helper"]
+  token["process tokenの利用者SID"] --> helper
+  helper -->|Set / GetNamedSecurityInfoW| file[("store directory・store・lock file")]
+  helper -->|exit 0 / 9 / 1| store["RuntimeErrorStore"]
+```
+
+#### 状態の図：private DACL
+
+```mermaid
+stateDiagram-v2
+  [*] --> Inherited: 作成直後、または以前の版がrenameの後で期限切れ
+  Inherited --> Private: --dacl-apply exit 0
+  Inherited --> Inherited: 期限切れ・失敗（記録は失敗、次の読み書きで適用し直す）
+  Private --> Private: readState / readLockの適用し直し
+```
 
 ## workerとdeadline
 

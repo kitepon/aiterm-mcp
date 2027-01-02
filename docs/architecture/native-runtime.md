@@ -75,7 +75,7 @@ Regression matrix (`test/pane-input-outcome.test.mjs`, `pane-input-outcome-machi
 
 ### 消えた端末の空の読み（機能図・データフロー・状態）
 
-tmuxは、sessionが消えた直後でserverがまだ答える間、そのsessionを指す `display-message` に rc=0 と空の欄を返す。空の欄だけでは消滅を証明しないので、完全な一覧で確かめる。pinned frame（受領あり）は名前でなくpinned native idで判定する。同じ名前が作り直されると、名前は一覧にあるが古いpaneは空で読めるため。受領の無い送信はidを持たないので、名前の一覧で判定する。
+tmuxは、sessionが消えた直後でserverがまだ答える間、そのsessionを指す `display-message` に rc=0 と空の欄を返す。psmuxは、processが消えた直後もsessionを一覧に残し、`display-message` にはrc=1（no server running on session）か空の欄を返す。失敗も空の欄も消滅を証明しないので、受領の無い読みは完全な一覧を読み直し、名前が無い時だけ消滅（入力の受付以外は `missing`）にする。一覧にある・読めない時は今までどおり失敗にする。休止の `checkAgentIdle` のpaneの読みと `kill-session` も同じ規則を使う。pinned frame（受領あり）は名前でなくpinned native idで判定する。同じ名前が作り直されると、名前は一覧にあるが古いpaneは空で読めるため。受領の無い送信はidを持たないので、名前の一覧で判定する。
 
 #### 消えた端末の機能
 
@@ -83,11 +83,13 @@ tmuxは、sessionが消えた直後でserverがまだ答える間、そのsessio
 flowchart LR
   A[入力経路の確認] --> O[observeSessionNative: pane生死の読み]
   A --> V[verifyCreatedNative: 5つのidの読み]
-  O -->|rc!=0| F["PaneReadFailure{sessionGone}"]
+  O -->|rc!=0・受領なし| P
+  O -->|rc!=0・pinned frame| F["PaneReadFailure{sessionGone}"]
   O -->|rc=0で欄が読めない・pinned frame| G[frame自身のverify]
   G -->|native idが消えた| E
   G -->|通る| F
   O -->|rc=0で欄が読めない・受領なし| P[nativeSessionPresence: 名前の一覧]
+  P -->|名前が無い・入力の受付以外| M[missing]
   P --> F
   F --> H[assertAgentSendHarness]
   H --> E[NativeIdentityError: reason]
@@ -100,7 +102,7 @@ flowchart LR
 ```mermaid
 flowchart LR
   S[tmux/psmux server] -->|pane_pid・pane_dead| O[observeSessionNative]
-  S -->|受領なしで欠けた時だけ list-sessions| O
+  S -->|受領なしで失敗か欠けた時だけ list-sessions| O
   S -->|pinned frameで欠けた時: native idの一覧と NATIVE_PANE_FORMAT| G[frame自身のverify]
   G -->|native_replaced| R
   O -->|sessionGone| H[assertAgentSendHarness]
@@ -111,7 +113,7 @@ flowchart LR
 
 | 読み手 | 入力 | 出力 | 状態の持ち主 |
 |---|---|---|---|
-| `observeSessionNative` | `#{pane_pid}` `#{pane_dead}`、欠けた時だけ、pinned frameはframeのverify、受領なしは `list-sessions` | frameのverifyが `native_replaced` を投げる。`sessionGone`（受領なしで、一覧が読めて名前が無い時だけ true） | tmux/psmux server |
+| `observeSessionNative` | `#{pane_pid}` `#{pane_dead}`、失敗か欠けの時だけ、pinned frameはframeのverify、受領なしは `list-sessions` | frameのverifyが `native_replaced` を投げる。受領なしで一覧に名前が無ければ、入力の受付は `sessionGone` の失敗、ほかの読みは `missing` | tmux/psmux server |
 | `assertAgentSendHarness` | `PaneReadFailure.sessionGone` | `reason`: true=`native_replaced`、false=`identity_unknown`。`input` の規則は変えない | 送信の受付記録 |
 | `verifyCreatedNative` | `NATIVE_PANE_FORMAT`、欠けたままの時だけ一覧 | 一覧に無い=`native_replaced`、ある=`display_message_incomplete`、読めない=`sessions_list_unreadable` | tmux/psmux server |
 
@@ -120,12 +122,14 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
   [*] --> 読む
-  読む --> 既存の判定: 欄がそろう／rc!=0
+  読む --> 既存の判定: 欄がそろう／pinned frameのrc!=0
   読む --> 読み直す: verifyCreatedNativeで欄が欠ける
   読み直す --> 読み直す: まだ欠ける（4回まで、50 ms間隔）
   読み直す --> 既存の判定: 欄がそろう
   読み直す --> 一覧で確かめる: 欠けたまま
-  読む --> 一覧で確かめる: observeSessionNativeでrc=0の欄が欠ける
+  読む --> 一覧で確かめる: observeSessionNativeでrc=0の欄が欠ける／受領なしのrc!=0
+  一覧で確かめる --> missing: 受領なしで名前が無い（入力の受付以外）
+  missing --> [*]
   一覧で確かめる --> native_replaced: 一覧が読めて対象（pinned native id、受領なしは名前）が無い
   一覧で確かめる --> identity_unknown: 対象がある／一覧が読めない
   既存の判定 --> [*]
@@ -405,3 +409,40 @@ Protects: overwriting existing state (a second resume of a conversation whose se
 Limit: from a desktop session, 3.3.8 deletes the whole entry of a live server it may not open (ADR 0109); that server reads as absent until it writes the entry back. The access grant of ADR 0109 covers it.
 
 Tests: 3.3.8 exit 0 and 3.4.0 exit 1, each with `.port` left and with nothing left; `.key` without `.port`; `__warm__` ignored; a blank row; one unread seat while another takes input; closing an unread seat; `pty_list`, retention, `retireStaleHere` and migration with an unread seat; a tmux blank row still unknown. `test/seat-env.mjs` gives each Windows test process its own `PSMUX_DATA_DIR` when none is set, so parallel files stop scanning each other's servers; one test keeps the default path covered.
+
+## Windows process reads
+
+The process table, the identity reads and the state reads run the bundled `native/process-start/win32-<arch>/aiterm-process-start.exe`, never PowerShell: while a security product holds PowerShell (fox, 2027-01-02: about 4 s per start) a seat read still answers. Signals and the shell of a seat still use PowerShell. The same helper applies and checks the private DACL of the runtime error store ([runtime errors](runtime-errors.md)).
+
+The rows are the ones the PowerShell reads gave: a process without a readable command line or birth is not in the table; an identity whose birth is unknown is `null` and a missing pid is absent; `started_identity` is the same millisecond UTC text, so older records still match.
+
+### Windows process reads: functions
+
+```mermaid
+flowchart LR
+  table["readRuntimeProcesses / shared reads"] --> run["windowsTableRun"]
+  ids["readProcessIdentities / readProcessStates"] --> idrun["windowsIdentityRun"]
+  run -->|--table| helper["aiterm-process-start.exe"]
+  idrun -->|--identities pid...| helper
+  birth["readProcessStarts"] -->|pid...| helper
+```
+
+### Windows process reads: data flow
+
+```mermaid
+flowchart LR
+  kernel["NtQuerySystemInformation: pid, parent, birth, CPU of every process"] --> helper["helper"]
+  each["per process: image path, NtQueryInformationProcess command line"] --> helper
+  helper -->|ASCII JSON on stdout| parse["parseRuntimeTable / parseWindowsIdentities"]
+```
+
+### Windows process reads: states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Reading: run helper (15 s)
+  Reading --> Read: exit 0 and valid JSON
+  Reading --> Unknown: spawn error, timeout, non-zero exit or broken JSON (never "exited")
+  Read --> [*]
+  Unknown --> [*]
+```

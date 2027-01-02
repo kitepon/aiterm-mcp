@@ -729,9 +729,24 @@ export function localSeatHoldsName(name: string): boolean {
 }
 
 /** Windows: the full PowerShell launch command goes to a private file; only the short reader line is typed (and shown). */
+// A launch line typed into a Windows pane whose PowerShell has not run it yet. The line's first act removes the file, so
+// the file's absence says the shell is up; a screen cannot (the typed echo shows while the shell is still starting).
+const pendingLaunchShells = new Map<string, { file: string; until: number }>();
+
+/** Waits for that shell before a ready clock starts, at most AGENT_TUI_READY_TIMEOUT_MS from the typing. */
+async function awaitLaunchShell(name: string): Promise<void> {
+  const pending = pendingLaunchShells.get(name);
+  if (!pending) return;
+  while (fs.existsSync(pending.file) && performance.now() < pending.until) {
+    sendGate.getStore()?.check(); // an expired send must not hold the seat lock for a shell that never starts
+    await sleep(AGENT_TUI_READY_POLL_MS);
+  }
+}
+
 export function windowsLaunchTyped(name: string, launchId: string, full: string): string {
   const file = agentMetadataPath(name, launchId) + ".launch.ps1";
   writeText0600(file, full);
+  pendingLaunchShells.set(name, { file, until: performance.now() + AGENT_TUI_READY_TIMEOUT_MS });
   return windowsLaunchIndirection(file);
 }
 
@@ -2162,28 +2177,33 @@ function tableRows(table?: ProcessTable): RuntimeProcess[] {
   return table ? table.rows : readRuntimeProcesses();
 }
 
-/** The session's first pane as tmux reports it now, or null when the session is not there. */
-function readPaneProcess(name: string): { panePid: number; dead: boolean } | null {
+/** After a failed or blank pane read: is the session gone? psmux lists a stopped session for a moment after its processes are
+ * gone and no longer answers for it, so only a second listing says which it is; unread is never absent. */
+function paneGone(name: string): boolean { return nativeSessionPresence(name) === false; }
+
+/** The session's first pane as tmux reports it now, or null when the session is not there. `admission` (input admission) keeps
+ * a session that left during the read as a refusal marked sessionGone. */
+function readPaneProcess(name: string, admission = false): { panePid: number; dead: boolean } | null {
   // A verified frame already proved this session, and the targeted read below verifies it again.
   if (!hasVerifiedNativeSessionTarget(name) && !nativeSessionExists(name)) return null;
   const pane = tmux("display-message", "-p", "-t", name, "#{pane_pid}\t#{pane_dead}");
-  if (pane.code !== 0) throw new PaneReadFailure("Cannot get pane liveness information", 2);
   const [pidText, dead] = pane.stdout.trim().split("\t");
   const panePid = Number(pidText);
-  if (!Number.isSafeInteger(panePid) || panePid < 1 || !["0", "1"].includes(dead)) {
-    const failure = new PaneReadFailure("Unrecognized format of pane liveness information", 2);
-    // A gone target reads as rc=0 blank fields. A pinned frame's verify refuses it by native id; without one only the name is known.
-    if (!hasVerifiedNativeSessionTarget(name)) failure.sessionGone = nativeSessionPresence(name) === false;
-    throw failure;
+  if (pane.code === 0 && Number.isSafeInteger(panePid) && panePid >= 1 && ["0", "1"].includes(dead)) return { panePid, dead: dead === "1" };
+  const failure = new PaneReadFailure(pane.code !== 0 ? "Cannot get pane liveness information" : "Unrecognized format of pane liveness information", 2);
+  // A pinned frame's verify refuses a gone target by its native id; without one only the name is known.
+  if (!hasVerifiedNativeSessionTarget(name) && paneGone(name)) {
+    if (!admission) return null;
+    failure.sessionGone = true;
   }
-  return { panePid, dead: dead === "1" };
+  throw failure;
 }
 
 /** `table` is a table read ahead by the caller (readProcessTableAhead, or readSeatTurns' one table); without it the table is
  * read in place. */
-function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable) {
+function observeSessionNative(name: string, tableUnknown = false, table?: ProcessTable, admission = false) {
   assertSessionName(name);
-  const pane = readPaneProcess(name);
+  const pane = readPaneProcess(name, admission);
   const listed = pane !== null;
   const result: SessionObservation = {
     schema: "aiterm.pty-observe-result.v1", session_id: name, observed_at: new Date().toISOString(),
@@ -2323,7 +2343,10 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
     const pane = tmux("display-message", "-p", "-t", isWin ? `=${name}:` : current.native_id, "#{pane_pid}\t#{session_attached}\t#{window_activity}\t#{?session_last_attached,#{session_last_attached},0}");
     const fields = pane.stdout.trim().split("\t"), pid = Number(fields[0]), attached = Number(fields[1]);
     if (pane.code !== 0 || fields.length !== 4 || !Number.isSafeInteger(pid) || pid < 1
-      || !/^\d+$/.test(fields[1]) || !Number.isSafeInteger(attached)) throw new Error("native_pane_unconfirmed");
+      || !/^\d+$/.test(fields[1]) || !Number.isSafeInteger(attached)) {
+      if (paneGone(name)) return null;
+      throw new Error("native_pane_unconfirmed");
+    }
     if (pinned && (current.native_id !== pinned.native_id || pid !== pinned.pane_pid)) throw new Error("native_pane_replaced");
     return { native_id: current.native_id, pane_pid: pid, attached: attached > 0,
       window_activity_at: /^\d+$/.test(fields[2]) ? Number(fields[2]) * 1000 : null,
@@ -2425,11 +2448,16 @@ export async function checkAgentIdle(expectedInput: ExecutionLaunch, expectedAnc
       if (remaining) {
         if (!initialNative) throw new Error("native_creation_unconfirmed");
         const proof = initialNative;
-        withNativeSessionTarget(proof, () => verifyAgentResumeNative(metadata(), proof, expected.launch_id, true), () => {
-          beforeConfigurationEffect();
-          didIssue(); effectIssued = true;
-          if (tmux("kill-session", "-t", remaining.native_id).code !== 0) throw new Error("native_close_unconfirmed");
-        }, true);
+        try {
+          withNativeSessionTarget(proof, () => verifyAgentResumeNative(metadata(), proof, expected.launch_id, true), () => {
+            beforeConfigurationEffect();
+            didIssue(); effectIssued = true;
+            if (tmux("kill-session", "-t", remaining.native_id).code !== 0) throw new Error("native_close_unconfirmed");
+          }, true);
+        } catch (error) {
+          // The session can leave on its own between the read above and here; the frame then refuses it as replaced.
+          if (!paneGone(name)) throw error;
+        }
       }
       return native() === null;
     },
@@ -3088,6 +3116,7 @@ function removeSessionState(name: string): void {
   cleanupAgentState(name);
   authEchoed.delete(name);
   agentLaunchLines.delete(name);
+  pendingLaunchShells.delete(name);
 }
 
 function closeSessionInternal(name: string, observeDependency = true, o: { letHarnessExit?: boolean } = {}): string {
@@ -5705,6 +5734,7 @@ async function waitAgentTuiReady(
   o: { settledTurn?: boolean; codexRateLimitRecovery?: boolean; checkInput?: (table?: ProcessTable) => boolean | void;
     selectSteer?: (screen: string) => boolean } = {},
 ): Promise<AgentTuiReadyWaitResult> {
+  if (timeoutMs > 0) await awaitLaunchShell(name); // a send that follows a fresh launch meets the same shell start
   const result = await waitAgentTuiReadyImpl(
     meta.kind,
     !o.checkInput ? () => { sendGate.getStore()?.check(); return captureScreen(name, AGENT_TUI_READY_LINES); }
@@ -6154,6 +6184,8 @@ async function prepareAgentInput(name: string, meta: AgentMetadata, options: Ini
     ? codexPaneObservation(screen).state === "busy" && codexRunningTurn(meta) !== null
     : meta.kind === "claude" && agentPaneObservation("claude", screen).state === "busy";
   const running = (screen: string) => acceptRunning && !!meta.resumed_from && runningScreen(screen);
+  // The pane shell's own start is not the CLI's time to get ready. ready_timeout: 0 asks for no wait at all.
+  if (options.ready_timeout !== 0) await awaitLaunchShell(name);
   const budget = options.ready_timeout ?? AGENT_TUI_READY_TIMEOUT_MS, deadline = performance.now() + budget;
   const wait = (ms = budget) => waitAgentTuiReady(name, meta, ms, { selectSteer: running });
   // a442h: a caller that asked for Code Mode (settings_env, kept in the resume template) lets Aiterm answer its first-start confirm.
@@ -10021,7 +10053,7 @@ async function sendAgentMessageInLock(
 function assertAgentSendHarness(name: string, meta: AgentMetadata, inputStarted = false, waiting = false, table?: ProcessTable): boolean {
   let current;
   // An unreadable pane is unknown identity, never proof of absence: typed so the caller sees input not_sent/unknown instead of a plain error.
-  try { current = observeSessionNative(name, true, table).result; }
+  try { current = observeSessionNative(name, true, table, true).result; }
   catch (error) { throw error instanceof PaneReadFailure ? new NativeIdentityError(`AGENT_RESUME_UNCONFIRMED: ${error.message}`, error.sessionGone ? "native_replaced" : "identity_unknown") : error; }
   if (current.exists && current.launch_id !== meta.launch_id) throw new ExecutionError("EXECUTION_STALE_GENERATION");
   const starting = current.reason === "harness_start_unconfirmed";

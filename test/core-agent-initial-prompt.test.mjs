@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { agentFixturePrint } from "./agent-fixture-shell.mjs";
+import { agentMetadataPath } from "../dist/agent-shared.js";
 import {
   hasTmux, savedHome, fakeHome, argvPrinterBin, fakeClaudeBin, fakeGrokBin, core, codexHarness, skip,
   testUid, skipAgentDone, skipGrokFakeBin, agentStateDir, makeFakeCodexHome, makeFakeGrokHome,
@@ -81,6 +82,43 @@ for (const dropFirstDown of [false, true]) test(`openAgentWithInitialPrompt: Cla
     else process.env.CLAUDE_BIN = savedBin;
     fs.rmSync(fakeBin, { force: true });
     fs.rmSync(`${fakeBin}.prompts`, { force: true });
+  }
+});
+
+// A Windows pane's PowerShell can take seconds to start on a busy computer. Its start is told by the launch file being
+// removed (windowsLaunchTyped); here a POSIX seat stands in, and the CLI draws only after that start.
+for (const readyTimeout of [5_000, 0]) test(`起動shellの立ち上がりは ready_timeout に数えない（ready_timeout=${readyTimeout}）`, {
+  skip: skipAgentDone ?? (process.platform === "win32" ? "Windows の起動は自分の .launch.ps1 でこの待ちを通る" : undefined),
+}, async () => {
+  const savedBin = process.env.CLAUDE_BIN;
+  const fakeBin = makeFakeClaudeTuiBin();
+  fs.writeFileSync(fakeBin, fs.readFileSync(fakeBin, "utf8").replace("printf 'Claude Code", "sleep 8\nprintf 'Claude Code"));
+  const sid = `slow_shell_${readyTimeout}_${Date.now().toString(36)}`;
+  process.env.CLAUDE_BIN = fakeBin;
+  core.__testSetAgentTuiReadyStableSamples(2);
+  let shellUp;
+  try {
+    await core.openAgent("claude", { session_name: sid, agent_done: true });
+    const { launch_id } = readAgentMeta(sid);
+    core.windowsLaunchTyped(sid, launch_id, "unused");
+    const launchFile = agentMetadataPath(sid, launch_id) + ".launch.ps1";
+    shellUp = setTimeout(() => fs.rmSync(launchFile, { force: true }), 7_000);
+    const started = Date.now();
+    const send = core.sendInitialAgentPrompt(sid, "AFTER_SLOW_SHELL", { ready_timeout: readyTimeout });
+    if (readyTimeout === 0) {
+      await assert.rejects(send, /reason=/u);
+      assert.ok(Date.now() - started < 5_000, "ready_timeout: 0 refuses without waiting for the shell");
+    } else {
+      await send;
+      assert.match(await core.readOutput(sid, { full: true, raw: true }), /AFTER_SLOW_SHELL/);
+    }
+  } finally {
+    clearTimeout(shellUp);
+    core.__testSetAgentTuiReadyStableSamples(null);
+    try { core.closeSession(sid); } catch {}
+    if (savedBin === undefined) delete process.env.CLAUDE_BIN;
+    else process.env.CLAUDE_BIN = savedBin;
+    fs.rmSync(fakeBin, { force: true });
   }
 });
 
@@ -260,6 +298,8 @@ test("openAgentWithInitialPrompt: 終了したharnessの残画面へpromptを送
   const fakeBin = makeFakeCodexTuiBin(false, true);
   process.env.CODEX_BIN = fakeBin;
   const sid = `initial_exited_${Date.now().toString(36)}`;
+  // With one ready sample the fake CLI can still be exiting when it is read; the product's own count outlasts the exit.
+  core.__testSetAgentTuiReadyStableSamples(null);
   try {
     await withFakeCodexHome(async () => {
       await assert.rejects(core.openAgentWithInitialPrompt("codex", { session_name: sid, prompt: "SHOULD_NOT_REACH_SHELL" }), error => {
@@ -274,6 +314,7 @@ test("openAgentWithInitialPrompt: 終了したharnessの残画面へpromptを送
     if (savedBin === undefined) delete process.env.CODEX_BIN;
     else process.env.CODEX_BIN = savedBin;
     fs.rmSync(fakeBin, { force: true });
+    core.__testSetAgentTuiReadyStableSamples(1);
   }
 });
 

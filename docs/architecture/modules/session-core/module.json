@@ -1,0 +1,28 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/core.ts",
+    "src/pty-output.ts",
+    "src/post-launch.ts",
+    "src/sock-dir.ts",
+    "src/tmux-runtime.ts",
+    "src/psmux-data-dir.ts",
+    "src/psmux-send-worker.ts",
+    "src/seat-watch.ts",
+    "src/seat-turns-worker.ts",
+    "src/session-alive-cli.ts",
+    "src/terminal-launch-error.ts",
+    "src/send-effect.ts",
+    "src/screen-excerpt.ts",
+    "src/interim-words.ts",
+    "src/managed-seat-turn.ts",
+    "src/transcript-read.ts",
+    "src/transcript-read-cli.ts",
+    "src/transcript-offset.ts",
+    "src/aiterm-wait-cli.ts",
+    "src/completed-turns.ts",
+    "src/background-tasks.ts"
+  ]
+}

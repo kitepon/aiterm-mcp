@@ -1,0 +1,12 @@
+model {
+  machine-seat = module 'Machine seat' {
+    description 'What the machine seats share: the seat contract, the state file and the wait on the stream.'
+  }
+}
+
+views {
+  view machine_seat_function of machine-seat {
+    title 'Machine seat'
+    include *, * -> machine-seat, machine-seat -> *
+  }
+}

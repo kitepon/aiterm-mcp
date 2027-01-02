@@ -1,0 +1,12 @@
+model {
+  native-runtime = module 'Native runtime' {
+    description 'Bundled runtime, processes, native launch, write ban and the operating system calls.'
+  }
+}
+
+views {
+  view native_runtime_function of native-runtime {
+    title 'Native runtime'
+    include *, * -> native-runtime, native-runtime -> *
+  }
+}

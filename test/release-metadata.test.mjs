@@ -142,6 +142,10 @@ test('npm pack はbuild済みruntimeとREADMEが参照する現行文書を同�
   for (const f of distJs) {
     assert.ok(packed.has(f), `${f} が npm pack に同梱されていません（package.json files を確認）`);
   }
+  // 状態図は動くコードが読み込むので、全部を同梱する。
+  for (const f of await distMachines()) {
+    assert.ok(packed.has(`dist/${f}`), `dist/${f} が npm pack に同梱されていません（package.json files を確認）`);
+  }
   for (const f of [
     'CHANGELOG.md',
     'docs/00_overview.md',
@@ -161,10 +165,16 @@ test('MCPB staging はbuild済みdistの全ランタイム.jsを再帰的に同�
     .map((f) => f.split('\\').join('/'))
     .filter((f) => f.endsWith('.js') && !f.startsWith('mcpb-stage/'));
   assert.ok(distJs.some((f) => f.startsWith('harnesses/')), 'dist/harnesses/*.js がbuildされていません');
-  for (const file of distJs) {
+  for (const file of [...distJs, ...await distMachines()]) {
     await access(new URL(`../dist/mcpb-stage/server/dist/${file}`, import.meta.url));
   }
 });
+
+async function distMachines() {
+  return (await readdir(new URL('../dist', import.meta.url), { recursive: true }))
+    .map((f) => f.split('\\').join('/'))
+    .filter((f) => f.endsWith('.machine.json') && !f.startsWith('mcpb-stage/'));
+}
 
 async function readJson(url) {
   return JSON.parse(await readFile(url, 'utf8'));

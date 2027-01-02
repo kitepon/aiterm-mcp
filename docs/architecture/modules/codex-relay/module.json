@@ -1,0 +1,22 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/codex-desktop-binary.ts",
+    "src/codex-relay-arguments.ts",
+    "src/codex-relay-client.ts",
+    "src/codex-relay-config.ts",
+    "src/codex-relay-launcher.ts",
+    "src/codex-relay-login.ts",
+    "src/codex-relay-setup.ts",
+    "src/codex-relay-stdio.ts",
+    "src/codex-stdio-relay.ts",
+    "src/windows-codex-connection.ts",
+    "src/windows-codex-launcher.ts",
+    "src/windows-codex-native.ts",
+    "src/windows-codex-relay.ts",
+    "src/windows-codex-setup.ts",
+    "src/windows-codex-state.ts"
+  ]
+}

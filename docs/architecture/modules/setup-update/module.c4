@@ -1,0 +1,12 @@
+model {
+  setup-update = module 'Setup and update' {
+    description 'Installs, registers and updates the product on a host.'
+  }
+}
+
+views {
+  view setup_update_function of setup-update {
+    title 'Setup and update'
+    include *, * -> setup-update, setup-update -> *
+  }
+}

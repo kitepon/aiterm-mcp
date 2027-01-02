@@ -11,4 +11,9 @@ if (existsSync(distDir)) {
       rmSync(join(distDir, name));
     }
   }
+  for (const name of readdirSync(distDir, { recursive: true, encoding: "utf8" })) {
+    if (name.endsWith(".machine.json")) {
+      rmSync(join(distDir, name), { force: true });
+    }
+  }
 }

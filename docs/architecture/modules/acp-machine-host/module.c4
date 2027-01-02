@@ -1,0 +1,12 @@
+model {
+  acp-machine-host = module 'ACP machine host' {
+    description 'Runs an ACP agent as a machine seat and streams its turns as data.'
+  }
+}
+
+views {
+  view acp_machine_host_function of acp-machine-host {
+    title 'ACP machine host'
+    include *, * -> acp-machine-host, acp-machine-host -> *
+  }
+}

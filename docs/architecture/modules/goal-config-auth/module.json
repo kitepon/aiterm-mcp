@@ -1,0 +1,16 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/agent-auth.ts",
+    "src/agent-auth-ui.ts",
+    "src/agent-goal.ts",
+    "src/agent-goal-native-result.ts",
+    "src/agent-goal-ui.ts",
+    "src/codex-goal-connection.ts",
+    "src/configure-goal.ts",
+    "src/user-config.ts",
+    "src/settings-env.ts"
+  ]
+}

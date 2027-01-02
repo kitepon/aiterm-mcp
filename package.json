@@ -66,6 +66,7 @@
   "files": [
     "dist/*.js",
     "dist/harnesses/*.js",
+    "dist/**/*.machine.json",
     "native/write-ban/linux-*/aiterm-write-ban",
     "native/write-ban/win32-x64/aiterm-write-ban.exe",
     "native/process-start/win32-*/aiterm-process-start.exe",
@@ -91,7 +92,7 @@
     }
   },
   "scripts": {
-    "build": "node scripts/clean-build.mjs && tsc",
+    "build": "node scripts/clean-build.mjs && tsc && node scripts/copy-machines.mjs",
     "mcpb:build": "npm run build && node scripts/build-mcpb.mjs && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefix dist/mcpb-stage/server && npx --yes @anthropic-ai/mcpb@2.1.2 validate dist/mcpb-stage/manifest.json && npx --yes @anthropic-ai/mcpb@2.1.2 pack dist/mcpb-stage dist/aiterm-mcp.mcpb",
     "verify:release-commit": "node scripts/verify-release-commit.mjs",
     "release": "node scripts/release.mjs",

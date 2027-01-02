@@ -1,0 +1,12 @@
+model {
+  codex-relay = module 'Codex relay' {
+    description 'The relay and Windows connection for Codex and its desktop binary.'
+  }
+}
+
+views {
+  view codex_relay_function of codex-relay {
+    title 'Codex relay'
+    include *, * -> codex-relay, codex-relay -> *
+  }
+}

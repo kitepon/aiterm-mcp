@@ -1,0 +1,16 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/setup.ts",
+    "src/setup-cli.ts",
+    "src/setup-codex-hooks.ts",
+    "src/setup-codex-relay.ts",
+    "src/setup-integrations.ts",
+    "src/setup-node.ts",
+    "src/setup-platform.ts",
+    "src/update.ts",
+    "src/update-cli.ts"
+  ]
+}

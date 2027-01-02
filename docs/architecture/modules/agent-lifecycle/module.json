@@ -1,0 +1,32 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/agent-activity.ts",
+    "src/agent-idle.ts",
+    "src/agent-idle-cli.ts",
+    "src/agent-idle-clock.ts",
+    "src/agent-lifecycle.ts",
+    "src/agent-metadata-reader.ts",
+    "src/agent-resolver.ts",
+    "src/agent-resume-diagnostic.ts",
+    "src/agent-screen-observation.ts",
+    "src/agent-shared.ts",
+    "src/agent-stop.ts",
+    "src/resume-checkpoint.ts",
+    "src/resume-checkpoint-files.ts",
+    "src/resume-state-cli.ts",
+    "src/execution-checkpoint.ts",
+    "src/execution-contract.ts",
+    "src/execution-immediate-stop.ts",
+    "src/execution-inventory.ts",
+    "src/execution-wire.ts",
+    "src/configuration-effect.ts",
+    "src/configuration-lock.ts",
+    "src/configure-request.ts",
+    "src/started-settings.ts",
+    "src/state-migration.ts",
+    "src/state-root.ts"
+  ]
+}

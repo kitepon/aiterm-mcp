@@ -1,0 +1,79 @@
+{
+  "id": "native-runtime-adoption",
+  "version": "1",
+  "initial": "standby",
+  "states": {
+    "standby": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Initial with mode standby (mode active starts in active). Ends when the host prepares, activates a recorded job or retires.",
+      "on": {
+        "supported": {
+          "target": "prepared"
+        },
+        "refused": {
+          "target": "standby"
+        },
+        "recorded": {
+          "target": "active"
+        },
+        "retire": {
+          "target": "retiring"
+        }
+      }
+    },
+    "prepared": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Reported as standby: an overlap decision is held for one expected generation, in memory only.",
+      "on": {
+        "supported": {
+          "target": "prepared"
+        },
+        "refused": {
+          "target": "standby"
+        },
+        "activate": {
+          "target": "active"
+        },
+        "recorded": {
+          "target": "active"
+        },
+        "retire": {
+          "target": "retiring"
+        }
+      }
+    },
+    "active": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Ordinary tools are admitted. Ends when the host retires the runtime.",
+      "on": {
+        "retire": {
+          "target": "retiring"
+        }
+      }
+    },
+    "retiring": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "New ordinary requests are refused; ends when running handlers finish and the managers close. A failed close stays here until retire is asked again.",
+      "on": {
+        "retire": {
+          "target": "retiring"
+        },
+        "closed": {
+          "target": "retired"
+        }
+      }
+    },
+    "retired": {
+      "type": "final",
+      "description": "The parent delivery managers are closed."
+    }
+  }
+}

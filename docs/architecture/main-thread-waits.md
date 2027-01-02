@@ -25,31 +25,9 @@ Isolated Aiterm 0.70.209 on the production container (930 processes, load 35-55)
 
 Production also had about 60 s without any answer (2026-12-31 23:20:47-23:22:23 UTC); which commands ran is unknown. Of what is measured here, only sends (up to 3.7 s each) and launches add up to that when 16 or more seats start together. Sends no longer hold the thread for the table, and launches take turns. Single tmux commands (5-25 ms) stay; the stall line names them if they add up.
 
-## Function diagram
+## Function and data flow
 
-```mermaid
-flowchart LR
-  subgraph main["main thread"]
-    call["MCP call"] --> wrap["CallTool wrapper<br/>notes the running tool"]
-    wrap --> list["pty_list"]
-    wrap --> obs["pty_observe"]
-    wrap --> auth["agent_auth / agent_models<br/>agent_launch / agent_configure"]
-    wrap --> send["pty_send, resume, startup checks"]
-    auth --> ctl["agent-resolver<br/>runAgentControlCommand"]
-    ctl --> queue["one queue per CLI kind"]
-    queue --> collect["spawn-collect spawnCollect"]
-    send --> table["process-runtime<br/>readProcessTableAhead"]
-    list --> ident["readProcessIdentitiesAsync"]
-    table --> collect
-    ident --> collect
-    watch["loop-stall timer"] --> stderr["one stderr line"]
-    wrap -.-> watch
-  end
-  obs -->|"name, cursor, macOS table"| worker["observe worker thread<br/>core.observeSettledSession"]
-  worker --> sync["core.observeSession, unchanged, synchronous there"]
-  collect --> child["child process"]
-  sync --> tmux["tmux, ps"]
-```
+Views [session_core_observe](modules/session-core/module.c4) and [session_core_configure](modules/session-core/module.c4).
 
 | Port | Owner | In / out | Failure |
 |---|---|---|---|
@@ -60,30 +38,6 @@ flowchart LR
 | `observeSettledSession(name, cursor, table)` | `core` | one observation of one launch | the observation's own error |
 | `readProcessTableAhead(waitMs?)` | `process-runtime` | `readDarwinProcessTable` renamed and used on every OS | `{error}` = unknown, never "exited" |
 | `watchLoopStalls` | new `loop-stall-log` | running tools in, one line out | none |
-
-## Data flow
-
-```mermaid
-sequenceDiagram
-  participant B as caller
-  participant M as main thread
-  participant Q as queue of one CLI
-  participant C as vendor CLI
-  participant W as observe worker
-  B->>M: agent_auth status
-  M->>Q: opencode auth list
-  Q->>C: start (deadline begins here)
-  B->>M: pty_observe seat
-  M->>W: name, cursor
-  B->>M: pty_list
-  M-->>B: list, at once
-  W->>W: identity, observe, identity
-  W-->>M: observation
-  M-->>B: observation + parent_deliveries (read on main)
-  C-->>M: stdout, status
-  M->>M: auth session still the one read?
-  M-->>B: sign-in status
-```
 
 ## 1. Vendor CLI commands
 
@@ -146,13 +100,7 @@ Today no other call of the same process can come between the reads of one observ
 
 identity = `launch_id`, lifecycle state (`agentDormantState`), and `session_id, pane_id, pane_pid, pane_dead` from one `display-message` ("absent" when it fails).
 
-| state | event | next | effect |
-|---|---|---|---|
-| reading (1-3) | result or error, identity equal | done | return it, or throw it |
-| reading (1, 2) | result or error, identity differs | reading (+1) | the result is dropped, the later identity becomes the first one |
-| reading (3) | identity differs again | done | throw the existing "Cannot get the pane activity observation" |
-| any | worker died | done | synchronous read on the main thread, as for turns |
-| any | 60 s since the worker began this observation | done | the existing process-table error (`ETIMEDOUT`, unknown); the worker is given up, and the observations behind it go to a new one. No synchronous read: it would stop the main thread on the same command |
+The retries are [observation-settle.machine.json](../../src/observation-settle.machine.json). An error is compared and retried like a result. A dead worker is answered by the synchronous read on the main thread, as for turns. 60 s after the worker began an observation it ends with the existing process-table error (`ETIMEDOUT`, unknown): the worker is given up, the observations behind it go to a new one, and no synchronous read is made, because it would stop the main thread on the same command.
 
 What it guarantees:
 
@@ -188,46 +136,7 @@ The seat's send lock is held over the whole stop, as before. What the lock does 
 
 Measured on the Linux container (about 450 processes, one stand-in Codex seat, three runs): the longest hold of one hibernate was 391-426 ms before and 81-105 ms after. What is left are single tmux commands.
 
-#### Hibernate parts
-
-```mermaid
-flowchart LR
-  close["pty_close hibernate / idle clock"] --> check["checkAgentIdle (core)"]
-  check --> idle["checkIdleSeat (agent-idle)"]
-  idle -->|"table(), snapshot(table)"| read["readProcessTableAhead"]
-  idle -->|"stop(verify(table))"| tree["stopProcessTree"]
-  tree --> session["readSessionTableShared"]
-  read --> collect["spawnCollect"]
-  session --> collect
-```
-
-#### Hibernate data flow
-
-```mermaid
-sequenceDiagram
-  participant S as stopProcessTree
-  participant P as ps / PowerShell
-  participant V as verify (core)
-  S->>P: table (awaited)
-  P-->>S: rows
-  S->>V: rows
-  V->>V: launch, lifecycle, last input, pane identity (no await)
-  V-->>S: unchanged, or throw
-  S->>S: signal the targets whose identity the same rows show
-```
-
-#### Hibernate states
-
-```mermaid
-stateDiagram-v2
-  [*] --> reading: pass (TERM, HUP or KILL)
-  reading --> checking: table read
-  reading --> refused: table unreadable (unknown, never exited)
-  checking --> signalled: seat unchanged
-  checking --> refused: launch, lifecycle, input or pane changed
-  signalled --> [*]
-  refused --> [*]: no signal, stopping record cancelled or kept as today
-```
+View [session_core_hibernate](modules/session-core/module.c4). Each pass (TERM, HUP or KILL) reads the table, then checks without an await and signals. An unreadable table is unknown, never exited; it or a changed launch, lifecycle, input or pane refuses with no signal, and the stopping record is cancelled or kept as before.
 
 ## 4. Stall line
 
@@ -266,32 +175,4 @@ aiterm: loop stall start=2026-12-31T23:16:15.820Z ms=13760 running=pty_observe:b
 
 `agent_wait`, the parent-delivery watch and the steer follow read again when a file of the seat changed, not on a clock (`fileChanges` in `machine-stream-wait.ts`, shared with `stream_read`). A timer remains only for what no file reports: the usage-limit screen, the grace periods of a steered text, the settle of an idle Claude machine turn, and a harness record whose path is not known yet.
 
-### Completion wait parts
-
-```mermaid
-flowchart LR
-  callers["agent_wait / parent-delivery watch"] --> loops["completion loops (core, codex, cursor, grok, acp, steer-follow)"]
-  loops --> changes["fileChanges (machine-stream-wait.ts)"]
-  changes --> os["OS watchers / 100 ms size comparison"]
-```
-
-### Completion wait data flow
-
-```mermaid
-flowchart LR
-  harness["hooks / hosts / CLI"] --> files[("event, transcript, marker, state, metadata files")]
-  files --> changes[fileChanges]
-  changes -- "changed, due time or abort" --> loop[completion loop]
-  loop -- reads --> files
-  loop --> result["done / error / rate_limited / closed / input changed / timeout"]
-```
-
-### Completion wait states
-
-```mermaid
-stateDiagram-v2
-  [*] --> reading
-  reading --> waiting: nothing final yet
-  waiting --> reading: file changed / due time / abort
-  reading --> [*]: answer, closed, deadline or abort (watchers closed)
-```
+View [session_core_wait_cli](modules/session-core/module.c4). A completion loop reads the event, transcript, marker, state and metadata files; while nothing is final it waits for a file change, a due time or abort (`fileChanges`), and closes the watchers when it answers.

@@ -1,0 +1,73 @@
+{
+  "id": "acp-session-open",
+  "version": "1",
+  "initial": "opening",
+  "description": "The handshake of the ACP session.",
+  "states": {
+    "opening": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "initialize, authenticate, session/new or session/load, then the initial settings",
+      "on": {
+        "LOAD_SENT": {
+          "target": "replaying"
+        },
+        "SETTINGS_APPLIED": {
+          "target": "ready"
+        },
+        "OPEN_FAILED": {
+          "target": "closed"
+        },
+        "CHILD_EXITED": {
+          "target": "closed"
+        }
+      }
+    },
+    "replaying": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "session/load replays history, which is not live activity; ends when session/load answers",
+      "on": {
+        "LOAD_ANSWERED": {
+          "target": "opening"
+        },
+        "OPEN_FAILED": {
+          "target": "closed"
+        },
+        "CHILD_EXITED": {
+          "target": "closed"
+        }
+      }
+    },
+    "ready": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "input is sent to the agent; ends on a failed session/resume or the exit of the child",
+      "on": {
+        "OPEN_FAILED": {
+          "target": "closed"
+        },
+        "CHILD_EXITED": {
+          "target": "closed"
+        }
+      }
+    },
+    "closed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "the host is ending",
+      "on": {
+        "OPEN_FAILED": {
+          "target": "closed"
+        },
+        "CHILD_EXITED": {
+          "target": "closed"
+        }
+      }
+    }
+  }
+}

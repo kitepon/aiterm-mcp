@@ -40,7 +40,7 @@ State/data flow: `allocation + witness → captured receipt → marker transfer 
 
 ## 休止と復帰
 
-[状態遷移SVG](lifecycle-states.svg) / [PNG](lifecycle-states.png)。`agent-idle.ts`が判定の順序、coreがmetadata/native/画面/recipeの観測と停止作用、process-tree-stopが本人性を検証した木の停止を所有している。
+状態は[agent-seat-lifecycle.machine.json](../../src/agent-seat-lifecycle.machine.json)と[agent-resume-attempt.machine.json](../../src/agent-resume-attempt.machine.json)、流れは[agent-lifecycle](modules/agent-lifecycle/module.c4)の`agent_lifecycle_idle`。`agent-idle.ts`が判定の順序、coreがmetadata/native/画面/recipeの観測と停止作用、process-tree-stopが本人性を検証した木の停止を所有している。
 
 1. idle/composer_ready、未接続、保留child0、起動後process0、vendor会話既知、resume情報、番終了、入力時刻、期限、native設定確認を揃える。unknownは条件成立と扱わない。ACPの席（`*-machine`）の番終了は、hostがidleで、この起動に`prompt_completed`の記録がある事（失敗・取消で終わった番も含む。回答・配送では従来どおり完了に数えない）。
 2. 既存send lockの下でstoppingを保存。signal直前にも世代・pane・recipe・入力時刻・接続等を確認し、TERM→猶予→KILLを同じ本人性の木だけへ送る（子の居た木で根だけが残ったら根へHUP: TERMを無視する対話shellを待たない）。native端末が残れば同じ作成receiptで閉じる。終了確認後だけhibernatedを保存する。
@@ -111,50 +111,11 @@ A terminal seat has no uuid per input, so attribution inside A's part is by byte
 - An unreadable state, a replaced launch or a failed read stays `unavailable`.
 - A terminal seat is paused by that terminal's Aiterm, by these same rules; the user origin travels only on the private line. A terminal that cannot answer still gets the stop key and stays unconfirmed.
 
-### Function diagram: goal pause
-
-```mermaid
-flowchart LR
-  stop[agent-stop: agent_stop] --> graph[execution-immediate-stop: order and result]
-  graph --> pause[core: pauseAgentGoalForStop]
-  graph --> key[core: interruptSessionNow]
-  pause --> running[core: not-running test]
-  key --> running
-  pause --> goal[core: agentGoal inspect and pause]
-  stop -- terminal seat --> remote[remote: agent_stop on that terminal]
-```
-
-### Data flow: goal pause
-
-```mermaid
-flowchart LR
-  records[launch record and lifecycle] --> running[not-running test]
-  native[native session list] --> running
-  vendor[vendor goal state] --> goal[goal inspect]
-  running --> status[goal_pause]
-  goal --> status
-  status --> result[agent_stop result]
-  terminal[terminal Aiterm result] --> result
-```
-
-### Seat states: goal pause
-
-```mermaid
-stateDiagram-v2
-  [*] --> NotRunning: hibernated, or no native session
-  [*] --> Live: native session present
-  [*] --> Unknown: list or record unreadable, launch replaced
-  NotRunning --> already_inactive
-  Live --> no_goal: goal read, empty
-  Live --> already_inactive: goal paused or complete
-  Live --> paused: active goal paused and read back
-  Live --> unsupported: goal cannot be read or paused
-  Unknown --> unavailable
-```
+Flow: view `agent_lifecycle_stop` of [agent-lifecycle](modules/agent-lifecycle/module.c4).
 
 ## dispatch・差し込み・取消・close
 
-[入力受付SVG](send-admission.svg) / [PNG](send-admission.png)、[取消/closeSVG](close-interrupt.svg) / [PNG](close-interrupt.png)。
+流れは[session-core](modules/session-core/module.c4)の`session_core_send`・`session_core_close`・`session_core_interrupt`。
 
 `sendAgentMessage`はprefaceを行列待ち前に検証し、send lock→必要なresume→native pin→harness生存と画面/turn状態→新turn dispatchか差し込みへ分岐する。`dispatchAgentTurn`も同じ排他と復帰を通るが、公開引数と返却は分けたまま。
 
@@ -267,23 +228,23 @@ Contract:
 3. A record with other content that cannot be parsed or validated stays refused. Protects: resuming the wrong conversation or launch.
 4. `agent-activity` skips a line it cannot parse or validate, and an unterminated last line; the other lines count. An append to a file whose last byte is not a newline writes a newline first.
 
-| State | Event | Next state |
-| --- | --- | --- |
-| Lifecycle empty, agent record readable, native absent | observe / list | a seat without a lifecycle: observe answers `missing`, list keeps it as `vanished` |
-| Lifecycle empty, agent record readable, native absent | send / `agent_launch` (with or without `require_existing_resume`) | `origin: restart` hibernated record, then the normal resume of the same conversation (Claude, Codex, antigravity-machine) |
-| Lifecycle empty, cursor-machine or grok-machine seat, native absent | send / plain `agent_launch` | `AGENT_SESSION_REQUIRED` / an ordinary fresh launch (these cannot resume a vanished seat: restart-resume-only.md) |
-| Lifecycle empty, native absent, the saved conversation cannot be proved | plain `agent_launch` | ordinary fresh launch |
-| Lifecycle empty, native alive | any | live seat; a stop in progress sees the changed record and ends without its effect |
-| Lifecycle empty, agent record absent, native known absent, no resume attempt | observe / send / close / retire | torn record: no seat, and close or retire cleans it |
-| Resume attempt empty, the next launch not published, native absent | send / `agent_launch` | dormant seat without an attempt: normal resume |
-| Resume attempt empty or gone, active-launch names a launch resumed from this one, native alive | any | the published launch is the live seat |
-| Same, native absent, the resume had reached ready | send / `agent_launch` | vanished seat: resumed |
-| Same, native absent, ready not reached (no resume template) | send / `agent_launch` | a seat that cannot prove its conversation: `AGENT_SESSION_REQUIRED`; exit `agent_launch` or `pty_close` |
-| Active-launch empty, one agent record, never resumed | any | that launch, as before the first resume |
-| Active-launch empty, several agent records, or one record that is itself a resumed launch | any | refused (which launch is current is not known); `pty_close` cleans the records and is the exit |
-| Activity with unreadable lines | read | values of the readable lines |
-| Activity with an unterminated tail | next append | newline, then the record; readable again |
-| Native listing unknown | any row above that needs absence | refused as today; the next call asks again |
+| When | What happens |
+| --- | --- |
+| Lifecycle empty, agent record readable, native absent; observe / list | a seat without a lifecycle: observe answers `missing`, list keeps it as `vanished` |
+| Lifecycle empty, agent record readable, native absent; send / `agent_launch` (with or without `require_existing_resume`) | `origin: restart` hibernated record, then the normal resume of the same conversation (Claude, Codex, antigravity-machine) |
+| Lifecycle empty, cursor-machine or grok-machine seat, native absent; send / plain `agent_launch` | `AGENT_SESSION_REQUIRED` / an ordinary fresh launch (these cannot resume a vanished seat: restart-resume-only.md) |
+| Lifecycle empty, native absent, the saved conversation cannot be proved; plain `agent_launch` | ordinary fresh launch |
+| Lifecycle empty, native alive; any | live seat; a stop in progress sees the changed record and ends without its effect |
+| Lifecycle empty, agent record absent, native known absent, no resume attempt; observe / send / close / retire | torn record: no seat, and close or retire cleans it |
+| Resume attempt empty, the next launch not published, native absent; send / `agent_launch` | dormant seat without an attempt: normal resume |
+| Resume attempt empty or gone, active-launch names a launch resumed from this one, native alive; any | the published launch is the live seat |
+| Same, native absent, the resume had reached ready; send / `agent_launch` | vanished seat: resumed |
+| Same, native absent, ready not reached (no resume template); send / `agent_launch` | a seat that cannot prove its conversation: `AGENT_SESSION_REQUIRED`; exit `agent_launch` or `pty_close` |
+| Active-launch empty, one agent record, never resumed; any | that launch, as before the first resume |
+| Active-launch empty, several agent records, or one record that is itself a resumed launch; any | refused (which launch is current is not known); `pty_close` cleans the records and is the exit |
+| Activity with unreadable lines; read | values of the readable lines |
+| Activity with an unterminated tail; next append | newline, then the record; readable again |
+| Native listing unknown; any row above that needs absence | refused as today; the next call asks again |
 
 An empty `.agent.json` or `.resume.json` is not repaired: the conversation or its launch settings are known only there. Contract 1 prevents new ones; `pty_close` cleans the seat's records and is the exit.
 
@@ -293,45 +254,47 @@ An empty `.agent.json` or `.resume.json` is not repaired: the conversation or it
 
 socket・pane file置き場（`src/sock-dir.ts`。POSIX）:
 
-| 状態 | 事象 | 作用 | 次の状態 |
-| --- | --- | --- | --- |
-| 未確定 | import | `<TMPDIRか/tmp>/claude-tmux-sockets`を読むだけで選ぶ（作らない） | Primaryか Private |
-| Primary（無い、または自分のdirectory） | 端末を開く・lockを取る・new-session | 0700で作る／締める。中のfileは0600にし、linkと他人の物は消す | Ready |
-| Primary | `TMPDIR`を指定した呼び手自身の通常fileがその名前にある | 使わず、端末を開く時に失敗を出す | 失敗（呼び手がfileを直す） |
-| Primary | link、他人の物、締められない、`TMPDIR`なしでdirectoryでない | 触らない | Private |
-| Private | 選択 | `$XDG_RUNTIME_DIR/aiterm-tmux` → `/tmp/aiterm-tmux-<uid>` → `~/.aiterm-tmux` → `/tmp/at-s-*`の順で、socket pathが104 byte未満の自分の0700 directory。leafは`claude-tmux-sockets`のまま | Ready |
+| 場合 | 起きること |
+| --- | --- |
+| 未確定：import | `<TMPDIRか/tmp>/claude-tmux-sockets`を読むだけで選ぶ（作らない）（その後: Primaryか Private） |
+| Primary（無い、または自分のdirectory）：端末を開く・lockを取る・new-session | 0700で作る／締める。中のfileは0600にし、linkと他人の物は消す（その後: Ready） |
+| Primary：`TMPDIR`を指定した呼び手自身の通常fileがその名前にある | 使わず、端末を開く時に失敗を出す（その後: 失敗（呼び手がfileを直す）） |
+| Primary：link、他人の物、締められない、`TMPDIR`なしでdirectoryでない | 触らない（その後: Private） |
+| Private：選択 | `$XDG_RUNTIME_DIR/aiterm-tmux` → `/tmp/aiterm-tmux-<uid>` → `~/.aiterm-tmux` → `/tmp/at-s-*`の順で、socket pathが104 byte未満の自分の0700 directory。leafは`claude-tmux-sockets`のまま（その後: Ready） |
 
 `.log`・`.offset`・`.lastcmd`・`.mark`は0600で書き、linkや他人のfileへは書かない。
 
 旧state root（`legacyRoot`）と画像置き場:
 
-| 状態 | 事象 | 作用 | 次の状態 |
-| --- | --- | --- | --- |
-| `legacyRoot`が自分の非link directoryで他者が書けない | 起動 | 下の移行の表のとおり | LegacyActive / Durable |
-| `legacyRoot`がそれ以外 | 起動 | 使わず、読まず、写さない。stderrに1行出し、その旧領域の印を置く | Durable |
-| `legacyRoot`の中のlink、他人の物、他者が書ける物 | 移行 | 写さない（そのlockは旧領域を引き留めない）。旧領域は残す | Durable |
-| `<tmp>/aiterm-images`がlink、directory以外、他人の物 | 画像の保存・読取り | 使わず、state root下の`images`（0700）を使う | Private |
+| 場合 | 起きること |
+| --- | --- |
+| `legacyRoot`が自分の非link directoryで他者が書けない：起動 | 下の移行の表のとおり（その後: LegacyActive / Durable） |
+| `legacyRoot`がそれ以外：起動 | 使わず、読まず、写さない。stderrに1行出し、その旧領域の印を置く（その後: Durable） |
+| `legacyRoot`の中のlink、他人の物、他者が書ける物：移行 | 写さない（そのlockは旧領域を引き留めない）。旧領域は残す（その後: Durable） |
+| `<tmp>/aiterm-images`がlink、directory以外、他人の物：画像の保存・読取り | 使わず、state root下の`images`（0700）を使う（その後: Private） |
 
 `TMPDIR`と`HOME`と`XDG_RUNTIME_DIR`のどれも使えない運用では、`TMPDIR`か`AITERM_STATE_BASE`で自分だけの場所を指す。
 
 ### State-Root Migration
 
+移行の段階は[agent-state-migration.machine.json](../../src/agent-state-migration.machine.json)。
+
 対象は、`AITERM_STATE_BASE`・`XDG_RUNTIME_DIR`・Windowsの`TMPDIR`のどれも使わない既定だけ。`legacyRoot`は`os.tmpdir()/aiterm-mcp-<uid>`、`newRoot`は`<home>/.aiterm/state/aiterm-mcp-<uid>`、移行済みの印は、旧領域ごとの`<newRoot>/.migrated-from/<sha256(正規化したlegacyRoot)>`。`TMPDIR`はclientごとに違うので、`legacyRoot`は1人の利用者に複数ありうる。正規化は、存在する一番深い祖先のrealpathに残りをつないだ物（win32は小文字）で、旧領域が出来る前と後で同じ値になる。印の有無は旧領域ごとに別々に判定する。
 
 静止（quiescent）は、次の全部が無い状態: tmux／psmuxのsession、生きたPIDのlock、生きたforward keeperとlaunch、生きたParentDeliveryManagerの所有者、生きたidle clockのsleeper。調べる手段は`core`が登録する（`setMigrationProbes`）ため、`core`を読み込まないprocessは移行しない。
 
-| 状態 | 事象 | 作用 | 次の状態 |
-| --- | --- | --- | --- |
-| Fresh（その旧領域の印なし、`legacyRoot`なし） | 起動 | lockの下で、その旧領域の印だけを置く（後から旧版がその場所を作っても戻らない。他の旧領域の印にはならない） | Durable |
-| LegacyActive（印なし、`legacyRoot`あり、静止でない） | 起動 | `legacyRoot`を使い続ける | LegacyActive |
-| LegacyActive | 後の`ensureStateRoot`で静止を確認（probeは8秒に1回まで。調べられない物は「使用中」とし、理由をprocessごとに1回stderrへ出す） | なし | LegacyQuiescent |
-| LegacyQuiescent | 移行（`newRoot`に`.migrated-from`も`.migrated`も無い） | lockの下でstagingへ写し（lock・tmpは写さない。下の「staging」）、写した後にもう一度静止を確かめ、印ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す | Durable |
-| LegacyQuiescent | 移行（`newRoot`が初期化済み：別の旧領域を移したか、Freshで使い始めた） | stagingから`newRoot`へhardlinkで足し、上書きしない（claimと所有者の記録は同じinodeのまま）。静止をもう一度確かめてから印を置く。同じ名前があれば`newRoot`の物を残し（`terminal-seats.json`は席の名前ごとに合わせる）、`legacyRoot`は消さずに残してstderrに1行出す。途中で動き出していれば、足した分を消してやり直す | Durable |
-| LegacyQuiescent | `.migrated-from`も`.migrated`も持たない中身のある`newRoot`がある（公開前の0.70.184 buildの物） | 消さずに`aiterm-mcp-<uid>.pre-migrate-<ms>`へ改名してから移行する | Durable |
-| LegacyQuiescent | 壊れた・読めないfileが1件ある | objectでないJSONの`.agent.json`も含め、そのfileだけを飛ばしてstderrに1行出し、残りを移す。`legacyRoot`は消さずに残す | Durable |
-| LegacyQuiescent | 写している間に席が動き出した | stagingを捨てる | LegacyActive |
-| LegacyQuiescent | 致命的なI/O失敗（`ENOSPC`など） | `legacyRoot`を使い続ける。後の静止した呼び出しでやり直す | LegacyActive |
-| Durable（その旧領域の印あり） | 起動 | `newRoot`を使う。その`legacyRoot`が残っていても読まない | Durable |
+| 場合 | 起きること |
+| --- | --- |
+| Fresh（その旧領域の印なし、`legacyRoot`なし）：起動 | lockの下で、その旧領域の印だけを置く（後から旧版がその場所を作っても戻らない。他の旧領域の印にはならない）（その後: Durable） |
+| LegacyActive（印なし、`legacyRoot`あり、静止でない）：起動 | `legacyRoot`を使い続ける（その後: LegacyActive） |
+| LegacyActive：後の`ensureStateRoot`で静止を確認（probeは8秒に1回まで。調べられない物は「使用中」とし、理由をprocessごとに1回stderrへ出す） | なし（その後: LegacyQuiescent） |
+| LegacyQuiescent：移行（`newRoot`に`.migrated-from`も`.migrated`も無い） | lockの下でstagingへ写し（lock・tmpは写さない。下の「staging」）、写した後にもう一度静止を確かめ、印ごと`newRoot`へ`rename`で公開して、`legacyRoot`を消す。親配送の`hook_root`は新しい場所へ書き換え、claimはhardlinkを張り直す（その後: Durable） |
+| LegacyQuiescent：移行（`newRoot`が初期化済み：別の旧領域を移したか、Freshで使い始めた） | stagingから`newRoot`へhardlinkで足し、上書きしない（claimと所有者の記録は同じinodeのまま）。静止をもう一度確かめてから印を置く。同じ名前があれば`newRoot`の物を残し（`terminal-seats.json`は席の名前ごとに合わせる）、`legacyRoot`は消さずに残してstderrに1行出す。途中で動き出していれば、足した分を消してやり直す（その後: Durable） |
+| LegacyQuiescent：`.migrated-from`も`.migrated`も持たない中身のある`newRoot`がある（公開前の0.70.184 buildの物） | 消さずに`aiterm-mcp-<uid>.pre-migrate-<ms>`へ改名してから移行する（その後: Durable） |
+| LegacyQuiescent：壊れた・読めないfileが1件ある | objectでないJSONの`.agent.json`も含め、そのfileだけを飛ばしてstderrに1行出し、残りを移す。`legacyRoot`は消さずに残す（その後: Durable） |
+| LegacyQuiescent：写している間に席が動き出した | stagingを捨てる（その後: LegacyActive） |
+| LegacyQuiescent：致命的なI/O失敗（`ENOSPC`など） | `legacyRoot`を使い続ける。後の静止した呼び出しでやり直す（その後: LegacyActive） |
+| Durable（その旧領域の印あり）：起動 | `newRoot`を使う。その`legacyRoot`が残っていても読まない（その後: Durable） |
 
 印が付くまでの`ensureStateRoot`は、移行lock（`<durableBase>/.aiterm-mcp-<uid>.migrate.lock`）の下で移行か印付けを行う。生きた持ち主がlockを持っていれば、最長30秒待つ。時間切れはprocessごとに覚え、8秒の間は同じlockをもう一度30秒待たない。時間切れの時点で印が付いていれば新しい場所を使う。印が付いた後はlockを取らない。待つ間にMCPサーバーが閉じ始めたら、待ちをすぐやめる。
 
@@ -358,10 +321,10 @@ OSの選択的な掃除で`.agent.json`だけが消え、`.lifecycle.json`が残
 3. `active-launch`が無いか、読める（壊れていれば`readAgentGeneration`が投げ、確かめられない）。
 4. nativeの一覧が`known`で、同名の端末が無い（`nativeKnownAbsent`。unknownは不在ではない）。
 
-| 状態 | 事象 | 次の状態 |
-| --- | --- | --- |
-| 壊れた休止記録 | `pty_observe`/`isAgentSession` | 席なし（false） |
-| 壊れた休止記録 | `pty_send`/dispatch | `AGENT_SESSION_REQUIRED`（未送信。呼び手は同名で新規起動） |
-| 壊れた休止記録 | `pty_close`（send lock下で再確認） | 記録を片付け、`outcome: closed`。次の呼出は`already_closed` |
-| 壊れた休止記録 | 放置3日以上（`SAVED_SESSION_GRACE_DAYS`）、`retireSavedAgentSessions` | lockと再確認の下で`cleanupAgentState`。生きた名前・3日未満は触らない |
-| 上の条件を1つでも欠く記録（resume attempt、`stopping`、他socket、socket無し、空でないのに読めないlifecycle・active-launch（空の記録は「Records damaged by a power cut」）、同名のnative生存、native一覧unknown） | 全経路 | `AGENT_RESUME_UNCONFIRMED`のまま。retireも対象外 |
+| 場合 | 起きること |
+| --- | --- |
+| 壊れた休止記録：`pty_observe`/`isAgentSession` | 席なし（false） |
+| 壊れた休止記録：`pty_send`/dispatch | `AGENT_SESSION_REQUIRED`（未送信。呼び手は同名で新規起動） |
+| 壊れた休止記録：`pty_close`（send lock下で再確認） | 記録を片付け、`outcome: closed`。次の呼出は`already_closed` |
+| 壊れた休止記録：放置3日以上（`SAVED_SESSION_GRACE_DAYS`）、`retireSavedAgentSessions` | lockと再確認の下で`cleanupAgentState`。生きた名前・3日未満は触らない |
+| 上の条件を1つでも欠く記録（resume attempt、`stopping`、他socket、socket無し、空でないのに読めないlifecycle・active-launch（空の記録は「Records damaged by a power cut」）、同名のnative生存、native一覧unknown）：全経路 | `AGENT_RESUME_UNCONFIRMED`のまま。retireも対象外 |

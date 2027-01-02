@@ -1,0 +1,53 @@
+{
+  "id": "agent-resume-attempt",
+  "version": "1",
+  "initial": "none",
+  "states": {
+    "none": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No <launch>.resume-attempt.json. Ends when session-core starts a resume of the hibernated seat (BEGIN).",
+      "on": {
+        "BEGIN": {
+          "target": "resuming"
+        }
+      }
+    },
+    "resuming": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Attempt record \"resuming\": replay is blocked. Ends when the resume is ready or failed, or (a527) when the files and the process table prove nothing is resuming (ABANDON).",
+      "on": {
+        "READY": {
+          "target": "ready"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "ABANDON": {
+          "target": "none"
+        }
+      }
+    },
+    "ready": {
+      "type": "final",
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Attempt record \"ready\". Ends only when the seat is closed."
+    },
+    "failed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Attempt record \"failed\". Only a recorded codex recovery may continue from it (RECOVER keeps the record).",
+      "on": {
+        "RECOVER": {
+          "target": "failed"
+        }
+      }
+    }
+  }
+}

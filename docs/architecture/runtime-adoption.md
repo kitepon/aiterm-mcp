@@ -11,16 +11,7 @@ Owner: Aiterm. Adopted BellTeam target: hot adoption without restarting its body
 | native entry composition | `native-entry.ts`: host runtime mode/generation settings -> configured ordinary/native MCP | existing state/socket/provider scope remains authoritative; default launch has no lifecycle control tool |
 | setup/capsule identity | public setup integration helpers: verified installation capsule -> sameRegistration/globalRegistration-compatible descriptor and original owned fields | updater writes immutable capsule; setup remains only serial HOME registration owner |
 
-```mermaid
-stateDiagram-v2
-  [*] --> Standby: explicit host mode
-  [*] --> Active: ordinary/default startup
-  Standby --> Active: durable activation written then ACK
-  Standby --> Closed: candidate discarded; no production work
-  Active --> Retiring: caller no longer routes new operations here
-  Retiring --> Retired: real handlers/manager work settle; owner.closed ACK
-  Retired --> Closed: SDK closes; native seats remain alive
-```
+The controller states are in [runtime-adoption.machine.json](../../src/runtime-adoption.machine.json), the flows in [the native runtime module](modules/native-runtime/module.c4). A discarded standby candidate does no production work; after retirement the SDK closes and native seats remain alive.
 
 DFD: host's signed candidate decision -> configured lifecycle -> standby prepare. activate(jobId, expected) -> atomic/fsynced metadata -> manager admission -> ACK -> external facade route assignment -> external updater commit. status reads durable metadata without reactivation. Retire tracks actual handler completion, awaits existing manager close and returns ACK before SDK closure; it never invokes core.closeSession/killAll, agent_stop or vendor resume. The control handler itself is excluded from its own drain count.
 

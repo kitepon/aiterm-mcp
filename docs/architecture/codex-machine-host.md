@@ -23,17 +23,7 @@ state fileの置き換えは `machine-state-file.ts`（[claude-machine-host](cla
 
 ## データの流れ
 
-```
-caller ─ agent_launch(harness) ─> core.prepareAgentLaunch ─> metadata.codex_harness, recipe.harness
-core ─ typed launch line ─> native shell ─> node codex-machine-host.js ─ spawn ─> codex <-c …> app-server (stdin/stdout pipes)
-host ─ initialize, initialized, thread/start|resume|fork, hooks/list ─> app-server ; replies ─> host ─ state.started / state.untrusted_hooks ─> <launch>.codex-machine-state.json ─> launch receipt (未信頼のhookを載せる、断らない)
-app-server stdout ─ line, unchanged ─> host ─> <launch>.codex-stream.jsonl ─> stream_read (cursor) ─> caller
-app-server ─ server request (approval / question) ─> host ─ state.pending (offset/end) published first ─> state ; then the line ─> stream  ; no answer, no timeout
-caller ─ stream_send / pty_send / agent_stop / agent_configure / agent_goal ─> <launch>.codex-input.jsonl ─ host ─ JSON-RPC ─> app-server
-host ─ state derived from events ─> <launch>.codex-machine-state.json ─> stream_read.state, pty_observe, send gates
-codex ─ rollout (sessions/…/rollout-*.jsonl) + hooks ─> wait / parent delivery / limit reader (unchanged files, same readers)
-child seat result ─ submitCodexParentAnswer ─ thread id → codex-machine seat ─> <launch>.codex-input.jsonl (user line, turn/steer when a turn runs)
-```
+図は module `codex-machine-host` のデータの流れ（`diagrams show codex_machine_host_start`・`_send`・`_read`・`_goal`）。子席の回答を machine 親へ配る経路は `codex-parent-receiver.ts`（thread id で席を探し、user 行を入力へ足す）。
 
 ## 状態遷移・失敗の扱い
 

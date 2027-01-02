@@ -3,6 +3,9 @@
 // directory watcher, macOS only to a watcher on the file itself, and Windows not at all for the host's open handle (so it compares sizes).
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { loadMachine } from "./state-machine.js";
+
+const fileWatch = loadMachine(new URL("./file-watch.machine.json", import.meta.url));
 
 /** `lost`: the watcher failed and reports nothing more. */
 type DirListener = (file: string | null, lost?: boolean) => void;
@@ -46,13 +49,15 @@ export interface FileChanges {
  * every 100 ms.
  */
 export function fileChanges(signal?: AbortSignal): FileChanges {
-  interface Watched { watch?: fs.FSWatcher; ino?: number; leave?: () => void; seen?: string }
+  interface Watched { mode: string; watch?: fs.FSWatcher; ino?: number; leave?: () => void; seen?: string }
   const watched = new Map<string, Watched>();
   let changed = false, resume: (() => void) | undefined, tick: NodeJS.Timeout | undefined;
   // Resumed a turn later: libuv re-arms a macOS file watcher only after its callback returned.
   const wake = () => { changed = true; if (resume) setImmediate(resume); };
   const compare = (file: string, entry: Watched) => {
-    if (entry.seen !== undefined) return;
+    const mode = fileWatch(entry.mode, "WATCH_FAILED");
+    if (!mode) return;
+    entry.mode = mode;
     entry.seen = fileStamp(file);
     tick ??= setInterval(() => {
       for (const [path_, each] of watched) {
@@ -64,7 +69,7 @@ export function fileChanges(signal?: AbortSignal): FileChanges {
   };
   /** True when a watcher was newly set, so the files are read again before waiting on it. */
   const watchFile = (file: string, entry: Watched): boolean => {
-    if (entry.seen !== undefined) return false;
+    if (entry.mode === "compared") return false;
     let ino: number | undefined;
     try { ino = fs.statSync(file).ino; } catch { /* gone or not created yet: the directory watcher reports it */ }
     if (entry.watch && entry.ino === ino) return false;
@@ -82,7 +87,7 @@ export function fileChanges(signal?: AbortSignal): FileChanges {
     }
   };
   const add = (file: string): Watched => {
-    const entry: Watched = {};
+    const entry: Watched = { mode: "watched" };
     watched.set(file, entry);
     if (process.platform === "win32") compare(file, entry);
     else {
@@ -122,7 +127,7 @@ export function fileChanges(signal?: AbortSignal): FileChanges {
     close() {
       resume = undefined;
       signal?.removeEventListener("abort", wake);
-      for (const entry of watched.values()) { entry.watch?.close(); entry.leave?.(); }
+      for (const entry of watched.values()) { entry.watch?.close(); entry.leave?.(); entry.mode = fileWatch(entry.mode, "CLOSE") ?? entry.mode; }
       watched.clear();
       if (tick) clearInterval(tick);
     },

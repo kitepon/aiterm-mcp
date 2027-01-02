@@ -1,0 +1,83 @@
+{
+  "id": "agent-state-migration",
+  "version": "1",
+  "initial": "legacy",
+  "states": {
+    "legacy": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No .migrated-from marker for this legacy root: it is the only source of truth. Ends when a quiescent process claims a staging tree (CLAIM), or stamps a legacy root it cannot use (STAMP).",
+      "on": {
+        "CLAIM": {
+          "target": "staging"
+        },
+        "STAMP": {
+          "target": "migrated"
+        },
+        "FAILED": {
+          "target": "parked"
+        }
+      }
+    },
+    "staging": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Copying into this process's own work directory. A busy legacy root gives up (GIVE_UP). A killed process leaves the directory, which the next one claims.",
+      "on": {
+        "COMMIT": {
+          "target": "committing"
+        },
+        "GIVE_UP": {
+          "target": "legacy"
+        },
+        "FAILED": {
+          "target": "parked"
+        }
+      }
+    },
+    "committing": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "<lock>.committing is published while the staged tree is renamed or merged into the durable root.",
+      "on": {
+        "PUBLISHED": {
+          "target": "migrated"
+        },
+        "GIVE_UP": {
+          "target": "legacy"
+        },
+        "FAILED": {
+          "target": "parked"
+        }
+      }
+    },
+    "parked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The attempt failed: what it merged is removed and the staged tree rests for a later start (CLAIM).",
+      "on": {
+        "CLAIM": {
+          "target": "staging"
+        },
+        "STAMP": {
+          "target": "migrated"
+        }
+      }
+    },
+    "migrated": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The marker exists: the durable root is used. Never goes back.",
+      "on": {
+        "FAILED": {
+          "target": "parked"
+        }
+      }
+    }
+  }
+}

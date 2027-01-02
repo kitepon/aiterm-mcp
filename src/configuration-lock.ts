@@ -7,6 +7,9 @@ import path from "node:path";
 import { agentsDir, writeJson0600 } from "./agent-shared.js";
 import { tryLoadAgentMetadata } from "./agent-metadata-reader.js";
 import { AitermError } from "./errors.js";
+import { loadMachine } from "./state-machine.js";
+
+const lockState = loadMachine(new URL("./agent-configuration-lock.machine.json", import.meta.url));
 
 export const CONFIGURATION_LOCKED = "AGENT_CONFIGURATION_LOCKED";
 const KEY_RE = /^[\x21-\x7e]{16,128}$/;
@@ -49,7 +52,7 @@ export function applyConfigurationLock(name: string, action: "lock" | "unlock", 
   const file = lockPath(name);
   if (!file) throw new AitermError(`session '${name}' is not an agent session.`, 2);
   assertConfigurationKey(name, key);
-  if (action === "unlock") { fs.rmSync(file, { force: true }); return "unlocked"; }
+  if (lockState(readLock(file) ? "locked" : "unlocked", action.toUpperCase()) === "unlocked") { fs.rmSync(file, { force: true }); return "unlocked"; }
   writeJson0600(file, { schema: "aiterm.configuration-lock.v1", key_sha256: hash(key).toString("hex") });
   return "locked";
 }
@@ -65,5 +68,5 @@ export function assertNoModelInput(name: string, input: { text?: string; key?: s
     || (input.key !== undefined && MODEL_PICKER_KEY.test(input.key.toLowerCase().replace(/[-+\s]/g, "")));
   if (!model) return;
   const file = lockPath(name);
-  if (file && readLock(file)) throw refusal("The model/effort of this seat is locked. It cannot be changed by input to the seat.");
+  if (file && !lockState(readLock(file) ? "locked" : "unlocked", "MODEL_INPUT")) throw refusal("The model/effort of this seat is locked. It cannot be changed by input to the seat.");
 }

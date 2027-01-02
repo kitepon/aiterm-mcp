@@ -12,6 +12,8 @@ model {
     p_agent_screen_observation = port 'agent-screen-observation' { metadata { entry 'src/agent-screen-observation.ts' } }
     p_agent_shared = port 'agent-shared' { metadata { entry 'src/agent-shared.ts' } }
     p_agent_stop = port 'agent-stop' { metadata { entry 'src/agent-stop.ts' } }
+    p_configuration_lock = port 'configuration-lock' { metadata { entry 'src/configuration-lock.ts' } }
+    p_configure_request = port 'configure-request' { metadata { entry 'src/configure-request.ts' } }
     p_configuration_effect = port 'configuration-effect' { metadata { entry ['src/configuration-effect.ts#beforeConfigurationEffect', 'src/configuration-effect.ts#hasConfigurationEffects'] } }
     p_execution_checkpoint = port 'execution-checkpoint' { metadata { entry 'src/execution-checkpoint.ts#writeExecutionCheckpoint' } }
     p_execution_contract = port 'execution-contract' { metadata { entry 'src/execution-contract.ts' } }
@@ -20,12 +22,23 @@ model {
     p_started_settings = port 'started-settings' { metadata { entry 'src/started-settings.ts#claudeBannerSettings' } }
     p_state_migration = port 'state-migration' { metadata { entry 'src/state-migration.ts#setMigrationProbes' } }
     p_state_root = port 'state-root' { metadata { entry ['src/state-root.ts#currentUid', 'src/state-root.ts#runtimeStateBase'] } }
-    idle = part 'idle' { metadata { source ['src/agent-activity.ts', 'src/agent-idle.ts', 'src/agent-idle-cli.ts', 'src/agent-idle-clock.ts', 'src/agent-lifecycle.ts'] } }
+    idle = part 'idle' { metadata { source ['src/agent-activity.ts', 'src/agent-idle.ts', 'src/agent-idle-clock.ts', 'src/agent-lifecycle.ts'] } }
+    checker = part 'idle checker process' { metadata { source ['src/agent-idle-cli.ts'] } }
     agent = part 'agent' { metadata { source ['src/agent-metadata-reader.ts', 'src/agent-resolver.ts', 'src/agent-screen-observation.ts', 'src/agent-shared.ts', 'src/agent-stop.ts'] } }
     resume = part 'resume' { metadata { source ['src/agent-resume-diagnostic.ts', 'src/resume-checkpoint.ts', 'src/resume-checkpoint-files.ts', 'src/resume-state-cli.ts'] } }
     execution = part 'execution' { metadata { source ['src/execution-checkpoint.ts', 'src/execution-contract.ts', 'src/execution-immediate-stop.ts', 'src/execution-inventory.ts', 'src/execution-wire.ts'] } }
     configure = part 'configure' { metadata { source ['src/configuration-effect.ts', 'src/configuration-lock.ts', 'src/configure-request.ts', 'src/started-settings.ts'] } }
     state = part 'state' { metadata { source ['src/state-migration.ts', 'src/state-root.ts'] } }
+
+    launch_records = store '<launch>.agent.json and <session>.active-launch.json'
+    activity = store '<launch>.activity.jsonl'
+    seat_records = store '<launch>.lifecycle.json and .resume*.json'
+    idle_clocks = store '<launch>.idle-clock.json'
+    resume_failures = store '<launch>.resume-failure.json'
+    restore_journal = store '<session>.resume-restore.json'
+    config_locks = store '<launch>.configuration-lock.json'
+    config_requests = store 'configuration-requests/<id>/receipt.json'
+    migration_marks = store 'state root .migrated-from markers, staging tree and migration lock'
   }
 
   agent-lifecycle.agent -[calls]-> agent-lifecycle.execution
@@ -59,7 +72,6 @@ model {
   agent-lifecycle.configure -[calls]-> session-core.p_core
   agent-lifecycle.execution -[calls]-> mcp-server.p_host_controller
   agent-lifecycle.idle -[calls]-> agent-lifecycle.agent
-  agent-lifecycle.idle -[calls]-> agent-lifecycle.execution
   agent-lifecycle.idle -[calls]-> harnesses.p_harness_table
   agent-lifecycle.idle -[calls]-> mcp-server.p_errors
   agent-lifecycle.idle -[calls]-> native-runtime.p_live_node
@@ -67,7 +79,6 @@ model {
   agent-lifecycle.idle -[calls]-> native-runtime.p_private_env
   agent-lifecycle.idle -[calls]-> native-runtime.p_process_runtime
   agent-lifecycle.idle -[calls]-> native-runtime.p_windows_powershell
-  agent-lifecycle.idle -[calls]-> session-core.p_core
   agent-lifecycle.resume -[calls]-> agent-lifecycle.agent
   agent-lifecycle.resume -[calls]-> agent-lifecycle.execution
   agent-lifecycle.resume -[calls]-> agent-lifecycle.idle
@@ -78,12 +89,129 @@ model {
   agent-lifecycle.resume -[calls]-> native-runtime.p_process_runtime
   agent-lifecycle.resume -[calls]-> session-core.p_core
   agent-lifecycle.resume -[calls]-> session-core.p_sock_dir
-  agent-lifecycle.agent -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/agent-resolver.ts' } }
+  agent-lifecycle.checker -[calls]-> agent-lifecycle.idle
+  agent-lifecycle.checker -[calls]-> agent-lifecycle.execution
+  agent-lifecycle.checker -[calls]-> session-core.p_core
+  agent-lifecycle.checker -[calls]-> mcp-server.p_errors
+  agent-lifecycle.idle -[calls]-> native-runtime.p_state_machine
+  agent-lifecycle.resume -[calls]-> native-runtime.p_state_machine
+  agent-lifecycle.configure -[calls]-> native-runtime.p_state_machine
+  agent-lifecycle.state -[calls]-> native-runtime.p_state_machine
+
+  agent-lifecycle.agent -[wire]-> system.p_programs 'agent CLI sign-in, model and goal commands' { metadata { caller 'src/agent-resolver.ts#runAgentProtocolCommand' } }
+  agent-lifecycle.agent -[wire]-> system.p_programs 'where.exe or which: find CLI, shell and Throughline' { metadata { caller 'src/agent-resolver.ts#resolveAgentBin' } }
+  agent-lifecycle.agent -[wire]-> system.p_programs 'throughline handoff-context' { metadata { caller 'src/agent-resolver.ts#runThroughlineHandoffContext' } }
+  agent-lifecycle.idle -[wire]-> agent-lifecycle.checker 'detached sleeper that runs aiterm-idle-check' { metadata { caller 'src/agent-idle-clock.ts#detached' callee 'src/agent-idle-cli.ts#main' } }
+  agent-lifecycle.idle -[wire]-> system.p_programs 'PowerShell launcher of the sleeper (Windows)' { metadata { caller 'src/agent-idle-clock.ts#detached' } }
+
+  agent-lifecycle.idle -[injected]-> session-core.p_core { metadata { caller 'src/agent-idle.ts#checkIdleSeat' callee 'src/core.ts#checkAgentIdle' } }
+  agent-lifecycle.agent -[injected]-> session-core.p_core { metadata { caller 'src/agent-screen-observation.ts#waitAgentTuiReadyImpl' callee 'src/core.ts#waitAgentTuiReady' } }
+  agent-lifecycle.agent -[injected]-> session-core.p_core { metadata { caller 'src/agent-screen-observation.ts#detectAgentSubmitResidueImpl' callee 'src/core.ts#detectAgentSubmitResidue' } }
+  agent-lifecycle.agent -[injected]-> session-core.p_core { metadata { caller 'src/agent-screen-observation.ts#waitCursorPromptVisibleImpl' callee 'src/core.ts#waitCursorPromptVisible' } }
+  agent-lifecycle.agent -[injected]-> session-core.p_core { metadata { caller 'src/agent-shared.ts#withEnsuredStateRoot' callee 'src/core.ts#listSessionsResult' } }
+  agent-lifecycle.execution -[injected]-> session-core.p_core { metadata { caller 'src/execution-immediate-stop.ts#interruptKnownSessions' callee 'src/core.ts#interruptSessionNow' } }
+  agent-lifecycle.execution -[injected]-> session-core.p_core { metadata { caller 'src/execution-immediate-stop.ts#interruptKnownSessionsAndGoals' callee 'src/core.ts#pauseAgentGoalForStop' } }
+  agent-lifecycle.state -[injected]-> session-core.p_core { metadata { caller 'src/state-migration.ts#legacyRootBusy' callee 'src/core.ts' } }
+  agent-lifecycle.configure -[injected]-> mcp-server.p_index { metadata { caller 'src/configure-request.ts#applyConfigurationRequest' callee 'src/index.ts#createAitermServer' } }
+
+  agent-lifecycle.agent -[writes]-> agent-lifecycle.launch_records { metadata { caller 'src/agent-shared.ts#writeAgentMetadata' } }
+  agent-lifecycle.state -[writes]-> agent-lifecycle.launch_records { metadata { caller 'src/state-migration.ts#copyTree' } }
+  agent-lifecycle.agent -[reads]-> agent-lifecycle.launch_records { metadata { caller 'src/agent-metadata-reader.ts#loadAgentMetadata' } }
+  agent-lifecycle.idle -[writes]-> agent-lifecycle.activity { metadata { caller 'src/agent-activity.ts#append' } }
+  agent-lifecycle.idle -[reads]-> agent-lifecycle.activity { metadata { caller 'src/agent-activity.ts#readAgentActivity' } }
+  agent-lifecycle.idle -[writes]-> agent-lifecycle.seat_records { metadata { caller 'src/agent-lifecycle.ts#writeAgentLifecycle' } }
+  agent-lifecycle.idle -[reads]-> agent-lifecycle.seat_records { metadata { caller 'src/agent-lifecycle.ts#readAgentLifecycle' } }
+  agent-lifecycle.resume -[writes]-> agent-lifecycle.seat_records { metadata { caller 'src/resume-checkpoint-files.ts#restoreOfflineResumeCheckpoint' } }
+  agent-lifecycle.resume -[reads]-> agent-lifecycle.seat_records { metadata { caller 'src/resume-checkpoint-files.ts#createOfflineResumeCheckpoint' } }
+  agent-lifecycle.resume -[writes]-> agent-lifecycle.restore_journal { metadata { caller 'src/resume-checkpoint-files.ts#restoreOfflineResumeCheckpoint' } }
+  agent-lifecycle.idle -[writes]-> agent-lifecycle.idle_clocks { metadata { caller 'src/agent-lifecycle.ts#writeAgentIdleClock' } }
+  agent-lifecycle.idle -[reads]-> agent-lifecycle.idle_clocks { metadata { caller 'src/agent-lifecycle.ts#readAgentIdleClock' } }
+  agent-lifecycle.resume -[writes]-> agent-lifecycle.resume_failures { metadata { caller 'src/agent-resume-diagnostic.ts#recordAgentResumeFailure' } }
+  agent-lifecycle.configure -[writes]-> agent-lifecycle.config_locks { metadata { caller 'src/configuration-lock.ts#applyConfigurationLock' } }
+  agent-lifecycle.configure -[reads]-> agent-lifecycle.config_locks { metadata { caller 'src/configuration-lock.ts#readLock' } }
+  agent-lifecycle.configure -[writes]-> agent-lifecycle.config_requests { metadata { caller 'src/configure-request.ts#applyConfigurationRequest' } }
+  agent-lifecycle.configure -[reads]-> agent-lifecycle.config_requests { metadata { caller 'src/configure-request.ts#readRecord' } }
+  agent-lifecycle.state -[writes]-> agent-lifecycle.migration_marks { metadata { caller 'src/state-migration.ts#stamp' } }
+  agent-lifecycle.state -[reads]-> agent-lifecycle.migration_marks { metadata { caller 'src/state-migration.ts#migrateStateRoot' } }
 }
 
 views {
   view agent_lifecycle_function of agent-lifecycle {
     title 'Agent lifecycle'
     include *, * -> agent-lifecycle, agent-lifecycle -> *
+  }
+
+  dynamic view agent_lifecycle_idle {
+    title 'Idle check and hibernate'
+    agent-lifecycle.idle -> agent-lifecycle.checker 'clock sleeper wakes: session, launch, token'
+    agent-lifecycle.checker -> session-core.p_core 'serviceAgentIdleClock'
+    session-core.core -> agent-lifecycle.p_agent_idle 'checkIdleSeat with the seat runtime'
+    agent-lifecycle.idle -> session-core.p_core 'snapshot, begin, stop, finish or cancel under the seat send lock'
+    agent-lifecycle.idle -> agent-lifecycle.seat_records 'stopping, then hibernated; cancel removes stopping while no signal was issued'
+    agent-lifecycle.idle <- session-core.p_core 'stop unconfirmed after a signal: the stopping record is kept'
+    session-core.core -> agent-lifecycle.p_agent_idle_clock 'arm again when not due'
+    agent-lifecycle.idle -> agent-lifecycle.idle_clocks 'token and owner; a failed write kills the new sleeper'
+  }
+
+  dynamic view agent_lifecycle_activity {
+    title 'Last input and turn end'
+    session-core.core -> agent-lifecycle.p_agent_activity 'record input or turn end'
+    agent-lifecycle.idle -> agent-lifecycle.activity 'append one line; a repeated turn key is not appended'
+    agent-lifecycle.idle -> agent-lifecycle.activity 'read for the idle decision; unreadable refuses'
+  }
+
+  dynamic view agent_lifecycle_launch_records {
+    title 'Launch metadata and current generation'
+    session-core.core -> agent-lifecycle.p_agent_shared 'write metadata, publish the next generation'
+    agent-lifecycle.agent -> agent-lifecycle.launch_records 'temp file, fsync, rename'
+    session-core.core -> agent-lifecycle.p_agent_metadata_reader 'load by session name'
+    agent-lifecycle.agent -> agent-lifecycle.launch_records 'select the published generation; a broken pointer never falls back'
+  }
+
+  dynamic view agent_lifecycle_resume {
+    title 'Resume records and first failure'
+    session-core.core -> agent-lifecycle.p_agent_lifecycle 'attempt resuming, then ready or failed'
+    agent-lifecycle.idle -> agent-lifecycle.seat_records 'recipe, template, native proof, attempt'
+    session-core.core -> agent-lifecycle.p_agent_resume_diagnostic 'first failure of this launch'
+    agent-lifecycle.resume -> agent-lifecycle.resume_failures 'written only when none exists; its own errors are swallowed'
+  }
+
+  dynamic view agent_lifecycle_checkpoint {
+    title 'Offline resume checkpoint and restore'
+    agent-lifecycle.resume -> agent-lifecycle.seat_records 'checkpoint: read the lineage, write the bundle to stdout'
+    agent-lifecycle.resume -> session-core.p_core 'restore: confirm no native session of this name'
+    agent-lifecycle.resume -> agent-lifecycle.restore_journal 'journal the checkpoint digest'
+    agent-lifecycle.resume -> agent-lifecycle.seat_records 'publish missing records; any differing record refuses before the first write'
+  }
+
+  dynamic view agent_lifecycle_stop {
+    title 'agent_stop'
+    native-runtime.session -> agent-lifecycle.p_agent_stop 'register the tool'
+    agent-lifecycle.agent -> agent-lifecycle.execution 'plan leaf first over the children graph'
+    agent-lifecycle.execution -> session-core.p_core 'pause the goal (whole-app stop), then the stop key'
+    agent-lifecycle.agent -> remote-terminal.p_remote 'terminal seat: its own agent_stop, else one C-c while busy'
+  }
+
+  dynamic view agent_lifecycle_configure {
+    title 'Tracked configuration and lock'
+    agent-lifecycle.configure -> agent-lifecycle.config_requests 'claim the request directory; an existing one only reconciles'
+    agent-lifecycle.configure -> mcp-server.p_index 'apply'
+    agent-lifecycle.configure -> agent-lifecycle.config_requests 'native effect possible, saved before the first input'
+    agent-lifecycle.configure -> agent-lifecycle.config_requests 'terminal outcome; a failed save answers do not replay'
+    agent-lifecycle.configure -> agent-lifecycle.config_locks 'lock or unlock with the launcher key'
+  }
+
+  dynamic view agent_lifecycle_observation {
+    title 'Wait until the composer is ready'
+    session-core.core -> agent-lifecycle.p_agent_screen_observation 'wait with a screen sampler'
+    agent-lifecycle.agent -> session-core.p_core 'sample the screen until stable, blocked or timed out'
+  }
+
+  dynamic view agent_lifecycle_state_root {
+    title 'One-time state root migration'
+    agent-lifecycle.state -> session-core.p_core 'legacy root busy? sessions and processes'
+    agent-lifecycle.state -> agent-lifecycle.migration_marks 'take the lock, claim or stage a tree'
+    agent-lifecycle.state -> agent-lifecycle.launch_records 'copy with rewritten paths'
+    agent-lifecycle.state -> agent-lifecycle.migration_marks 'publish and stamp; busy or failure keeps the old root'
   }
 }

@@ -13,6 +13,10 @@ import * as fs from "node:fs";
 import { createInterface } from "node:readline";
 import { CODEX_MACHINE_ORIGINATOR, type CodexMachineStateFile, type CodexMachineState, type CodexMachineReason, type CodexMachinePending, type CodexMachineUntrustedHook } from "./codex-machine.js";
 import { writeMachineStateFile } from "./machine-state-file.js";
+import { loadMachine } from "./state-machine.js";
+
+const seatNext = loadMachine(new URL("./codex-seat-state.machine.json", import.meta.url));
+const inputNext = loadMachine(new URL("./codex-input.machine.json", import.meta.url));
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -63,8 +67,7 @@ export class CodexMachineHost {
   private exited = false;
   private threadId: string | null = null;
   private turnId: string | null = null;
-  private ready = false;
-  private starting = false; // a turn/start request is out and has not answered yet
+  private input = "opening"; // codex-input.machine.json
   private queue: Json[] = []; // user lines that arrived while the thread was not ready or a turn/start was out
   private pendingInterrupt: { endCommands: boolean } | null = null; // an interrupt that arrived before turn/start answered
   private started: CodexMachineStateFile["started"] | undefined;
@@ -83,6 +86,18 @@ export class CodexMachineHost {
   constructor(private readonly ports: CodexMachineHostPorts, private readonly options: CodexMachineHostOptions) {
     this.id = ports.id ?? (() => randomUUID());
     this.now = ports.now ?? (() => new Date().toISOString());
+  }
+
+  private get ready(): boolean { return this.input !== "opening"; }
+  /** A turn/start request is out and has not answered yet. */
+  private get starting(): boolean { return this.input === "starting" || this.input === "starting_stop"; }
+
+  private moveInput(event: string): void { this.input = inputNext(this.input, event) ?? this.input; }
+
+  /** Takes the next seat state from codex-seat-state.machine.json; an event it does not draw changes nothing. */
+  private move(event: string, reason: CodexMachineReason | null = null): void {
+    const next = seatNext(this.state, event) as CodexMachineState | undefined;
+    if (next) this.set(next, reason);
   }
 
   private publish(): void {
@@ -137,7 +152,7 @@ export class CodexMachineHost {
     });
   }
 
-  private fail(): void { this.exited = true; this.set("exited"); }
+  private fail(): void { this.exited = true; this.move("OPEN_FAILED"); }
 
   private openThread(): void {
     const o = this.options;
@@ -157,13 +172,13 @@ export class CodexMachineHost {
       this.started = typeof reply.result.model === "string" ? { model: reply.result.model, effort: typeof reply.result.reasoningEffort === "string" ? reply.result.reasoningEffort : null } : undefined;
       if (typeof reply.result.serviceTier === "string") this.startedServiceTier = reply.result.serviceTier;
       if (typeof reply.result.approvalPolicy === "string") this.startedApprovalPolicy = reply.result.approvalPolicy;
-      this.ready = true;
+      this.moveInput("THREAD_OPENED");
       // idle is published with the hook list, so the launch receipt always has it (ruling c: listed, never a refusal).
       this.call("hooks/list", { cwds: [o.cwd] }, hooks => {
         const rows: Json[] = (hooks.result?.data ?? []).flatMap((entry: Json) => entry.hooks ?? []);
         this.untrusted = rows.filter(row => row.trustStatus !== "trusted" || row.enabled === false)
           .map(row => ({ key: String(row.key), event: String(row.eventName), status: row.enabled === false ? "disabled" : String(row.trustStatus) }));
-        if (this.state === "starting") this.set("idle");
+        this.move("THREAD_READY");
         this.publish();
       });
       if (this.firstPrompt !== null) { const text = this.firstPrompt; this.firstPrompt = null; this.sendUser({ message: { content: text } }); }
@@ -199,13 +214,13 @@ export class CodexMachineHost {
     const input = this.textInput(line);
     const clientUserMessageId = typeof line.uuid === "string" ? line.uuid : undefined;
     const startTurn = () => {
-      this.starting = true;
-      this.set("busy");
+      this.moveInput("TURN_START_SENT");
+      this.move("TURN_RUNNING");
       this.call("turn/start", { threadId: this.threadId, input, ...(clientUserMessageId ? { clientUserMessageId } : {}), ...this.turnOverrides() }, reply => {
-        this.starting = false;
+        this.moveInput("TURN_START_ANSWERED");
         if (reply.error) {
           this.append(JSON.stringify({ aiterm: "turn_start_failed", error: reply.error }));
-          if (this.turnId === null) this.set("idle");
+          if (this.turnId === null) this.move("TURN_ENDED");
         } else if (typeof reply.result?.turn?.id === "string" && this.turnId === null) this.turnId = reply.result.turn.id;
         const stop = this.pendingInterrupt;
         this.pendingInterrupt = null;
@@ -242,7 +257,8 @@ export class CodexMachineHost {
         this.firstPrompt = null; this.queue.splice(0);
         if (this.turnId !== null && this.threadId !== null) { this.interruptTurn(request.end_commands === true, reply); return; }
         // No turn yet: a turn/start already out is interrupted when it answers.
-        if (this.starting) this.pendingInterrupt = { endCommands: request.end_commands === true };
+        const held = inputNext(this.input, "INTERRUPT");
+        if (held) { this.input = held; this.pendingInterrupt = { endCommands: request.end_commands === true }; }
         reply(true, { result: dropped ? { interrupted: true } : { interrupted: false, reason: "no_active_turn" } }); return;
       }
       case "set_overrides": {
@@ -305,7 +321,7 @@ export class CodexMachineHost {
           const tid = message.result?.turn?.id;
           if (typeof tid === "string" && this.turnId === null) {
             this.turnId = tid;
-            if (this.pending.length === 0) this.set("busy");
+            if (this.pending.length === 0) this.move("TURN_RUNNING");
           }
           reply(true, { result: message.result ?? {} });
           this.publish();
@@ -352,7 +368,7 @@ export class CodexMachineHost {
 
   private settle(): void {
     if (this.pending.length > 0) return;
-    this.set(this.turnId !== null || this.starting ? "busy" : "idle");
+    this.move(this.turnId !== null || this.starting ? "TURN_RUNNING" : "TURN_ENDED");
   }
 
   onChildLine(raw: string): void {
@@ -363,7 +379,7 @@ export class CodexMachineHost {
       // Listed in the state before its line reaches the stream: a reader that sees the line then reads the state always finds it pending.
       const lineStart = this.streamBytes;
       this.pending = [...this.pending, { request_id: String(event!.id), rpcId: event!.id, method: event!.method, stream_offset: lineStart, stream_end: lineStart + Buffer.byteLength(raw) + 1 }];
-      this.set("blocked", event!.method === "item/tool/requestUserInput" || event!.method === "mcpServer/elicitation/request" ? "unknown_dialog" : "tool_approval");
+      this.move("REQUEST_WAITS", event!.method === "item/tool/requestUserInput" || event!.method === "mcpServer/elicitation/request" ? "unknown_dialog" : "tool_approval");
       this.publish();
     }
     this.append(raw);
@@ -379,7 +395,7 @@ export class CodexMachineHost {
         const id = event.params?.turn?.id;
         if (typeof id === "string") {
           if (this.turnId === null) this.turnId = id;
-          if (this.pending.length === 0) this.set("busy");
+          if (this.pending.length === 0) this.move("TURN_RUNNING");
         }
         return;
       }
@@ -394,7 +410,7 @@ export class CodexMachineHost {
         if (this.turnId !== null && turn.id !== undefined && turn.id !== this.turnId) return; // another thread's or an older turn's
         this.lastResult = { at: this.now(), status: String(turn.status ?? "unknown"), error_info: typeof turn.error?.codexErrorInfo === "string" ? turn.error.codexErrorInfo : (turn.error?.codexErrorInfo ? JSON.stringify(turn.error.codexErrorInfo) : null) };
         this.turnId = null; this.pending = []; this.turnCommands.clear();
-        this.set(this.starting ? "busy" : "idle");
+        this.move(this.starting ? "TURN_RUNNING" : "TURN_ENDED");
         this.publish();
         this.drain();
         return;
@@ -413,7 +429,7 @@ export class CodexMachineHost {
   onChildExit(): void {
     if (this.exited) return;
     this.exited = true;
-    this.state = "exited"; this.reason = null; this.pending = []; this.turnId = null;
+    this.state = (seatNext(this.state, "CHILD_EXITED") ?? this.state) as CodexMachineState; this.reason = null; this.pending = []; this.turnId = null;
     this.publish();
   }
 }

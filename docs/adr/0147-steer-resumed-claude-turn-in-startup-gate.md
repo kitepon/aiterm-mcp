@@ -14,5 +14,5 @@ Other harnesses keep `agentSendTurnRunning`. A fresh seat shows no busy marker b
 (no paste before the composer) is unchanged: that case stays on the ready wait.
 
 ## Contract
-send-admission.dot: dispatch -> steer when the startup gate sees a busy Claude pane. Test: `test/core-agent-initial-prompt.test.mjs`
+view `session_core_send` (../architecture/modules/session-core/module.c4): dispatch -> steer when the startup gate sees a busy Claude pane. Test: `test/core-agent-initial-prompt.test.mjs`
 ("完了eventも印も無いのに実行中と画面が示すClaudeへは…差し込む"); the cold-start test beside it still passes.

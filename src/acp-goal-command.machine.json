@@ -1,0 +1,51 @@
+{
+  "id": "acp-goal-command",
+  "version": "1",
+  "initial": "waiting",
+  "description": "One goal command of the agent on its way.",
+  "states": {
+    "waiting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "waits for the running prompt, goal run or interrupt; ends when it is sent, cancelled or the child exits",
+      "on": {
+        "SENT": {
+          "target": "sent"
+        },
+        "ENDED": {
+          "target": "ended"
+        }
+      }
+    },
+    "sent": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when the agent answers, on cancel, or the exit of the child",
+      "on": {
+        "ACCEPTED": {
+          "target": "accepted"
+        },
+        "ENDED": {
+          "target": "ended"
+        }
+      }
+    },
+    "accepted": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when the agent has pushed the state the command asked for, on cancel, or the exit of the child",
+      "on": {
+        "ENDED": {
+          "target": "ended"
+        }
+      }
+    },
+    "ended": {
+      "description": "its line and caller have their answer",
+      "type": "final"
+    }
+  }
+}

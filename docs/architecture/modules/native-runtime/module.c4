@@ -15,6 +15,11 @@ model {
     p_windows_powershell = port 'windows-powershell' { metadata { entry 'src/windows-powershell.ts#resolveWindowsPowerShell7' } }
     p_write_ban = port 'write-ban' { metadata { entry 'src/write-ban.ts' } }
     p_state_machine = port 'state machine loader' { metadata { entry 'src/state-machine.ts#loadMachine' } }
+    p_runtime_adoption = port 'runtime-adoption' { metadata { entry 'src/runtime-adoption.ts' } }
+    p_runtime_path = port 'runtime-path' { metadata { entry ['src/runtime-path.ts#pruneRuntimes', 'src/runtime-path.ts#stabilizeClaudeSettingsHooks', 'src/runtime-path.ts#stableRuntimePath'] } }
+    p_runtime_retire = port 'runtime-retire' { metadata { entry 'src/runtime-retire.ts' } }
+    p_native_setup = port 'native hook entries' { metadata { entry 'src/native-setup.ts#nativeHookEntries' } }
+    p_native_entry = port 'native entry' { metadata { entry 'src/native-entry.ts' } }
     machine_file = part 'state machine files' { metadata { source ['src/state-machine.ts'] } }
     session = part 'session' { metadata { source ['src/native-entry.ts', 'src/native-session.ts', 'src/native-setup.ts'] } }
     process = part 'process' { metadata { source ['src/process-runtime.ts', 'src/process-start.ts', 'src/process-tree-stop.ts', 'src/spawn-collect.ts', 'src/live-node.ts', 'src/private-env.ts'] } }
@@ -24,6 +29,10 @@ model {
     rtk = part 'rtk' { metadata { source ['src/rtk.ts'] } }
     c_process_start = part 'c process start' { metadata { source ['native/process-start/aiterm-process-start-win.c'] } }
     c_write_ban = part 'c write ban' { metadata { source ['native/write-ban/aiterm-write-ban-win.c', 'native/write-ban/aiterm-write-ban.c'] } }
+    activation_records = store 'runtime-adoption/<scope>/<job>.json'
+    pwsh_cache = store 'aiterm-pwsh7.json'
+    runtime_folders = store 'installed runtime folders, links and ACTIVATED'
+    ban_entries = store 'write-ban ACEs on the project folder'
   }
 
   native-runtime.adoption -[calls]-> agent-lifecycle.p_agent_shared
@@ -53,6 +62,44 @@ model {
   native-runtime.process -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/spawn-collect.ts' } }
   native-runtime.windows -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/windows-powershell.ts' } }
   native-runtime.writeban -[wire]-> system.p_programs 'node:child_process' { metadata { caller 'src/write-ban.ts' } }
+  native-runtime.adoption -[calls]-> native-runtime.machine_file
+  native-runtime.process -[calls]-> native-runtime.machine_file
+
+  native-runtime.adoption -[injected]-> mcp-server.p_index {
+    metadata { caller 'src/runtime-adoption.ts#prepare' callee 'src/index.ts#createAitermServer' }
+  }
+  native-runtime.adoption -[injected]-> mcp-server.p_index {
+    metadata { caller 'src/runtime-adoption.ts#activate' callee 'src/index.ts#startUp' }
+  }
+  native-runtime.adoption -[injected]-> mcp-server.p_index {
+    metadata { caller 'src/runtime-adoption.ts#retire' callee 'src/index.ts#closeParentManagers' }
+  }
+  native-runtime.process -[injected]-> session-core.p_core {
+    metadata { caller 'src/process-tree-stop.ts#stopProcessTree' callee 'src/core.ts#checkAgentIdle' }
+  }
+  native-runtime.process -[injected]-> session-core.p_tmux_runtime {
+    metadata { caller 'src/spawn-collect.ts#freshShared' callee 'src/tmux-runtime.ts#tmuxReadAsync' }
+  }
+  native-runtime.process -[injected]-> agent-lifecycle.p_agent_resolver {
+    metadata { caller 'src/spawn-collect.ts#spawnCollect' callee 'src/agent-resolver.ts#runAgentControlCommand' }
+  }
+
+  native-runtime.adoption -[writes]-> native-runtime.activation_records { metadata { caller 'src/runtime-adoption.ts#activate' } }
+  native-runtime.adoption -[reads]-> native-runtime.activation_records { metadata { caller 'src/runtime-adoption.ts#readActivationRecord' } }
+  native-runtime.adoption -[writes]-> native-runtime.runtime_folders { metadata { caller 'src/runtime-path.ts#pruneRuntimes' } }
+  native-runtime.adoption -[reads]-> native-runtime.runtime_folders { metadata { caller 'src/runtime-retire.ts#activationMs' } }
+  native-runtime.windows -[writes]-> native-runtime.pwsh_cache { metadata { caller 'src/windows-powershell.ts#resolveWindowsPowerShell7' } }
+  native-runtime.windows -[reads]-> native-runtime.pwsh_cache { metadata { caller 'src/windows-powershell.ts#resolveWindowsPowerShell7' } }
+  native-runtime.c_write_ban -[writes]-> native-runtime.ban_entries { metadata { caller 'native/write-ban/aiterm-write-ban-win.c#write_acl' } }
+  native-runtime.c_write_ban -[reads]-> native-runtime.ban_entries { metadata { caller 'native/write-ban/aiterm-write-ban-win.c#read_entry' } }
+
+  native-runtime.session -[wire]-> system.p_programs 'MCP over stdio' { metadata { caller 'src/native-entry.ts#runNativeEntry' } }
+  native-runtime.process -[wire]-> native-runtime.c_process_start 'aiterm-process-start.exe' {
+    metadata { caller 'src/process-start.ts#readProcessStarts' callee 'native/process-start/aiterm-process-start-win.c#main' }
+  }
+  native-runtime.writeban -[wire]-> native-runtime.c_write_ban 'aiterm-write-ban' {
+    metadata { caller 'src/write-ban.ts#probeWriteBan' callee 'native/write-ban/aiterm-write-ban.c#main' }
+  }
 }
 
 views {
@@ -60,4 +107,69 @@ views {
     title 'Native runtime'
     include *, * -> native-runtime, native-runtime -> *
   }
+
+  dynamic view native_runtime_entry {
+    title 'Native entry: delivery MCP or CLI hook'
+    native-runtime.session -> native-runtime.adoption 'lifecycle options (all three or none); bad arguments end the entry with exit 1'
+    native-runtime.session -> mcp-server.p_index 'create the delivery server, connected over stdio'
+    native-runtime.session -> parent-delivery.p_steer_profile 'hook modes: run the Steer hook main with this state root'
+    native-runtime.session -> system.p_programs 'MCP answers'
+  }
+
+  dynamic view native_runtime_adoption {
+    title 'Runtime prepare, activate and retire'
+    native-runtime.adoption -> mcp-server.p_index 'read the candidate declaration; an unreadable or unsupported one keeps standby'
+    native-runtime.adoption -> native-runtime.activation_records 'activation written before the answer; a failed write answers unavailable, status decides'
+    native-runtime.adoption -> mcp-server.p_index 'activated: start the managers; a failure waits for the first request'
+    native-runtime.adoption -> mcp-server.p_index 'retire: close the managers after running handlers; a failure keeps retiring'
+  }
+
+  dynamic view native_runtime_retire_stale {
+    title 'Retire stale seats and servers after an update'
+    native-runtime.adoption -> native-runtime.runtime_folders 'when the running code became active'
+    native-runtime.adoption -> native-runtime.process 'process table'
+    native-runtime.adoption -> session-core.p_core 'list seats and hibernate the idle ones; busy or failed seats are reported, or ended with force'
+    native-runtime.adoption -> native-runtime.process 'signal old servers; none while a seat is unread'
+  }
+
+  dynamic view native_runtime_prune {
+    title 'Prune unused runtime folders'
+    native-runtime.adoption -> native-runtime.process 'running command lines'
+    native-runtime.adoption -> native-runtime.runtime_folders 'delete unused folders; POSIX deletes nothing when use cannot be read'
+  }
+
+  dynamic view native_runtime_tree_stop {
+    title 'Stop one pane process tree'
+    session-core.core -> native-runtime.p_process_tree_stop 'pane process identity and verify'
+    native-runtime.process -> session-core.p_core 'verify before each pass and signal: TERM, HUP, KILL; false or a throw means not stopped'
+  }
+
+  dynamic view native_runtime_process_read {
+    title 'Read process identities and tables'
+    session-core.core -> native-runtime.p_process_runtime 'which processes'
+    native-runtime.process -> system.p_programs 'ps; a missed deadline is unknown, never exited'
+    native-runtime.process -> native-runtime.c_process_start 'Windows: the helper instead of ps'
+    native-runtime.process <- native-runtime.c_process_start 'rows or a failed read; Windows pane foreground: newest genuine child below pane_pid, empty when unread'
+  }
+
+  dynamic view native_runtime_write_ban {
+    title 'Apply the fork write ban'
+    session-core.core -> native-runtime.p_write_ban 'project folder'
+    native-runtime.writeban -> native-runtime.c_write_ban 'probe; any failure refuses the fork (READONLY_UNENFORCEABLE)'
+    native-runtime.c_write_ban -> native-runtime.ban_entries 'Windows: deny ACEs on the folder tree'
+  }
+
+  dynamic view native_runtime_powershell {
+    title 'Resolve PowerShell 7'
+    native-runtime.windows -> native-runtime.pwsh_cache 'verified executable, size and time'
+    native-runtime.windows -> system.p_programs 'where.exe and version probe; a temporary failure is not judged absent'
+    native-runtime.windows -> native-runtime.pwsh_cache 'save; a failed save is ignored'
+  }
+
+  dynamic view native_runtime_hook_entries {
+    title 'Hook entries for the caller that writes CLI files'
+    native-runtime.session -> setup-update.p_setup_node 'node to start the hooks with'
+    native-runtime.session -> parent-delivery.p_steer_profile 'Steer writers into a scratch folder; only the codex hook config is written'
+  }
 }
+

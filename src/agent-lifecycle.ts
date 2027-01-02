@@ -6,7 +6,11 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentMetadataPath, cachedRecord, isEmptyRecord, passLacks, writeJson0600, type AgentMetadata } from "./agent-shared.js";
 import { AitermError } from "./errors.js";
+import { loadMachine } from "./state-machine.js";
 
+const seatState = loadMachine(new URL("./agent-seat-lifecycle.machine.json", import.meta.url));
+const attemptState = loadMachine(new URL("./agent-resume-attempt.machine.json", import.meta.url));
+const templateState = loadMachine(new URL("./agent-resume-template.machine.json", import.meta.url));
 const launchId = z.string().regex(/^[a-f0-9]{32}$/);
 const absolute = z.string().min(1).refine(value => path.isAbsolute(value) && !value.includes("\0"));
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
@@ -101,7 +105,7 @@ export function agentLifecycleEmptied(meta: Launch): boolean {
 export function cancelAgentStopping(meta: Launch, anchor: string): void {
   const value = readAgentLifecycle(meta);
   if (value === null) return;
-  if (value.state !== "stopping" || value.anchor !== anchor) throw unavailable();
+  if (!seatState(value.state, "CANCEL") || value.anchor !== anchor) throw unavailable();
   fs.unlinkSync(file(meta, ".lifecycle.json"));
 }
 
@@ -127,7 +131,7 @@ export const resumeAbandonedSchema = z.object({ schema: z.literal("aiterm.agent-
   evidence: z.object({ generation: z.string().nullable(), native_sessions_known: z.literal(true), next_pane: z.string() }).strict() }).strict();
 export function abandonAgentResumeAttempt(meta: Launch, attempt: AgentResumeAttempt, evidence: z.infer<typeof resumeAbandonedSchema>["evidence"]): void {
   const current = readAgentResumeAttempt(meta);
-  if (!current || current.state !== "resuming" || current.next_launch_id !== attempt.next_launch_id || current.at !== attempt.at) throw unavailable();
+  if (!current || !attemptState(current.state, "ABANDON") || current.next_launch_id !== attempt.next_launch_id || current.at !== attempt.at) throw unavailable();
   const record = resumeAbandonedSchema.parse({ schema: "aiterm.agent-resume-abandoned.v1", attempt: current, abandoned_at: new Date().toISOString(), evidence });
   writeJson0600(file(meta, ".resume-abandoned.json"), record);
   if (JSON.stringify(read(meta, ".resume-abandoned.json", resumeAbandonedSchema)) !== JSON.stringify(record)) throw unavailable();
@@ -205,7 +209,7 @@ export function finishAgentResumeConfiguration(meta: AgentMetadata, before: Agen
   const complete = !!model && !!effort;
   const known = before.state === "confirmed" && (!model || model === before.model || effort !== null);
   writeAgentResumeTemplate(meta, { ...before, model: model ?? before.model, reasoning_effort: effort ?? before.reasoning_effort,
-    state: complete || known ? "confirmed" : "unconfirmed",
+    state: templateState(before.state, complete || known ? "SETTINGS_KNOWN" : "SETTINGS_UNKNOWN") as AgentResumeTemplate["state"],
     ...(effort ? { reasoning_effort_source: undefined } : {}) });
 }
 export function refreshAgentResumeRecipe(meta: AgentMetadata): AgentResumeRecipe | null {
@@ -219,7 +223,7 @@ export function refreshAgentResumeRecipe(meta: AgentMetadata): AgentResumeRecipe
     return recipe;
   }
   const isAcpMachine = template.harness !== undefined && harnessRow(template.harness).protocol === "acp";
-  if (template.state !== "confirmed" || (!isAcpMachine && !template.model)
+  if (!templateState(template.state, "REFRESH") || (!isAcpMachine && !template.model)
     || (!isAcpMachine && !template.reasoning_effort && !(meta.kind === "codex" && template.reasoning_effort === null && template.reasoning_effort_source === "vendor_default"))
     || template.model !== meta.model
     || template.executable !== meta.agent_executable || template.cwd !== meta.cwd || typeof meta.fast !== "boolean") return null;
@@ -276,7 +280,7 @@ export function confirmedAgentResumeRecoveryOrigin(meta: AgentMetadata): AgentRe
   if (!origin) return null;
   const attempt = readAgentResumeAttempt({ aiterm_session: meta.aiterm_session, launch_id: origin.previous_launch_id });
   const recipe = readAgentResumeRecipe(meta), native = readAgentResumeNative(meta);
-  if (meta.kind !== "codex" || meta.resumed_from !== origin.previous_launch_id || !attempt || attempt.state !== "failed"
+  if (meta.kind !== "codex" || meta.resumed_from !== origin.previous_launch_id || !attempt || !attemptState(attempt.state, "RECOVER")
     || attempt.next_launch_id !== meta.launch_id || agentResumeRecordDigest(attempt) !== origin.failed_attempt_digest
     || !recipe || recipe.vendor_session_id !== meta.vendor_session_id || agentResumeRecipeDigest(recipe) !== origin.recipe_digest
     || !native || agentResumeRecordDigest(native) !== origin.previous_native_digest) throw unavailable();

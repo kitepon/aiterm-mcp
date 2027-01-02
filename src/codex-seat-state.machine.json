@@ -1,0 +1,120 @@
+{
+  "id": "codex-seat-state",
+  "version": "1",
+  "initial": "starting",
+  "description": "The state the codex machine host publishes in its state file.",
+  "states": {
+    "starting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when the thread is open and hooks are listed, when opening fails, or codex exits",
+      "on": {
+        "THREAD_READY": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "TURN_RUNNING": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "TURN_ENDED": {
+          "target": "idle"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "idle": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when a turn runs, a request waits, or codex exits",
+      "on": {
+        "TURN_RUNNING": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "TURN_ENDED": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "busy": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when the turn completes, a request waits, or codex exits",
+      "on": {
+        "TURN_RUNNING": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "TURN_ENDED": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "blocked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when every server request is answered or resolved, the turn completes, or codex exits",
+      "on": {
+        "TURN_RUNNING": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "TURN_ENDED": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "exited": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "the host ends with codex; after a failed open codex still runs and its lines still move the state",
+      "on": {
+        "TURN_RUNNING": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "TURN_ENDED": {
+          "target": "idle"
+        }
+      }
+    }
+  }
+}

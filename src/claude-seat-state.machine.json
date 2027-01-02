@@ -1,0 +1,144 @@
+{
+  "id": "claude-seat-state",
+  "version": "1",
+  "initial": "starting",
+  "description": "The state the claude machine host publishes in its state file.",
+  "states": {
+    "starting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when claude answers initialize, or when claude exits",
+      "on": {
+        "INITIALIZED": {
+          "target": "idle"
+        },
+        "INITIALIZE_REFUSED": {
+          "target": "exited"
+        },
+        "INPUT_SENT": {
+          "target": "busy"
+        },
+        "CLAUDE_ANSWERS": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "ANSWERED_TURN_GOES_ON": {
+          "target": "busy"
+        },
+        "TURN_SETTLED": {
+          "target": "idle"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        },
+        "RESTART": {
+          "target": "starting"
+        }
+      }
+    },
+    "idle": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends with input, output claude starts by itself, a request, or the exit of claude",
+      "on": {
+        "INPUT_SENT": {
+          "target": "busy"
+        },
+        "CLAUDE_ANSWERS": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "ANSWERED_TURN_GOES_ON": {
+          "target": "busy"
+        },
+        "TURN_SETTLED": {
+          "target": "idle"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        },
+        "RESTART": {
+          "target": "starting"
+        }
+      }
+    },
+    "busy": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when the turn has its result and its Stop hooks answered, a request waits, or claude exits",
+      "on": {
+        "INPUT_SENT": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "ANSWERED_TURN_GOES_ON": {
+          "target": "busy"
+        },
+        "TURN_SETTLED": {
+          "target": "idle"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        },
+        "RESTART": {
+          "target": "starting"
+        }
+      }
+    },
+    "blocked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when every waiting request is answered or cancelled, or claude exits",
+      "on": {
+        "INPUT_SENT": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "ANSWERED_TURN_GOES_ON": {
+          "target": "busy"
+        },
+        "TURN_SETTLED": {
+          "target": "idle"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        },
+        "RESTART": {
+          "target": "starting"
+        }
+      }
+    },
+    "exited": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "the host ends with claude; after a refused initialize claude still runs and its lines still move the state",
+      "on": {
+        "INPUT_SENT": {
+          "target": "busy"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "ANSWERED_TURN_GOES_ON": {
+          "target": "busy"
+        },
+        "TURN_SETTLED": {
+          "target": "idle"
+        }
+      }
+    }
+  }
+}

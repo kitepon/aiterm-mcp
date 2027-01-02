@@ -27,6 +27,14 @@
     "src/configure-request.ts",
     "src/started-settings.ts",
     "src/state-migration.ts",
-    "src/state-root.ts"
+    "src/state-root.ts",
+    "src/agent-seat-lifecycle.machine.json",
+    "src/agent-resume-attempt.machine.json",
+    "src/agent-resume-template.machine.json",
+    "src/agent-idle-clock.machine.json",
+    "src/agent-configure-request.machine.json",
+    "src/agent-configuration-lock.machine.json",
+    "src/agent-state-migration.machine.json",
+    "src/agent-resume-restore.machine.json"
   ]
 }

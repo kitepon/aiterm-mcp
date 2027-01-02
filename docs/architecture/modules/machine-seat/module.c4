@@ -8,10 +8,15 @@ model {
     seat = part 'seat' { metadata { source ['src/machine-seat.ts'] } }
     state_file = part 'state file' { metadata { source ['src/machine-state-file.ts'] } }
     stream_wait = part 'stream wait' { metadata { source ['src/machine-stream-wait.ts'] } }
+    state_files = store '<session>.<launch>.<vendor>-machine-state.json'
   }
 
-  machine-seat.seat -[calls]-> machine-seat.stream_wait
-  machine-seat.stream_wait -[wire]-> system.p_programs 'file system watch' { metadata { caller 'src/machine-stream-wait.ts#fileChanges' } }
+  machine-seat.state_file -[writes]-> machine-seat.state_files { metadata { caller 'src/machine-state-file.ts#writeMachineStateFile' } }
+  machine-seat.stream_wait -[injected]-> claude-machine-host.p_claude_machine_stream { metadata { caller 'src/machine-stream-wait.ts#readWhenChanged' callee 'src/claude-machine-stream.ts#readClaudeStream' } }
+  machine-seat.stream_wait -[injected]-> codex-machine-host.p_codex_machine_stream { metadata { caller 'src/machine-stream-wait.ts#readWhenChanged' callee 'src/codex-machine-stream.ts#readCodexStream' } }
+  machine-seat.stream_wait -[injected]-> acp-machine-host.p_acp_machine_stream { metadata { caller 'src/machine-stream-wait.ts#readWhenChanged' callee 'src/acp-machine-stream.ts#readAcpStream' } }
+  machine-seat.stream_wait -[calls]-> native-runtime.p_state_machine
+  machine-seat.stream_wait -[wire]-> system.p_programs 'watches the directory and the files of a wait' { metadata { caller 'src/machine-stream-wait.ts#fileChanges' } }
   machine-seat.seat -[calls]-> acp-machine-host.p_acp_machine_stream
   machine-seat.seat -[calls]-> agent-lifecycle.p_agent_shared
   machine-seat.seat -[calls]-> claude-machine-host.p_claude_machine_stream
@@ -34,8 +39,28 @@ views {
 
   dynamic view machine_seat_wait {
     title 'A wait of a machine seat reads again when its files change'
-    machine-seat.seat -> machine-seat.stream_wait 'stream file, state file, deadline'
-    machine-seat.stream_wait -> system.p_programs 'directory and file watchers'
-    machine-seat.seat <- machine-seat.stream_wait 'the next answer'
+    machine-seat.stream_wait -> claude-machine-host.p_claude_machine_stream 'read(), before anything is watched'
+    machine-seat.stream_wait -> system.p_programs 'directory and file watchers, or size and time every 100 ms'
+    machine-seat.stream_wait -> claude-machine-host.p_claude_machine_stream 'read() again after a change or at the deadline'
+    machine-seat.stream_wait <- claude-machine-host.p_claude_machine_stream 'an answer, or a thrown error: the watchers are closed'
+  }
+
+  dynamic view machine_seat_driver {
+    title 'A call of the core reaches the protocol of the seat'
+    session-core.core -> machine-seat.p_machine_seat 'seat record'
+    machine-seat.seat -> harnesses.p_harness_table 'harness of the record'
+    machine-seat.seat -> claude-machine-host.p_claude_machine_stream 'claude-machine: read, append, interrupt'
+    machine-seat.seat -> codex-machine-host.p_codex_machine_stream 'codex-machine: read, append, interrupt'
+    machine-seat.seat -> harnesses.p_harnesses_acp_seat 'ACP seats: the driver of the adapter'
+    machine-seat.seat -> harnesses.p_harnesses_claude_machine 'state file, launch and resume argv'
+    machine-seat.seat -> harnesses.p_harnesses_codex_machine 'state file, launch and resume argv'
+    machine-seat.seat -> agent-lifecycle.p_agent_shared 'size of the input file: idle with unread input is busy'
+  }
+
+  dynamic view machine_seat_state_file {
+    title 'A host replaces its state file; a closed seat leaves none'
+    claude-machine-host.host -> machine-seat.p_machine_state_file 'state, stream path'
+    machine-seat.state_file -> machine-seat.state_files 'temporary file, then rename (Windows: retried while a reader holds it, thrown after 10 s)'
+    machine-seat.state_file -> machine-seat.state_files 'stream file gone: remove what was just written'
   }
 }

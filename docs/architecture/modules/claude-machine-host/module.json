@@ -6,6 +6,9 @@
     "src/claude-machine.ts",
     "src/claude-machine-host.ts",
     "src/claude-machine-stream.ts",
-    "src/claude-machine-settle.ts"
+    "src/claude-machine-settle.ts",
+    "src/claude-seat-state.machine.json",
+    "src/claude-turn.machine.json",
+    "src/claude-process.machine.json"
   ]
 }

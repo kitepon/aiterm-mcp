@@ -1,0 +1,51 @@
+{
+  "id": "claude-process",
+  "version": "1",
+  "initial": "running",
+  "description": "The claude child of the host process, across the restarts of a refused resume.",
+  "states": {
+    "running": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when claude exits or the host gets SIGTERM",
+      "on": {
+        "POLICY_REFUSAL_EXIT": {
+          "target": "restart_wait"
+        },
+        "SIGTERM": {
+          "target": "stopping"
+        }
+      }
+    },
+    "restart_wait": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "no claude runs; input stays in the file; ends when the backoff timer fires or on SIGTERM",
+      "on": {
+        "BACKOFF_OVER": {
+          "target": "running"
+        },
+        "SIGTERM": {
+          "target": "ended"
+        }
+      }
+    },
+    "stopping": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "claude was sent SIGTERM; the host ends when it exits",
+      "on": {
+        "SIGTERM": {
+          "target": "stopping"
+        }
+      }
+    },
+    "ended": {
+      "description": "the host process exits",
+      "type": "final"
+    }
+  }
+}

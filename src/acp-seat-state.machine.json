@@ -1,0 +1,120 @@
+{
+  "id": "acp-seat-state",
+  "version": "1",
+  "initial": "starting",
+  "description": "The state the ACP machine host publishes in its state file.",
+  "states": {
+    "starting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when the session is open with its settings, a request waits, opening fails, or the child exits",
+      "on": {
+        "NOT_READY": {
+          "target": "starting"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "WORK": {
+          "target": "busy"
+        },
+        "NO_WORK": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "idle": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends with a prompt, a request, or the exit of the child",
+      "on": {
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "WORK": {
+          "target": "busy"
+        },
+        "NO_WORK": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "busy": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when nothing is in flight, a request waits, or the child exits",
+      "on": {
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "WORK": {
+          "target": "busy"
+        },
+        "NO_WORK": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "blocked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "ends when every server request is answered or cancelled, or the child exits",
+      "on": {
+        "NOT_READY": {
+          "target": "starting"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        },
+        "WORK": {
+          "target": "busy"
+        },
+        "NO_WORK": {
+          "target": "idle"
+        },
+        "OPEN_FAILED": {
+          "target": "exited"
+        },
+        "CHILD_EXITED": {
+          "target": "exited"
+        }
+      }
+    },
+    "exited": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "the host ends with the child; until it does, input and child lines after a failed open still move the state",
+      "on": {
+        "NOT_READY": {
+          "target": "starting"
+        },
+        "REQUEST_WAITS": {
+          "target": "blocked"
+        }
+      }
+    }
+  }
+}

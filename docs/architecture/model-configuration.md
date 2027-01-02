@@ -25,7 +25,7 @@ core.configureAgentはopt-inの期待launchを最初のmetadataと照合し、�
 
 Codex 0.167.0は`-c`上書き付き起動ではin-process app-serverを使い、Aitermは常に`-c`を渡すためnative control socketへ接続できない。従って稼働中Codexのconfigureは既存の拒否契約を保つ。
 
-[全体図](current-overview.svg) → [設定操作](model-configuration.svg) / [goalとの接続](goal-configuration.svg)。編集正本は同名DOT。
+[全体図](current-overview.svg) → [設定操作 session_core_configure](modules/session-core/module.c4) / [goalとの接続](goal-configuration.svg)。
 
 | 実ファイル・関数 | 責任と接続 |
 | --- | --- |
@@ -44,15 +44,7 @@ adapterへ渡すready/text waitはcoreの元の関数・既定timeoutのまま�
 
 ## Antigravity machine configuration
 
-```mermaid
-flowchart LR
-  Request["agent_configure + expected launch"] --> Gate["Existing send lock / native admission<br/>ACP session is ready and idle"]
-  Gate -->|stale or unavailable| NoEffect["not_applied / not_started"]
-  Gate -->|same launch and advertised option| Issue["Persist tracked checkpoint<br/>append one bound control request"]
-  Issue --> Vendor["ACP session/set_config_option<br/>model, then thought_level when requested"]
-  Vendor -->|correlated reply and confirmed value| Save["Seat metadata and configure receipt"]
-  Vendor -->|missing or inconsistent reply| Unknown["outcome_unknown / possible"]
-```
+View [session_core_configure](modules/session-core/module.c4).
 
 The machine adapter uses the same launch's `model` and `thought_level` options, and records the observed family as the seat's model. It waits for each correlated ACP reply and current value before proceeding to the next option. After an uncertain append or reply, the tracked request is reconciled by its original ID. The Antigravity CLI seat still uses the TUI adapter. [ACP session config options](https://agentclientprotocol.com/protocol/v1/session-config-options).
 

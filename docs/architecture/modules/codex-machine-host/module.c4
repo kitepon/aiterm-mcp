@@ -2,10 +2,13 @@ model {
   codex-machine-host = module 'Codex machine host' {
     description 'Runs Codex as a machine seat and streams its turns as data.'
 
+    p_codex_machine = port 'codex-machine' { metadata { entry 'src/codex-machine.ts' } }
     p_codex_machine_stream = port 'codex-machine-stream' { metadata { entry ['src/codex-machine-stream.ts#appendCodexInput', 'src/codex-machine-stream.ts#codexControlRequest', 'src/codex-machine-stream.ts#codexMachineObserverScreen', 'src/codex-machine-stream.ts#readCodexStream', 'src/codex-machine-stream.ts#waitCodexInputConsumed', 'src/codex-machine-stream.ts#withCodexMachineGoal'] } }
     entry = part 'entry' { metadata { source ['src/codex-machine.ts'] } }
     host = part 'host' { metadata { source ['src/codex-machine-host.ts'] } }
     stream = part 'stream' { metadata { source ['src/codex-machine-stream.ts'] } }
+    stream_file = store '<launch>.codex-stream.jsonl'
+    input_file = store '<launch>.codex-input.jsonl'
   }
 
   codex-machine-host.entry -[calls]-> claude-machine-host.p_claude_machine
@@ -18,11 +21,61 @@ model {
   codex-machine-host.stream -[calls]-> harnesses.p_harnesses_codex_machine
   codex-machine-host.stream -[calls]-> machine-seat.p_machine_stream_wait
   codex-machine-host.stream -[calls]-> mcp-server.p_errors
+  codex-machine-host.host -[calls]-> native-runtime.p_state_machine
+  codex-machine-host.host -[wire]-> system.p_programs 'runs codex app-server, JSON-RPC over its pipes' { metadata { caller 'src/codex-machine-host.ts#main' } }
+  codex-machine-host.host -[writes]-> codex-machine-host.stream_file { metadata { caller 'src/codex-machine-host.ts#main' } }
+  codex-machine-host.stream -[reads]-> codex-machine-host.stream_file { metadata { caller 'src/codex-machine-stream.ts#readCodexStream' } }
+  codex-machine-host.stream -[writes]-> codex-machine-host.input_file { metadata { caller 'src/codex-machine-stream.ts#appendCodexInput' } }
+  codex-machine-host.host -[reads]-> codex-machine-host.input_file { metadata { caller 'src/codex-machine-host.ts#main' } }
+  codex-machine-host.stream -[reads]-> machine-seat.state_files { metadata { caller 'src/codex-machine-stream.ts#codexMachineView' } }
+  codex-machine-host.stream -[injected]-> session-core.p_core { metadata { caller 'src/codex-machine-stream.ts#withCodexMachineGoal' callee 'src/core.ts#agentGoalInContext' } }
 }
 
 views {
   view codex_machine_host_function of codex-machine-host {
     title 'Codex machine host'
     include *, * -> codex-machine-host, codex-machine-host -> *
+  }
+
+  dynamic view codex_machine_host_start {
+    title 'Start of the host and the thread'
+    codex-machine-host.host -> native-runtime.p_state_machine 'load the two machines'
+    codex-machine-host.host -> system.p_programs 'spawn codex app-server; initialize, thread start, resume or fork, hooks/list'
+    codex-machine-host.host <- system.p_programs 'thread and hooks: idle, or the first prompt starts a turn'
+    codex-machine-host.host -> codex-machine-host.stream_file 'open failed: thread_open_failed'
+    codex-machine-host.host -> machine-seat.p_machine_state_file 'state; exited when opening failed or codex ended'
+  }
+
+  dynamic view codex_machine_host_send {
+    title 'Input from a caller to codex'
+    session-core.core -> codex-machine-host.p_codex_machine_stream 'user, control or response lines'
+    codex-machine-host.stream -> codex-machine-host.input_file 'checked lines in one write'
+    codex-machine-host.host -> codex-machine-host.input_file 'whole lines, every 100 ms'
+    codex-machine-host.host -> system.p_programs 'turn/start, turn/steer, turn/interrupt, thread methods or the answer of a request'
+    codex-machine-host.host -> codex-machine-host.stream_file 'control_response, input_invalid or turn_start_failed'
+    codex-machine-host.host -> machine-seat.p_machine_state_file 'input_bytes_consumed, state'
+    codex-machine-host.stream -> machine-seat.state_files 'wait until consumed'
+    session-core.core <- codex-machine-host.p_codex_machine_stream 'receipt; STREAM_SEND_FAILED when the file cannot be written'
+  }
+
+  dynamic view codex_machine_host_read {
+    title 'Lines of app-server to a caller'
+    codex-machine-host.host <- system.p_programs 'one line'
+    codex-machine-host.host -> machine-seat.p_machine_state_file 'a server request is listed before its line'
+    codex-machine-host.host -> codex-machine-host.stream_file 'the line unchanged'
+    session-core.core -> codex-machine-host.p_codex_machine_stream 'cursor, wait_ms'
+    codex-machine-host.stream -> machine-seat.p_machine_stream_wait 'read until a line, a state change or the deadline'
+    codex-machine-host.stream -> codex-machine-host.stream_file 'whole lines'
+    codex-machine-host.stream -> machine-seat.state_files 'state, pending requests'
+    session-core.core <- codex-machine-host.p_codex_machine_stream 'lines, cursor, state; STREAM_CURSOR_STALE or INVALID'
+  }
+
+  dynamic view codex_machine_host_goal {
+    title 'The goal of a codex machine seat'
+    session-core.core -> codex-machine-host.p_codex_machine_stream 'seat, goal manager callback'
+    codex-machine-host.stream -> session-core.p_core 'run the goal methods'
+    codex-machine-host.stream -> codex-machine-host.input_file 'control goal: thread/goal/get, set or clear'
+    codex-machine-host.stream -> codex-machine-host.stream_file 'its control_response, within 15 s'
+    session-core.core <- codex-machine-host.p_codex_machine_stream 'result; error on ok false or STREAM_RESPONSE_UNCONFIRMED'
   }
 }

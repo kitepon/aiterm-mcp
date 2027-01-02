@@ -23,6 +23,12 @@
     "src/transcript-offset.ts",
     "src/aiterm-wait-cli.ts",
     "src/completed-turns.ts",
-    "src/background-tasks.ts"
+    "src/background-tasks.ts",
+    "src/send-gate.machine.json",
+    "src/initial-prompt.machine.json",
+    "src/startup-input.machine.json",
+    "src/observation-settle.machine.json",
+    "src/managed-seat-span.machine.json",
+    "src/seat-watch.machine.json"
   ]
 }

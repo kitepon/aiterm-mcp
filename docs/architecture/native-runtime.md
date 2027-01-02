@@ -2,7 +2,7 @@
 
 # Native端末・process・入力・表示の境界
 
-基準Aiterm ce575ce8。Aiterm130/130実装moduleの初読を完了した現在図。[native runtime図](native-runtime.svg) / [PNG](native-runtime.png)、[関数対応](source-index.md)。全caller/test/fixtureの独立照合は残る。実OS probeや稼働席操作で検証したものではない。
+基準Aiterm ce575ce8。Aiterm130/130実装moduleの初読を完了した現在図。[native runtime module](modules/native-runtime/module.c4)（`diagrams show`で表示）、[関数対応](source-index.md)。全caller/test/fixtureの独立照合は残る。実OS probeや稼働席操作で検証したものではない。
 
 ## 所有とデータの流れ
 
@@ -202,12 +202,12 @@ POSIXはLC_ALL=Cのpsで出生/CPU/commandを解釈し、Macのsession IDはkern
 
 A macOS `/bin/ps` can sit in uninterruptible sleep, where `SIGKILL` does not end it and no `close` arrives. `spawnCollect` therefore settles on its own deadline:
 
-| state | event | next | result |
-|---|---|---|---|
-| running | child closes | answered | its stdout and status |
-| running | child error | answered | `error` |
-| running | deadline or output cap | deadline | on deadline: `ETIMEDOUT` once, `SIGKILL`, our stream ends destroyed, `unref`, `error` listener kept |
-| deadline | late data, `close`, `error` | late exit | ignored |
+| When | What happens |
+|---|---|
+| the child closes | its stdout and status are the result |
+| the child fails | the result carries `error` |
+| the deadline passes or the output cap is exceeded | on deadline: `ETIMEDOUT` once, `SIGKILL`, our stream ends destroyed, `unref`, `error` listener kept |
+| late data, `close` or `error` after that | ignored |
 
 A missed deadline means unknown, never exited: a resume attempt is abandoned only on `missing_pid` or a proven different birth (`settleInterruptedResume`). No cap on leftover `ps` processes blocks a creation or resume probe.
 
@@ -286,22 +286,24 @@ On macOS an unknown table is always passed as `{error}`, never as `undefined`: `
 
 A gate is one synchronous check: monotonic now >= deadline, or `signal.aborted`. It never relies on a flag set by a timer, because after a slow synchronous tmux call the code reaches the gate before the overdue timer runs. The timer only answers the caller early.
 
-| state | event | next | effect |
-|---|---|---|---|
-| open | first text is about to be written, inside the native admission, after the last seat check, and the gate passes | written | gate and write are one synchronous step, so no timer or cancel can come between |
-| open (relay) | the seat order and the connection are done, and the gate passes | written | gate, remaining time and `callTool` are one synchronous step |
-| open | `SEND_LIMIT_MS` ends | expired | the caller is answered at once: `AGENT_SEND_BUSY`, `aiterm/send_effect` = `not_started`, with the fixed words of [external-contracts.md](external-contracts.md) |
-| open | `agent_stop` (`interruptSessionNow` / `stopTerminalSeat`) bumps `sessionStopEpochs[session]` | stopped | synchronously blocks any later `gate.check()` / `gate.write()` for this gate; rejects the caller on `setImmediate` (so the `agent_stop` response precedes it, for both roots and cascaded children) with `AGENT_SEND_STOPPED`, `aiterm/send_effect` = `not_started`, and the fixed words `"文字列は送信していません。"` |
-| open | the caller cancels or its connection closes (`extra.signal`) | expired | nothing to answer |
-| open | any existing refusal | closed | unchanged |
-| written | `SEND_LIMIT_MS` ends, `agent_stop` arrives, or the caller cancels | written | ignored by `SendGate`: the submit is finished, never cut in half. Already-written turns are interrupted by `interruptSessionNow`. The result or `possible` is returned as today |
-| written (relay) | `SEND_LIMIT_MS` ends | written | ignored: only the terminal's answer counts, and no answer is `possible`, never `not_started` |
-| written (relay) | the caller cancels | written | forwarded to the terminal, whose own gate decides |
-| written | the send returns or fails | closed | unchanged |
-| expired / stopped | the work reaches a gate | closed | it stops there. Gates: its turn in the seat queue, after the resume, each ready sample, before `before_send`, before the steer record, and the last check before the first text. `direct()` does not fall through to `ordered()` once the gate is `expired` or `stopped` |
-| expired / stopped | a resume is running | expired / stopped | the resume is finished, not abandoned (an abandoned one would leave the seat in `resuming`); the next gate then stops the send |
-| expired / stopped | the caller was answered and the work goes on | expired / stopped | the work, not the answered request, is what shutdown counts: retire waits until it has ended, and stdin end waits for it inside the existing 15 s grace ([runtime-adoption.md](runtime-adoption.md)) |
-| expired / stopped | the process ends | closed | nothing is stored (stop epochs and `openSendGates` live in memory only and unregister on `write` / `giveUp` / `finally`), so nothing is replayed after a restart |
+The states of one send are in [send-gate.machine.json](../../src/send-gate.machine.json). The rules around them:
+
+| When | What happens |
+|---|---|
+| before the first byte: first text is about to be written, inside the native admission, after the last seat check, and the gate passes | gate and write are one synchronous step, so no timer or cancel can come between |
+| before the first byte (relay): the seat order and the connection are done, and the gate passes | gate, remaining time and `callTool` are one synchronous step |
+| before the first byte: `SEND_LIMIT_MS` ends | the caller is answered at once: `AGENT_SEND_BUSY`, `aiterm/send_effect` = `not_started`, with the fixed words of [external-contracts.md](external-contracts.md) |
+| before the first byte: `agent_stop` (`interruptSessionNow` / `stopTerminalSeat`) bumps `sessionStopEpochs[session]` | synchronously blocks any later `gate.check()` / `gate.write()` for this gate; rejects the caller on `setImmediate` (so the `agent_stop` response precedes it, for both roots and cascaded children) with `AGENT_SEND_STOPPED`, `aiterm/send_effect` = `not_started`, and the fixed words `"文字列は送信していません。"` |
+| before the first byte: the caller cancels or its connection closes (`extra.signal`) | nothing to answer |
+| before the first byte: any existing refusal | unchanged |
+| after the first byte: `SEND_LIMIT_MS` ends, `agent_stop` arrives, or the caller cancels | ignored by `SendGate`: the submit is finished, never cut in half. Already-written turns are interrupted by `interruptSessionNow`. The result or `possible` is returned as today |
+| after the first byte (relay): `SEND_LIMIT_MS` ends | ignored: only the terminal's answer counts, and no answer is `possible`, never `not_started` |
+| after the first byte (relay): the caller cancels | forwarded to the terminal, whose own gate decides |
+| after the first byte: the send returns or fails | unchanged |
+| after a refusal: the work reaches a gate | it stops there. Gates: its turn in the seat queue, after the resume, each ready sample, before `before_send`, before the steer record, and the last check before the first text. `direct()` does not fall through to `ordered()` once the gate is `expired` or `stopped` |
+| after a refusal: a resume is running | the resume is finished, not abandoned (an abandoned one would leave the seat in `resuming`); the next gate then stops the send |
+| after a refusal: the caller was answered and the work goes on | the work, not the answered request, is what shutdown counts: retire waits until it has ended, and stdin end waits for it inside the existing 15 s grace ([runtime-adoption.md](runtime-adoption.md)) |
+| after a refusal: the process ends | nothing is stored (stop epochs and `openSendGates` live in memory only and unregister on `write` / `giveUp` / `finally`), so nothing is replayed after a restart |
 
 The state belongs to one call and lives in memory only. The seat lock is held until the work has stopped at its gate, so a retry waits its turn and cannot overtake it. A send that stops at a gate after `before_send` ran ends in this order: the work stops, `core` calls the `unsent(error)` hook, `index` marks the registration failed there (`delivery.failed`, synchronous, releases the claim), then `core` releases the seat lock. Otherwise the resend would meet the claim and be refused with `PARENT_RESULT_PENDING`. `before_send` gets no deadline of its own: for a local seat it reads and writes local files only (`beforeChange` observes with timeout 0). The optional `execution.bind` port, which the shipped server does not wire, must bring its own deadline.
 
@@ -486,64 +488,8 @@ The process table, the identity reads and the state reads run the bundled `nativ
 
 The rows are the ones the PowerShell reads gave: a process without a readable command line or birth is not in the table; an identity whose birth is unknown is `null` and a missing pid is absent; `started_identity` is the same millisecond UTC text, so older records still match.
 
-### Windows process reads: functions
-
-```mermaid
-flowchart LR
-  table["readRuntimeProcesses / shared reads"] --> run["windowsTableRun"]
-  ids["readProcessIdentities / readProcessStates"] --> idrun["windowsIdentityRun"]
-  run -->|--table| helper["aiterm-process-start.exe"]
-  idrun -->|--identities pid...| helper
-  birth["readProcessStarts"] -->|pid...| helper
-```
-
-### Windows process reads: data flow
-
-```mermaid
-flowchart LR
-  kernel["NtQuerySystemInformation: pid, parent, birth, CPU of every process"] --> helper["helper"]
-  each["per process: image path, NtQueryInformationProcess command line"] --> helper
-  helper -->|ASCII JSON on stdout| parse["parseRuntimeTable / parseWindowsIdentities"]
-```
-
-### Windows process reads: states
-
-```mermaid
-stateDiagram-v2
-  [*] --> Reading: run helper (15 s)
-  Reading --> Read: exit 0 and valid JSON
-  Reading --> Unknown: spawn error, timeout, non-zero exit or broken JSON (never "exited")
-  Read --> [*]
-  Unknown --> [*]
-```
+The functions, data flow and failure paths are drawn in [the native runtime module](modules/native-runtime/module.c4).
 
 ### Windows pane foreground: psmux does not name it (0.70.221)
 
 Cause (CI run 53224316805): psmux 3.3.8 answers `#{pane_current_command}` by walking a machine-wide process snapshot by parent PID with no birth check. A new `bash.exe` that got a recycled PID is read as the older survivor that still names that PID as its parent, for as long as that survivor lives. Aiterm now asks psmux only for `#{pane_pid}` (no process scan in the server) and walks one `aiterm-process-start.exe --foreground` read: every live process (threads > 0, birth known) from the system list alone, with no `OpenProcess`, so elevated and other users' processes are in it. `windowsForegroundName` takes, below `pane_pid`, the child with the latest birth (ties: higher pid) that was born no earlier than its parent and is not console plumbing (`conhost`, `openconsole`, `csrss`, `dwm`, `services`, `svchost`, `wininit`, `winlogon`, `runtimebroker`), down to the leaf (depth 64). An empty or non-positive `pane_pid`, a failed or late helper read, or a `pane_pid` not in the list gives `""`, never a guessed shell.
-
-#### Windows pane foreground: functions
-
-```mermaid
-flowchart LR
-  L["listNativeSessionRows / paneCurrentCommand / paneShellForSubmission"] -->|"#{pane_pid}"| P[psmux]
-  L --> T["windowsPaneForegrounds: one --foreground read"] --> W[windowsForegroundName] --> F["foreground name"]
-```
-
-#### Windows pane foreground: data flow
-
-```mermaid
-flowchart LR
-  pid["pane_pid"] --> W[windowsForegroundName]
-  rows["--foreground rows: pid, parent_pid, create (FILETIME), name"] --> W
-  W --> name["lowercase name without .exe; empty when pane_pid is not in the table"]
-```
-
-#### Windows pane foreground: state
-
-```mermaid
-stateDiagram-v2
-  [*] --> Level: pane_pid found
-  Level --> Level: a genuine non-plumbing child exists (depth below 64)
-  Level --> [*]: no such child: this process's name
-  [*] --> [*]: pane_pid absent: empty
-```

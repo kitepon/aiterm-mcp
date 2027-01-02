@@ -9,6 +9,9 @@ import { withConfigurationEffects } from "./configuration-effect.js";
 import { AitermError } from "./errors.js";
 import { AGENT_KINDS, HARNESS_IDS } from "./harness-table.js";
 import type { AgentConfigureResult } from "./core.js";
+import { loadMachine } from "./state-machine.js";
+
+const effectState = loadMachine(new URL("./agent-configure-request.machine.json", import.meta.url));
 
 export const configurationRequestSchema = z.object({
   id: z.uuid(), launch_id: z.string().regex(/^[a-f0-9]{32}$/), digest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -114,8 +117,9 @@ export async function applyConfigurationRequest(input: Binding, settings: Settin
   let failure: Error | undefined;
   try {
     record.result = await withConfigurationEffects(() => {
-      if (record.native_effect === "possible") return;
-      record.native_effect = "possible";
+      const next = effectState(record.native_effect, "INPUT") as Record["native_effect"] | undefined;
+      if (!next) return;
+      record.native_effect = next;
       save(); // Mark before native input; a failed checkpoint refuses input.
     }, apply);
     record.outcome = "applied";
@@ -124,8 +128,9 @@ export async function applyConfigurationRequest(input: Binding, settings: Settin
     const detail = (failure as Error & { configurationFailure?: { outcome: string } }).configurationFailure;
     record.outcome = detail?.outcome === "not_applied" ? "not_applied" : "outcome_unknown";
     // UI input was issued, but the adapter read the picker closed before any selecting key (configure-reconcile.md).
-    if (record.outcome === "not_applied" && record.native_effect === "possible" && (failure as AitermError).configureRefusal?.selection_excluded)
-      record.native_effect = "selection_excluded";
+    const excluded = effectState(record.native_effect, "SELECTION_EXCLUDED") as Record["native_effect"] | undefined;
+    if (record.outcome === "not_applied" && excluded && (failure as AitermError).configureRefusal?.selection_excluded)
+      record.native_effect = excluded;
   }
   record.terminal_at = new Date().toISOString();
   try { save(); }

@@ -13,16 +13,7 @@ state fileの置き換えは `machine-state-file.ts`（[claude-machine-host](cla
 
 ## データの流れ
 
-```
-acp-machine-host ─ spawn ─> <cursor-agent acp | grok agent stdio | agy acp> (stdin/stdout pipes)
-host ─ initialize(protocolVersion:1, clientCapabilities:{}) ─> child
-[optional] host ─ authenticate(methodId) ─> child (認証往復は stream file へ書かない)
-host ─ session/new | session/load(loadSession=true の時のみ; loading=true で replay をライブ完了から隔離) ─> child
-child stdout ─ line, unchanged (auth除く) ─> host ─> <launch>.acp-stream.jsonl ─> readAcpStream (cursor)
-child ─ server request (session/request_permission 等) ─> host ─ state.pending (offset/end) 先行公開 ─> state ; then line ─> stream (自動応答なし・時間切れなし)
-caller ─ user / control / response ─> <launch>.acp-input.jsonl ─> host ─ ACP JSON-RPC ─> child
-host ─ state derived from events ─> <launch>.acp-machine-state.json ─> acpMachineObserverScreen / view
-```
+図は module `acp-machine-host` のデータの流れ（`diagrams show acp_machine_host_start`・`_send`・`_read`・`_goal`）。hostの状態は [`acp-seat-state.machine.json`](../../src/acp-seat-state.machine.json)、session を開く手順は [`acp-session-open.machine.json`](../../src/acp-session-open.machine.json)、goal の命令と停止は [`acp-goal-command.machine.json`](../../src/acp-goal-command.machine.json)・[`acp-goal-interrupt.machine.json`](../../src/acp-goal-interrupt.machine.json)。
 
 ## 完了・再開・中断の不変条件
 
@@ -47,16 +38,11 @@ driver の値 `goal` がある席だけで働く（今は OpenCode だけ）。O
 
 番・goal の開始時に `step = null`・`stepShown = false`・`openTools`・`stepEndedAfterTools = false` を初期化して `stepEpoch` を進める。`trackStep` は `messageId` の `/:(?:reasoning|text):\d+$/` を落として段 ID を揃え、tool 群完了後（`openTools` が空）に本文・思考なしで次の `tool_call` が始まった場合は `stepEpoch` を進めてそれ以前の差し込みを既読扱いにする。また goal が `active`・コマンド実行中・中断中の間は `wake()` を動かさず、空の inbox へ `prompt: []` を送らない。
 
-| 差し込みの状態 | 事象 | 次の状態・記録 |
-| --- | --- | --- |
-| 呼び出し中 | `injected`、番が走っている | 連なりへ入る（未読。走っている段の `messageId` を控える） |
-| 呼び出し中 | `injected`、番はもう終わっている | 起こす |
-| 呼び出し中 | `promptRequired` かエラー | キューの先頭へ戻り、番の終わりの後に `session/prompt` で始まる |
-| 未読 | 控えと違う段の本文か思考 | 読まれた |
-| 未読 | 番の応答。caller の cancel もエラーも無い | 番を記録してから、未読全部を `session/prompt`（`prompt: []`）1本で起こす。その番は差し込みの番（`next_turn`）。起こした本文の ID は記録の `next_turn_prompt_ids` |
-| 未読・読まれた | cancel・番のエラー・子プロセス終了 | その番の記録へ入る。何も起こさない |
-| 呼び出し中 | 番の応答が先に来る | 番を記録し、呼び出しの応答まで `busy` のまま。`idle` は書かない |
-| 呼び出し中 | cancel の後に `promptRequired` かエラー | `cancelled` で記録し、始めない |
+差し込み1件の状態と、状態ごとの行き先は [`acp-steer.machine.json`](../../src/acp-steer.machine.json)。記録の形は次のとおり。
+
+- 番がもう終わっていた差し込みと、番の応答の時に未読の差し込み（caller の cancel もエラーも無い番）は、番を記録してから全部まとめて `session/prompt`（`prompt: []`）1本で起こす。その番は差し込みの番（`next_turn`）で、起こした本文の ID は記録の `next_turn_prompt_ids`。
+- cancel・番のエラー・子プロセス終了では、未読も既読もその番の記録へ入り、何も起こさない。
+- 呼び出し中に番の応答が先に来たら、番を記録し、呼び出しの応答まで `busy` のままで、`idle` は書かない。
 
 呼び出しは1本ずつ。呼び出し中と、走っている段がまだ何も出していない間の `user` 行はキューで待つ（理由と実測は [OpenCode](opencode-machine-adapter.md) の Steer）。
 
@@ -66,14 +52,6 @@ driver の値 `goal` がある席だけで働く（今は OpenCode だけ）。O
 
 待機中（parked）= N+1 を送る瞬間に、`pending` が空で、直近の tool call 以降に本文（`agent_message_chunk`）と `usage_update` の両方が出ている。`agy acp` は答え終えて背景タスクを待つ番の応答を、次の `session/prompt` が届くまで返さない。背景タスクの tool call はタスクが終わるまで `in_progress` のままなので、未終了の tool call の有無は見ない（agy 1.6.4 実機）。前面で実行中の tool には、終わるまで本文と `usage_update` が続かない（tool を呼ぶ段の `usage_update` は `tool_call` より前に出る）。`tool_call` / `tool_call_update` は両方の印を消し、`usage_update` の後の `agent_thought_chunk`（次の思考段）も消す。「コマンドの完了を待っています」と答え終えた後の steer は、その番が答えているので `next_turn` になる。
 
-| N の状態 | 事象 | 次の状態・記録 |
-| --- | --- | --- |
-| in-flight | N+1 を送る | 後続あり（待機中かをここで確定） |
-| in-flight（後続なし） | 応答 | `prompt_completed`（N） |
-| 後続あり・待機中でない | N の応答（`cancelled`・エラーを含む） | 記録せず N+1 へ吸収（`superseded_prompt_ids`、送信順） |
-| 後続あり・待機中 | N の応答が `end_turn` | `prompt_completed`（N）。N+1 は次の番 |
-| 後続あり・待機中 | N の応答が `end_turn` 以外 | N+1 へ吸収 |
-| 後続あり・待機中でない | N+1 の応答が先着 | N を N+1 へ吸収してから N+1 を記録。N の遅れた応答は無視 |
-| どれでも | 子プロセス終了 | 待機中でない連なりは後続へ吸収し、残りを `transport_error` で記録 |
+prompt 1件の状態遷移は [`acp-prompt.machine.json`](../../src/acp-prompt.machine.json)（`completed` は `prompt_completed` を書いた、`absorbed` は後続の `superseded_prompt_ids`（送信順）へ入った）。後続の応答が先に着いた時は、待機中でない前の prompt を先に吸収し、遅れた応答は無視する。子プロセス終了では、待機中でない連なりを後続へ吸収し、残りを `transport_error` で記録する。
 
 `prompt_completed` の `superseded_prompt_ids[0]` はその番を始めた prompt。observer はその id だけを自分の答えを持つ番（steer なら `next_turn`）と読み、他の吸収された id と記録本体の id は `same_turn` と読む。最後の prompt が背景タスク待ちで応答が無い間、host は時間切れも代わりの完了も作らず `busy` のままにする。次の `user` 行か `cancel` で抜ける。

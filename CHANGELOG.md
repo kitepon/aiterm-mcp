@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.221] - 2027-01-02
+
 - Fixed: a terminal no longer keeps an empty shell when the connection drops in the middle of a launch. The process waits until the CLI is typed into the created terminal or the creation is rolled back, then exits.
 - Added: a caller MCP server in `mcp_config` takes `approve: true` on Codex seats (`codex-cli`, `codex-machine`). Its tools then run without an approval; without it a seat with approval policy `never` and a sandbox refuses them. It is refused on other harnesses and on a read-only seat, and a terminal below 0.70.221 answers `REMOTE_AITERM_TOO_OLD`.
 - Fixed: a Cursor TUI seat shows its answer when the turn has ended, instead of staying on "Composing". Aiterm set the terminal of a CLI that was still starting to raw mode and switched its output processing off with it, so redraws left old lines over the answer.
@@ -4268,7 +4270,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.220...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.221...HEAD
+[0.70.221]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.220...v0.70.221
 [0.70.220]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.219...v0.70.220
 [0.70.219]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.218...v0.70.219
 [0.70.218]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.217...v0.70.218

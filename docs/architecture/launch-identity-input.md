@@ -52,7 +52,7 @@ A Codex stdio definition over a user http server is dropped here too. The `env_v
 
 ## Pre-approved caller servers (`approve`, Codex)
 
-Since 0.70.220 (`CALLER_APPROVE_MINIMUM_VERSION`).
+Since 0.70.221 (`CALLER_APPROVE_MINIMUM_VERSION`).
 
 **Cause.** codex-cli 0.180.0 with `approval_policy=never` and a sandbox other than `danger-full-access` refuses an MCP tool call that needs approval ("MCP tool call requires approval, but approval policy is never"). With `mcp_servers.<name>.default_tools_approval_mode="approve"` the same call runs (reproduced by the BellTeam side with a stdio probe server). Aiterm writes the caller's server tables and gives the caller no way to say this.
 

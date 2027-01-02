@@ -108,16 +108,16 @@ test("a stdio server needs a 0.70.193 remote, refused before any private value i
   });
 });
 
-test("an approve key needs a 0.70.220 remote, refused before any private value is sent", { skip }, async () => {
+test("an approve key needs a 0.70.221 remote, refused before any private value is sent", { skip }, async () => {
   const args = { harness: "codex-cli", cwd: "/x", mcp_config: { mcpServers: { s: { command: "srv", approve: false } } } };
   await withClient(async client => {
-    for (const [version, ok] of [["0.70.219", false], ["0.70.220", true]]) {
+    for (const [version, ok] of [["0.70.220", false], ["0.70.221", true]]) {
       fakeSsh(version); reset();
       const result = await client.callTool({ name: "agent_launch", arguments: { ...args, remote: { host: host(), user: "kite", ssh: pin } } });
       assert.equal(!result.isError, ok, JSON.stringify(result.content));
       if (ok) assert.deepEqual(recorded().find(call => call.name === "agent_launch").arguments.mcp_config, args.mcp_config);
       else {
-        assert.match(result.content[0].text, /REMOTE_AITERM_TOO_OLD.*approve needs 0\.70\.220/);
+        assert.match(result.content[0].text, /REMOTE_AITERM_TOO_OLD.*approve needs 0\.70\.221/);
         assert.ok(recorded().every(call => call.name === "pty_list" && !call.private_env), JSON.stringify(recorded()));
       }
     }

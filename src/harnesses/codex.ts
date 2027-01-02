@@ -2,13 +2,14 @@ import { authUrl, authUserCode, type AgentAuthPlan, type AgentAuthStatus, type A
 // Codex 固有の制御。完了正本は root rollout transcript の task_complete（ADR 0022）。
 // core 所有のサービス（transcript 行読取・rate limit 検知）は引数で注入し、
 // 依存方向を core → harnesses → agent-shared の一方向に保つ。
+import { callerFilePath } from "../agent-shared.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, createHash } from "node:crypto";
 import { z } from "zod";
-import { AitermError, launchInputRefusal } from "../errors.js";
+import { AitermError } from "../errors.js";
 import { CODEX_MACHINE_ORIGINATOR } from "../codex-machine.js";
 import { runAgentControlCommand } from "../agent-resolver.js";
 import * as steer from "aiterm-steer-delivery";
@@ -37,7 +38,6 @@ import {
   scanLinesNewestFirst,
   CODEX_TRANSCRIPT_INCREMENT_MAX_BYTES,
   agentHarness,
-  assertSessionName,
   agentsDir,
 } from "../agent-shared.js";
 import { launchEnvValue } from "../private-env.js";
@@ -992,16 +992,6 @@ export async function observeCodexDone(
 // ---- Caller launch fields (launch-identity-input.md "Caller launch fields"): Codex has no file flags, so the two kept
 // files feed `-c developer_instructions=` and `-c mcp_servers.NAME={...}`. Env values are never in them: headers are env names.
 
-export function agentCodexCallerPromptPath(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.codex-caller-prompt.md`);
-}
-
-export function agentCodexCallerMcpPath(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.codex-caller-mcp.json`);
-}
-
 // The prompt travels in one argv element (Linux caps one at 128 KiB) and the typed launch line.
 const CODEX_CALLER_PROMPT_MAX = 64 * 1024;
 const toml = (value: string): string => JSON.stringify(value); // JSON strings are valid TOML basic strings
@@ -1073,13 +1063,13 @@ export function checkCodexCallerInput(prompt: string | null | undefined, mcp: un
 export function writeCodexCallerFiles(meta: AgentMetadata, prompt: string | null, mcp: Record<string, unknown> | null): void {
   checkCodexCallerInput(prompt, mcp);
   if (prompt !== null) {
-    const file = agentCodexCallerPromptPath(meta.aiterm_session);
+    const file = callerFilePath("codex", "codex_caller_prompt_file", meta.aiterm_session);
     fs.writeFileSync(file, prompt, { mode: 0o600 });
     fs.chmodSync(file, 0o600);
     meta.codex_caller_prompt_file = file;
   }
   if (mcp !== null) {
-    const file = agentCodexCallerMcpPath(meta.aiterm_session);
+    const file = callerFilePath("codex", "codex_caller_mcp_file", meta.aiterm_session);
     writeJson0600(file, mcp);
     meta.codex_caller_mcp_file = file;
   }
@@ -1088,12 +1078,6 @@ export function writeCodexCallerFiles(meta: AgentMetadata, prompt: string | null
 /** Every `${NAME}` of a stdio server's env needs a value, or Codex would start the server without it (headers stay as before). */
 export function assertCodexStdioEnv(mcp: unknown, valueOf: (name: string) => string | undefined, preStart = false): void {
   if (mcp != null) assertCallerEnv("CODEX", parseCallerMcp(mcp, "CODEX").filter(server => server.transport === "stdio"), valueOf, preStart);
-}
-
-/** The caller launch fields of a Codex input, refused as a not-started input refusal (phase "input"). */
-export function refuseCodexCallerInput(prompt: string | null | undefined, mcp: unknown, valueOf: (name: string) => string | undefined): void {
-  try { checkCodexCallerInput(prompt, mcp); assertCodexStdioEnv(mcp, valueOf, true); }
-  catch (e) { throw e instanceof AitermError ? launchInputRefusal("codex-cli", e.message) : e; }
 }
 
 const WINDOWS_INLINE_INSTRUCTIONS_MAX = 8192;

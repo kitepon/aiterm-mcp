@@ -6,7 +6,7 @@
 
 | 実ファイル・関数 | 所有する内容 |
 | --- | --- |
-| `src/agent-metadata-reader.ts`: `loadAgentMetadata` | secure rootの対象選択、現在世代、共通field検証、Claude/Codex/Grok/Cursor/Antigravityの投影 |
+| `src/agent-metadata-reader.ts`: `loadAgentMetadata` | secure rootの対象選択、現在世代、共通field検証、投影。Claude/Codex/Grokは個別、Cursor/Antigravity/OpenCodeは`harness-table.ts`の`record`（経路・home・会話IDの形・呼び手のfile）を読む1つの口 |
 | 同: `loadAgentLineageFields`, `normalizeInitialPromptState` | 既存lineage拒否とboolean/欠測の旧形式。検証順と返却fieldのspread順を維持 |
 | 同: `tryLoadAgentMetadata` | 例外をnullへ変換。呼出元の既存の拒否・欠測判断へ返す |
 | `src/agent-shared.ts`: `AGENT_LINEAGE_RE` | 起動入力と保存記録で使う既存規則。世代選択・保存・pathも従来の同所有者に残る |

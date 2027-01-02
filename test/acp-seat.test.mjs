@@ -96,7 +96,7 @@ test("every ACP harness of the table is in this file", () => {
 });
 
 for (const [harness, { effort, seen = (model, level) => `${model},${level}`, launch = {} }] of Object.entries(SEATS)) {
-  const { kind, without } = harnessRow(harness);
+  const { kind } = harnessRow(harness);
   const each = (name, run) => test(`${harness}: ${name}`, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-acp-seat-"));
     const fake = fakeAgent(dir, effort), { env } = kindRow(kind).binary, previous = process.env[env];
@@ -121,7 +121,7 @@ for (const [harness, { effort, seen = (model, level) => `${model},${level}`, lau
     }
   });
 
-  each("launch, a change of settings, a resume that keeps them, and a refused change", async ({ sid, fresh, answers, calls }) => {
+  each("launch, a change of settings, a resume that keeps them, and a refused change", async ({ sid, fresh, open, answers, calls }) => {
     await fresh();
     const first = loadAgentMetadata(sid);
     await answers("T1", seen("fake/m1", "high"));
@@ -136,6 +136,11 @@ for (const [harness, { effort, seen = (model, level) => `${model},${level}`, lau
     assert.equal(calls("session/new").length, 1);
     await assert.rejects(() => configureAgent(sid, { model: "fake/refused" }), new RegExp(`${kind.toUpperCase()}_ACP_CONFIG_REFUSED`));
     await answers("T4", seen("fake/m2", "low"));
+    // A refused change left the saved settings as they were, so the seat still hibernates.
+    assert.equal((await hibernateAgentSession(sid)).outcome, "hibernated");
+    const screen = HARNESS_IDS.find(id => harnessRow(id).kind === kind && harnessRow(id).protocol === "tui");
+    if (screen) await assert.rejects(() => open({ harness: screen }), /AGENT_RESUME_CONFLICT/);
+    await answers("T5", seen("fake/m2", "low"));
   });
 
   each("a turn that fails, and one that is cancelled", async ({ sid, fresh, turn, done, answers }) => {
@@ -161,13 +166,12 @@ for (const [harness, { effort, seen = (model, level) => `${model},${level}`, lau
     }
   });
 
-  each(`a seat whose process vanished is ${without.vanished_resume === undefined ? "loaded again" : "not resumed"}`, async ({ sid, fresh, turn, calls }) => {
+  each("a seat whose process vanished is loaded again", async ({ sid, fresh, turn, calls }) => {
     await fresh();
     assert.equal((await turn("T1")).outcome, "done");
     assert.equal(tmuxCommand(false, "kill-session", "-t", sid).code, 0);
-    if (without.vanished_resume === undefined) assert.equal((await turn("T2")).outcome, "done");
-    else await assert.rejects(() => sendAgentMessage(sid, "T2"));
-    assert.equal(calls("session/load").length, without.vanished_resume === undefined ? 1 : 0);
+    assert.equal((await turn("T2")).outcome, "done");
+    assert.equal(calls("session/load").length, 1);
     assert.equal(calls("session/new").length, 1);
   });
 }

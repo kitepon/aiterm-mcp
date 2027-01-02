@@ -262,6 +262,15 @@ test('the first idle check never terminates a same-name successor even after a s
  assert.equal(native('has-session','-t',f.name).status,0);assert.equal(readAgentLifecycle(f.meta),null);
 });
 
+test('a resume of a read-only Codex seat refuses approve:true on its own mcp_config',{skip,timeout:30000},async t=>{
+ const f=await fixture(t);
+ writeAgentMetadata({...f.meta,write_scope:'read-only'});
+ assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ await assert.rejects(core.openAgentWithInitialPrompt('codex',{session_name:f.name,mcp_config:{mcpServers:{s:{command:'srv',approve:true}}}}),
+  /approve:true cannot be specified for a read-only seat/);
+ assert.equal(readAgentLifecycle(f.meta).state,'hibernated');
+});
+
 test('automatic session names preserve a hibernated logical name',{skip,timeout:15000},async t=>{
  const f=await fixture(t,{seatName:'t1'});assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  const [name]=core.openSession();assert.notEqual(name,'t1');
@@ -1476,6 +1485,26 @@ test('stdin end after an early answer waits for the resume behind it',{skip,time
  await exit;
  assert.notEqual(resumeReason(f.name),'agent_resuming','the seat is not left resuming');
  assert.equal(fs.existsSync(f.keys),false);
+});
+
+test('a client lost in the middle of a launch does not stop the launch',{skip,timeout:90000},async t=>{
+ const f=await hibernatedSlowResume(t);
+ const child=spawn(process.execPath,[fileURLToPath(new URL('../dist/index.js',import.meta.url))],{stdio:['pipe','pipe','inherit']});
+ t.after(()=>child.kill('SIGKILL'));
+ let exited=false;const exit=new Promise(resolve=>child.once('exit',()=>{exited=true;resolve();}));
+ const write=message=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',...message})+'\n');
+ write({id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'lost-test',version:'1'}}});
+ await new Promise(resolve=>child.stdout.once('data',resolve));
+ write({method:'notifications/initialized'});
+ write({id:2,method:'tools/call',params:{name:'agent_launch',arguments:{harness:'codex-cli',session_name:f.name}}});
+ while(resumeReason(f.name)!=='agent_resuming')await sleep(100);
+ // The connection drops: the next answer cannot be written, while stdin stays open.
+ child.stdout.destroy();
+ write({id:3,method:'ping'});
+ await sleep(5000);assert.equal(exited,false,'the process waits for the launch');
+ f.finishResume();
+ await exit;
+ assert.notEqual(resumeReason(f.name),'agent_resuming','the seat is not left resuming');
 });
 
 test('one seat-turns read takes every hibernated seat from a single session listing',{skip,timeout:90000},async t=>{

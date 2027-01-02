@@ -37,7 +37,7 @@ test('ACP machine seats read idle/running seat turns from acp-machine-state and 
   }
   if(bin===tmux){
    if(args.includes('-V'))return result(process.platform==='win32'?'psmux 3.3.9\n':'tmux 3.5\n');
-   if(args.includes('list-sessions'))return result(Object.values(metas).map((m,i)=>args.at(-1).includes('#{pane_current_command}')?m.aiterm_session+'\t'+m.kind+'\t0\t80\t24':'$'+i+'\t'+m.aiterm_session).join('\n')+'\n');
+   if(args.includes('list-sessions'))return result(Object.values(metas).map((m,i)=>args.at(-1).includes('#{session_attached}')?m.aiterm_session+'\t'+m.kind+'\t0\t80\t24':'$'+i+'\t'+m.aiterm_session).join('\n')+'\n');
    active=Object.keys(metas).find(k=>k===args[args.indexOf('-t')+1])??active;
    if(args.includes('display-message'))return result('222\t0\n');
    if(args.includes('capture-pane'))return result('');

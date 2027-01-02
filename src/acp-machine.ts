@@ -39,6 +39,17 @@ export interface AcpMachineStarted {
   available_modes: string[];
 }
 
+/** The agent's own goal as it last pushed it, in its own words (opencode: `_meta["opencode/goal"]`). */
+export interface AcpNativeGoal {
+  id: string;
+  objective: string;
+  status: string;
+  reason: string | null;
+  rounds: number | null;
+  maxRounds: number | null;
+  updatedAt: number | null;
+}
+
 /** Derived host state persisted atomically to <session>.<launch>.acp-machine-state.json. */
 export interface AcpMachineStateFile {
   schema: "aiterm.acp-machine-state.v1";
@@ -61,6 +72,8 @@ export interface AcpMachineStateFile {
     effort: string | null;
     auto_approve: boolean;
   };
+  /** Only with an adapter that names a goal command. `current`: null = no goal, missing = not known. */
+  goal?: { offered: boolean; current?: AcpNativeGoal | null };
   exited: boolean;
   at: string;
 }

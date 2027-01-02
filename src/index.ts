@@ -32,11 +32,11 @@ import { consumedPrivateNames, postLaunchSchema, runPostLaunch, type PostLaunchR
 import { IMAGE_CHUNK_BYTES, IMAGE_MAX_BYTES, imageReadRoots, putImage, readImage, readImagePiece, uploadImages, type PutResult } from "./remote-image.js";
 import { withTerminalLaunchAction, withErrorCode, launchNeverStarted, launchNotStartedMeta, vendorLauncherMeta, ERROR_CODE_META } from "./terminal-launch-error.js";
 import { distrustRemoteSendEffect, finalizePtySendError, type SendEffect } from "./send-effect.js";
-import { watchSendIssuance, markNativeInputIssued } from "./tmux-runtime.js";
+import { watchSendIssuance, markNativeInputIssued, unsettledNativeCreations } from "./tmux-runtime.js";
 import { watchLoopStalls } from "./loop-stall-log.js";
 import { readSeatTurnsOffLoop, observeSessionOffLoop } from "./seat-turns-worker.js";
 import { createSeatWatches, type SeatWatchDeps } from "./seat-watch.js";
-import { parseCallerMcp, withoutReplaceKeys, type CallerLabel } from "./harnesses/caller-mcp.js";
+import { checkCallerApprove, parseCallerMcp, withoutReplaceKeys, type CallerLabel } from "./harnesses/caller-mcp.js";
 import { CallToolRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { agentModelsResult } from "./model-catalog.js";
@@ -270,11 +270,6 @@ function failResult(e: unknown): ToolResult {
  */
 async function factoryDiagnostics(format: "v1" | "v2" = "v1"): Promise<string> {
   const ptyList = core.readOnlyPtyListDiagnostic(undefined, format === "v2");
-  const claude = core.harnessLauncherDiagnostic("claude");
-  const codex = core.harnessLauncherDiagnostic("codex");
-  const grok = core.harnessLauncherDiagnostic("grok");
-  const cursor = core.harnessLauncherDiagnostic("cursor");
-  const antigravity = core.harnessLauncherDiagnostic("antigravity");
   const runtimeErrors = await runtimeErrorStoreDiagnostic();
   const overall = ptyList.status === "unverified" || runtimeErrors.status === "unverified" ? "unverified" : "ready";
   return JSON.stringify({
@@ -284,33 +279,11 @@ async function factoryDiagnostics(format: "v1" | "v2" = "v1"): Promise<string> {
     mcp: { transport: "stdio", initialize: "ready", tool_call: "ready" },
     pty_list: { access: "read_only", ...ptyList, ...(format === "v2" ? { timeout_ms: 5000 } : {}) },
     runtime_error_store: runtimeErrors,
-    vendor_dependencies: {
-      claude: {
-        status: claude,
-        optional: true,
-        required_for: ["claude_agent"],
-      },
-      codex: {
-        status: codex,
-        optional: true,
-        required_for: ["codex_agent"],
-      },
-      grok: {
-        status: grok,
-        optional: true,
-        required_for: ["grok_agent"],
-      },
-      cursor: {
-        status: cursor,
-        optional: true,
-        required_for: ["agent_launch"],
-      },
-      antigravity: {
-        status: antigravity,
-        optional: true,
-        required_for: ["agent_launch"],
-      },
-    },
+    vendor_dependencies: Object.fromEntries(AGENT_KINDS.map(kind => [kind, {
+      status: core.harnessLauncherDiagnostic(kind),
+      optional: true,
+      required_for: [["claude", "codex", "grok"].includes(kind) ? `${kind}_agent` : "agent_launch"],
+    }])),
   });
 }
 
@@ -1592,7 +1565,7 @@ registerRemoteAwareTool(
       session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
       cwd: z.string().optional().describe("Absolute path of the working directory where the official CLI runs"),
       env_vars: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).optional().describe("Environment variable names to carry over into the auth PTY at start. Values are not returned in the receipt"),
-      allowed_providers: allowedProvidersSchema.describe("opencode-machine only: exactly one provider to sign in to (start, and status without session_id). After sign-in the browser goes to a 127.0.0.1 address; when the browser is on another computer, send that address with action:\"input\" and submit:true"),
+      allowed_providers: allowedProvidersSchema.describe("opencode-machine only: exactly one provider to sign in to or out of (start, logout, and status without session_id). After sign-in the browser goes to a 127.0.0.1 address; when the browser is on another computer, send that address with action:\"input\" and submit:true"),
       relogin: z.boolean().optional().describe("At start, begin the official login even if the official status is already authenticated. Default false. When true, never returns a result that is authenticated with session_id null"),
       configuration_root: z.string().min(1).optional().describe("claude-code harness only. Settings root (CLAUDE_CONFIG_DIR) to authenticate. The accepted range is the same as agent_launch. Specifying a root different from the one set at start gives AGENT_CONFIGURATION_ROOT_REJECTED"),
       login: z.enum(["oauth_token"]).optional().describe("claude-code harness only, paired with token_file. start always runs `claude setup-token` without asking the status, and Aiterm writes the resulting token to token_file (owned by the user, 0600, replaced). " +
@@ -1832,6 +1805,9 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
   // Refuse a settings_env the seat could not take here, not on the remote after the private line went out (a442f).
   if (args.settings_env !== undefined)
     try { checkSettingsEnv(args.settings_env); } catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
+  let approves = false;
+  try { approves = checkCallerApprove(args.mcp_config, harness, args.write_scope); }
+  catch (e) { throw e instanceof AitermError ? launchInputRefusal(harness, e.message) : e; }
   // An Aiterm without fork_from would drop it and start a writable seat (ADR 0140), and one without Codex caller fields
   // would drop or refuse them: check the version first.
   // A remote that does not know the harness cannot name the refusal itself (its schema rejects the value): say it here, before anything is sent.
@@ -1847,6 +1823,7 @@ async function launchRemoteAgent(target: RemoteTarget, harness: core.AgentHarnes
       ? { minimum: CODEX_REMOTE_MINIMUM_VERSION, what: "append_system_prompt / mcp_config for codex-cli" } : null,
     !harness.startsWith("claude-") && Object.values(args.mcp_config?.mcpServers ?? {}).some(server => (server as { command?: unknown } | null)?.command !== undefined)
       ? { minimum: CALLER_STDIO_MINIMUM_VERSION, what: "a stdio mcp_config server" } : null,
+    approves ? { minimum: CALLER_APPROVE_MINIMUM_VERSION, what: "mcp_config approve" } : null,
   ].filter(entry => entry !== null);
   const needs = requirements.reduce<{ minimum: string; what: string } | null>(
     (highest, entry) => highest === null || !versionAtLeast(highest.minimum, entry.minimum) ? entry : highest, null);
@@ -1911,6 +1888,8 @@ const callerMcpOutputSchema = z.object({ dropped: z.array(z.string()), replaced:
   .describe("mcp_config only: caller servers dropped because the seat's own harness config defines the name, and those that replaced it (replace: true). A terminal below 0.70.62 does not return it");
 /** First release that reads `replace` in a caller server (launch-identity-input.md "Caller name precedence"). */
 const CALLER_REPLACE_MINIMUM_VERSION = "0.70.62";
+/** First release that reads `approve` in a caller server; an older one refuses or, on Claude's file, passes the key through. */
+const CALLER_APPROVE_MINIMUM_VERSION = "0.70.221";
 /** First release with stream_read / stream_send (a471, ruling 13). */
 const MACHINE_INTERFACE_MINIMUM_VERSION = "0.70.84";
 /** First release with single-seat MCP agent_wait over the dedicated remote wait lane (F9). */
@@ -2242,7 +2221,7 @@ server.registerTool(
       remote: remoteInputField,
       terminal: terminalArgumentSchema.optional().describe(terminalArgumentDescription),
       append_system_prompt: z.string().min(1).optional().describe("Launch instructions added to the system prompt; kept in Aiterm state, not in the project or home. Never put secrets here. Codex: appended to developer_instructions after Aiterm's marker; Grok: appended to --rules; Antigravity: an always-on rule in the seat's own --add-dir folder; at most 64 KiB for these. Cursor has no system-prompt channel: the text goes in front of the first prompt, or of the first input sent to a promptless seat (at most 64 KiB)"),
-      mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat. Secrets: write ${NAME} and list NAME in env_vars, never a literal. Codex, Grok, Cursor and Antigravity take http servers {type?: \"http\", url, headers?, replace?: boolean} (a literal header, 'Authorization: Bearer ${NAME}' or a header whose whole value is ${NAME}) and stdio servers {type?: \"stdio\", command, args?: string[], env?: {NAME: string}, replace?: boolean} (an env value is a literal or exactly ${NAME} with the key NAME; no ${} in command or args; no cwd or other key). Other shapes, and a ${NAME} with no value at launch, are refused before the seat starts. A server the seat's own harness config already defines under the same name is dropped for this seat (listed in caller_mcp.dropped) unless its entry has replace: true; then it replaces that server (Codex: over a user stdio server of that name, an http entry runs Aiterm's relay to the given url and a stdio entry runs as given with cwd set to the seat's; a stdio entry over a user http server is dropped instead). Cursor runs a server as plugin-aiterm-caller-<name> beside a same-name user server, so nothing is dropped there"),
+      mcp_config: z.object({ mcpServers: z.record(z.string(), z.unknown()) }).strict().optional().describe("Extra MCP servers for this seat. Secrets: write ${NAME} and list NAME in env_vars, never a literal. Codex, Grok, Cursor and Antigravity take http servers {type?: \"http\", url, headers?, replace?: boolean} (a literal header, 'Authorization: Bearer ${NAME}' or a header whose whole value is ${NAME}) and stdio servers {type?: \"stdio\", command, args?: string[], env?: {NAME: string}, replace?: boolean} (an env value is a literal or exactly ${NAME} with the key NAME; no ${} in command or args; no cwd or other key). Other shapes, and a ${NAME} with no value at launch, are refused before the seat starts. A server the seat's own harness config already defines under the same name is dropped for this seat (listed in caller_mcp.dropped) unless its entry has replace: true; then it replaces that server (Codex: over a user stdio server of that name, an http entry runs Aiterm's relay to the given url and a stdio entry runs as given with cwd set to the seat's; a stdio entry over a user http server is dropped instead). Cursor runs a server as plugin-aiterm-caller-<name> beside a same-name user server, so nothing is dropped there. Codex only: an entry with approve: true has its tools run without an approval (a seat with approval_policy never refuses them otherwise); refused on other harnesses and on a read-only seat"),
       settings_env: z.record(z.string(), z.string()).optional().describe("claude-code only. Environment values (name -> value) written into this seat's per-launch Claude settings `env` block on every machine, and again on resume. Nothing is set when omitted. Not for secrets: AITERM_*, CLAUDE_CONFIG_DIR and names ending TOKEN/KEY/SECRET/PASSWORD/CREDENTIAL/AUTH are refused (use env_vars by name). A remote below 0.70.76 refuses with REMOTE_AITERM_TOO_OLD"),
       post_launch: postLaunchSchema.optional().describe("A command {command: string[]} run once after every launch and resume of this seat, by the Aiterm that created the native seat (a terminal-bound launch: the terminal's), as the seat's user in its cwd, no shell, 10 s (argv[0] \"node\" = the Node this Aiterm runs on). Environment: AITERM_SESSION_ID, AITERM_HOOK_EVENT (launch/resume), AITERM_SEAT_FORWARD_PORT (terminal-bound, when the seat has a route back; the seat itself has it too from terminal 0.70.191), AITERM_SESSION_ALIVE (JSON argv of aiterm-session-alive), and the private values this launch consumed (env_vars, ${NAME} header references): never argv. It never fails the launch; the result carries post_launch {status, exit_code}. Not saved: send it on every launch and resume. Needs Aiterm 0.70.100 on the terminal."),
       seat_role: z.enum(["delegated", "resident"]).optional().describe("Role of the launched seat. Omitted or \"delegated\" keeps the previous reporting instructions for sub-agents. \"resident\" is for top-level host-managed resident seats (host-root/depth 1): technical lineage and actual delegation are kept, the instructions to report to the parent are removed, and the reporting destination rules are left to the caller (append_system_prompt). Refused for nested delegated child seats (depth>=2). On another machine requires 0.70.134 or later"),
@@ -2428,7 +2407,13 @@ async function main(): Promise<void> {
   const closeNow = () => {
     if (stopping) return;
     stopping = true;
-    setTimeout(() => process.exit(0), 2000).unref();
+    // A creation left half done is an empty shell on this machine: it is typed into or rolled back before the exit.
+    const exit = (): void => {
+      const creations = unsettledNativeCreations();
+      if (creations.length) void Promise.allSettled(creations).then(exit);
+      else process.exit(0);
+    };
+    setTimeout(exit, 2000).unref();
     void server.close().catch(() => {});
   };
   const origOnMessage = transport.onmessage;
@@ -2451,7 +2436,9 @@ async function main(): Promise<void> {
   process.stdin.once("end", onStdinEnd);
   process.stdin.once("close", onStdinEnd);
   process.stdout.once("close", closeNow);
-  process.stdout.once("error", closeNow);
+  process.stdout.on("error", closeNow);
+  // A lost connection breaks stderr too; an unhandled write error there would end the process in the middle of a launch.
+  process.stderr.on("error", () => {});
   // 受け口がまだ受け取っていない実行時エラーがあれば、別processで送る（明示して有効にした端末だけ。既定では何も起動しない）。
   triggerRuntimeErrorReport();
 }

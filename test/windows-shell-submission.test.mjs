@@ -31,6 +31,8 @@ for (const mark of [false, true]) {
       const screen = await core.readOutput(sid, { screen: true, raw: true });
       assert.match(screen, /\b(?:MINGW(?:32|64)|UCRT64|MSYS)\b/);
       cp.spawnSync = function (command, args, options) {
+        if (args?.includes("#{pane_pid}")) return { status: 0, stdout: "4242\n", stderr: "" };
+        if (args?.[0] === "--foreground") return { status: 0, stdout: '[{"pid":4242,"parent_pid":1,"create":"1","name":"pwsh.exe"}]', stderr: "" };
         if (args?.includes("#{pane_current_command}")) return { status: 0, stdout: "pwsh\n", stderr: "" };
         return actualSpawn.call(this, command, args, options);
       };

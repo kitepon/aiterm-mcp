@@ -6,6 +6,7 @@ import { isHostControllerClient, hostControllerLabel, LEGACY_INTERIM_CALLER } fr
 //   Codex:       assistant message の phase="commentary"。task_complete の error はturnを終えた知らせ。
 //   Grok:        content が空でなく tool_calls を持つ assistant。
 //   Cursor:      assistant の text のあとに tool_use が続くもの（Cursorは道具が終わってから行を書くので遅れて届く）。
+//   ACPの席:     どのハーネスも同じ。ACP streamで、agent_message_chunk のあとに tool_call が続くもの。
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AitermError } from "./errors.js";
@@ -23,6 +24,9 @@ import { claudeSessionTranscriptPath } from "./harnesses/claude.js";
 import { codexBoundTranscript, codexCursorAt, codexResolveCursor, codexRootTranscript, codexResumeCursor, codexResumeTurnId, codexTurnError, codexTurnErrorLine } from "./harnesses/codex.js";
 import { grokSessionDirectory } from "./harnesses/grok.js";
 import { cursorTranscript } from "./harnesses/cursor.js";
+import { acpInterimTexts } from "./harnesses/acp-seat.js";
+import { agentAcpMachineFilePath } from "./acp-machine-stream.js";
+import { harnessRow } from "./harness-table.js";
 
 /** Controller caller label in request metadata; see host-controller.md. */
 export const INTERIM_CALLER_META_KEY = "aiterm/caller";
@@ -87,7 +91,7 @@ interface InterimBoundary {
   schema: "aiterm.interim-boundary.v1";
   event_cursor: number;
   operation_id: string | null;
-  // Claude・Codexは記録のbyte位置、Grok・Cursorは記録中のuser発話の数。
+  // Claude・Codex・ACPの席は記録のbyte位置、Grok・Cursorは記録中のuser発話の数。
   boundary: number;
   dispatched_at: string;
 }
@@ -256,6 +260,17 @@ export function cursorInterimWords(lines: Iterable<string>, boundary: number): F
   return words;
 }
 
+// ---------------------------------------------------------------- ACPの席（どのkindでも）
+
+/** ACPの席のstream。それ以外の席はnull。位置はstreamのbyteで、event_cursorと同じ数。 */
+function acpStream(meta: AgentMetadata): string | null {
+  return harnessRow(agentHarness(meta)).protocol === "acp" ? agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream") : null;
+}
+
+function acpInterimWords(stream: string, from: number): Found[] {
+  return acpInterimTexts(readLines(stream, from)).map(text => ({ text, kind: "interim", at: null, turn_id: null }));
+}
+
 // ---------------------------------------------------------------- 境界と読み取り
 
 function claudeTranscriptSize(meta: AgentMetadata): number {
@@ -283,7 +298,8 @@ function* readLines(file: string | null, from = 0): Generator<string> {
 export function recordInterimBoundary(meta: AgentMetadata, eventCursor: number, operationId: string | null): void {
   try {
     let boundary: number;
-    if (meta.kind === "claude") boundary = claudeTranscriptSize(meta);
+    if (acpStream(meta)) boundary = eventCursor;
+    else if (meta.kind === "claude") boundary = claudeTranscriptSize(meta);
     else if (meta.kind === "grok") boundary = grokUserCount(readLines(grokChatHistory(meta)));
     else boundary = eventCursor;
     const value: InterimBoundary = {
@@ -317,6 +333,8 @@ function readInterimBoundary(meta: AgentMetadata): InterimBoundary | null {
  * Cursorは、番が動いている間は記録を足すだけなので、byte位置が動かない（末尾の行を書き換えるのは、次の番の開始の時）。
  */
 export function interimFromNow(meta: AgentMetadata, eventCursor: number): InterimFrom {
+  const stream = acpStream(meta);
+  if (stream) return { event_cursor: eventCursor, unit: "byte", boundary: safeStatSize(stream) };
   if (meta.kind === "grok") return { event_cursor: eventCursor, unit: "user", boundary: grokUserCount(readLines(grokChatHistory(meta))) };
   let file: string | null = null;
   try {
@@ -351,6 +369,8 @@ function claudeHistoryCutoff(meta: AgentMetadata, boundary: number, dispatchedAt
 }
 
 function interimWordsFrom(meta: AgentMetadata, from: InterimFrom): Found[] {
+  const stream = acpStream(meta);
+  if (stream) return from.unit === "byte" ? acpInterimWords(stream, from.boundary) : [];
   if (meta.kind === "grok") return from.unit === "user" ? grokInterimWords(readLines(grokChatHistory(meta)), from.boundary) : [];
   if (from.unit !== "byte") return [];
   if (meta.kind === "claude") return claudeInterimWords(readLines(claudeSessionTranscriptPath(meta), from.boundary), claudeHistoryCutoff(meta, from.boundary, readInterimBoundary(meta)?.dispatched_at));
@@ -383,7 +403,10 @@ export function readInterimWords(meta: AgentMetadata, after: number, from: Inter
   let found: Found[] = [];
   if (recorded || launchTurn) {
     const boundary = recorded?.boundary ?? 0;
-    if (meta.kind === "claude") found = claudeInterimWords(readLines(claudeSessionTranscriptPath(meta), boundary), claudeHistoryCutoff(meta, boundary, recorded?.dispatched_at));
+    const stream = acpStream(meta);
+    // 古い版はGrokの席の境界にuser発話の数を書いた。ACPの席ではevent_cursorが常にstreamの位置。
+    if (stream) found = acpInterimWords(stream, recorded?.event_cursor ?? 0);
+    else if (meta.kind === "claude") found = claudeInterimWords(readLines(claudeSessionTranscriptPath(meta), boundary), claudeHistoryCutoff(meta, boundary, recorded?.dispatched_at));
     // 境界は、送った時に結び付いていた会話のrolloutの位置。会話の切り替えは追わない（ADR 0105）。
     else if (meta.kind === "codex") found = codexInterimWords(codexLinesFrom(meta, boundary));
     else if (meta.kind === "grok") found = grokInterimWords(readLines(grokChatHistory(meta)), boundary);

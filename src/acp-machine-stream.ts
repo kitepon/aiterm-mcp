@@ -21,7 +21,7 @@ const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 
 const STREAM_READ_MAX_BYTES = 8 * 1024 * 1024;
 const SEND_MAX_LINES = 20;
-const CONTROL_SUBTYPES = new Set(["cancel", "set_mode", "set_config_option", "set_model", "set_auto_approve"]);
+const CONTROL_SUBTYPES = new Set(["cancel", "set_mode", "set_config_option", "set_model", "set_auto_approve", "goal"]);
 
 export type AcpMachineFileKind = "stream" | "input" | "state";
 
@@ -134,6 +134,9 @@ function checkAcpInput(line: unknown, pending: AcpMachinePending[]): { json: Rec
       throw sendError("STREAM_INPUT_INVALID", "set_model requires non-empty string modelId");
     if (request.subtype === "set_auto_approve" && typeof request.enabled !== "boolean")
       throw sendError("STREAM_INPUT_INVALID", "set_auto_approve requires boolean enabled");
+    if (request.subtype === "goal" && (!["create", "edit", "pause", "resume", "clear"].includes(request.action as string)
+      || ["create", "edit"].includes(request.action as string) !== nonEmptyStr(request.objective)))
+      throw sendError("STREAM_INPUT_INVALID", "goal requires action create, edit (each with a non-empty string objective), pause, resume or clear");
     if (typeof json.request_id !== "string") json.request_id = `aiterm-${randomUUID()}`;
     return { json, item: { type: "control", request_id: json.request_id as string } };
   }

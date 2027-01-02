@@ -14,10 +14,27 @@ process.env.TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-powershell-te
 const core = await import("../dist/core.js");
 const runtime = await import("../dist/tmux-runtime.js");
 
+// A cold pwsh on a busy host takes longer than a test's 5 s read limit: let the shell answer before that clock starts.
+async function openPwsh(session) {
+  core.openSession(session, "pwsh");
+  // Type nothing before the prompt: a line typed into a starting pwsh is not always run. Read the screen, not the log: the
+  // log is piped from after the session exists, so a prompt drawn before that (pwsh on a quick start) never reaches it.
+  const until = performance.now() + 60_000;
+  let screen = "";
+  while (!/PS /u.test(screen) && performance.now() < until) {
+    screen = await core.readOutput(session, { screen: true, raw: true });
+    if (!/PS /u.test(screen)) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.match(screen, /PS /u, screen);
+  core.send(session, "[Console]::WriteLine('準備' + '完了')", { mark: true });
+  const ready = await core.readOutput(session, { wait: true, timeout: 60 });
+  assert.match(ready, /is_complete=True via mark/u, ready);
+}
+
 test("PowerShellの単行もUnicode入出力とnative pipelineをUTF-8で保持する", { skip }, async () => {
   const session = "powershell_unicode_singleline";
-  core.openSession(session, "pwsh");
   try {
+    await openPwsh(session);
     core.send(session, "$unicodeValue = '日本語'; [Console]::WriteLine('VALUE=' + $unicodeValue)", { mark: true });
     const result = await core.readOutput(session, { wait: true, timeout: 5 });
     assert.match(result, /VALUE=日本語/u, result);
@@ -33,14 +50,9 @@ test("PowerShellの単行もUnicode入出力とnative pipelineをUTF-8で保持�
 test("PowerShellの複数行は記述順に実行し、完了印と変数を保持する", { skip }, async (t) => {
   const session = "powershell_multiline_order";
   const timing = { open_started_at: Date.now() };
-  core.openSession(session, "pwsh");
-  timing.open_returned_at = Date.now();
   try {
-    timing.warm_send_started_at = Date.now();
-    core.send(session, "[Console]::WriteLine('準備' + '完了')", { mark: true });
-    timing.warm_send_returned_at = Date.now();
-    await core.readOutput(session, { wait: true, timeout: 5 });
-    timing.warm_read_returned_at = Date.now();
+    await openPwsh(session);
+    timing.ready_at = Date.now();
     timing.sum_send_started_at = Date.now();
     core.send(session, "$aitermValue = 42\n$aitermValue += 8\n[Console]::WriteLine('SUM=' + $aitermValue)", { mark: true });
     timing.sum_send_returned_at = Date.now();
@@ -66,10 +78,8 @@ test("PowerShellの複数行は記述順に実行し、完了印と変数を保�
 
 test("PowerShellのhere-stringはEnterまで実行せず、完了印なしでも順序を保つ", { skip }, async () => {
   const session = "powershell_multiline_enter";
-  core.openSession(session, "pwsh");
   try {
-    core.send(session, "[Console]::WriteLine('準備' + '完了')", { mark: true });
-    await core.readOutput(session, { wait: true, timeout: 5 });
+    await openPwsh(session);
     const body = "$aitermText = @'\n日本語の\"引用\"と'$変数\n2行目\n'@\n[Console]::WriteLine('TEXT=' + ($aitermText -replace '\\r?\\n', '|'))";
     core.send(session, body, { enter: false });
     const pending = await core.readOutput(session);

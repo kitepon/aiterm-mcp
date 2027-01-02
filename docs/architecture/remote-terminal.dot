@@ -17,7 +17,7 @@ digraph remote_terminal {
  rmcp [label="terminal: aiterm-mcp --private-env-stdin\nprivate env map (not process.env)"];
  launch [label="terminal: agent_launch\ncwd must exist (CWD_UNAVAILABLE)\n0600 launch env file + prompt/MCP files\nnative setup failure: rollback + complete listing\nname absent -> AGENT_LAUNCH_NOT_STARTED (native_reason)"];
  pane [label="terminal pane: cd cwd && . envfile && rm envfile && claude\n--append-system-prompt-file --mcp-config\n(codex: -c developer_instructions / -c mcp_servers.NAME={...} env refs only)\nno env values in PTY / log",fillcolor="#fff7e6"];
- jsonl [label="terminal: aiterm-transcript-read\nclaude projects jsonl from {claudeSessionId, offset}"];
+ jsonl [label="terminal: aiterm-transcript-read\nClaude: projects jsonl from {claudeSessionId, offset}\nany other seat: completed turns from {conversationId, offset}"];
  cmd [label="fixed ops: cli_version / cli_install / cli_update / cli_auth_status {harness} (>= 0.70.9)\n--version, official installer (Windows: PowerShell), <cli> update,\nauth: logged_in true|false only; claude_* = aliases for claude-code\n(claude: ~/.local/bin/claude, Windows .local\\bin\\claude.exe)"];
  fwd [label="R12 reverse forward\nterminal 127.0.0.1:P (stable per terminal)\n-> container 127.0.0.1:D\n(D from the launch's /api/seat-mcp URLs)"];
  bt [label="BellTeam seat ingress (container loopback)\n/api/seat-mcp, /api/seat-mcp/call-bridge",fillcolor="#f0f0f0"];

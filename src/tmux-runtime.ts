@@ -17,6 +17,7 @@ import { parseNativeSessionReceipt, nativePaneTarget, nativeSessionTarget, nativ
 import { helperExecutable } from "./windows-exec.js";
 import { psmuxDataDir } from "./psmux-data-dir.js";
 import { ensureOwnerSockDir, selectSockDir } from "./sock-dir.js";
+import { windowsPaneForeground } from "./process-runtime.js";
 export type { NativeSessionReceipt } from "./native-session.js";
 type NativeTarget = { session: string | null; target: NativeSessionReceipt | null; verify: () => void;
   created?: (receipt: NativeSessionReceipt) => void; checking?: boolean; allowExitedPane?: boolean;
@@ -95,10 +96,19 @@ export function hasVerifiedNativeSessionTarget(name: string): boolean {
   verifyNativeTarget(frame);
   return true;
 }
+const unsettledCreations = new Set<Promise<unknown>>();
+/** Creations whose CLI is still to be typed or rolled back: a server whose client is gone waits for them before it exits. */
+export function unsettledNativeCreations(): Promise<unknown>[] { return [...unsettledCreations]; }
 export function withNativeSessionCreation<T>(session: string | null, created: (receipt: NativeSessionReceipt) => void,
   verify: () => void, body: () => T): T {
   if (nativeTargets.getStore()) throw nativeTargetUnavailable("nested_creation");
-  return nativeTargets.run({ session, target: null, created, verify, issuance: { issued: false } }, body);
+  const result = nativeTargets.run({ session, target: null, created, verify, issuance: { issued: false } }, body);
+  if (result instanceof Promise) {
+    unsettledCreations.add(result);
+    const settled = () => { unsettledCreations.delete(result); };
+    result.then(settled, settled);
+  }
+  return result;
 }
 
 const CREATION_TOKEN_OPTION = "@aiterm_create_token";
@@ -1274,8 +1284,8 @@ export function rememberPaneShell(name: string, shell: string): void {
 
 /** The runtime owns platform foreground queries and shell-dialect reconciliation. */
 export function paneShellForSubmission(name: string): string {
-  const r = tmuxCommand(true, "display-message", "-p", "-t", name, "#{pane_current_command}");
-  const foreground = r.code === 0 ? normalizePaneCommand(r.stdout.trim()) : "";
+  const r = tmuxCommand(true, "display-message", "-p", "-t", name, isWin ? "#{pane_pid}" : "#{pane_current_command}");
+  const foreground = r.code !== 0 ? "" : isWin ? windowsPaneForeground(r.stdout) : normalizePaneCommand(r.stdout.trim());
   if (!isWin && foreground !== "ssh") return foreground;
   const screen = tmuxCommand(true, "capture-pane", "-p", "-J", "-t", name, "-S", "-4");
   const text = screen.code === 0 ? screen.stdout : "";

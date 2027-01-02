@@ -16,7 +16,12 @@ log({ argv: args, config, key: process.env.GEMINI_API_KEY || null, google: [proc
   project: [process.env.OPENCODE_CONFIG_PROJECT_DISABLE, process.env.OPENCODE_DISABLE_PROJECT_CONFIG] });
 if (args[0] === "auth" && args[1] === "list") {
   const signed = fs.existsSync(${JSON.stringify(authFile)});
-  console.log(JSON.stringify(signed ? [{ id: "google-ai-plan", connections: [{ type: "credential", label: "me" }] }] : []));
+  console.log(JSON.stringify(signed ? [{ id: "google-ai-plan", connections: [{ type: "credential", id: "cred_1", label: "me" }, { type: "env", name: "SOME_KEY" }].slice(0, process.env.GEMINI_API_KEY ? 2 : 1) }] : []));
+  process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "logout") {
+  if (args[3] !== "cred_1" || args[4] !== "--standalone") process.exit(1);
+  fs.rmSync(${JSON.stringify(authFile)}, { force: true });
   process.exit(0);
 }
 if (args[0] === "auth" && args[1] === "login") {
@@ -43,6 +48,28 @@ function acp() {
     { id: "effort", category: "thought_level", currentValue: effort, options: ["low", "high", "default"].map(value => ({ value, name: value })) },
     { id: "mode", category: "mode", currentValue: mode, options: ["build", "plan"].map(value => ({ value, name: value })) },
   ];
+  // The goal outlives the process, and a restart pauses it without a push.
+  const goalFile = ${JSON.stringify(path.join(dir, "goal.json"))};
+  let goal = fs.existsSync(goalFile) ? JSON.parse(fs.readFileSync(goalFile, "utf8")) : null, joined = null;
+  if (goal && goal.status === "active") goal = { ...goal, status: "paused", reason: "The server restarted while the goal was active" };
+  const update = update => send({ method: "session/update", params: { sessionId: "ses_fake1", update } });
+  const setGoal = next => {
+    goal = next;
+    fs.writeFileSync(goalFile, JSON.stringify(goal));
+    update({ sessionUpdate: "session_info_update", _meta: { "opencode/goal": goal } });
+  };
+  const offerCommands = () => update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "goal", description: "" }] });
+  const goalCommand = (argument, reply, fail) => {
+    const usage = "Usage: /goal <objective> | pause | resume | clear";
+    if (!argument) return fail(-32603, "Internal error: " + (goal ? "Goal " + goal.status + ": " + goal.objective + "\\n" + goal.reason + "\\n" : "") + usage);
+    if (["pause", "resume", "clear"].includes(argument) && !goal) return fail(-32603, "Internal error: No goal to " + argument);
+    reply({ stopReason: "end_turn" });
+    setTimeout(() => {
+      if (argument === "clear") return setGoal(null);
+      setGoal(argument === "resume" ? { ...goal, status: "active", reason: undefined, rounds: goal.rounds + 1 }
+        : { id: "goal_" + Math.random().toString(36).slice(2), objective: argument, status: "active", rounds: 1, maxRounds: 50, boot: "b", updatedAt: 1 });
+    }, 20);
+  };
   const opened = () => ({ configOptions: options(), modes: { currentModeId: mode, availableModes: [{ id: "build" }, { id: "plan" }] } });
   readline.createInterface({ input: process.stdin }).on("line", raw => {
     const msg = JSON.parse(raw);
@@ -59,11 +86,13 @@ function acp() {
     if (msg.method === "session/new") {
       if (providers.length === 1 && providers[0] === "google" && !process.env.GEMINI_API_KEY)
         return fail(-32603, "Catalog is not ready", { errorName: "CatalogNotReady" });
-      return reply({ sessionId: "ses_fake1", ...opened() });
+      reply({ sessionId: "ses_fake1", ...opened() });
+      return offerCommands();
     }
     if (msg.method === "session/load") {
       if (fs.existsSync(${JSON.stringify(path.join(dir, "load-fails"))})) return fail(-32000, "Authentication required");
-      return reply(opened());
+      reply(opened());
+      return offerCommands();
     }
     if (msg.method === "session/delete") return reply({});
     if (msg.method === "session/set_mode") { mode = msg.params.modeId; return reply({}); }
@@ -76,9 +105,16 @@ function acp() {
       return reply({ configOptions: options() });
     }
     if (msg.method === "_session/steering") return reply({ outcome: "injected" });
-    if (msg.method === "session/cancel") { if (pending !== null) { send({ id: pending, result: { stopReason: "cancelled" } }); pending = null; } return; }
+    if (msg.method === "session/cancel") { if (joined !== null) { send({ id: joined, result: { stopReason: "cancelled" } }); joined = null; setTimeout(() => setGoal({ ...goal, status: "paused", reason: "Stopped by the user" }), 5); } if (pending !== null) { send({ id: pending, result: { stopReason: "cancelled" } }); pending = null; } return; }
     if (msg.method === "session/prompt") {
       const text = msg.params.prompt.map(block => block.text || "").join(" ");
+      if (text.startsWith("/goal")) return goalCommand(text.slice(5).trim(), reply, fail);
+      if (msg.params.prompt.length === 0 && goal && goal.status === "active") {
+        update({ sessionUpdate: "agent_message_chunk", messageId: "g1", content: { type: "text", text: "working on " + goal.objective } });
+        if (!goal.objective.includes("QUICK")) { joined = msg.id; return; }
+        setGoal({ ...goal, status: "complete", reason: "done" });
+        return reply({ stopReason: "end_turn" });
+      }
       if (text.includes("SLOW")) { pending = msg.id; return; }
       if (text.includes("APPROVE")) {
         approving = msg.id;

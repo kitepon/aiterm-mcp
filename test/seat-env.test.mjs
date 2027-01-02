@@ -70,18 +70,19 @@ test('the real test runner keeps separate Windows worker roots until all workers
       test('a',()=>{const r={root:process.env.TEMP,owner:process.env.AITERM_TEST_RUN_ROOT,pid:process.pid};fs.writeFileSync(${JSON.stringify(a)},JSON.stringify(r));console.log('ROOT_RECEIPT '+JSON.stringify(r));});`);
     writeFileSync(join(root,'test/b.test.mjs'), `import './seat-env.mjs';
       import test from 'node:test';import fs from 'node:fs';import assert from 'node:assert/strict';
-      test('b',async()=>{const deadline=Date.now()+5000;let a,alive=true;
+      test('b',async()=>{// a's whole start and exit fit in here; a busy Windows runner took more than 5 s.
+        const deadline=Date.now()+60000;let a,alive=true;
         while(alive&&Date.now()<deadline){if(fs.existsSync(${JSON.stringify(a)})){a=JSON.parse(fs.readFileSync(${JSON.stringify(a)},'utf8'));try{process.kill(a.pid,0);}catch(e){if(e.code!=='ESRCH')throw e;alive=false;}}
           if(alive)await new Promise(r=>setTimeout(r,10));}
         assert(a&&!alive,'first worker must have exited');
         if(process.platform==='win32'){assert(fs.existsSync(a.root),'an exited worker must retain its shared MSYS mount');assert.equal(a.owner,process.env.AITERM_TEST_RUN_ROOT);}
         console.log('ROOT_RECEIPT '+JSON.stringify({root:process.env.TEMP,owner:process.env.AITERM_TEST_RUN_ROOT}));});`);
-    const run=args=>spawnSync(process.execPath,['scripts/run-seat-tests.mjs',...args],{cwd:root,env,encoding:'utf8',timeout:10000});
+    const run=args=>spawnSync(process.execPath,['scripts/run-seat-tests.mjs',...args],{cwd:root,env,encoding:'utf8',timeout:90000});
     const bad=run(['--test','']);assert.notEqual(bad.status,0);assert.match(bad.stderr,/test files must be explicit/);
     if(process.platform==='win32') {
       const invalid=spawnSync(process.execPath,['scripts/run-seat-tests.mjs','--test','test/a.test.mjs'],{cwd:root,env:{...env,AITERM_TEST_RUN_ROOT:''},encoding:'utf8'});
       assert.notEqual(invalid.status,0);assert.match(invalid.stderr,/Windows test run root must be an existing directory/);
-      const direct=spawnSync(process.execPath,['--import','./test/seat-env.mjs','--test','test/a.test.mjs','test/b.test.mjs'],{cwd:root,env,encoding:'utf8',timeout:10000});
+      const direct=spawnSync(process.execPath,['--import','./test/seat-env.mjs','--test','test/a.test.mjs','test/b.test.mjs'],{cwd:root,env,encoding:'utf8',timeout:90000});
       assert.notEqual(direct.status,0,'worker-only preload is the old failing boundary');
       assert.match(direct.stdout+direct.stderr,/an exited worker must retain its shared MSYS mount/);
       rmSync(a,{force:true});

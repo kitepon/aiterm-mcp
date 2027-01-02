@@ -91,7 +91,7 @@ function clearRuntime(options={}) {
  const target={session_id:'a',launch_id:'a'.repeat(32),harness:'claude-code',vendor_session_id:session};let reads=0,clears=0;
  const before={current:{kind:'claude-code',phase:'active',native}};
  const after={current:null,history:{kind:'claude-code',terminal:'cleared',native:{...native,met:true,sentinel:true}}};
- const runtime={pause:async()=>{},resolve:()=>target,read:async()=>{reads++;if(reads===1)return before;if(options.readFails)throw Error('read disconnected');return options.after??after;},clear:async()=>{clears++;if(options.clearFails)throw Error('write disconnected');}};
+ const runtime={wait:async()=>{},resolve:()=>target,read:async()=>{reads++;if(reads===1)return before;if(options.readFails)throw Error('read disconnected');return options.after??after;},clear:async()=>{clears++;if(options.clearFails)throw Error('write disconnected');}};
  return {input:{session_id:'a',launch_id:target.launch_id,action:'clear'},runtime,counts:()=>({reads,clears})};
 }
 test('Owner clear requires the same live native binding and fresh empty plus matching cleared history',async()=>{
@@ -151,7 +151,7 @@ test('unsupported native objective forms are refused before any paste',async()=>
 });
 function objectiveRuntime(initial){
  const target={session_id:'a',launch_id:'a'.repeat(32),harness:'claude-code',vendor_session_id:session};let current=initial,calls=0;
- return {input:{session_id:'a',launch_id:target.launch_id},runtime:{pause:async()=>{},resolve:()=>target,read:async()=>({current}),setObjective:async(_target,objective)=>{calls++;current={kind:'claude-code',phase:'active',native:{type:'goal_status',condition:objective,met:false,sentinel:true}};}},calls:()=>calls};
+ return {input:{session_id:'a',launch_id:target.launch_id},runtime:{wait:async()=>{},resolve:()=>target,read:async()=>({current}),setObjective:async(_target,objective)=>{calls++;current={kind:'claude-code',phase:'active',native:{type:'goal_status',condition:objective,met:false,sentinel:true}};}},calls:()=>calls};
 }
 test('create and objective edit share the native setter but enforce existence and per-field capability',async()=>{
  const f=objectiveRuntime(null);let r=await manageClaudeAgentGoal({...f.input,action:'edit',objective:'missing'},f.runtime,'user');assert.equal(r.reason,'goal_missing');assert.equal(f.calls(),0);

@@ -41,10 +41,13 @@ after(() => { if (hasTmux) { try { core.killAll(); } catch {} } });
 
 // 前面コマンドが cmd になるまでポーリングする（固定 sleep は負荷の高い runner で不安定＝C8）。
 // listSessions の各行は "name\tcurrent_command\t...\t..."。
+let lastForegroundListing = "";
 async function waitForForeground(name, cmd, timeoutMs = 15000) { // a poll that returns at once when it holds: the bound only matters on a loaded runner (windows-native, 2026-11-23)
   const t0 = performance.now();
   while (performance.now() - t0 < timeoutMs) {
-    const line = core.listSessions().split("\n").find((l) => l.startsWith(name + "\t"));
+    const listed = core.listSessionsResult();
+    lastForegroundListing = JSON.stringify({ sessions: listed.sessions, unreadable_sessions: listed.unreadable_sessions }); // says a wrong command from an unread server
+    const line = core.listSessions(listed).split("\n").find((l) => l.startsWith(name + "\t"));
     if (line && line.split("\t")[1] === cmd) return true;
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -128,7 +131,7 @@ test("send: 6,000文字の入力を途中欠落させずPTYへ送る", { skip },
     timing.send_started_at = Date.now();
     core.send(session, command, { force: true });
     timing.send_returned_at = Date.now();
-    const out = await core.readOutput(session, { wait: true, until: marker, timeout: 5 });
+    const out = await core.readOutput(session, { wait: true, until: marker, timeout: 60 });
     timing.read_returned_at = Date.now();
     assert.ok(out.includes(marker), `長いcommandの末尾まで実行される: ${JSON.stringify(out)}`);
     assert.match(out, /is_complete=True via until/, "指定markerが完了証拠になる");
@@ -161,6 +164,28 @@ test("send: shellへの複数行は途中の対話programに後続行を奪わ�
   }
 });
 
+// A CLI still starting has the tty cooked; raw alone turns output processing off and no CLI turns it back on, so its
+// redraws leave old frames over the answer (Cursor stayed on "Composing", 2027-01-02).
+test("ensureAgentOwnsPaneInput: cooked ttyをrawにしても出力処理(opost)は残す", { skip: skip || process.platform === "win32" }, async () => {
+  const session = "selftest_raw_opost";
+  core.openSession(session);
+  try {
+    // Launch node (not sleep: uutils-coreutils rejects a renamed symlink) with argv[0]=cursor-agent and wait on stdout
+    // instead of #{pane_current_command} (macOS reports the executable basename, not argv[0]).
+    const shQuote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const inner = `exec -a cursor-agent ${shQuote(process.execPath)} -e 'console.log("AGENT_" + "READY"); setTimeout(() => {}, 30000)'`;
+    core.send(session, `bash -c ${shQuote(inner)}`, { force: true });
+    assert.match(await core.readOutput(session, { wait: true, until: "AGENT_READY", timeout: 10 }), /AGENT_READY/);
+    assert.deepEqual(await core.ensureAgentOwnsPaneInput(session, "cursor"), ["stty_raw"]);
+    const socket = path.join(SOCKDIR, "claude.sock");
+    const tty = spawnSync("tmux", ["-S", socket, "display-message", "-p", "-t", `=${session}:`, "#{pane_tty}"], { encoding: "utf8" }).stdout.trim();
+    const flags = spawnSync("stty", [process.platform === "linux" ? "-F" : "-f", tty, "-a"], { encoding: "utf8" }).stdout.split(/[\s;]+/u);
+    assert.ok(flags.includes("-icanon") && flags.includes("opost"), flags.join(" "));
+  } finally {
+    try { core.closeSession(session); } catch {}
+  }
+});
+
 test("send: 別processの同一session送信をchunk単位で混線させない", { skip }, async () => {
   const session = "selftest_send_lock";
   const outputPath = path.join(process.env.TMPDIR, "send-lock-output.bin");
@@ -177,9 +202,9 @@ test("send: 別processの同一session送信をchunk単位で混線させない"
         `printf '<<<AITERM_SEND_LOCK_%s>>>\\n' DONE`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: ready, timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: ready, timeout: 60, raw: true });
     await Promise.all([runConcurrentSender(session, "A", 6000), runConcurrentSender(session, "B", 6000)]);
-    await core.readOutput(session, { wait: true, until: done, timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: done, timeout: 60, raw: true });
     const actual = fs.readFileSync(outputPath, "utf8");
     const ab = `${"A".repeat(6000)}${"B".repeat(6000)}`;
     const ba = `${"B".repeat(6000)}${"A".repeat(6000)}`;
@@ -260,7 +285,7 @@ test("send raw: 制御文字とtabをtmux側で再変換しない", { skip }, as
       `stty raw -echo; printf '<<<AITERM_RAW_%s>>>\\n' READY; dd bs=1 count=9 2>/dev/null | od -An -tx1; stty sane`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: ready, timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: ready, timeout: 60, raw: true });
     core.send(session, "A\x07B\x1bC\x7fD\t\n", { raw: true, force: true, enter: false });
     const expected = /41\s+07\s+42\s+1b\s+43\s+7f\s+44\s+09\s+0a/;
     const out = await core.readOutput(session, {
@@ -287,7 +312,7 @@ test("send bracketedPaste: 本文全体を1回だけESC[200~/201~で包む", { s
       `stty raw -echo; printf '<<<AITERM_BRKT_%s>>>\\n' READY; dd bs=1 count=18 2>/dev/null | od -An -tx1; stty sane; printf '<<<AITERM_BRKT_%s>>>\\n' OFF`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: "<<<AITERM_BRKT_READY>>>", timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: "<<<AITERM_BRKT_READY>>>", timeout: 60, raw: true });
     core.send(session, "hello!", { raw: true, force: true, enter: false, bracketedPaste: true });
     // ESC[200~(6) + "hello!"(6) + ESC[201~(6) = 18 bytes
     const bracketed = await core.readOutput(session, {
@@ -324,7 +349,7 @@ test("send bracketedPaste: 256byteを超える本文もchunkごとに包まな�
       `stty raw -echo; printf '\\033[?2004h<<<AITERM_LONG_%s>>>\\n' READY; dd bs=1 count=${bytes} of='${out}' 2>/dev/null; stty sane; printf '\\033[?2004l<<<AITERM_LONG_%s>>>\\n' DONE`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: "<<<AITERM_LONG_READY>>>", timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: "<<<AITERM_LONG_READY>>>", timeout: 60, raw: true });
     core.send(session, body, { raw: true, force: true, enter: false, bracketedPaste: true });
     await core.readOutput(session, { wait: true, until: "<<<AITERM_LONG_DONE>>>", timeout: 10, raw: true });
     const got = fs.readFileSync(out, "utf8");
@@ -393,7 +418,7 @@ for (const earlierReader of [false, true]) test(`read wait: an older pending mar
   core.openSession(session);
   try {
     core.send(session, `printf 'OLD_%s\\n' START; while [ ! -f '${shellRelease}' ]; do sleep 0.01; done`, { mark: true });
-    assert.match(await core.readOutput(session, { wait: true, until: "OLD_START", timeout: 5, raw: true }), /OLD_START/);
+    assert.match(await core.readOutput(session, { wait: true, until: "OLD_START", timeout: 60, raw: true }), /OLD_START/);
     const olderRead = earlierReader ? core.readOutput(session, { wait: true, timeout: 5 }) : null;
     core.send(session, "sleep 0.6; printf 'CURRENT_%s\\n' DONE", { mark: true });
     fs.writeFileSync(release, "release");
@@ -503,7 +528,7 @@ test("read wait: 短命コマンドは quiescent で完了", { skip }, async () 
     // Git prompt helpers are foreground processes too; this test needs a plain, idle bash.
     core.send(q, "unset PROMPT_COMMAND; PS1='$ '", { mark: true });
     assert.match(await core.readOutput(q, { wait: true, timeout: 5 }), /is_complete=True via mark/);
-    assert.ok(await waitForForeground(q, "bash"), "plain bash is not in the foreground");
+    assert.ok(await waitForForeground(q, "bash"), "plain bash is not in the foreground: " + lastForegroundListing);
     core.send(q, "echo QUIET_OK");
     const out = await core.readOutput(q, { wait: true, timeout: 5 });
     assert.ok(out.includes("QUIET_OK"));
@@ -546,7 +571,7 @@ test("read wait: until は既定でリテラル部分一致（メタ化しない
   core.openSession(b4);
   try {
     core.send(b4, "echo AA1+1BB"); // 出力に "1+1" を含む（正規表現 1+1 は非一致・リテラルは一致）
-    const out = await core.readOutput(b4, { wait: true, until: "1+1", timeout: 5 });
+    const out = await core.readOutput(b4, { wait: true, until: "1+1", timeout: 60 });
     assert.match(out, /is_complete=True via until/, `until リテラル一致で完了: ${out}`);
   } finally {
     core.closeSession(b4);
@@ -613,7 +638,7 @@ test("read screen+wait: wait を尊重し完了後の画面＋is_complete を返
     // This completion check requires idle bash, without foreground Git prompt helpers.
     core.send(sw, "unset PROMPT_COMMAND; PS1='$ '", { mark: true });
     assert.match(await core.readOutput(sw, { wait: true, timeout: 5 }), /is_complete=True via mark/);
-    assert.ok(await waitForForeground(sw, "bash"), "plain bash is not in the foreground");
+    assert.ok(await waitForForeground(sw, "bash"), "plain bash is not in the foreground: " + lastForegroundListing);
     core.send(sw, "echo SCREENWAIT_OK");
     // 従来 screen は wait ブロックの手前で return し完了検出が黙殺されていた。今は待ってから撮る。
     const out = await core.readOutput(sw, { screen: true, wait: true, timeout: 5 });

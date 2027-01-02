@@ -6,9 +6,11 @@ import { fileURLToPath } from "node:url";
 import { AitermError, launchInputRefusal } from "../errors.js";
 import { harnessRefusal, harnessRow, type AcpHarness } from "../harness-table.js";
 import type { MachineSeatDriver } from "../machine-seat.js";
+import type { CompletedTurn, ConversationTurns } from "../completed-turns.js";
 import {
   agentHarness,
   agentMetadataPath,
+  fileLines,
   readFileRange,
   safeStatSize,
   scanLinesNewestFirst,
@@ -80,6 +82,8 @@ export interface AcpPromptCompletedRecord {
   error: string | null;
   is_error: boolean;
   transport_error: boolean;
+  /** Byte offset of this record in the stream. */
+  stream_cursor: number | null;
   superseded_prompt_ids?: string[];
   /** The stored texts the turn was woken for (`_session/steering`): each got a turn of its own. */
   next_turn_prompt_ids?: string[];
@@ -100,6 +104,7 @@ function parsePromptCompleted(line: string): AcpPromptCompletedRecord | null {
       error: typeof parsed.error === "string" ? parsed.error : null,
       is_error: parsed.is_error === true,
       transport_error: parsed.transport_error === true,
+      stream_cursor: Number.isSafeInteger(parsed.stream_cursor) ? parsed.stream_cursor as number : null,
       ...(Array.isArray(parsed.superseded_prompt_ids)
         ? { superseded_prompt_ids: parsed.superseded_prompt_ids.filter((v): v is string => typeof v === "string" && v.length > 0) }
         : {}),
@@ -228,6 +233,66 @@ export async function observeAcpTurn(
   } finally { changes.close(); }
 }
 
+/** The agent text one stream line carries; null = none. */
+function acpChunkText(line: string): string | null {
+  if (!line.includes("agent_message_chunk")) return null;
+  try {
+    const msg = JSON.parse(line) as { method?: string; params?: { update?: { sessionUpdate?: string; content?: { type?: string; text?: string } } } };
+    const update = msg?.params?.update;
+    return msg?.method === "session/update" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text"
+      && typeof update.content.text === "string" ? update.content.text : null;
+  } catch { return null; }
+}
+
+/** Text the agent wrote before a tool call of the same turn. What a loaded conversation replays is not of this launch. */
+export function acpInterimTexts(lines: Iterable<string>): string[] {
+  let words: string[] = [], pending = "";
+  for (const line of lines) {
+    const chunk = acpChunkText(line);
+    if (chunk !== null) { pending += chunk; continue; }
+    if (!/"(?:tool_call|prompt_completed|session_opened)"/.test(line)) continue;
+    let record: { aiterm?: string; params?: { update?: { sessionUpdate?: string } } };
+    try { record = JSON.parse(line); } catch { continue; }
+    if (record?.params?.update?.sessionUpdate === "tool_call") {
+      if (pending.trim()) words.push(pending.trim());
+      pending = "";
+    } else if (record?.aiterm === "session_opened") { words = []; pending = ""; }
+    else if (record?.aiterm === "prompt_completed") pending = "";
+  }
+  return words;
+}
+
+/** The turns of this launch that ended with an answer. A turn whose question an older host did not record is left out. */
+export function acpCompletedTurns(meta: AgentMetadata): ConversationTurns {
+  return { conversationId: meta.launch_id, turns: acpTurns(agentAcpMachineFilePath(meta.aiterm_session, meta.launch_id, "stream")) };
+}
+
+function* acpTurns(streamFile: string): Generator<CompletedTurn> {
+  if (safeStatSize(streamFile) === 0) return;
+  const asked = new Map<string, string>();
+  let chunks: string[] = [];
+  for (const line of fileLines(streamFile)) {
+    const chunk = acpChunkText(line);
+    if (chunk !== null) { chunks.push(chunk); continue; }
+    const completed = parsePromptCompleted(line);
+    if (completed) {
+      if (completed.rpc_id === null && completed.stop_reason === "cancelled") continue;
+      const assistant = chunks.join("");
+      chunks = [];
+      const user = [...completed.superseded_prompt_ids ?? [], completed.prompt_id ?? ""].flatMap(id => asked.get(id) ?? []).join("\n\n");
+      if (!completed.is_error && completed.stop_reason !== "cancelled" && completed.stream_cursor !== null && user && assistant.trim())
+        yield { turnNumber: completed.stream_cursor, user, assistant, completedAt: completed.at };
+      continue;
+    }
+    if (!/"(?:prompt_text|session_opened)"/.test(line)) continue;
+    try {
+      const record = JSON.parse(line) as { aiterm?: string; prompt_id?: string; text?: string };
+      if (record?.aiterm === "session_opened") chunks = [];
+      else if (record?.aiterm === "prompt_text" && typeof record.prompt_id === "string" && typeof record.text === "string") asked.set(record.prompt_id, record.text);
+    } catch { /* unreadable stream line */ }
+  }
+}
+
 /**
  * Extract the final assistant text of a completed live turn from the ACP stream file.
  * When `targetPromptId` is provided, extraction is bound strictly to that prompt's completion record
@@ -276,21 +341,7 @@ export function acpMachineTranscriptText(
     throw new AitermError("The ACP stream file is too large to read the answer body", 2);
   }
   const lines = readFileRange(streamFile, startOffset, targetEndOffset).toString("utf8").split("\n");
-  const chunks: string[] = [];
-  for (const line of lines) {
-    if (!line.includes("agent_message_chunk")) continue;
-    try {
-      const msg = JSON.parse(line) as {
-        method?: string;
-        params?: { update?: { sessionUpdate?: string; content?: { type?: string; text?: string } } };
-      };
-      const update = msg?.params?.update;
-      if (msg?.method === "session/update" && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
-        chunks.push(update.content.text);
-      }
-    } catch { /* ignore */ }
-  }
-  return chunks.join("");
+  return lines.map(line => acpChunkText(line) ?? "").join("");
 }
 
 function readBoundedRegularImage(imagePath: string, maxBytes: number): Buffer {
@@ -357,10 +408,13 @@ export interface AcpHostLaunchOptions {
   autoApprove?: boolean;
   steerCall?: "session/prompt" | "_session/steering";
   prompt?: string | Array<Record<string, unknown>> | null;
+  /** The caller's own part of `prompt`. */
+  promptText?: string | null;
   mcpServers?: Array<Record<string, unknown>> | null;
   childEnv?: Record<string, string>;
   childEnvUnset?: readonly string[];
   confirmModel?: boolean;
+  goal?: AcpAdapter["goal"];
 }
 
 export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
@@ -391,6 +445,8 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   if (opts.autoApprove) extraFlags.push("--auto-approve");
   if (opts.steerCall) extraFlags.push("--steer-call", opts.steerCall);
   if (opts.confirmModel) extraFlags.push("--confirm-model");
+  if (opts.goal) extraFlags.push("--goal-command", opts.goal.command, "--goal-meta", opts.goal.meta);
+  if (opts.goal && meta.resumed_from) extraFlags.push("--goal-prior-state", agentAcpMachineFilePath(meta.aiterm_session, meta.resumed_from, "state"));
   for (const [name, value] of Object.entries(opts.childEnv ?? {})) extraFlags.push("--child-env", `${name}=${value}`);
   for (const name of opts.childEnvUnset ?? []) extraFlags.push("--child-env-unset", name);
 
@@ -401,7 +457,7 @@ export function buildAcpMachineHostArgv(opts: AcpHostLaunchOptions): string[] {
   }
   if (opts.prompt !== undefined && opts.prompt !== null && (typeof opts.prompt !== "string" || opts.prompt.length > 0)) {
     const promptFile = `${stateFile}.first-prompt`;
-    fs.writeFileSync(promptFile, JSON.stringify({ content: opts.prompt }), { mode: 0o600 });
+    fs.writeFileSync(promptFile, JSON.stringify({ content: opts.prompt, ...(opts.promptText ? { text: opts.promptText } : {}) }), { mode: 0o600 });
     extraFlags.push("--first-prompt-json-file", promptFile);
   }
 
@@ -501,7 +557,9 @@ export function acpQuotaReader(meta: AgentMetadata, cursor: number | null, reade
 export interface AcpAdapter {
   harness: AcpHarness;
   /** The child and what the host applies to the session it opens. */
-  host(ctx: AcpHostContext): Omit<AcpHostLaunchOptions, "meta" | "mode" | "autoApprove">;
+  host(ctx: AcpHostContext): Omit<AcpHostLaunchOptions, "meta" | "mode" | "autoApprove" | "goal" | "promptText">;
+  /** The agent's own goal: its slash command and the `_meta` key of the state it pushes. Absent = none over ACP. */
+  goal?: { command: string; meta: string };
   /** Change a running seat; null = a turn runs and nothing was sent. */
   configure(want: AcpSettings, seat: AcpConfigurableSeat): Promise<AcpSettingsResult | null>;
   /** Absent or null = the end record of a turn says all. `cursor` = where the turn is read from; null = not known. */
@@ -516,7 +574,7 @@ export function acpDriver(adapter: AcpAdapter): MachineSeatDriver {
     const refusal = meta.write_scope === undefined ? null : harnessRefusal(harness, "write_scope");
     if (refusal) throw launchInputRefusal(harness, refusal);
     const readOnly = meta.write_scope === "read-only";
-    return buildAcpMachineHostArgv({ ...adapter.host({ mode, bin, model, effort, prompt, meta, readOnly }), meta, mode,
+    return buildAcpMachineHostArgv({ ...adapter.host({ mode, bin, model, effort, prompt, meta, readOnly }), meta, mode, goal: adapter.goal, promptText: prompt,
       autoApprove: meta.auto_approve === true && !readOnly });
   };
   return {

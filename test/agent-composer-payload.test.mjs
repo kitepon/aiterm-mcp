@@ -29,6 +29,8 @@ for (const [suffix, body] of [['single', '日本語の本文'], ['multiline', "�
       const ready = await core.readOutput(name, { wait: true, timeout: 5, until: 'COMPOSER_READY', raw: true });
       assert.match(ready, /COMPOSER_READY/);
       cp.spawnSync = function(command, args, options) {
+        if (args?.includes('#{pane_pid}')) return { status: 0, stdout: '4242\n', stderr: '' };
+        if (args?.[0] === '--foreground') return { status: 0, stdout: '[{"pid":4242,"parent_pid":1,"create":"1","name":"pwsh.exe"}]', stderr: '' };
         if (args?.includes('#{pane_current_command}')) return { status: 0, stdout: 'pwsh\n', stderr: '' };
         return actualSpawn.call(this, command, args, options);
       };

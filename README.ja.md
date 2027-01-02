@@ -227,7 +227,7 @@ diagnostics、recovery、update、releaseを所有します。このREADMEと[�
 
 28ツール: 1個の永続端末を開いて操作・観測する7つのPTYツール（`pty_open`／`pty_send`／`pty_read`／`pty_key`／`pty_close`／`pty_list`／`pty_observe`）。正規のagent起動入口`agent_launch`は、実行基盤harnessをmodelと別に選ぶ。対象はClaude Code、Codex CLI、Grok CLI、Cursor Agent CLI、Antigravity CLIで、対話TUI（`claude-code`／`codex-cli`／`grok-cli`／`cursor-cli`／`antigravity-cli`）と、プロトコルの行をデータのまま受け渡すmachine席（`claude-machine`／`codex-machine`／`grok-machine`／`cursor-machine`／`antigravity-machine`、およびOpenCode用の`opencode-machine`。OpenCodeにTUI harnessはない）がある。ほかに移行用の旧3alias、`agent_models`、`agent_configure`、`agent_goal`、`agent_auth`、`agent_approval`、`claude_turn`、`claude_approval`、`agent_wait`（1席のターン終了を待つ）、`agent_stop`（指定sessionとその呼出先へ末端から通常の停止キーを送る。端末の席はそのSSHで。`pause_goals`は利用者のgoalの出所がある時だけ）、`stream_read`／`stream_send`（machine席のデータ路。プロトコルの生の行を読み、`expected_launch_id`を指定して回答先の起動を固定できる）、`image_read`／`image_put`（席の端末にある画像を読む／Aiterm同士の画像中継）、`ensure_forward`／`release_forward`／`forward_status`（逆向きSSH転送を切り離したprocessで保ち、相手側のportを返す）、`diagnostics`。backendはPOSIXのtmux／Windows nativeのpsmuxなので、MCPサーバやAIクライアントが再起動してもsessionは生き残る。
 
-**状態:** 開発継続中 · 現行公開版 **v0.70.220** · 動作対象は Linux · WSL2 · macOS · Windows ネイティブ · MIT · [変更履歴](CHANGELOG.md)。
+**状態:** 開発継続中 · 現行公開版 **v0.70.221** · 動作対象は Linux · WSL2 · macOS · Windows ネイティブ · MIT · [変更履歴](CHANGELOG.md)。
 
 ### 更新と巻き戻し
 
@@ -324,7 +324,7 @@ $ aiterm-wait --session codex1 --cursor <event_cursor>   # exit 0=done / 3=timeo
 
 Antigravity CLI 1.4.10は通常ユーザーの認証とproject設定を使う。公式の`agy`を導入・認証してから起動する。modelはeffortを含むcatalogの完成IDを渡す。起動中の設定変更は同じ会話を保ち、端末の既定modelは変更前へ戻す。グローバルMCP設定は`~/.gemini/config/mcp_config.json`、Aitermの完了hookは`~/.gemini/config/hooks.json`の名前付き項目へ加算する。実行中の送信には、その席だけの`queuedMessages: "send-immediately"`設定を使う。Antigravityが親の時は返りの`wait_process`と`pty_read(agent_transcript:true)`で回収する。`/boost`は多エージェント実行であり`fast`切替ではない。`agent_goal`は現在`native_goal_adapter_not_implemented`を返す（CLIの`/goal`自体が無いという意味ではない）。LinuxとmacOSでの再認証は、共有資格とキャッシュを消す公式`/logout`の実行前に個別の確認を求める。作業フォルダーの信頼確認が先に出た場合は、同じ認証セッションで対象フォルダーと公式の選択肢を表示する。フォルダーを信頼できる場合に進むと、入力欄が開いた後に個別のログアウト確認が表示される。端末が消失した`antigravity-machine`席は、有効な保存記録があれば通常の`pty_send`または`agent_launch(require_existing_resume:true)`で元の会話を開く。保存記録が秘密の環境変数を必要とする場合は、先に起動時環境から渡して厳密な再開を行う。
 
-OpenCode（`opencode-machine`）は`opencode acp`をmachine席として起動する。公式のOpenCode CLIを導入し、`agent_auth`（`allowed_providers`に提供元を1つ）で認証するか、提供元のAPI keyを`env_vars`で渡す。`model`は`<provider>/<model>`で必須、`allowed_providers`は席が使う提供元を限定する。ターン実行中の送信は、ほかのACPの席と同じくそのターンへ差し込む。`write_scope: "read-only"`の席はprojectのOpenCode設定を読み込まない（`AGENTS.md`・`CLAUDE.md`は読む）。契約は`docs/architecture/opencode-machine-adapter.md`。
+OpenCode（`opencode-machine`）は`opencode acp`をmachine席として起動する。公式のOpenCode CLIを導入し、`agent_auth`（`allowed_providers`に提供元を1つ）で認証するか、提供元のAPI keyを`env_vars`で渡す。`model`は`<provider>/<model>`で必須、`allowed_providers`は席が使う提供元を限定する。ターン実行中の送信は、ほかのACPの席と同じくそのターンへ差し込む。`write_scope: "read-only"`の席はprojectのOpenCode設定を読み込まない（`AGENTS.md`・`CLAUDE.md`は読む）。`agent_goal`はOpenCode自身の`/goal`を操作し（token_budgetは無し）、`agent_auth`の`action:"logout"`は`allowed_providers`に挙げた1つの提供元の保存済みloginを削除する。契約は`docs/architecture/opencode-machine-adapter.md`。
 
 Antigravity の `agent_models` は、本文を送らずに開いた ACP セッションからモデル系列・系列ごとの effort・既定モデルを取得する。
 
@@ -542,6 +542,8 @@ project の初期同意には `trust_project: true` が要ります。これは�
 
 信頼できないprojectは隔離した環境で開いてください。
 
+承認方針が`never`でsandbox付きのCodex席は、`mcp_config`で渡したMCPサーバーの道具のうち承認の要るものを断ります。そのサーバーのentryに`approve: true`を付けると、承認なしで実行します（`codex-cli`と`codex-machine`のみ。読み取り専用の席には付けられません。端末はAiterm 0.70.221以降が必要です）。
+
 起動準備は競合するmetadata保存が終わるのを待って続行する。端末回復と起動メニューの各キーでは世代・停止状態を再確認し、native起動が未確認になった場合は自動再実行せず診断用に保持する。
 Claude Code初回起動の文字表示テーマ選択では、画面で選択済みの項目を確定して起動を続ける。
 続いてログイン方式の選択が出た場合は`vendor_onboarding_required`を返す。公式の対話型Claude Code CLIで初回設定を完了する。
@@ -610,7 +612,7 @@ packageは13個のコマンドを導入します。引数は各コマンドの`-
 | `aiterm-resume-state` | オフライン復帰状態の保存と復元（Linux／Codex） | `checkpoint`は書出し、`restore`は状態を**書込み** |
 | `aiterm-remote-terminal` | リモート端末の接続設定・導入・`serve` | `status`・`probe`・`path-status`・`list-dirs`・`transcript-read`・`export`は読取り。`register`・`trust-confirm`・`credential-load`・`authorize-key`・`install-key`・`install-aiterm`・`provision`・`make-dir`・`retire-stale`・`prune-runtimes`は**変更**。`command`と`serve`は操作内容による |
 | `aiterm-remote` | `aiterm-remote-terminal`と同じprogramの中立名 | 上と同じ |
-| `aiterm-transcript-read` | 席の完了済みtranscriptを読む（ローカル／固定SSH） | 読取り専用 |
+| `aiterm-transcript-read` | 席の完了済みtranscriptを読む（ローカル／固定SSH）。Claude Codeは元の行、ほかのharnessは質問と回答 | 読取り専用 |
 | `aiterm-session-alive` | sessionが生きているか確認 | 読取り専用。exit 0=あり／1=無し／2=不明 |
 
 `diagnostics` は PTY やエージェントを起動しない。パッケージ版、MCP 呼出 readiness、read-only な PTY 一覧要約、bounded runtime-error-store status、任意 vendor launcher の可用性だけを返す。path・環境値・認証情報・コマンド本文・PTY 出力・raw log は意図的に返さない。通常未設定の任意依存は `not_applicable`、安全に確定できない状態は `unverified` と表す。

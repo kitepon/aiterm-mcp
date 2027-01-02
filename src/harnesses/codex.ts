@@ -28,6 +28,7 @@ import {
   writeAgentMetadata,
   writeJson0600,
   agentEventPath,
+  fileRecords,
   createEmpty0600,
   agentLineageFields,
   AGENT_DONE_POLL_MS,
@@ -42,6 +43,7 @@ import {
 } from "../agent-shared.js";
 import { launchEnvValue } from "../private-env.js";
 import { fileChanges } from "../machine-stream-wait.js";
+import type { CompletedTurn, ConversationTurns } from "../completed-turns.js";
 import type { AgentKind, AgentMetadata, AgentDoneEvent, AgentWaitObservation, InitialPromptState, AgentLineageContext, HarnessPaneObservation } from "../agent-shared.js";
 import { confirmedAgentResumeRecoveryOrigin, readAgentLifecycle, readAgentResumeRecipe, agentResumeRecipeDigest } from "../agent-lifecycle.js";
 
@@ -1007,12 +1009,13 @@ const tomlTable = (values: Record<string, string>): string => `{${Object.entries
 export function codexMcpOverrides(mcp: unknown, user: ReadonlyMap<string, "stdio" | "http"> = new Map(), cwd?: string): string[] {
   return parseCallerMcp(mcp, "CODEX").flatMap(server => {
     const name = server.name;
+    const approval = server.approve ? `,default_tools_approval_mode="approve"` : "";
     if (server.transport === "stdio") {
       if (user.get(name) === "http") return [];
       const refs = stdioEnvRefs(server);
       const literals = Object.fromEntries(Object.entries(server.env).filter(([key]) => !refs.includes(key)));
       return [`mcp_servers.${name}={command=${toml(server.command)},args=[${server.args.map(toml).join(",")}],env=${tomlTable(literals)},env_vars=[${refs.map(toml).join(",")}],`
-        + `${user.get(name) === "stdio" && cwd ? `cwd=${toml(cwd)},` : ""}enabled=true,disabled_tools=[]}`];
+        + `${user.get(name) === "stdio" && cwd ? `cwd=${toml(cwd)},` : ""}enabled=true,disabled_tools=[]${approval}}`];
     }
     const fields = [`url=${toml(server.url)}`];
     const envHeaders: Record<string, string> = {}, literalHeaders: Record<string, string> = {}, bridgeArgs: string[] = [], envNames: string[] = [];
@@ -1025,12 +1028,12 @@ export function codexMcpOverrides(mcp: unknown, user: ReadonlyMap<string, "stdio
     }
     if (user.get(name) === "stdio") {
       const args = [fileURLToPath(new URL("../mcp-http-bridge.js", import.meta.url)), server.url, ...bridgeArgs];
-      return [`mcp_servers.${name}={command=${toml(setupNodeExecutable(process.execPath))},args=[${args.map(toml).join(",")}],env_vars=[${envNames.map(toml).join(",")}],enabled=true,disabled_tools=[]}`];
+      return [`mcp_servers.${name}={command=${toml(setupNodeExecutable(process.execPath))},args=[${args.map(toml).join(",")}],env_vars=[${envNames.map(toml).join(",")}],enabled=true,disabled_tools=[]${approval}}`];
     }
     if (bearer !== null) fields.push(`bearer_token_env_var=${toml(bearer)}`);
     if (Object.keys(envHeaders).length) fields.push(`env_http_headers=${tomlTable(envHeaders)}`);
     if (Object.keys(literalHeaders).length) fields.push(`http_headers=${tomlTable(literalHeaders)}`);
-    return [`mcp_servers.${name}={${fields.join(",")}}`];
+    return [`mcp_servers.${name}={${fields.join(",")}${approval}}`];
   });
 }
 
@@ -1510,6 +1513,37 @@ function codexTurnAnswer() {
       return (finals.length > 0 ? finals : all).join("\n");
     },
   };
+}
+
+/** The time in a UUIDv7, in ms: Codex names its threads and turns with them. null = another form. */
+function uuidV7Ms(id: unknown): number | null {
+  return typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(id) ? Number.parseInt(id.replace("-", "").slice(0, 12), 16) : null;
+}
+
+/**
+ * The thread's turns that ended with an answer. A turn's number is the time in its ID: a revert moves the thread to another
+ * rollout file, where byte offsets start again. Turns older than the thread itself came with a fork.
+ */
+export function codexCompletedTurns(meta: AgentMetadata): ConversationTurns | null {
+  const transcript = codexRootTranscript(meta);
+  const conversationId = transcript && codexRolloutSessionId(meta, transcript);
+  return conversationId ? { conversationId, turns: codexTurns(transcript!, uuidV7Ms(conversationId) ?? 0) } : null;
+}
+
+function* codexTurns(transcript: string, threadMs: number): Generator<CompletedTurn> {
+  let asked: string[] = [], answer = codexTurnAnswer(), turnId: string | null = null;
+  for (const record of fileRecords(transcript)) {
+    const payload = record.payload;
+    if (record.type === "event_msg" && payload?.type === "task_started") { asked = []; answer = codexTurnAnswer(); turnId = payload.turn_id ?? null; }
+    else if (record.type === "event_msg" && payload?.type === "item_completed" && payload.item?.type === "UserMessage" && Array.isArray(payload.item.content))
+      asked.push(payload.item.content.flatMap((part: any) => part?.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n"));
+    else if (record.type === "event_msg" && payload?.type === "task_complete" && payload.turn_id === turnId) {
+      const turnNumber = uuidV7Ms(turnId), user = asked.filter(Boolean).join("\n\n");
+      const assistant = typeof payload.last_agent_message === "string" ? payload.last_agent_message : answer.text() ?? "";
+      if (turnNumber !== null && turnNumber >= threadMs && user && assistant.trim() && !codexTurnError(record))
+        yield { turnNumber, user, assistant, ...(typeof record.timestamp === "string" ? { completedAt: record.timestamp } : {}) };
+    } else answer.add(record, turnId);
+  }
 }
 
 export function createCodexAgentMetadata(

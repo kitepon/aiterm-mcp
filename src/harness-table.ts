@@ -5,10 +5,8 @@
 type HarnessProtocol = "tui" | "claude-stream" | "codex-app-server" | "acp";
 /** What a harness may lack. Anything its row does not list in `without` is on. */
 type HarnessFeature = "write_scope" | "auto_approve" | "fast" | "allowed_providers" | "settings_env" | "fork_from"
-  /** Resume of a hibernated seat. */
-  | "resume"
-  /** Resume of a seat whose process vanished (a restart) before it was hibernated. */
-  | "vanished_resume";
+  /** Resume of a hibernated seat, or of one whose process vanished (a restart) before that. */
+  | "resume";
 
 interface RemoteCli {
   /** Official one-line installer, run inside `/bin/sh -c '...'` (no single quote) or PowerShell; null = none is known. */
@@ -109,13 +107,13 @@ const KINDS = {
     record: { hook_route: "opencode_acp_stream", conversation: /^[A-Za-z0-9_-]{1,256}$/,
       caller_files: { opencode_caller_prompt_file: ".opencode-caller-prompt.md", opencode_caller_mcp_file: ".opencode-caller-mcp.json" } },
     binary: { command: "opencode", env: "OPENCODE_BIN", home: [".opencode", "bin", "opencode"], home_exe: true },
-    // Its official installer line is not confirmed yet.
-    remote_cli: null },
+    // OpenCode's shell installer does not run in PowerShell; of its two official Windows ways, npm is always there (Aiterm needs it).
+    remote_cli: { install: { posix: posixInstall("https://opencode.ai/v2/install"), windows: "npm.cmd install -g @opencode/cli 2>&1; exit $LASTEXITCODE" },
+      windows_path: "Join-Path $env:APPDATA 'npm\\opencode.cmd'", auth: ["auth", "list", "--standalone", "--format", "json"] } },
 } as const satisfies Record<string, KindRow>;
 
 const NOT_OFFERED = "";
 const NO_TUI_RESUME = "its terminal screen has no resume in Aiterm";
-const NO_VANISHED_RESUME = "the load after a lost process is not measured on the real CLI";
 const ANTIGRAVITY_NO_FAST = "Antigravity CLI has no official contract for switching to low-latency fast (/boost is a different execution mode).";
 
 const HARNESSES = {
@@ -131,11 +129,11 @@ const HARNESSES = {
     without: { auto_approve: NOT_OFFERED, allowed_providers: NOT_OFFERED, settings_env: NOT_OFFERED, fork_from: NOT_OFFERED, resume: NO_TUI_RESUME } },
   "grok-machine": { kind: "grok", protocol: "acp", record_field: "grok_harness", since: "0.70.126", auto_approve_since: "0.70.192",
     without: { write_scope: "The grok-machine harness does not support effective enforcement of write_scope (grok 1.0.92's grok agent stdio does not apply --sandbox read-only or GROK_SANDBOX=read-only, and ACP modes are not provided either). Remove write_scope or use grok-cli",
-      allowed_providers: NOT_OFFERED, settings_env: NOT_OFFERED, fork_from: NOT_OFFERED, vanished_resume: NO_VANISHED_RESUME } },
+      allowed_providers: NOT_OFFERED, settings_env: NOT_OFFERED, fork_from: NOT_OFFERED } },
   "cursor-cli": { kind: "cursor", protocol: "tui", record_field: "cursor_harness", since: "0.70.9",
     without: { auto_approve: NOT_OFFERED, allowed_providers: NOT_OFFERED, settings_env: NOT_OFFERED, fork_from: NOT_OFFERED, resume: NO_TUI_RESUME } },
   "cursor-machine": { kind: "cursor", protocol: "acp", record_field: "cursor_harness", since: "0.70.126", auto_approve_since: "0.70.192",
-    without: { allowed_providers: NOT_OFFERED, settings_env: NOT_OFFERED, fork_from: NOT_OFFERED, vanished_resume: NO_VANISHED_RESUME } },
+    without: { allowed_providers: NOT_OFFERED, settings_env: NOT_OFFERED, fork_from: NOT_OFFERED } },
   "antigravity-cli": { kind: "antigravity", protocol: "tui", record_field: "antigravity_harness", since: "0.70.130",
     without: { auto_approve: NOT_OFFERED, fast: ANTIGRAVITY_NO_FAST, allowed_providers: NOT_OFFERED, settings_env: NOT_OFFERED, fork_from: NOT_OFFERED, resume: NO_TUI_RESUME } },
   "antigravity-machine": { kind: "antigravity", protocol: "acp", record_field: "antigravity_harness", since: "0.70.130",

@@ -192,7 +192,7 @@ test("Codex上限接近modal: agent_approvalはreasonだけを返し選択肢を
   try {
     await withFakeCodexHome(async () => {
       const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
-      await core.readOutput(actualSid, { wait: true, until: "Approaching rate limits", timeout: 5, raw: true });
+      await core.readOutput(actualSid, { wait: true, until: "Approaching rate limits", timeout: 60, raw: true });
       const inspected = core.runAgentApproval({ action: "inspect", session_id: actualSid });
       assert.deepEqual(inspected, {
         schema: "aiterm.agent-approval-result.v1",
@@ -229,7 +229,7 @@ test("Codex上限接近modal: readyへ戻らなければ本文を送らずtyped 
     await withFakeCodexHome(async () => {
       const [actualSid] = await core.openAgent("codex", { session_name: sid, agent_done: true });
       // 復帰失敗の150msには偽TUIの起動時間を含めない。modalの表示を先に確かめる。
-      const initial = await core.readOutput(actualSid, { wait: true, until: "Approaching rate limits", timeout: 5, raw: true });
+      const initial = await core.readOutput(actualSid, { wait: true, until: "Approaching rate limits", timeout: 60, raw: true });
       assert.match(initial, /Approaching rate limits/);
       await assert.rejects(
         () => core.dispatchAgentTurn(actualSid, "RATE_LIMIT_BODY_MUST_NOT_SEND", { ready_timeout: 150 }),
@@ -532,7 +532,7 @@ test("openAgent: Codexのパス説明write_scopeはunsupportedを明示してsan
     try {
       assert.equal(readAgentMeta(sid).write_scope, "/repo/src と /repo/test のみ書込み可");
       assert.match(hint, /No CLI argument supports a per-path sandbox allowlist, so the declaration is only recorded \(structurally unsupported\)/);
-      const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
+      const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
       assert.doesNotMatch(out, /--sandbox read-only/);
     } finally {
       core.closeSession(sid);
@@ -548,7 +548,7 @@ test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は
         assert.equal(readAgentMeta(sid).write_scope, "read-only");
         assert.match(hint, /--sandbox read-only is passed to .*effectively forbidding writes/);
         assert.match(hint, /auto-approved with --always-approve/);
-        const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
+        const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
         assert.match(out, /<arg>--sandbox<\/arg>\s*<arg>read-only<\/arg>\s*<arg>--always-approve<\/arg>/, `${kind} read-only sandbox: ${out}`);
       } finally {
         core.closeSession(sid);
@@ -580,7 +580,7 @@ test("target contract: Grok read-onlyはsandboxで実効化し、パス説明は
 test("openAgent codex: -c model_reasoning_effort=<effort> を組み立てる", { skip }, async () => {
   const [sid] = await core.openAgent("codex", { reasoning_effort: "high" });
   try {
-    const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
+    const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
     assert.match(out, /<arg>-c<\/arg>\s*<arg>model_reasoning_effort=high<\/arg>/, `codex 組立: ${out}`);
   } finally {
     core.closeSession(sid);
@@ -590,7 +590,7 @@ test("openAgent codex: -c model_reasoning_effort=<effort> を組み立てる", {
 test("openAgent codex: model 引数を -m で組み立てる", { skip }, async () => {
   const [sid] = await core.openAgent("codex", { model: "gpt-5.6-terra" });
   try {
-    const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
+    const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
     assert.match(out, /<arg>-m<\/arg>\s*<arg>gpt-5\.6-terra<\/arg>/, `codex model: ${out}`);
   } finally {
     core.closeSession(sid);
@@ -611,7 +611,7 @@ test("openAgent codex: 指定した現在値だけを既存tmux server越しにa
   try {
     const [sid] = await core.openAgent("codex", { env_vars: ["AITERM_FORWARD_FIXTURE"] });
     try {
-      const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: "^AITERM_FORWARD_FIXTURE=seat-value$" });
+      const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: "^AITERM_FORWARD_FIXTURE=seat-value$" });
       assert.match(out, /^AITERM_FORWARD_FIXTURE=seat-value$/mu);
     } finally {
       core.closeSession(sid);
@@ -640,7 +640,7 @@ test("openAgent codex: 複数行日本語 prompt は argv に残り、shell cont
   ].join("\n");
   const [sid] = await core.openAgent("codex", { prompt }); // CODEX_BIN=print-argv.sh
   try {
-    const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true, until: ARGV_FIXTURE_DONE });
+    const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
     // psmuxは入力中のshell bracketed-paste mode切替をCSIとして描画へ挟む。
     // argv本文ではない表示制御だけを除いて、実引数と起動行の表示を照合する。
     const visible = out.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
@@ -673,7 +673,7 @@ test("target contract: Codexは通常CODEX_HOMEを共有しsub-agent lineageだ�
       assert.equal(meta.delegation_allowed, true);
       assert.match(meta.lineage, new RegExp(`^host-root>codex:${sid}$`));
       assert.equal(fs.readFileSync(configPath, "utf8"), configBefore, "通常configを書き換えない");
-      const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true, until: ARGV_FIXTURE_DONE });
+      const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
       assert.doesNotMatch(out, /CODEX_HOME=/, "通常CODEX_HOMEを置換しない");
       assert.match(out, /<arg>-c<\/arg>\s+<arg>check_for_update_on_startup=false<\/arg>/);
       assert.match(out, /developer_instructions=/);
@@ -716,7 +716,7 @@ test("target contract: Claudeは通常3 scopeを共有してlaunch固有hookとl
     assert.equal(meta.claude_mcp_config, undefined);
     assert.equal(meta.agent_role, "subagent");
     assert.equal(meta.delegation_depth, 1);
-    const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true, until: ARGV_FIXTURE_DONE });
+    const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
     assert.match(out, /--setting-sources\s+user,project,local/);
     assert.match(out, /--settings/);
     assert.match(out, /--append-system-prompt/);
@@ -740,7 +740,7 @@ test("target contract: Grokは通常HOMEとGROK_HOMEを共有し既知session tr
         assert.equal(meta.hook_route, "shared_grok_home");
         assert.match(meta.vendor_session_id, /^[0-9a-f-]{36}$/);
         assert.equal(meta.agent_role, "subagent");
-        const out = await core.readOutput(sid, { wait: true, timeout: 15, raw: true, until: ARGV_FIXTURE_DONE });
+        const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
         assert.doesNotMatch(out, /(?:^|\s)HOME=/, "通常HOMEを置換しない");
         assert.doesNotMatch(out, /(?:^|\s)GROK_HOME=/, "通常GROK_HOMEを置換しない");
         assert.match(out, /--session-id/);

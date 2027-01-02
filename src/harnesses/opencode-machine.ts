@@ -121,6 +121,7 @@ function callerServers(meta: AgentMetadata): Array<Record<string, unknown>> | nu
 
 export const openCodeAcp: AcpAdapter = {
   harness: "opencode-machine",
+  goal: { command: "/goal", meta: "opencode/goal" },
   host({ bin, model, effort, prompt, meta, readOnly }) {
     const caller = prompt && meta.opencode_caller_prompt_file ? readCallerText(meta.opencode_caller_prompt_file) : null;
     const named = new Set(meta.opencode_env_vars ?? []);
@@ -222,9 +223,28 @@ export function parseOpenCodeAuthList(stdout: string, provider: string): AgentAu
     : { status: "unauthenticated", message: `OpenCode has no saved sign-in for ${provider}` };
 }
 
-export async function openCodeAuthStatus(bin: string, cwd: string, env: NodeJS.ProcessEnv, provider: string, envNames: readonly string[]): Promise<AgentAuthStatus> {
-  const listed = await runAgentControlCommand(bin, ["auth", "list", "--standalone", "--format", "json"],
+const openCodeAuthList = (bin: string, cwd: string, env: NodeJS.ProcessEnv, provider: string, envNames: readonly string[]) =>
+  runAgentControlCommand(bin, ["auth", "list", "--standalone", "--format", "json"],
     { kind: "opencode", cwd, env: openCodeControlEnv([provider], envNames, env), timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true });
+
+/** `auth logout` asks which sign-in when it is not named, so every saved one of the provider is named. Keys from the environment stay. */
+export async function openCodeLogout(bin: string, cwd: string, env: NodeJS.ProcessEnv, provider: string): ReturnType<typeof runAgentControlCommand> {
+  let ran = await openCodeAuthList(bin, cwd, env, provider, []);
+  if (ran.error || ran.status !== 0) return ran;
+  let rows: Array<{ id?: unknown; connections?: Array<{ type?: unknown; id?: unknown }> }> = [];
+  try { rows = JSON.parse(ran.stdout); } catch { /* the status check after this says so */ }
+  const saved = Array.isArray(rows) ? rows.find(row => row?.id === provider)?.connections?.filter(connection => connection.type === "credential") ?? [] : [];
+  for (const { id } of saved) {
+    if (typeof id !== "string") continue;
+    ran = await runAgentControlCommand(bin, ["auth", "logout", provider, id, "--standalone"],
+      { kind: "opencode", cwd, env: openCodeControlEnv([provider], [], env), timeout: 30000, maxBuffer: 64 * 1024, windowsHide: true });
+    if (ran.error || ran.status !== 0) return ran;
+  }
+  return ran;
+}
+
+export async function openCodeAuthStatus(bin: string, cwd: string, env: NodeJS.ProcessEnv, provider: string, envNames: readonly string[]): Promise<AgentAuthStatus> {
+  const listed = await openCodeAuthList(bin, cwd, env, provider, envNames);
   if (listed.error || listed.status !== 0) return { status: "failed", message: "Cannot confirm the OpenCode sign-in status" };
   return parseOpenCodeAuthList(listed.stdout, provider);
 }

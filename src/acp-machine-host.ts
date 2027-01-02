@@ -24,6 +24,7 @@ import type {
   AcpMachineState,
   AcpMachineStateFile,
   AcpMachineTurnResult,
+  AcpNativeGoal,
 } from "./acp-machine.js";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -62,6 +63,21 @@ interface SteerText {
   /** The step running when the text was stored; a chunk of any other step means the agent has read it. */
   step: string | null;
   read: boolean;
+}
+
+/** A goal command on its way: a typed line (`entry`), a `goal` control (`reply`) or the read after a load (neither). */
+interface GoalCommand {
+  /** null: only the running goal is stopped (pause). */
+  text: string | null;
+  entry: InFlightPrompt | null;
+  reply: ((error: Json | null) => void) | null;
+  sent: boolean;
+  /** The agent has accepted it; its state is pushed separately, before or after that answer. */
+  accepted: boolean;
+  pushed: boolean;
+  cancelled: boolean;
+  /** The goal before the command: an objective is in force once another ID is pushed. */
+  priorId: string | null;
 }
 
 type TurnOutcome = Pick<AcpMachineTurnResult, "stop_reason" | "error" | "is_error" | "transport_error">;
@@ -107,6 +123,8 @@ export interface AcpMachineHostOptions {
   steerCall?: AcpSteerCall | null;
   /** opencode-machine: the initial model must be read back from the returned `model` option. */
   confirmModel?: boolean;
+  /** The agent's own goal: its slash command, the `_meta` key it pushes the state under, and what the launch before this one last knew. */
+  goal?: { command: string; meta: string; prior?: AcpNativeGoal | null } | null;
 }
 
 export class AcpMachineHost {
@@ -137,17 +155,29 @@ export class AcpMachineHost {
   private currentMode: string | null = null;
   private currentEffort: string | null = null;
   private readonly modeConfigIds = new Set<string>(["mode"]);
+  /** undefined = not known (after a load, until the agent has said it). */
+  private goal: AcpNativeGoal | null | undefined;
+  private goalOffered = false;
+  private goalUnread: boolean;
+  private goalCommand: GoalCommand | null = null;
+  /** A cancelled goal command was accepted: the run it starts is stopped as soon as it shows. */
+  private stopGoalRun = false;
   private queue: Json[] = [];
   private nextId = 1;
   private readonly calls = new Map<number, { handler: (message: Json) => void; redactStream?: boolean }>();
   private readonly id: () => string;
   private readonly now: () => string;
   firstPrompt: string | Json[] | null = null;
+  /** What the caller wrote of it, without what the launch put in front. */
+  firstPromptText: string | null = null;
 
   constructor(private readonly ports: AcpMachineHostPorts, private readonly options: AcpMachineHostOptions) {
     this.id = ports.id ?? (() => randomUUID());
     this.now = ports.now ?? (() => new Date().toISOString());
-    this.autoApprove = options.autoApprove === true && options.writeScope !== "read-only";  }
+    this.autoApprove = options.autoApprove === true && options.writeScope !== "read-only";
+    this.goalUnread = options.mode === "load";
+    this.goal = this.goalUnread ? undefined : null;
+  }
 
   private latestPrompt(): InFlightPrompt | null {
     let latest: InFlightPrompt | null = null;
@@ -158,7 +188,7 @@ export class AcpMachineHost {
   /** The prompt the running turn answers: the last text stored into it, else the latest prompt sent. */
   private activePromptId(): string | null {
     const turn = this.latestPrompt();
-    return turn ? turn.steers.at(-1)?.promptId ?? turn.promptId : this.asking?.promptId ?? null;
+    return turn ? turn.steers.at(-1)?.promptId ?? turn.promptId : this.asking?.promptId ?? this.goalCommand?.entry?.promptId ?? null;
   }
 
   private publish(): void {
@@ -182,6 +212,7 @@ export class AcpMachineHost {
           auto_approve: this.autoApprove,
         },
       } : {}),
+      ...(this.options.goal ? { goal: { offered: this.goalOffered, ...(this.goal === undefined ? {} : { current: this.goal }) } } : {}),
       exited: this.exited,
       at: this.now(),
     });
@@ -429,7 +460,9 @@ export class AcpMachineHost {
       if (this.firstPrompt !== null) {
         const content = this.firstPrompt;
         this.firstPrompt = null;
-        this.queue.unshift({ type: "user", message: { role: "user", content }, uuid: this.id() });
+        const line = { type: "user", message: { role: "user", content }, uuid: this.id() };
+        this.recordPromptText(line.uuid, this.firstPromptText ?? this.promptText(line));
+        this.queue.unshift(line);
       }
       this.settle();
       this.publish();
@@ -456,6 +489,8 @@ export class AcpMachineHost {
       return;
     }
     if (line.type === "user") {
+      if (typeof line.uuid !== "string" || !line.uuid) line.uuid = this.id();
+      this.recordPromptText(line.uuid, this.promptText(line));
       this.queue.push(line);
       this.drain();
     } else if (line.type === "control") {
@@ -472,14 +507,20 @@ export class AcpMachineHost {
     return Array.isArray(content) ? content : [{ type: "text", text: String(content ?? "") }];
   }
 
-  private sendPrompt(line: Json): InFlightPrompt {
-    const promptId = typeof line.uuid === "string" && line.uuid ? line.uuid : this.id();
-    const prompt = this.promptBlocks(line);
-    const prior = this.latestPrompt();
-    const entry: InFlightPrompt = {
+  private promptText(line: Json): string {
+    return this.promptBlocks(line).map(block => block?.type === "text" ? String(block.text ?? "") : `[${block?.type}]`).join("\n");
+  }
+
+  /** The agent's stream does not hold what was asked; the completed-turns reader needs it. */
+  private recordPromptText(promptId: string, text: string): void {
+    this.append(JSON.stringify({ aiterm: "prompt_text", prompt_id: promptId, text }));
+  }
+
+  private newPrompt(line: Json): InFlightPrompt {
+    return {
       seq: ++this.promptSeq,
       rpcId: 0,
-      promptId,
+      promptId: typeof line.uuid === "string" && line.uuid ? line.uuid : this.id(),
       sessionId: this.sessionId,
       replyTextSinceLastTool: false,
       usageSinceLastTool: false,
@@ -491,6 +532,12 @@ export class AcpMachineHost {
       noSteer: false,
       wokenPromptIds: [],
     };
+  }
+
+  private sendPrompt(line: Json): InFlightPrompt {
+    const prompt = this.promptBlocks(line);
+    const prior = this.latestPrompt();
+    const entry = this.newPrompt(line);
     if (this.inFlight.size === 0) { this.stepShown = false; this.openTools.clear(); }
     if (this.pending.length === 0) this.set("busy");
     entry.rpcId = this.call("session/prompt", { sessionId: entry.sessionId, prompt }, reply => this.onPromptReply(entry.rpcId, reply));
@@ -541,6 +588,125 @@ export class AcpMachineHost {
     entry.wokenPromptIds = [...texts, last].map(text => text.promptId);
   }
 
+  /** The goal command a typed line is, or null. */
+  private typedGoal(line: Json): string | null {
+    const blocks = this.promptBlocks(line);
+    const text = blocks.length === 1 && blocks[0].type === "text" ? String(blocks[0].text ?? "").trim() : "";
+    return this.goalOffered && /^\S+/.exec(text)?.[0] === this.options.goal?.command ? text : null;
+  }
+
+  private startGoalCommand(command: Pick<GoalCommand, "text" | "entry" | "reply">): void {
+    this.goalCommand = { ...command, sent: false, accepted: false, pushed: false, cancelled: false, priorId: null };
+    this.advanceGoal();
+  }
+
+  /** Called on everything a goal command waits for. No timer: the agent's answer and state, a cancel or the child's exit end it. */
+  private advanceGoal(): void {
+    const command = this.goalCommand;
+    if (!command) return;
+    if (!command.sent) {
+      // The agent takes no goal command while a prompt is in flight, and pauses a stopped goal itself just after its answer.
+      if (!command.cancelled && (this.inFlight.size > 0 || this.goal?.status === "active")) return;
+      if (command.cancelled || command.text === null) { this.endGoalCommand(command, null); return; }
+      command.sent = true;
+      command.priorId = this.goal?.id ?? null;
+      const rpcId = this.call("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text: command.text }] }, reply => {
+        if (this.goalCommand !== command) return;
+        if (!command.entry && !command.reply) this.readGoalAnswer(reply);
+        if (reply.error || (!command.entry && !command.reply)) this.endGoalCommand(command, reply.error ?? null);
+        else { command.accepted = true; this.advanceGoal(); }
+        this.drain();
+        this.settle();
+        this.publish();
+      }, { redactStream: !command.entry });
+      if (command.entry) command.entry.rpcId = rpcId;
+      return;
+    }
+    if (command.accepted && (command.pushed || command.cancelled)) this.endGoalCommand(command, null);
+  }
+
+  private endGoalCommand(command: GoalCommand, error: Json | null): void {
+    this.goalCommand = null;
+    if (error) {
+      if (command.entry) this.complete(command.entry, { stop_reason: null, error: String(error.message ?? JSON.stringify(error)), is_error: true, transport_error: false });
+      command.reply?.(error);
+      return;
+    }
+    if (command.cancelled) {
+      this.stopGoalRun = command.sent;
+      if (command.entry) this.complete(command.entry, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
+      command.reply?.({ message: "cancelled", code: "goal_cancelled" });
+      this.joinGoal();
+      return;
+    }
+    if (!this.joinGoal(command.entry) && command.entry)
+      this.complete(command.entry, { stop_reason: "end_turn", error: null, is_error: false, transport_error: false });
+    command.reply?.(null);
+  }
+
+  /** The agent runs a goal outside every prompt, where a cancel does nothing: `prompt: []` joins the run and is answered at its end. */
+  private joinGoal(line: InFlightPrompt | null = null): boolean {
+    if (this.goal?.status !== "active" || !this.ready || this.inFlight.size > 0 || this.asking || this.goalCommand) return false;
+    const entry = this.sendPrompt({ uuid: line?.promptId, message: { content: [] } });
+    if (line) entry.seq = line.seq;
+    else this.recordPromptText(entry.promptId, `[goal] ${this.goal.objective}`);
+    if (this.stopGoalRun) { entry.callerCancelled = true; this.notify("session/cancel", { sessionId: this.sessionId }); }
+    this.stopGoalRun = false;
+    return true;
+  }
+
+  private onGoalPushed(value: unknown): void {
+    const goal = value as Json | null;
+    if (goal !== null && ![goal?.id, goal?.objective, goal?.status].every(field => typeof field === "string")) return;
+    const number = (field: unknown) => typeof field === "number" ? field : null;
+    this.goal = goal && { id: goal.id, objective: goal.objective, status: goal.status, reason: typeof goal.reason === "string" ? goal.reason : null,
+      rounds: number(goal.rounds), maxRounds: number(goal.maxRounds), updatedAt: number(goal.updatedAt) };
+    this.goalUnread = false;
+    const command = this.goalCommand;
+    if (command?.sent) {
+      const argument = command.text!.slice(this.options.goal!.command.length).trim();
+      command.pushed = argument === "clear" ? this.goal === null : argument === "resume" ? this.goal?.status === "active"
+        : argument === "pause" ? this.goal?.status === "paused" : this.goal !== null && this.goal.id !== command.priorId;
+    }
+    this.advanceGoal();
+    this.joinGoal();
+    this.drain();
+    this.settle();
+    this.publish();
+  }
+
+  /** After a load the agent pushes nothing. Its answer to the bare command is an error text: state word, objective, reason, usage. */
+  private readGoalAnswer(reply: Json): void {
+    const text = String(reply.error?.message ?? "").replace(/^Internal error: /, "");
+    const prior = this.options.goal?.prior;
+    const status = /^Goal (\S+): /.exec(text);
+    if (text.startsWith("Usage:")) this.goal = null;
+    else if (prior && status && text.slice(status[0].length).startsWith(`${prior.objective}\n`)) {
+      const reason = text.slice(status[0].length + prior.objective.length).replace(/\nUsage:[^\n]*$/, "").trim();
+      this.goal = { ...prior, status: status[1]!, reason: reason || null };
+    }
+  }
+
+  private goalControl(request: Json, reply: (ok: boolean, body: Json) => void): void {
+    const option = this.options.goal;
+    const refuse = (code: string) => reply(false, { error: { code, message: code } });
+    if (!option || !this.goalOffered) return refuse("native_goal_unsupported");
+    const running = this.goal?.status === "active" && this.inFlight.size > 0;
+    const { action, objective } = request;
+    if (action === "create" && this.goal !== null) return refuse(this.goal ? "goal_already_exists" : "native_goal_state_unread");
+    if (action === "pause" && !running) return refuse("goal_not_active");
+    if (action !== "create" && this.goal === null) return refuse("goal_missing");
+    if (action === "resume" && this.goal && this.goal.status !== "paused") return refuse("goal_not_paused");
+    if (!this.ready || this.goalCommand || this.asking || this.queue.length > 0 || (this.inFlight.size > 0 && !running)) return refuse("goal_seat_busy");
+    if (running) this.control({ type: "control", request: { subtype: "cancel" } });
+    this.startGoalCommand({
+      text: action === "pause" ? null : `${option.command} ${action === "create" || action === "edit" ? objective : action}`,
+      entry: null,
+      reply: error => { this.publish(); error ? reply(false, { error }) : reply(true, { result: { goal: this.goal } }); },
+    });
+    this.settle();
+  }
+
   /** A line that ends without a prompt of its own. */
   private record(promptId: string | null, outcome: TurnOutcome): void {
     const record: AcpMachineTurnResult = { at: this.now(), prompt_id: promptId, session_id: this.sessionId, ...outcome, stream_cursor: this.streamBytes };
@@ -577,6 +743,7 @@ export class AcpMachineHost {
         entry.steers = entry.steers.filter(text => text.read);
       }
       this.complete(entry, { stop_reason: validStopReason, error: errMsg, is_error: isError, transport_error: false });
+      this.advanceGoal();
       this.wake();
     }
     // Drain first: a queued prompt keeps the state "busy", with no "idle" write between turns.
@@ -661,9 +828,11 @@ export class AcpMachineHost {
           ({ promptId: typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null }))];
         for (const { promptId } of dropped) this.record(promptId, { stop_reason: "cancelled", error: null, is_error: false, transport_error: false });
         if (this.asking) this.asking.cancelled = true;
+        const goalCommand = this.goalCommand?.entry || this.goalCommand?.reply ? this.goalCommand : null;
+        if (goalCommand) { goalCommand.cancelled = true; this.advanceGoal(); }
         for (const entry of this.inFlight.values()) entry.callerCancelled = true;
         if (this.sessionId === null || this.inFlight.size === 0) {
-          if (dropped.length > 0 || this.asking) {
+          if (dropped.length > 0 || this.asking || goalCommand) {
             reply(true, { result: { cancelled: true, prompt_id: null, dropped_queued: dropped.length } });
           } else {
             reply(true, { result: { cancelled: false, reason: "no_active_turn" } });
@@ -745,6 +914,9 @@ export class AcpMachineHost {
         reply(true, { result: { auto_approve: this.autoApprove } });
         return;
       }
+      case "goal":
+        this.goalControl(request, reply);
+        return;
       default:
         reply(false, { error: { message: `unknown control subtype: ${String(request.subtype)}` } });
     }
@@ -775,7 +947,12 @@ export class AcpMachineHost {
       this.set("starting");
       return;
     }
-    this.set(this.inFlight.size > 0 || this.asking ? "busy" : "idle");
+    this.set(this.working() ? "busy" : "idle");
+  }
+
+  /** The read after a load is no work of the seat's: it stays idle and only holds the queue. */
+  private working(): boolean {
+    return this.inFlight.size > 0 || this.asking !== null || Boolean(this.goalCommand?.entry || this.goalCommand?.reply);
   }
 
   private settle(): void {
@@ -788,7 +965,7 @@ export class AcpMachineHost {
       this.set("starting");
       return;
     }
-    if (this.inFlight.size > 0 || this.asking) {
+    if (this.working()) {
       this.set("busy");
       return;
     }
@@ -796,10 +973,18 @@ export class AcpMachineHost {
   }
 
   private drain(): void {
+    if (this.goalUnread && this.goalOffered && this.ready && this.inFlight.size === 0 && !this.asking && !this.goalCommand) {
+      this.goalUnread = false;
+      this.startGoalCommand({ text: this.options.goal!.command, entry: null, reply: null });
+    }
     // One steer call at a time, and nothing overtakes it: the texts keep the caller's order.
-    while (this.ready && this.sessionId !== null && this.pending.length === 0 && this.queue.length > 0 && !this.asking) {
+    while (this.ready && this.sessionId !== null && this.pending.length === 0 && this.queue.length > 0 && !this.asking && !this.goalCommand) {
       const turn = this.latestPrompt();
-      if (!turn || this.options.steerCall === "session/prompt") this.sendPrompt(this.queue.shift()!);
+      const goal = turn ? null : this.typedGoal(this.queue[0]!);
+      if (goal !== null) {
+        this.startGoalCommand({ text: goal, entry: this.newPrompt(this.queue.shift()!), reply: null });
+        this.settle();
+      } else if (!turn || this.options.steerCall === "session/prompt") this.sendPrompt(this.queue.shift()!);
       else if (this.options.steerCall === "_session/steering" && !turn.noSteer && (this.stepShown || this.openTools.size > 0)) this.steer(this.queue.shift()!);
       else break;
     }
@@ -883,6 +1068,13 @@ export class AcpMachineHost {
     }
 
     if (!message) return;
+    const update = message.method === "session/update" ? message.params?.update : null;
+    if (this.options.goal && update?.sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
+      this.goalOffered = update.availableCommands.some((command: Json) => `/${command?.name}` === this.options.goal!.command);
+      this.drain();
+      this.publish();
+    }
+    if (this.options.goal && !this.loading && update?._meta?.[this.options.goal.meta] !== undefined) this.onGoalPushed(update._meta[this.options.goal.meta]);
     // A line held until the step showed something can go now.
     if (message.method === "session/update" && this.options.steerCall === "_session/steering" && !this.loading) this.drain();
     if (isReply && typeof message.id === "number" && callEntry) {
@@ -909,6 +1101,9 @@ export class AcpMachineHost {
     for (const text of this.unread.splice(0)) this.record(text.promptId, lost);
     if (this.asking) this.record(this.asking.promptId, lost);
     this.asking = null;
+    if (this.goalCommand?.entry) this.complete(this.goalCommand.entry, lost);
+    this.goalCommand?.reply?.({ message: lost.error });
+    this.goalCommand = null;
     for (const entry of this.queue.splice(0)) this.record(typeof entry.uuid === "string" && entry.uuid ? entry.uuid : null, lost);
     this.state = "exited";
     this.reason = null;
@@ -1080,6 +1275,11 @@ function childEnvironment(set: string[], unset: string[]): NodeJS.ProcessEnv {
   return env;
 }
 
+/** The goal in the state file of the launch this one resumes; unreadable = not known. */
+function priorGoal(stateFile: string | null): AcpNativeGoal | null {
+  try { return (JSON.parse(fs.readFileSync(stateFile!, "utf8")) as AcpMachineStateFile).goal?.current ?? null; } catch { return null; }
+}
+
 function main(): void {
   const args = parseAcpHostArgs(process.argv.slice(2));
   const streamFile = args.flag("--stream-file"), inputFile = args.flag("--input-file"), stateFile = args.flag("--state-file");
@@ -1168,6 +1368,7 @@ function main(): void {
     stdio: ["pipe", "pipe", "inherit"],
     env: childEnvironment(args.flags("--child-env"), args.flags("--child-env-unset")),
   });
+  const goalCommand = args.flag("--goal-command"), goalMeta = args.flag("--goal-meta");
   let timer: ReturnType<typeof setInterval> | null = null;
   let rlClosed = false;
   let childClosed = false;
@@ -1206,13 +1407,15 @@ function main(): void {
     autoApprove: args.has("--auto-approve"),
     steerCall: args.flag("--steer-call") as AcpSteerCall | null,
     confirmModel: args.has("--confirm-model"),
+    goal: goalCommand && goalMeta ? { command: goalCommand, meta: goalMeta, prior: priorGoal(args.flag("--goal-prior-state")) } : null,
   });
   const firstPromptJson = args.flag("--first-prompt-json-file");
   const firstPrompt = args.flag("--first-prompt-file");
   if (firstPromptJson) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(firstPromptJson, "utf8")) as { content?: string | Json[] };
+      const parsed = JSON.parse(fs.readFileSync(firstPromptJson, "utf8")) as { content?: string | Json[]; text?: string };
       if (typeof parsed?.content === "string" || Array.isArray(parsed?.content)) host.firstPrompt = parsed.content;
+      if (typeof parsed?.text === "string") host.firstPromptText = parsed.text;
     } finally {
       try { fs.unlinkSync(firstPromptJson); } catch { /* best effort */ }
     }

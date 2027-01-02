@@ -31,6 +31,8 @@
 | [src/spawn-collect.ts](../../src/spawn-collect.ts) | event loopを止めない子process実行（`spawnSync`と同じ形の結果） | [native-runtime.md](native-runtime.md) |
 | [src/transcript-offset.ts](../../src/transcript-offset.ts) | 会話記録の最後の完全な行の位置（Stop hookと共有、依存なし） | [remote-terminal.md](remote-terminal.md) |
 | [src/transcript-read-cli.ts](../../src/transcript-read-cli.ts) | `aiterm-transcript-read` | [remote-terminal.md](remote-terminal.md) |
+| [src/completed-turns.ts](../../src/completed-turns.ts) | Claude Code以外の席の、答えの出た番（質問と回答）を会話記録から返す | [remote-terminal.md](remote-terminal.md) |
+| [src/harnesses/acp-goal.ts](../../src/harnesses/acp-goal.ts) | ACPの席のエージェント自身のgoalの読取りと操作 | [opencode-machine-adapter.md](opencode-machine-adapter.md) |
 | [src/transcript-read.ts](../../src/transcript-read.ts) | 完了済みturnまでの会話記録を読む | [remote-terminal.md](remote-terminal.md) |
 
 ## src/agent-activity.ts

@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readCompletedTranscript } from "./transcript-read.js";
-import { boundTerminalTarget, classifySshFailure, trustedSshArguments } from "./remote-terminal.js";
+import { boundTerminalTarget, classifySshFailure, TRANSCRIPT_CONVERSATION_RE, TRANSCRIPT_SCHEMAS, trustedSshArguments } from "./remote-terminal.js";
 import { remoteShell, sshInvocation, terminalCommand, terminalProgram } from "./remote.js";
 import { forwardRemoteSchema } from "./remote-contract.js";
 import { helperExecutable } from "./windows-exec.js";
@@ -29,7 +29,7 @@ export function transcriptFlags(args: string[]): string[] {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(session)) throw new Error("SESSION_INVALID: --session is required");
   const flags = ["--session", session];
   if (id !== undefined || offset !== undefined) {
-    if (!/^[0-9a-f-]{36}$/i.test(id ?? "") || !/^\d{1,15}$/.test(offset ?? "")) throw new Error("TRANSCRIPT_CURSOR_INVALID: --cursor-session and --offset go together");
+    if (!TRANSCRIPT_CONVERSATION_RE.test(id ?? "") || !/^\d{1,15}$/.test(offset ?? "")) throw new Error("TRANSCRIPT_CURSOR_INVALID: --cursor-session and --offset go together");
     flags.push("--cursor-session", id!, "--offset", offset!);
   }
   if (max !== undefined) {
@@ -56,7 +56,7 @@ async function run(args: string[]): Promise<{ line: string; code: number }> {
   const target = pinned ? null : boundTerminalTarget(flags[1]);
   if (!pinned && !target) {
     const id = option(flags, "--cursor-session"), max = option(flags, "--max-bytes");
-    return { line: JSON.stringify(readCompletedTranscript(flags[1], id ? { claudeSessionId: id, offset: Number(option(flags, "--offset")) } : null,
+    return { line: JSON.stringify(readCompletedTranscript(flags[1], id ? { conversationId: id, offset: Number(option(flags, "--offset")) } : null,
       max ? Number(max) : undefined)), code: 0 };
   }
   const reached = pinned ?? target!, command = terminalCommand(await remoteShell(reached), terminalProgram(["aiterm-remote-terminal", "transcript-read", ...flags]));
@@ -66,7 +66,7 @@ async function run(args: string[]): Promise<{ line: string; code: number }> {
   const line = (ssh.stdout ?? "").trim().split("\n").pop() ?? "";
   let parsed: { schema?: string } | null = null;
   try { parsed = JSON.parse(line); } catch { /* classified below */ }
-  if (parsed?.schema === "aiterm.transcript-read.v1") return { line, code: 0 };
+  if (TRANSCRIPT_SCHEMAS.includes(parsed?.schema)) return { line, code: 0 };
   if (parsed?.schema === ERROR) return { line, code: 2 };
   const failure = ssh.status === 255 ? classifySshFailure(ssh.stderr ?? "") : { code: "COMMAND_FAILED", message: "the transcript reader failed on the terminal" };
   return { line: JSON.stringify({ schema: ERROR, ...failure }), code: 2 };

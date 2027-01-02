@@ -50,6 +50,72 @@ Claude and Codex resume with the **saved** server set (`mergeResumeCallerServers
 
 A Codex stdio definition over a user http server is dropped here too. The `env_vars` equality check of the resume is unchanged. `antigravity-machine` replaces the caller-owned set with an explicit `mcp_config` ([adapter](antigravity-machine-adapter.md)). `grok-machine` and `cursor-machine` resume with the saved set and ignore `mcp_config`. Seats launched with a stdio server must not be resumed by an Aiterm below 0.70.193 (no downgrade).
 
+## Pre-approved caller servers (`approve`, Codex)
+
+Since 0.70.221 (`CALLER_APPROVE_MINIMUM_VERSION`).
+
+**Cause.** codex-cli 0.180.0 with `approval_policy=never` and a sandbox other than `danger-full-access` refuses an MCP tool call that needs approval ("MCP tool call requires approval, but approval policy is never"). With `mcp_servers.<name>.default_tools_approval_mode="approve"` the same call runs (reproduced by the BellTeam side with a stdio probe server). Aiterm writes the caller's server tables and gives the caller no way to say this.
+
+**Contract.** A server in `mcp_config` may carry `approve: true`:
+
+`{"mcpServers": {"bellteam": {"url": "...", "headers": {...}, "approve": true}}}`
+
+| Case | Result |
+|---|---|
+| `approve: true`, `codex-cli` or `codex-machine`, http or stdio | the server's `-c mcp_servers.<name>={...}` also carries `default_tools_approval_mode="approve"`, in all three table forms of `codexMcpOverrides` (http, stdio, relay over a user stdio server) |
+| omitted or `false` | nothing written, as today |
+| not a boolean | input refusal (`CODEX_MCP_CONFIG_UNSUPPORTED`) |
+| `approve` present on any other harness, Claude included | input refusal before the seat starts |
+| `approve: true` with `write_scope: "read-only"` (launch, or resume of such a seat) | input refusal, as `auto_approve`: the receipt would otherwise claim `enforced_read_only` over unprompted write tools |
+| entry dropped because the user's config defines the name | dropped whole; the user's server keeps the user's approval setting |
+| user's server replaced (`replace: true`) | approved; a per-tool `tools.<tool>.approval_mode` in the user's table still wins (Codex reads it first) |
+| resume | the saved caller file carries it; a resume `mcp_config` entry for a saved name replaces the whole entry, so an older seat gains it there and an entry without `approve` removes it |
+| fork | the fork's own `mcp_config`, same path; the folder write ban is unchanged |
+| `terminal` / `remote` below the release that adds it | `REMOTE_AITERM_TOO_OLD` before anything is sent; never stripped silently |
+
+**Unchanged.** Sandbox, `approval_policy`, approval of commands and file edits, the user's `config.toml` and the user's own servers.
+
+**Why not `auto_approve: true`.** On the ACP harnesses it means every native tool permission. Here only the named servers are approved. `codex-machine` also reports `effective.auto_approve` from `approval_policy=never`, so the same word would have two meanings on one seat.
+
+**Known limit.** The approval belongs to the launch. Changing a live `codex-machine` seat's `approvalPolicy` to `on-request` does not make the approved servers ask; that takes a resume whose entry has no `approve`.
+
+**Data flow.** `agent_launch.mcp_config` → `parseCallerMcp` (reads and checks the key) → `<session>.codex-caller-mcp.json` (0600) → `codexMcpOverrides` → `-c` of the TUI argv, which `codexMachineAgentArgv` reuses for the app-server. No new state and no new file: the key lives in the saved entry. An Aiterm below this release refuses a saved file that has the key (no downgrade, as for stdio servers).
+
+### Approve key: function diagram
+
+```mermaid
+flowchart LR
+  AL["index.ts agent_launch"] --> LR["index.ts launchRemoteAgent"]
+  AL --> RC["core.ts refuseCallerInput"]
+  LR --> CK["caller-mcp.ts checkCallerApprove"]
+  RC --> CK
+  RS["core.ts resume of a hibernated seat"] --> CK
+  RC --> CX["codex.ts codexMcpOverrides"]
+  CX --> PM["caller-mcp.ts parseCallerMcp"]
+```
+
+### Approve key: data flow
+
+```mermaid
+flowchart LR
+  MC["mcp_config entry approve"] --> CK["checkCallerApprove"]
+  CK -->|remote| VR["version requirement, then the terminal's agent_launch"]
+  CK -->|local| SF["session.codex-caller-mcp.json 0600"]
+  SF --> OV["codexMcpOverrides: default_tools_approval_mode"]
+  OV --> TUI["codex TUI argv and app-server argv"]
+```
+
+### Approve key: states
+
+```mermaid
+stateDiagram-v2
+  [*] --> checked: arguments read
+  checked --> refused: other harness, not boolean, read-only, terminal too old
+  checked --> saved: entry kept in the caller file
+  saved --> saved: resume with the entry replaced or unchanged
+  saved --> [*]: seat closed
+```
+
 ## 起動の途中の画面の状態遷移（`prepareAgentInput`、0.70.55・0.70.56）
 
 起動からpromptの1文字目までに、席の画面が取りうる状態と移り方。読むのは `waitAgentTuiReady`（画面の見本を取る）と `agentPaneObservation`（`state`・`reason`）、答えるのは各CLIの `*StartupAction`（`codex`・`claude`・`grok`・`antigravity`）。見本の間隔は `AGENT_TUI_READY_POLL_MS`（500 ms）、待ち時間は `ready_timeout`（既定30秒、`deadline`）。

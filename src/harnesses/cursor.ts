@@ -16,6 +16,7 @@ import {
   pollGate,
   AGENT_EVENT_MAX_BYTES,
   agentEventPath,
+  fileRecords,
   agentHarness,
   agentLineageFields,
   agentMetadataPath,
@@ -30,6 +31,7 @@ import {
   writeText0600,
 } from "../agent-shared.js";
 import { fileChanges, fileStamp } from "../machine-stream-wait.js";
+import type { CompletedTurn, ConversationTurns } from "../completed-turns.js";
 import { assertCallerEnv, checkCallerInput, readCallerText, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 import type {
   AgentDoneEvent,
@@ -373,6 +375,50 @@ export function cursorTranscriptText(
   const text = (completed.chunks.filter((chunk) => chunk.length > 0).at(-1) ?? []).join("\n");
   if (text.trim()) return text;
   return completed.located ? "" : null;
+}
+
+/** What was submitted, without what Cursor and the launch put around it. */
+function cursorUserText(meta: AgentMetadata, record: any): string {
+  const content = Array.isArray(record.message?.content) ? record.message.content : [];
+  const text = content.flatMap((part: any) => part?.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n")
+    .replace(/^<timestamp>[^<]*<\/timestamp>\s*/, "").replace(/^<user_query>\n?([\s\S]*?)\n?<\/user_query>\s*$/, "$1");
+  const preface = `${cursorLineagePreface(meta)}\n\n`;
+  // A turn of an earlier launch carries that launch's marker.
+  return text.startsWith(preface) ? text.slice(preface.length) : text.replace(/^<aiterm_subagent_context>[\s\S]*?<\/aiterm_subagent_context>\s*/, "");
+}
+
+/** The conversation's turns that ended with an answer, numbered like the completion cursor: by user records. Cursor writes no time. */
+export function cursorCompletedTurns(meta: AgentMetadata): ConversationTurns | null {
+  const transcript = cursorTranscript(meta);
+  const conversationId = transcript && cursorTranscriptSessionId(transcript);
+  return conversationId ? { conversationId, turns: cursorTurns(meta, transcript!) } : null;
+}
+
+function* cursorTurns(meta: AgentMetadata, transcript: string): Generator<CompletedTurn> {
+  let turnNumber = 0, asked: string[] = [], text: string[] = [], beforeTool: string[] = [];
+  const finished = (answer = text): CompletedTurn[] => {
+    const user = asked.filter(Boolean).join("\n\n"), assistant = answer.join("\n");
+    if (!user || !assistant.trim()) return [];
+    asked = [];
+    return [{ turnNumber, user, assistant }];
+  };
+  for (const record of fileRecords(transcript)) {
+    if (record.role === "user") {
+      // The next turn replaces the end record of the one before it. Text a tool call followed is no answer: this message came during the turn.
+      yield* finished();
+      turnNumber++;
+      asked.push(cursorUserText(meta, record));
+      text = []; beforeTool = [];
+    } else if (record.role === "assistant" && Array.isArray(record.message?.content)) {
+      for (const part of record.message.content) {
+        if (part?.type === "text" && typeof part.text === "string") text.push(part.text);
+        else if (part?.type === "tool_use") { if (text.length > 0) beforeTool = text; text = []; }
+      }
+    } else if (record.type === "turn_ended") {
+      if (record.status === "success") yield* finished(text.length > 0 ? text : beforeTool);
+      asked = []; text = [];
+    }
+  }
 }
 
 export function createCursorAgentMetadata(

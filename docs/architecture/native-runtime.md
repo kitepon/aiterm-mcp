@@ -139,6 +139,43 @@ stateDiagram-v2
 
 どの断りも終端で、再送はしない。保存する状態は無く、再起動後は次の呼び出しが読み直す。
 
+## 打鍵前のpane ttyの回復（POSIX）
+
+`ensureAgentOwnsPaneInput` はagentへ打鍵する前に、agentがpane ttyの前面でrawで読める状態にする。起動中のCLIはまだ自分のmodeを設定しておらずttyはcookedなので、この回復は起動でも走る。`stty raw` は出力処理（`opost`）も切り、CLIはそれを戻さない（Nodeのraw modeは `opost` を設定しない）ので、改行が行頭へ戻らず再描画が古い行を残す。そのため入力側だけを変え、`opost` は残す（`stty raw -echo opost`、指定は順に効くので `raw` の後）。
+
+### 打鍵前の回復の機能
+
+```mermaid
+flowchart LR
+  S[送信・起動の最初のprompt] --> E[ensureAgentOwnsPaneInput]
+  E -->|agentが背面・停止| F[fgで前面へ戻す]
+  E -->|ttyがcooked| R["stty raw -echo opost"]
+  E -->|toolの子shellが前面| N[何もしない]
+  F --> R
+```
+
+### 打鍵前の回復のデータの流れ
+
+```mermaid
+flowchart LR
+  T[tmux server] -->|pane_tty| E[ensureAgentOwnsPaneInput]
+  P[ps -t tty] -->|前面process| E
+  Q[stty -a] -->|icanon・echo| E
+  E -->|"raw -echo opost"| K[pane tty]
+  E -->|回復の記録| S[送信の受け取り pane_input_recovery]
+```
+
+### 打鍵前の回復の状態遷移（tty）
+
+```mermaid
+stateDiagram-v2
+  [*] --> cooked: CLIが起動中
+  cooked --> raw出力処理あり: stty raw -echo opost
+  cooked --> raw出力処理あり: CLI自身のraw mode
+  raw出力処理あり --> cooked: 子processがcookedへ戻す
+  raw出力処理あり --> [*]
+```
+
 ## 環境・GUI・起動とcleanup
 
 tmux clientのUTF-8 localeが未指定/C/POSIXの時だけLC_CTYPEを補い、明示charset設定は維持する。AITERMの自席名札/TMUX値は新sessionへ継がせず、そのcallerの環境をsessionへ写す。既serverのglobal環境自体を入れ替えない。一時的なupdate-environmentをnew-session command queue内で戻し、途中失敗時も解除する。
@@ -286,6 +323,37 @@ Limits: after the first text, a Cursor or Grok seat can still wait for its scree
 Tests: a `ps` that never answers: the send succeeds with one 10 s wait in total; the limit during the queue, the resume, the ready wait and `before_send`: `not_started` and an unchanged input file; a cancel in each of them; the limit after the first text: ignored; the next send after an expired one is delivered once; the relay passes the remaining time, refuses at zero, and never answers `not_started` once the terminal has the call, even past its own limit; the event loop blocked past the limit right before the last gate: nothing is written; many fast table reads, then a harness that exits before the paste: refused; a send that expires during `before_send`: the resend is not refused with `PARENT_RESULT_PENDING`; an unknown table at a limit dialog: `AGENT_SEND_BUSY`; `pty_observe` answers within 30 s.
 
 The shared `process-start.ts` birth reader gives the bundled Windows helper (`native/process-start`, no PowerShell) a default 10000 ms per read, retaining explicit caller deadlines; the batched macOS/BSD `/bin/ps` read has the same 10000 ms default, and Linux reads `/proc` without a deadline; the once-per-send birth comparison on macOS bounds its `ps` to 1000 ms (`readProcessStartsAsync`); the synchronous reader remains for paths outside send, read, observe, list, launch and resume. It still returns null for unreadable identities. Managed creation and verification follow the [launch identity contract](launch-identity-input.md): a missing identity is distinct from a known replacement, and neither authorizes an operation on an unproven target.
+
+## Leaving after the client is gone
+
+The MCP process leaves once its client is gone: 2 s after stdout closes or fails, or after stdin ends and the answers are written (15 s at most). It does not leave while a terminal is being created for a launch or a resume (`withNativeSessionCreation`): first the CLI is typed or the creation is rolled back (a resume also finishes), so no empty shell stays. An abandoned `agent_wait` does not hold the process. There is no signal handler and no sweeper: a killed process leaves what it had.
+
+### Leaving function
+
+```mermaid
+flowchart LR
+  L[stdin ends / stdout closes or fails] --> C[closeNow: close the server, 2 s] --> Q{creation unsettled}
+  Q -->|yes| W[wait for it] --> Q
+  Q -->|no| X[exit]
+```
+
+### Leaving data flow
+
+```mermaid
+flowchart LR
+  N[withNativeSessionCreation] -->|promise of a creation still running| S[unsettled set] --> E[closeNow exit check]
+```
+
+### Leaving state
+
+```mermaid
+stateDiagram-v2
+  [*] --> Serving
+  Serving --> Leaving: client gone
+  Leaving --> Holding: grace over, creation unsettled
+  Holding --> Leaving: creations settled
+  Leaving --> [*]: grace over, none unsettled
+```
 
 ## 表示縮約
 
@@ -445,4 +513,35 @@ stateDiagram-v2
   Reading --> Unknown: spawn error, timeout, non-zero exit or broken JSON (never "exited")
   Read --> [*]
   Unknown --> [*]
+```
+
+### Windows pane foreground: psmux does not name it (0.70.221)
+
+Cause (CI run 53224316805): psmux 3.3.8 answers `#{pane_current_command}` by walking a machine-wide process snapshot by parent PID with no birth check. A new `bash.exe` that got a recycled PID is read as the older survivor that still names that PID as its parent, for as long as that survivor lives. Aiterm now asks psmux only for `#{pane_pid}` (no process scan in the server) and walks one `aiterm-process-start.exe --foreground` read: every live process (threads > 0, birth known) from the system list alone, with no `OpenProcess`, so elevated and other users' processes are in it. `windowsForegroundName` takes, below `pane_pid`, the child with the latest birth (ties: higher pid) that was born no earlier than its parent and is not console plumbing (`conhost`, `openconsole`, `csrss`, `dwm`, `services`, `svchost`, `wininit`, `winlogon`, `runtimebroker`), down to the leaf (depth 64). An empty or non-positive `pane_pid`, a failed or late helper read, or a `pane_pid` not in the list gives `""`, never a guessed shell.
+
+#### Windows pane foreground: functions
+
+```mermaid
+flowchart LR
+  L["listNativeSessionRows / paneCurrentCommand / paneShellForSubmission"] -->|"#{pane_pid}"| P[psmux]
+  L --> T["windowsPaneForegrounds: one --foreground read"] --> W[windowsForegroundName] --> F["foreground name"]
+```
+
+#### Windows pane foreground: data flow
+
+```mermaid
+flowchart LR
+  pid["pane_pid"] --> W[windowsForegroundName]
+  rows["--foreground rows: pid, parent_pid, create (FILETIME), name"] --> W
+  W --> name["lowercase name without .exe; empty when pane_pid is not in the table"]
+```
+
+#### Windows pane foreground: state
+
+```mermaid
+stateDiagram-v2
+  [*] --> Level: pane_pid found
+  Level --> Level: a genuine non-plumbing child exists (depth below 64)
+  Level --> [*]: no such child: this process's name
+  [*] --> [*]: pane_pid absent: empty
 ```

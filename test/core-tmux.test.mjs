@@ -167,12 +167,13 @@ test("ensureAgentOwnsPaneInput: cooked ttyをrawにしても出力処理(opost)�
   const session = "selftest_raw_opost";
   core.openSession(session);
   try {
-    // A link named cursor-agent: macOS reports the executable's name (pbi_comm), not argv[0], so `exec -a` is not enough.
+    // The link makes ps's command column say cursor-agent on both OSes. macOS's #{pane_current_command} is the resolved
+    // target's name (sleep), Linux's the link's.
     const sleepPath = spawnSync("sh", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
     const agentLink = path.join(fs.mkdtempSync(path.join(process.env.TMPDIR, "cursor-agent-")), "cursor-agent");
     fs.symlinkSync(sleepPath, agentLink);
     core.send(session, `'${agentLink}' 30`, { force: true });
-    assert.ok(await waitForForeground(session, "cursor-agent"));
+    assert.ok(await waitForForeground(session, process.platform === "darwin" ? "sleep" : "cursor-agent"));
     assert.deepEqual(await core.ensureAgentOwnsPaneInput(session, "cursor"), ["stty_raw"]);
     const socket = path.join(SOCKDIR, "claude.sock");
     const tty = spawnSync("tmux", ["-S", socket, "display-message", "-p", "-t", `=${session}:`, "#{pane_tty}"], { encoding: "utf8" }).stdout.trim();

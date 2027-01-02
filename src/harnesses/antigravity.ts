@@ -11,9 +11,10 @@ import { checkedCatalog, catalogInvalid, catalogUnavailable, type AgentModelCata
 import { runAgentControlCommand } from "../agent-resolver.js";
 import { liveNodeExecutable } from "../live-node.js";
 import { powershellInvocation } from "../windows-powershell.js";
-import { agentEventPath, agentLineageFields, agentsDir, createEmpty0600, writeText0600, readFileRange, safeStatSize, shq, writeAgentMetadata, writeJson0600, type AgentMetadata, type AgentLineageContext, type InitialPromptState, type HarnessPaneObservation, type AgentDoneEvent, type StartupAction } from "../agent-shared.js";
+import { agentEventPath, agentLineageFields, agentsDir, createEmpty0600, writeText0600, readFileRange, fileRecords, safeStatSize, shq, writeAgentMetadata, writeJson0600, type AgentMetadata, type AgentLineageContext, type InitialPromptState, type HarnessPaneObservation, type AgentDoneEvent, type StartupAction } from "../agent-shared.js";
 import { assertCallerEnv, checkCallerInput, resolveCallerHeader, resolveStdioEnv, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 import { authUrl, type AgentAuthPane, type AgentAuthStatus } from "../agent-auth.js";
+import type { CompletedTurn, ConversationTurns } from "../completed-turns.js";
 
 // The rows of `agy models` (effort-specific IDs). The TUI takes only these; agent_models lists ACP families instead.
 export function antigravityCatalog(stdout: string): AgentModelCatalog {
@@ -370,6 +371,37 @@ export function antigravityTranscriptText(meta: AgentMetadata, done: AgentDoneEv
   if (body.conversation_id !== done.vendor_session_id || `${body.user_step}-${body.execution}` !== done.turn_id || Buffer.byteLength(body.text) !== done.result_bytes
     || createHash("sha256").update(body.text).digest("hex") !== done.result_digest) throw new AitermError("ANTIGRAVITY_RESULT_MISMATCH", 2);
   return body.text;
+}
+
+/** The conversation's turns that ended with an answer, numbered by the step of their last message. */
+export function antigravityCompletedTurns(meta: AgentMetadata): ConversationTurns | null {
+  const binding = antigravityBinding(meta);
+  return binding && { conversationId: binding.conversation_id, turns: antigravityTurns(meta, binding.transcript) };
+}
+
+function* antigravityTurns(meta: AgentMetadata, transcript: string): Generator<CompletedTurn> {
+  let turnNumber = 0, asked: string[] = [], answer: { text: string; at: unknown } | null = null;
+  const finished = (): CompletedTurn[] => {
+    const user = asked.filter(Boolean).join("\n\n");
+    if (!user || !answer) return [];
+    asked = [];
+    return [{ turnNumber, user, assistant: answer.text, ...(typeof answer.at === "string" ? { completedAt: answer.at } : {}) }];
+  };
+  for (const record of fileRecords(transcript)) {
+    if (record.type === "USER_INPUT" && Number.isSafeInteger(record.step_index) && typeof record.content === "string") {
+      yield* finished();
+      turnNumber = record.step_index + 1; // a cursor of 0 is the beginning
+      asked.push(/^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/.exec(record.content)?.[1] ?? record.content);
+      answer = null;
+    } else if (record.type === "PLANNER_RESPONSE") {
+      // A response that calls a tool goes on.
+      answer = record.status === "DONE" && typeof record.content === "string" && record.content.trim() && !record.tool_calls?.length
+        ? { text: record.content, at: record.created_at } : null;
+    }
+  }
+  // Nothing in the transcript says that the last turn has ended: the Stop hook does.
+  for (const done of fileRecords(meta.event_file))
+    if (done.type === "agent_done" && done.done_status === "turn_done" && String(done.turn_id).startsWith(`${turnNumber - 1}-`)) { yield* finished(); return; }
 }
 
 export function antigravityTurn(file: string, requireAnswer: boolean): { user_step: number; text: string } {

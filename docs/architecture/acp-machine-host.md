@@ -35,6 +35,10 @@ host ─ state derived from events ─> <launch>.acp-machine-state.json ─> acp
 - **ACP v1 中断**：明示的な `cancel` control を受けたら、まず未送信キュー（`this.queue`）を空にして各破棄プロンプトの `prompt_completed`（`stop_reason: "cancelled"`・`rpc_id: null`・`prompt_id: entry.uuid`）をストリームへ記録し、キャンセル後に古いキューが子プロセスへ流れ出さないようにする。in-flight の prompt があれば `session/cancel` 通知を送り、さらに ACP v1 仕様どおり未回答の `session/request_permission` すべてに `{ outcome: { outcome: "cancelled" } }` を返して `pending` から外し、元の `session/prompt` の終端応答を待つ。キューのみ破棄した場合も `cancelled: true` と `dropped_queued` を返す。応答の `prompt_id` は最新の in-flight prompt。取り消された応答も下の状態遷移どおりにまとめる。
 - **子プロセス終了時の整理**：子プロセス終了（`onChildExit`）時は、まず待機中でない steer の連なりを後続へまとめ、残った in-flight を送信順に `transport_error: true` で完了させる。続けて未送信キュー（`this.queue`）の各プロンプトも `prompt_completed`（`is_error: true`・`transport_error: true`・`rpc_id: null`・`prompt_id: entry.uuid`）として記録し、待機中の steer observer がタイムアウトまで残らないようにする。
 
+## エージェント自身の goal（`--goal-command <命令> --goal-meta <鍵>`）
+
+driver の値 `goal` がある席だけで働く（今は OpenCode だけ）。goal の仕事は prompt の外で走り、`session/cancel` が効かない。host は、押し出された goal が `active` で prompt が走っていない時に `session/prompt`（`prompt: []`）を1本送って、その仕事を普通の番にする。命令の成功は番の終わりではなく、続いて押し出される状態を待ち、打たれた行の ID をその番へ渡す。待ちに時間切れは無く、状態・cancel・子プロセス終了のどれかで終わる。`session/load` の後は命令を引数なしで1度送って状態を読み、番として記録しない。前の起動が最後に知っていた goal は `--goal-prior-state` の state file から読む。動作の表と実測は [OpenCode](opencode-machine-adapter.md#goal)。
+
 ## `_session/steering` の差し込みの帰属
 
 この呼び出しの応答は受付で、番の終わりではない。番の終わりは走っている `session/prompt` の応答だけが表す。host は差し込みを走っている prompt の連なりに持ち、完了時に `session/prompt` で差し込む席と同じ形で記録する：`prompt_id` は最後に読まれた差し込み、`superseded_prompt_ids` は番を始めた prompt からの送信順。`active_prompt_id` も最後の差し込みを指す。

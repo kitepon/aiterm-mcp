@@ -106,8 +106,9 @@ function serve(): void {
     try { return await bound().call(name, args, { private: priv, timeoutMs }) as any; } catch (error) { return fail(error); }
   });
   server.registerTool("remote_terminal_transcript_read", {
-    description: "Completed native transcript lines from a cursor",
-    inputSchema: { sessionName: z.string(), cursor: z.object({ claudeSessionId: z.string(), offset: z.number().int() }).strict().nullable(), maxBytes: z.number().int().positive().optional() },
+    description: "Completed native transcript lines (Claude Code) or completed turns (any other harness) from a cursor",
+    inputSchema: { sessionName: z.string(), cursor: z.union([z.object({ claudeSessionId: z.string(), offset: z.number().int() }).strict(),
+      z.object({ conversationId: z.string(), offset: z.number().int() }).strict()]).nullable(), maxBytes: z.number().int().positive().optional() },
   }, guarded(args => bound().transcriptRead(args)));
   server.registerTool("remote_terminal_wait", {
     description: "Run the terminal's aiterm-wait for a receipt's wait_process; cancel the request to stop",
@@ -222,7 +223,7 @@ export function main(args: string[]): void {
   if (command === "trust-confirm") return oneShot(() => confirmHostKey(option(rest, "--ref") ?? "", option(rest, "--fingerprint") ?? ""), "aiterm.remote-binding-error.v1");
   if (command === "transcript-read") return oneShot(() => {
     const id = option(rest, "--cursor-session"), offset = option(rest, "--offset"), max = option(rest, "--max-bytes");
-    return readCompletedTranscript(option(rest, "--session") ?? "", id ? { claudeSessionId: id, offset: Number(offset) } : null, max ? Number(max) : undefined);
+    return readCompletedTranscript(option(rest, "--session") ?? "", id ? { conversationId: id, offset: Number(offset) } : null, max ? Number(max) : undefined);
   }, "aiterm.transcript-read-error.v1");
   process.stderr.write(USAGE);
   process.exit(64);

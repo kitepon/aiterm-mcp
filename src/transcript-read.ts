@@ -1,8 +1,9 @@
-// C7 native transcript read on the terminal (remote-terminal.md R9). Lines are returned only up to the
-// offset the Claude Stop hook recorded for the latest completed turn, never the unfinished tail.
+// C7 transcript read on the terminal (remote-terminal.md R9): a Claude Code seat's native lines, up to the offset its Stop hook
+// recorded for the latest completed turn and never the unfinished tail; any other seat's completed turns (completed-turns.ts).
 import * as fs from "node:fs";
 import { AitermError } from "./errors.js";
 import { loadAgentMetadata } from "./agent-metadata-reader.js";
+import { readCompletedTurns, type TurnsCursor, type TurnsReadResult } from "./completed-turns.js";
 
 export interface TranscriptCursor { claudeSessionId: string; offset: number }
 export interface TranscriptReadResult {
@@ -30,11 +31,11 @@ function latestCompletion(eventFile: string, vendorSessionId: string): { path: s
   return found;
 }
 
-export function readCompletedTranscript(sessionName: string, cursor: TranscriptCursor | null, maxBytes = DEFAULT_MAX): TranscriptReadResult {
+export function readCompletedTranscript(sessionName: string, cursor: TurnsCursor | null, maxBytes = DEFAULT_MAX): TranscriptReadResult | TurnsReadResult {
   const meta = loadAgentMetadata(sessionName);
-  if (meta.kind !== "claude" || !meta.vendor_session_id)
-    throw new AitermError("TRANSCRIPT_UNSUPPORTED: only Claude Code seats have a native transcript cursor", 2);
-  return readTranscriptRange(meta.event_file, meta.vendor_session_id, cursor, maxBytes);
+  if (meta.kind !== "claude") return readCompletedTurns({ ...meta, kind: meta.kind }, cursor, maxBytes);
+  if (!meta.vendor_session_id) throw new AitermError("TRANSCRIPT_UNAVAILABLE: the seat has no conversation yet", 2);
+  return readTranscriptRange(meta.event_file, meta.vendor_session_id, cursor && { claudeSessionId: cursor.conversationId, offset: cursor.offset }, maxBytes);
 }
 
 export function readTranscriptRange(eventFile: string, id: string, cursor: TranscriptCursor | null, maxBytes = DEFAULT_MAX): TranscriptReadResult {

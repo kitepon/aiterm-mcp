@@ -61,12 +61,13 @@ import { launchEnvValue, privateEnvValue } from "./private-env.js";
 import { applyCallerPrecedence, mergeResumeCallerServers, stdioEnvRefs, type CallerMcpPrecedence } from "./harnesses/caller-mcp.js";
 import { fileURLToPath } from "node:url";
 import * as rtk from "./rtk.js";
-import { manageClaudeAgentGoal, manageGrokAgentGoal, type AgentGoalWireResult } from "./agent-goal-native-result.js";
+import { manageClaudeAgentGoal, manageGrokAgentGoal, manageNativeGoal, type AgentGoalWireResult } from "./agent-goal-native-result.js";
 import {grokCurrentSessionOwner,readFreshGrokGoal,readSavedGrokGoal,clearGrokGoal,grokGoalClearReady} from './harnesses/grok-goal.js';
 import {nativeGoalClickBytes} from './agent-goal-ui.js';
 import { observeClaudeGoalRows, clearClaudeGoal, setClaudeGoalObjective, claudeCurrentSessionOwner } from "./harnesses/claude-goal.js";
 import { AgentGoalNotIssuedError, manageAgentGoal, type AgentGoalInput, type AgentGoalResult, type GoalTarget } from "./agent-goal.js";
 import { withCodexGoal } from "./harnesses/codex-goal.js";
+import { changeAcpGoal, readAcpGoal } from "./harnesses/acp-goal.js";
 import { configureWithPausedGoal } from "./configure-goal.js";
 import { initializeAgentActivity, recordAgentInput, recordAgentTurnEnd, readAgentActivity, agentActivityPath, type AgentActivity } from "./agent-activity.js";
 import { checkIdleSeat, decideIdleSeat, idleMinutes, type IdleSeatSnapshot, type IdleCheckResult } from "./agent-idle.js";
@@ -7031,16 +7032,17 @@ export async function authenticateAgent(kind: AgentKind, options: {
   if (options.action === "logout") {
     if (options.session_id !== undefined)
       throw new AitermError("AGENT_AUTH_LOGOUT_REJECTED: session_id cannot be specified for logout.", 2);
-    if (!adapter.logout) throw new AitermError(`AGENT_AUTH_LOGOUT_REJECTED: logout is not available for ${agentHarness(kind)}. Nothing was run.`, 2);
+    const provider = signInProvider();
     const cwd = options.cwd ?? process.cwd();
     if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new AitermError("Specify cwd as the absolute path of an existing directory.", 2);
     const bin = resolveAgentBin(kind);
     if (!bin) return result("failed", null, `The official CLI of ${agentLabel(kind)} was not found.`);
     const env = rootEnv(process.env);
     if (kind !== "antigravity") {
-      const ran = await runAgentControlCommand(bin, adapter.logout, { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+      const ran = typeof adapter.logout === "function" ? await adapter.logout(bin, cwd, env, provider!)
+        : await runAgentControlCommand(bin, adapter.logout, { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
       if (ran.error) return result("failed", null, `Cannot run the official logout of ${agentLabel(kind)}.`);
-      const checked = await authStatus(kind, bin, cwd, env);
+      const checked = await authStatus(kind, bin, cwd, env, provider);
       if (checked.status === "unauthenticated") return result("blocked", null, checked.message ?? `Logged out of ${agentLabel(kind)}.`);
       if (ran.status !== 0) return result("failed", null, `The official logout of ${agentLabel(kind)} failed.`);
       return result("failed", null, checked.status === "failed" ? checked.message : `Still authenticated after the official logout of ${agentLabel(kind)}.`);
@@ -7049,7 +7051,7 @@ export async function authenticateAgent(kind: AgentKind, options: {
     if (before.status === "unauthenticated") return result("blocked", null, before.message ?? "Antigravity CLI is already logged out.");
     if (before.status === "failed") return result("failed", null, before.message);
     // agy 1.6.1+ has an official `logout`; only an agy that does not know the subcommand needs the TUI /logout below.
-    const direct = await runAgentControlCommand(bin, adapter.logout, { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+    const direct = await runAgentControlCommand(bin, adapter.logout as string[], { kind, cwd, env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
     const unsupported = !direct.error && direct.status !== 0
       && /unknown (sub)?command|unrecognized (sub)?command|no such (sub)?command|invalid (sub)?command|unknown (argument|option)|unexpected argument|not a valid (sub)?command|usage:/i
         .test(`${direct.stdout ?? ""}\n${direct.stderr ?? ""}`);
@@ -8191,6 +8193,18 @@ async function agentGoalInContext(input: AgentGoalInput, origin: "user" | "autom
     }, origin);
     return input.action === "inspect" ? run() : withAgentSendLock(input.session_id, run);
   }
+  const acpGoalDriver = machineSeatDriver(tryLoadAgentMetadata(input.session_id));
+  if (harness && acpGoalDriver?.harness === harness && acpGoalDriver.acp?.goal) {
+    const meta = () => { const now = loadAgentMetadata(input.session_id); if (now.launch_id !== input.launch_id) throw new Error("generation_replaced"); return now; };
+    const run = () => manageNativeGoal(input, { harnesses: [harness], resolve: resolveShared,
+      read: async () => readAcpGoal(meta()),
+      setObjective: (_target, objective, action) => changeAcpGoal(meta(), action, objective),
+      pause: () => changeAcpGoal(meta(), "pause"),
+      resume: () => changeAcpGoal(meta(), "resume"),
+      clear: () => changeAcpGoal(meta(), "clear"),
+    }, origin);
+    return input.action === "inspect" ? run() : withAgentSendLock(input.session_id, run);
+  }
   const run = () => manageAgentGoal(input, { resolve: resolveShared,
     ...(expectedGoal ? { beforeMutation: (current: import("./agent-goal.js").NativeGoal | null) => JSON.stringify(current) === JSON.stringify(expectedGoal) } : {}),
     connect: (target, callback) => target.harness === "codex-machine" ? withCodexMachineGoal(loadAgentMetadata(input.session_id), (request, supported, fields) => callback((method, params) => {
@@ -8225,11 +8239,14 @@ export async function pauseAgentGoalForStop(target: { session_id: string; launch
   const before = await agentGoal({ ...input, action: "inspect" });
   if (before.availability !== "available") return { status: before.availability, reason: before.reason };
   if (before.goal === null) return { status: "no_goal" };
-  if (before.schema === "aiterm.agent-goal-result.v2") return {status:"unsupported",reason:"native_goal_pause_unsupported"};
-  if (before.goal?.status === "paused" || before.goal?.status === "complete") return { status: "already_inactive" };
-  if (before.goal?.status !== "active") return { status: "unavailable", reason: "goal_not_explicitly_paused" };
+  const goalStatus = (result: AgentGoalWireResult): string | undefined =>
+    result.schema === "aiterm.agent-goal-result.v1" ? result.goal?.status : result.goal && "status" in result.goal.native ? result.goal.native.status : undefined;
+  // Not read since a load: a loaded goal stands still until something is pushed.
+  if (before.reason === "native_goal_state_unread" || goalStatus(before) === "paused" || goalStatus(before) === "complete") return { status: "already_inactive" };
+  if (!before.capabilities.pause) return {status:"unsupported",reason:"native_goal_pause_unsupported"};
+  if (goalStatus(before) !== "active") return { status: "unavailable", reason: "goal_not_explicitly_paused" };
   const result = await agentGoal({ ...input, action: "pause", expected_thread_id: before.binding!.thread_id }, "user");
-  if (result.outcome === "applied" && result.readback === "confirmed" && result.schema === "aiterm.agent-goal-result.v1" && result.goal?.status === "paused") return { status: "paused" };
+  if (result.outcome === "applied" && result.readback === "confirmed" && goalStatus(result) === "paused") return { status: "paused" };
   return { status: result.availability === "unsupported" || result.outcome === "unsupported" ? "unsupported" : result.outcome === "outcome_unknown" ? "outcome_unknown" : "unavailable", reason: result.reason };
 }
 
@@ -8278,6 +8295,10 @@ export async function configureAgent(
             invalidated = true;
           }
           beforeChange();
+        }).catch(error => {
+          // The CLI refused the first change: the saved settings still are the seat's.
+          if (invalidated && error?.settingsKept === true) writeAgentResumeTemplate(current, saved!);
+          throw error;
         });
         if (!result) return null;
         const { acp_readback, ...receipt } = result;
@@ -8403,6 +8424,7 @@ type ConfigureReceiptWithReadback = AgentConfigureResult & {
 async function configureAcpSeat(name: string, meta: AgentMetadata, want: AcpSettings, beforeChange: () => void): Promise<ConfigureReceiptWithReadback | null> {
   const harness = agentHarness(meta), noFast = want.fast === true ? harnessRefusal(harness, "fast") : null;
   if (noFast) throw new FastModeError("FAST_MODE_NOT_SUPPORTED", `${noFast} Settings were not changed.`);
+  let accepted = false;
   const result = await machineSeatDriver(meta)!.acp!.configure(want, {
     meta,
     idle() {
@@ -8415,8 +8437,10 @@ async function configureAcpSeat(name: string, meta: AgentMetadata, want: AcpSett
       beforeConfigurationEffect();
       const [item] = appendAcpInput(meta, [{ type: "control", request }]);
       const answer = await waitAcpControlReply(meta, item.request_id!, offset);
-      if (answer.ok !== true) throw new AitermError(`${meta.kind.toUpperCase()}_ACP_CONFIG_REFUSED: ${kindRow(meta.kind).name} did not accept ${
-        request.subtype === "set_model" ? `model=${request.modelId}` : `${request.configId}=${request.value}`} (${JSON.stringify(answer).slice(0, 200)}).`, 2);
+      if (answer.ok !== true) throw Object.assign(new AitermError(`${meta.kind.toUpperCase()}_ACP_CONFIG_REFUSED: ${kindRow(meta.kind).name} did not accept ${
+        request.subtype === "set_model" ? `model=${request.modelId}` : `${request.configId}=${request.value}`} (${JSON.stringify(answer).slice(0, 200)}).`, 2),
+        { settingsKept: !accepted });
+      accepted = true;
       const reported = (answer.result as { configOptions?: unknown } | undefined)?.configOptions;
       return Array.isArray(reported) ? reported : null;
     },
@@ -9170,7 +9194,7 @@ function prepareWorkingAgentResume(meta: AgentMetadata): AgentLifecycle {
     if (native.state !== "known" || native.sessions.some(row => row.session_id === meta.aiterm_session)) throw unavailable();
   };
   const { without } = harnessRow(harnessOf(meta));
-  if (without.resume !== undefined || without.vanished_resume !== undefined || readAgentResumeAttempt(meta)) throw unavailable();
+  if (without.resume !== undefined || readAgentResumeAttempt(meta)) throw unavailable();
   absent();
   const template = readAgentResumeTemplate(meta);
   if (meta.kind === "codex" && (!meta.vendor_session_id || !template?.model || !template.reasoning_effort)) {
@@ -9489,7 +9513,7 @@ async function resumeAgentInLock(name: string, readyTimeout?: number, claudeRoot
   if (recipe.fast) {
     if (recipe.kind === "claude") {
       if (await assertClaudeFastSupported(recipe.executable, recipe.cwd, recipe.model, "本文は送信していません。", controlEnv)) throw uncertain();
-    } else await assertCodexFastSupported(recipe.executable, recipe.configuration_root, recipe.model, "本文は送信していません。", controlEnv);
+    } else if (recipe.kind === "codex") await assertCodexFastSupported(recipe.executable, recipe.configuration_root, recipe.model, "本文は送信していません。", controlEnv);
   }
   const lineage: AgentLineageContext = { agentRole: "subagent", parentSessionId: previous.parent_session_id!,
     delegationDepth: previous.delegation_depth!, lineage: previous.lineage!, delegationAllowed: true };
@@ -11144,7 +11168,7 @@ export async function openAgentWithInitialPrompt(
         const expectedEnv = [...Object.keys(recipe.environment), ...recipeSecretNames(recipe).filter(key => !retiredHeaders.has(key)),
           ...(opts.env_vars ?? []).filter(key => newHeaderSecrets.has(key))];
         if (kind !== previous.kind || sourceSessionId !== null
-          || (recipe.harness === "antigravity-machine" && opts.harness === "antigravity-cli")
+          || (recipe.harness !== undefined && opts.harness && harnessRow(opts.harness).without.resume !== undefined)
           || (opts.allowed_providers != null && !replacement)
           || (opts.model != null && opts.model.trim() !== recipe.model)
           || (opts.reasoning_effort != null && opts.reasoning_effort.trim() !== recipe.reasoning_effort)

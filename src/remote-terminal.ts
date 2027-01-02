@@ -25,6 +25,11 @@ import { helperExecutable } from "./windows-exec.js";
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string };
 
+/** The result schemas a reader on a terminal may answer with. */
+export const TRANSCRIPT_SCHEMAS: readonly unknown[] = ["aiterm.transcript-read.v1", "aiterm.transcript-turns.v1"];
+/** A conversation as its reader named it: a UUID, a launch ID or a harness's own ID. */
+export const TRANSCRIPT_CONVERSATION_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
 export class RemoteTerminalError extends Error {
   constructor(readonly code: string, message: string, readonly action?: string) { super(`${code}: ${message}`); }
 }
@@ -356,6 +361,8 @@ const CLASSIFY: Record<RemoteCliKind, (code: number | null, stdout: string, stde
   cursor: (code, out, err) => { const t = `${out}\n${err}`;
     return /not logged in|unauthenticated|sign in/i.test(t) ? false : /unable to fetch user details/i.test(t) ? null : code === 0 ? true : null; },
   antigravity: (code, out, err) => code === 0 && /^\S+\t.+/m.test(out) ? true : /Please sign in to view available models/.test(err) ? false : null,
+  // A key in the environment is no saved sign-in, as for agent_auth.
+  opencode: (code, out) => { const rows = readJson(out); return code !== 0 || !Array.isArray(rows) ? null : rows.some(row => row?.connections?.some?.((c: any) => c?.type === "credential")); },
 };
 
 /** Version of a CLI: on PATH, else in its installer's place (a login shell may not have that on PATH yet). */
@@ -543,13 +550,14 @@ export class RemoteTerminalConnection extends EventEmitter {
     return execSsh(sshArguments(this.b, this.socket, this.identity, terminalCommand(this.shell, script)), sshEnvironment(), timeoutMs, signal);
   }
 
-  async transcriptRead(input: { sessionName: string; cursor: { claudeSessionId: string; offset: number } | null; maxBytes?: number }): Promise<unknown> {
+  async transcriptRead(input: { sessionName: string; cursor: { claudeSessionId: string; offset: number } | { conversationId: string; offset: number } | null; maxBytes?: number }): Promise<unknown> {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.sessionName)) throw new RemoteTerminalError("SESSION_INVALID", "invalid session name");
     const parts = ["transcript-read", "--session", input.sessionName];
     if (input.cursor) {
-      if (!/^[0-9a-f-]{36}$/i.test(input.cursor.claudeSessionId) || !Number.isSafeInteger(input.cursor.offset) || input.cursor.offset < 0)
+      const id = "claudeSessionId" in input.cursor ? input.cursor.claudeSessionId : input.cursor.conversationId;
+      if (!TRANSCRIPT_CONVERSATION_RE.test(id) || !Number.isSafeInteger(input.cursor.offset) || input.cursor.offset < 0)
         throw new RemoteTerminalError("TRANSCRIPT_CURSOR_INVALID", "invalid cursor");
-      parts.push("--cursor-session", input.cursor.claudeSessionId, "--offset", String(input.cursor.offset));
+      parts.push("--cursor-session", id, "--offset", String(input.cursor.offset));
     }
     if (input.maxBytes !== undefined) {
       if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 1) throw new RemoteTerminalError("TRANSCRIPT_MAX_INVALID", "invalid maxBytes");
@@ -559,7 +567,7 @@ export class RemoteTerminalConnection extends EventEmitter {
     const line = result.stdout.trim().split("\n").pop() ?? "";
     let parsed: any = null;
     try { parsed = JSON.parse(line); } catch { /* classified below */ }
-    if (result.code === 0 && parsed?.schema === "aiterm.transcript-read.v1") return parsed;
+    if (result.code === 0 && TRANSCRIPT_SCHEMAS.includes(parsed?.schema)) return parsed;
     if (parsed?.code) throw new RemoteTerminalError(parsed.code, parsed.message ?? "transcript read failed");
     { const f = failedRun(result); if (f) throw f; }
     throw new RemoteTerminalError("COMMAND_FAILED", "the transcript reader failed on the terminal");

@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import {
+  agentGoal,
   authenticateAgent,
   closeSession,
   configureAgent,
@@ -16,10 +17,12 @@ import {
   observeAgentDone,
   observeSession,
   openAgentWithInitialPrompt,
+  pauseAgentGoalForStop,
   readAgentTranscript,
   sendAgentMessage,
   streamSend,
 } from "../dist/core.js";
+import { readCompletedTranscript } from "../dist/transcript-read.js";
 import { classifyOpenCodeError, openCodeAuthPlan, openCodeChildEnv, openCodeControlEnv, projectInstructionFiles } from "../dist/harnesses/opencode-machine.js";
 
 import { fakeOpenCode } from "./fake-opencode.mjs";
@@ -87,6 +90,77 @@ test("a send during a turn is steered into it, and an open approval is part of t
     assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: first.event_cursor })).outcome, "done");
     assert.deepEqual(events().filter(e => e.method === "_session/steering").map(e => e.params.prompt[0].text), ["STEERED"]);
     assert.deepEqual(prompts().filter(text => /STEERED/.test(text)), []);
+    // No step read it before the turn ended: OpenCode answers it in a turn of its own.
+    await until("both turns are read", () => readCompletedTranscript(sid, null).turns.length === 2);
+    const read = readCompletedTranscript(sid, null);
+    assert.deepEqual(read.turns.map(turn => turn.user), ["APPROVE one", "STEERED"]);
+    assert.deepEqual(readCompletedTranscript(sid, read.cursor).turns, []);
+  }));
+
+const goalOf = (sid, action, objective) => agentGoal({ session_id: sid, launch_id: loadAgentMetadata(sid).launch_id, action, ...(objective ? { objective } : {}) }, "user");
+const until = async (what, done) => {
+  for (const deadline = Date.now() + 15_000; !(await done()); await new Promise(resolve => setTimeout(resolve, 50))) assert.ok(Date.now() < deadline, what);
+};
+
+test("goal: create, pause, resume, edit and clear use OpenCode's own goal, and a run is a turn", () =>
+  withFake("goal", async ({ dir, sid, events }) => {
+    await launch(sid, dir);
+    await until("the command is offered", async () => (await goalOf(sid, "inspect")).availability === "available");
+    const empty = await goalOf(sid, "inspect");
+    assert.deepEqual([empty.schema, empty.goal, empty.capabilities.pause], ["aiterm.agent-goal-result.v2", null, true]);
+    assert.equal((await goalOf(sid, "clear")).reason, "goal_missing");
+    assert.equal((await goalOf(sid, "create", "Resume")).reason, "native_goal_objective_reserved");
+    const created = await goalOf(sid, "create", "LONG one");
+    assert.deepEqual([created.outcome, created.mutation, created.goal.kind, created.goal.native.status, created.goal.native.reason],
+      ["applied", "acknowledged", "opencode-machine", "active", null], JSON.stringify(created));
+    assert.equal(observeSession(sid).state, "busy");
+    assert.equal((await goalOf(sid, "create", "two")).reason, "goal_already_exists");
+    assert.equal((await goalOf(sid, "resume")).reason, "goal_not_paused");
+    assert.equal((await goalOf(sid, "pause")).goal.native.reason, "Stopped by the user");
+    assert.equal(observeSession(sid).state, "idle");
+    assert.equal((await goalOf(sid, "pause")).reason, "goal_not_active");
+    assert.equal((await goalOf(sid, "resume")).goal.native.status, "active");
+    const edited = await goalOf(sid, "edit", "LONG two");
+    assert.deepEqual([edited.outcome, edited.goal.native.objective, edited.goal.native.status], ["applied", "LONG two", "active"]);
+    const target = { session_id: sid, launch_id: loadAgentMetadata(sid).launch_id };
+    assert.deepEqual(await pauseAgentGoalForStop(target), { status: "paused" });
+    assert.deepEqual(await pauseAgentGoalForStop(target), { status: "already_inactive" });
+    // After a hibernation OpenCode pushes nothing; the host asks once, and it is no turn.
+    await hibernateAgentSession(sid, target.launch_id);
+    assert.equal((await turn(sid, "T1")).outcome, "done");
+    const loaded = await goalOf(sid, "inspect");
+    assert.deepEqual([loaded.goal.native.objective, loaded.goal.native.status, loaded.goal.native.reason], ["LONG two", "paused", "Stopped by the user"]);
+    assert.deepEqual(events().filter(e => e.method === "session/prompt").map(e => e.params.prompt[0]?.text).slice(-2), ["/goal", "T1"]);
+    assert.equal((await goalOf(sid, "clear")).goal, null);
+  }));
+
+test("a typed /goal is answered by its run, and Stop ends the run", () =>
+  withFake("typedgoal", async ({ dir, sid }) => {
+    await launch(sid, dir);
+    await until("the command is offered", async () => (await goalOf(sid, "inspect")).availability === "available");
+    assert.equal((await turn(sid, "/goal QUICK")).outcome, "done");
+    assert.match(await readAgentTranscript(sid), /^working on QUICK\n/);
+    assert.equal((await goalOf(sid, "inspect")).goal.native.status, "complete");
+    assert.deepEqual(readCompletedTranscript(sid, null).turns.map(turn => turn.user), ["/goal QUICK"]);
+    const sent = await sendAgentMessage(sid, "/goal LONG");
+    await until("the goal runs", async () => (await goalOf(sid, "inspect")).goal.native.status === "active");
+    await streamSend(sid, [{ type: "control", request: { subtype: "cancel" } }]);
+    assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: sent.event_cursor })).error_kind, "cancelled");
+    await until("OpenCode pauses it", async () => (await goalOf(sid, "inspect")).goal.native.status === "paused");
+    assert.equal((await turn(sid, "/goal clear")).outcome, "done");
+    assert.equal((await goalOf(sid, "inspect")).goal, null);
+    assert.match((await turn(sid, "/goal")).error, /Usage:/);
+  }));
+
+test("logout removes the saved sign-in of the named provider, and a key of the environment is not one", () =>
+  withFake("logout", async ({ dir, events }) => {
+    fs.writeFileSync(path.join(dir, "signed-in"), "1");
+    await assert.rejects(() => authenticateAgent("opencode", { action: "logout", cwd: dir }), /exactly one provider/);
+    const options = { action: "logout", cwd: dir, allowed_providers: ["google-ai-plan"] };
+    const out = await authenticateAgent("opencode", options);
+    assert.deepEqual([out.status, out.session_id, out.message], ["blocked", null, "OpenCode has no saved sign-in for google-ai-plan"]);
+    assert.equal((await authenticateAgent("opencode", options)).status, "blocked");
+    assert.deepEqual(events().filter(e => e.argv?.[1] === "logout").map(e => e.argv), [["auth", "logout", "google-ai-plan", "cred_1", "--standalone"]]);
   }));
 
 test("provider failures carry the reason", () =>

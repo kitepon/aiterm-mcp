@@ -12,8 +12,9 @@ const rt = await import("../dist/remote-terminal.js");
 const posix = process.platform !== "win32";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cli-ops-"));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-const HARNESSES = ["claude-code", "codex-cli", "grok-cli", "cursor-cli", "antigravity-cli"];
-const BIN = { "claude-code": "claude", "codex-cli": "codex", "grok-cli": "grok", "cursor-cli": "cursor-agent", "antigravity-cli": "agy" };
+const HARNESSES = ["claude-code", "codex-cli", "grok-cli", "cursor-cli", "antigravity-cli", "opencode-machine"];
+const BIN = { "claude-code": "claude", "codex-cli": "codex", "grok-cli": "grok", "cursor-cli": "cursor-agent", "antigravity-cli": "agy", "opencode-machine": "opencode" };
+const since = harness => harness === "opencode-machine" ? { remoteVersion: "0.70.210" } : {};
 
 /** A connection stand-in: records every script exec() gets and answers from `answer(script)`. */
 function fake({ shell = "posix", platform = "linux", remoteVersion = "0.70.130", answer = () => ({ code: 0, stdout: "1.2.3\n", stderr: "" }) } = {}) {
@@ -50,11 +51,11 @@ test("cli ops: harness is required and checked, path and harness go only where t
 test("cli_version / cli_update / cli_install: the same operation per harness and shell, with the official installers", async () => {
   const urls = { "claude-code": ["claude.ai/install.sh", "claude.ai/install.ps1"], "codex-cli": ["chatgpt.com/codex/install.sh", "chatgpt.com/codex/install.ps1"],
     "grok-cli": ["x.ai/cli/install.sh", "x.ai/cli/install.ps1"], "cursor-cli": ["cursor.com/install ", "cursor.com/install?win32=true"],
-    "antigravity-cli": ["antigravity.google/cli/install.sh", "antigravity.google/cli/install.ps1"] };
+    "antigravity-cli": ["antigravity.google/cli/install.sh", "antigravity.google/cli/install.ps1"], "opencode-machine": ["opencode.ai/v2/install ", "npm.cmd install -g @opencode/cli "] };
   for (const harness of HARNESSES) {
     const bin = BIN[harness];
     for (const shell of ["posix", "powershell", "cmd"]) {
-      const f = fake({ shell, platform: shell === "posix" ? "linux" : "windows" });
+      const f = fake({ shell, platform: shell === "posix" ? "linux" : "windows", ...since(harness) });
       const side = shell === "posix" ? "posix" : "windows";
       const version = await f.command("cli_version", undefined, harness);
       assert.deepEqual(version, { op: "cli_version", harness, exit_code: 0, version: "1.2.3", output_tail: "1.2.3\n" });
@@ -69,7 +70,7 @@ test("cli_version / cli_update / cli_install: the same operation per harness and
       assert.equal(f.scripts[4][side], f.scripts[0][side]);
     }
     // POSIX scripts live inside /bin/sh -c '...': no single quote.
-    const f = fake();
+    const f = fake(since(harness));
     for (const op of ["cli_version", "cli_update", "cli_install", "cli_auth_status"]) await f.command(op, undefined, harness).catch(() => {});
     for (const s of f.scripts) assert.ok(!s.posix.includes("'"), s.posix);
   }
@@ -111,11 +112,14 @@ const ANSWERS = {
     [{ out: "Logged in (unable to fetch user details)", code: 0 }, null], [{ out: "boom", code: 1 }, null]],
   "antigravity-cli": [[{ out: "gemini-3\tGemini 3 SECRET-1\n", code: 0 }, true], [{ err: "Please sign in to view available models", code: 1 }, false],
     [{ out: "", code: 0 }, null], [{ err: "boom", code: 1 }, null]],
+  // A key of the environment is no saved sign-in: a seat is given only the names its caller lists.
+  "opencode-machine": [[{ out: '[{"id":"p","connections":[{"type":"credential","label":"SECRET-1"}]}]', code: 0 }, true], [{ out: '[{"id":"p","connections":[{"type":"env","name":"SECRET-1"}]}]', code: 0 }, false],
+    [{ out: "garbage", code: 0 }, null], [{ out: "[]", code: 1 }, null]],
 };
 
 test("cli_auth_status classification: logged_in only, never the CLI's output, an unclear answer is a coded error", async () => {
   for (const harness of HARNESSES) for (const [{ out = "", err = "", code: exit }, want] of ANSWERS[harness]) {
-    const f = fake({ answer: () => ({ code: exit, stdout: out, stderr: err }) });
+    const f = fake({ ...since(harness), answer: () => ({ code: exit, stdout: out, stderr: err }) });
     if (want === null) await assert.rejects(f.command("cli_auth_status", undefined, harness), code("AUTH_STATUS_UNCONFIRMED"), `${harness} ${out}${err}`);
     else {
       const result = await f.command("cli_auth_status", undefined, harness);
@@ -133,8 +137,8 @@ test("cli_auth_status script (POSIX): runs the CLI from PATH, else from its inst
   for (const harness of HARNESSES) {
     const bin = BIN[harness];
     const home = fs.mkdtempSync(path.join(tmp, "home-"));
-    const dir = harness === "grok-cli" ? path.join(home, ".grok", "bin") : path.join(home, ".local", "bin");
-    const f = fake({ answer: () => ({ code: 127, stdout: "", stderr: "" }) });
+    const dir = path.join(home, { "grok-cli": ".grok", "opencode-machine": ".opencode" }[harness] ?? ".local", "bin");
+    const f = fake({ ...since(harness), answer: () => ({ code: 127, stdout: "", stderr: "" }) });
     await f.command("cli_auth_status", undefined, harness).catch(() => {});
     const script = f.scripts[0];
     assert.equal(run(script, { HOME: home }).status, 127, `${harness} absent`);
@@ -142,7 +146,7 @@ test("cli_auth_status script (POSIX): runs the CLI from PATH, else from its inst
     fs.writeFileSync(path.join(dir, bin), `#!/bin/sh\necho "$0 $*"\nexit 0\n`, { mode: 0o755 });
     const viaPlace = run(script, { HOME: home });
     assert.equal(viaPlace.status, 0, viaPlace.stderr);
-    assert.ok(viaPlace.stdout.includes(` ${{ "claude-code": "auth status --json", "codex-cli": "login status", "grok-cli": "models", "cursor-cli": "status", "antigravity-cli": "models" }[harness]}`), viaPlace.stdout);
+    assert.ok(viaPlace.stdout.includes(` ${{ "claude-code": "auth status --json", "codex-cli": "login status", "grok-cli": "models", "cursor-cli": "status", "antigravity-cli": "models", "opencode-machine": "auth list --standalone --format json" }[harness]}`), viaPlace.stdout);
     const pathDir = fs.mkdtempSync(path.join(tmp, "path-"));
     fs.writeFileSync(path.join(pathDir, bin), `#!/bin/sh\necho onpath\n`, { mode: 0o755 });
     assert.equal(run(script, { HOME: home, PATH: `${pathDir}:/usr/bin:/bin` }).stdout.trim(), "onpath", "PATH wins over the installer's place");

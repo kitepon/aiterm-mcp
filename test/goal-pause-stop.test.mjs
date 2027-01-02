@@ -25,7 +25,7 @@ test("a seat that was never launched has nothing to pause", { skip }, async () =
   assert.deepEqual(await core.pauseAgentGoalForStop({ session_id: "goal_never_launched" }), { status: "already_inactive" });
 });
 
-test("a live seat whose goal state cannot be read stays unsupported; saved without a live session it has nothing to pause",
+test("a live seat without a goal has none to pause; saved without a live session it has nothing to pause",
   { skip, timeout: 90000 }, async t => {
     const dir = fs.mkdtempSync(path.join(process.env.TMPDIR, "goal-oc-")), name = "goal_opencode";
     withEnv(t, "OPENCODE_BIN", fakeOpenCode(dir).bin);
@@ -33,7 +33,7 @@ test("a live seat whose goal state cannot be read stays unsupported; saved witho
     t.after(() => { core.closeSession(name, true); fs.rmSync(dir, { recursive: true, force: true }); });
     await core.openAgentWithInitialPrompt("opencode", { session_name: name, cwd: dir, model: "fake/m1", allowed_providers: ["fake"] });
     const launch_id = core.interruptionLaunchId(name);
-    assert.equal((await pause(name)).status, "unsupported");
+    assert.deepEqual(await pause(name), { status: "no_goal" });
     killSeat(name);
     assert.deepEqual(core.interruptSessionNow(name, launch_id), { session_id: name, outcome: "idle" });
     assert.deepEqual(await pause(name), { status: "already_inactive" });

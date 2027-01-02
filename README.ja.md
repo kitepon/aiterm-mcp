@@ -542,7 +542,7 @@ project の初期同意には `trust_project: true` が要ります。これは�
 
 信頼できないprojectは隔離した環境で開いてください。
 
-承認方針が`never`でsandbox付きのCodex席は、`mcp_config`で渡したMCPサーバーの道具のうち承認の要るものを断ります。そのサーバーのentryに`approve: true`を付けると、承認なしで実行します（`codex-cli`と`codex-machine`のみ。読み取り専用の席には付けられません。端末はAiterm 0.70.220以降が必要です）。
+承認方針が`never`でsandbox付きのCodex席は、`mcp_config`で渡したMCPサーバーの道具のうち承認の要るものを断ります。そのサーバーのentryに`approve: true`を付けると、承認なしで実行します（`codex-cli`と`codex-machine`のみ。読み取り専用の席には付けられません。端末はAiterm 0.70.221以降が必要です）。
 
 起動準備は競合するmetadata保存が終わるのを待って続行する。端末回復と起動メニューの各キーでは世代・停止状態を再確認し、native起動が未確認になった場合は自動再実行せず診断用に保持する。
 Claude Code初回起動の文字表示テーマ選択では、画面で選択済みの項目を確定して起動を続ける。

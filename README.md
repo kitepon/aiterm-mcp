@@ -561,7 +561,7 @@ What each harness accepts with and without it:
 
 Open an untrusted project only in an isolated environment.
 
-A Codex seat with approval policy `never` and a sandbox refuses a tool of an MCP server you pass in `mcp_config` when the tool needs approval. Put `approve: true` on that server entry to run its tools without one (`codex-cli` and `codex-machine` only, not on a read-only seat; a terminal needs Aiterm 0.70.220 or later).
+A Codex seat with approval policy `never` and a sandbox refuses a tool of an MCP server you pass in `mcp_config` when the tool needs approval. Put `approve: true` on that server entry to run its tools without one (`codex-cli` and `codex-machine` only, not on a read-only seat; a terminal needs Aiterm 0.70.221 or later).
 
 Startup checks wait for concurrent metadata writers before continuing. Each terminal recovery or startup-menu key still checks the current generation and stop state; an uncertain native launch remains available for status inspection without automatic replay.
 For Claude Code's first-run text-style menu, it confirms the item already selected on screen before continuing startup.

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.220] - 2027-01-02
+
 - Fixed: on a busy Windows computer Aiterm no longer loses its error records. Making a file of the error store private started PowerShell about ten times per record, each within 5 seconds; the bundled native helper does it now, and a failure names its code, status and signal.
 - Fixed: on Windows, the start of a new seat's PowerShell no longer counts against `ready_timeout`, so a slow start is not answered as `AGENT_STARTUP_BLOCKED reason=unrecognized_screen`. Aiterm first waits, at most 30 seconds from the launch, until that shell has run the launch line; `ready_timeout: 0` does not wait.
 - Fixed: on Windows, reading the seats no longer starts PowerShell. The process table and the identity reads come from the bundled native helper, so a computer where every PowerShell start takes seconds (a security product holding it) still answers `pty_list`.
@@ -4254,7 +4256,8 @@ prototype (preserved under `prototype/python/` as the porting source and referen
   `ubuntu-latest` for Node 18/20/22, publishing to npm on `v*` tags with
   provenance.
 
-[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.219...HEAD
+[Unreleased]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.220...HEAD
+[0.70.220]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.219...v0.70.220
 [0.70.219]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.218...v0.70.219
 [0.70.218]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.217...v0.70.218
 [0.70.217]: https://github.com/kitepon/aiterm-mcp/compare/v0.70.216...v0.70.217

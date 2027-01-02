@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: a Cursor TUI seat shows its answer when the turn has ended, instead of staying on "Composing". Aiterm set the terminal of a CLI that was still starting to raw mode and switched its output processing off with it, so redraws left old lines over the answer.
 - Changed: what Aiterm knows of each AI CLI (names, binaries, minimum versions, what a harness cannot do) is in one table, and the ACP seats (Cursor, Grok, Antigravity, OpenCode) share one driver. Tools, results and saved seats are the same. A launch refusal now names the harness you asked for, for example `claude-machine` instead of `claude-code`, and the refusals of an unsupported option use one wording.
 
 ## [0.70.219] - 2027-01-01

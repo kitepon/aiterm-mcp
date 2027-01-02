@@ -618,7 +618,7 @@ export async function ensureAgentOwnsPaneInput(name: string, kind: AgentKind): P
     const stty = spawnSync("/bin/stty", [ttyFlag, tty, "-a"], { encoding: "utf8", timeout: 5000, env: psEnv });
     if (stty.status === 0 && termiosIsCooked(stty.stdout ?? "")) {
       beforeConfigurationEffect();
-      const set = spawnSync("/bin/stty", [ttyFlag, tty, "raw", "-echo"], { encoding: "utf8", timeout: 5000, env: psEnv });
+      const set = spawnSync("/bin/stty", [ttyFlag, tty, "raw", "-echo", "opost"], { encoding: "utf8", timeout: 5000, env: psEnv });
       if (set.status !== 0) {
         throw Object.assign(new AitermError(
           `AGENT_TTY_COOKED session=${name}\n` +

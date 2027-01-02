@@ -446,3 +446,34 @@ stateDiagram-v2
   Read --> [*]
   Unknown --> [*]
 ```
+
+### Windows pane foreground: psmux does not name it (0.70.221)
+
+Cause (CI run 53224316805): psmux 3.3.8 answers `#{pane_current_command}` by walking a machine-wide process snapshot by parent PID with no birth check. A new `bash.exe` that got a recycled PID is read as the older survivor that still names that PID as its parent, for as long as that survivor lives. Aiterm now asks psmux only for `#{pane_pid}` (no process scan in the server) and walks its own process table: `windowsForegroundName` takes, below `pane_pid`, the newest child that `parentProcess` accepts (born no earlier than its parent) and that is not console plumbing (`conhost`, `openconsole`, system hosts), down to the leaf. A child whose command line is unreadable is not in the table (see above), so its shell is reported.
+
+#### Windows pane foreground: functions
+
+```mermaid
+flowchart LR
+  L["listNativeSessionRows / paneCurrentCommand / paneShellForSubmission"] -->|"#{pane_pid}"| P[psmux]
+  L --> T["readRuntimeProcesses (one read)"] --> W[windowsForegroundName] --> F["foreground name"]
+```
+
+#### Windows pane foreground: data flow
+
+```mermaid
+flowchart LR
+  pid["pane_pid"] --> W[windowsForegroundName]
+  rows["process table: pid, parent_pid, started_identity, executable"] --> W
+  W --> name["lowercase name without .exe; empty when pane_pid is not in the table"]
+```
+
+#### Windows pane foreground: state
+
+```mermaid
+stateDiagram-v2
+  [*] --> Level: pane_pid found
+  Level --> Level: a genuine non-plumbing child exists (depth below 64)
+  Level --> [*]: no such child: this process's name
+  [*] --> [*]: pane_pid absent: empty
+```

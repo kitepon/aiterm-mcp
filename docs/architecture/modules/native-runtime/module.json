@@ -1,0 +1,28 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/native-entry.ts",
+    "src/native-session.ts",
+    "src/native-setup.ts",
+    "src/process-runtime.ts",
+    "src/process-start.ts",
+    "src/process-tree-stop.ts",
+    "src/runtime-adoption.ts",
+    "src/runtime-compatibility.ts",
+    "src/runtime-path.ts",
+    "src/runtime-retire.ts",
+    "src/live-node.ts",
+    "src/powershell-quote.ts",
+    "src/windows-exec.ts",
+    "src/windows-powershell.ts",
+    "src/write-ban.ts",
+    "src/rtk.ts",
+    "src/spawn-collect.ts",
+    "src/private-env.ts",
+    "native/process-start/aiterm-process-start-win.c",
+    "native/write-ban/aiterm-write-ban-win.c",
+    "native/write-ban/aiterm-write-ban.c"
+  ]
+}

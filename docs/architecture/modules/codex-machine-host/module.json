@@ -1,0 +1,10 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/codex-machine.ts",
+    "src/codex-machine-host.ts",
+    "src/codex-machine-stream.ts"
+  ]
+}

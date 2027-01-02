@@ -1,0 +1,22 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/antigravity-hook.ts",
+    "src/claude-parent-hook.ts",
+    "src/claude-parent-receiver.ts",
+    "src/claude-plan-approve-hook.ts",
+    "src/claude-plan-spec-hook.ts",
+    "src/claude-stop-hook.ts",
+    "src/grok-stop-hook.ts",
+    "src/cursor-parent-hook.ts",
+    "src/cursor-parent-receive.ts",
+    "src/cursor-parent-receiver.ts",
+    "src/codex-parent-hook.ts",
+    "src/codex-parent-hooks.ts",
+    "src/codex-parent-receiver.ts",
+    "src/codex-hook-state.ts",
+    "src/parent-hook-diagnostic.ts"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/remote.ts",
+    "src/remote-authorize.ts",
+    "src/remote-contract.ts",
+    "src/remote-image.ts",
+    "src/remote-path.ts",
+    "src/remote-provision.ts",
+    "src/remote-terminal.ts",
+    "src/remote-terminal-cli.ts"
+  ]
+}

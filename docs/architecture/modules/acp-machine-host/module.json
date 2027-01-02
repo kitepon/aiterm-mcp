@@ -1,0 +1,10 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/acp-machine.ts",
+    "src/acp-machine-host.ts",
+    "src/acp-machine-stream.ts"
+  ]
+}

@@ -28,7 +28,7 @@ function copyRuntimeJs(sourceDir, targetDir) {
     if (entry.isDirectory()) {
       mkdirSync(target, { recursive: true });
       copyRuntimeJs(source, target);
-    } else if (entry.isFile() && entry.name.endsWith(".js")) {
+    } else if (entry.isFile() && (entry.name.endsWith(".js") || entry.name.endsWith(".machine.json"))) {
       cpSync(source, target);
     }
   }

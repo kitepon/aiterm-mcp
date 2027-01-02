@@ -1,0 +1,11 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/claude-machine.ts",
+    "src/claude-machine-host.ts",
+    "src/claude-machine-stream.ts",
+    "src/claude-machine-settle.ts"
+  ]
+}

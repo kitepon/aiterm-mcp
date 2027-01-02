@@ -1,0 +1,10 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/machine-seat.ts",
+    "src/machine-state-file.ts",
+    "src/machine-stream-wait.ts"
+  ]
+}

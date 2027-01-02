@@ -1,0 +1,33 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    ".github/render-og.mjs",
+    "prototype/python/aiterm.py",
+    "prototype/python/aiterm_core.py",
+    "prototype/python/aiterm_mcp.py",
+    "prototype/python/aiterm_rtk.py",
+    "scripts/build-linux-runtime.mjs",
+    "scripts/build-macos-runtime.mjs",
+    "scripts/build-mcpb.mjs",
+    "scripts/build-windows-runtime.mjs",
+    "scripts/build-write-ban.mjs",
+    "scripts/clean-build.mjs",
+    "scripts/copy-machines.mjs",
+    "scripts/experiments/codex-relay-launch.py",
+    "scripts/experiments/codex-stdio-relay.mjs",
+    "scripts/install-ci-dependencies.mjs",
+    "scripts/live-nested-agent-smoke.mjs",
+    "scripts/live-shared-agent-smoke.mjs",
+    "scripts/macos-ci-tests.mjs",
+    "scripts/markdown-pack-contract.mjs",
+    "scripts/product-ci-plan.mjs",
+    "scripts/release.mjs",
+    "scripts/run-product-ci-tests.mjs",
+    "scripts/run-seat-tests.mjs",
+    "scripts/test.mjs",
+    "scripts/upload-runtime-assets.mjs",
+    "scripts/verify-release-commit.mjs"
+  ]
+}

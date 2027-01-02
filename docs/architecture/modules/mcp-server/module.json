@@ -1,0 +1,13 @@
+{
+  "owner": "Elegg",
+  "botId": "bot-c2adbe04",
+  "external": false,
+  "source": [
+    "src/index.ts",
+    "src/errors.ts",
+    "src/lazy-relay.ts",
+    "src/mcp-http-bridge.ts",
+    "src/loop-stall-log.ts",
+    "src/host-controller.ts"
+  ]
+}

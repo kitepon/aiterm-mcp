@@ -1,0 +1,12 @@
+model {
+  codex-machine-host = module 'Codex machine host' {
+    description 'Runs Codex as a machine seat and streams its turns as data.'
+  }
+}
+
+views {
+  view codex_machine_host_function of codex-machine-host {
+    title 'Codex machine host'
+    include *, * -> codex-machine-host, codex-machine-host -> *
+  }
+}

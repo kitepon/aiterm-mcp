@@ -1,0 +1,12 @@
+model {
+  remote-terminal = module 'Remote terminal' {
+    description 'Runs the terminal tools on another host over SSH.'
+  }
+}
+
+views {
+  view remote_terminal_function of remote-terminal {
+    title 'Remote terminal'
+    include *, * -> remote-terminal, remote-terminal -> *
+  }
+}

@@ -1,0 +1,12 @@
+model {
+  runtime-errors = module 'Runtime errors' {
+    description 'Records product failures on disk and reports them.'
+  }
+}
+
+views {
+  view runtime_errors_function of runtime-errors {
+    title 'Runtime errors'
+    include *, * -> runtime-errors, runtime-errors -> *
+  }
+}

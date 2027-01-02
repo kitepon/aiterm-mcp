@@ -1,0 +1,12 @@
+model {
+  harness-hooks = module 'Harness hooks' {
+    description 'The hook entries the agent CLIs run for completion, approval and parent results.'
+  }
+}
+
+views {
+  view harness_hooks_function of harness-hooks {
+    title 'Harness hooks'
+    include *, * -> harness-hooks, harness-hooks -> *
+  }
+}

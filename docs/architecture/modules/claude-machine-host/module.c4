@@ -1,0 +1,12 @@
+model {
+  claude-machine-host = module 'Claude machine host' {
+    description 'Runs Claude Code as a machine seat and streams its turns as data.'
+  }
+}
+
+views {
+  view claude_machine_host_function of claude-machine-host {
+    title 'Claude machine host'
+    include *, * -> claude-machine-host, claude-machine-host -> *
+  }
+}

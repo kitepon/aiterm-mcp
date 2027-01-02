@@ -1,0 +1,42 @@
+// The kinds every module.c4 may use. Meaning and rules: the guide of the diagrams command
+specification {
+  element module {
+    notation 'Module'
+  }
+  element external {
+    notation 'App or other product'
+    style { color muted }
+  }
+  element port {
+    notation 'Public entry'
+    style { color secondary }
+  }
+  element part {
+    notation 'Inner function block'
+  }
+  element store {
+    notation 'Saved or shared data'
+    style { shape cylinder }
+  }
+  relationship calls
+  relationship injected { line dotted }
+  relationship wire { line solid }
+  relationship reads
+  relationship writes
+  relationship unclassified { color red }
+}
+
+// Where a connection ends when no module here owns the other side.
+model {
+  system = external 'Operating system and internet' {
+    p_programs = port 'other programs, for example git'
+    p_internet = port 'services on the internet without a module here'
+  }
+}
+
+views {
+  view index {
+    title 'All modules'
+    include *
+  }
+}

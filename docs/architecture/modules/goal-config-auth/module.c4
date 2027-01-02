@@ -1,0 +1,12 @@
+model {
+  goal-config-auth = module 'Goal, configuration and authentication' {
+    description 'Reads and changes the goal, the settings and the sign-in of a seat.'
+  }
+}
+
+views {
+  view goal_config_auth_function of goal-config-auth {
+    title 'Goal, configuration and authentication'
+    include *, * -> goal-config-auth, goal-config-auth -> *
+  }
+}

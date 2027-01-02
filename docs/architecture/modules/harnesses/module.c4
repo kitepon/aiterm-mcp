@@ -1,0 +1,12 @@
+model {
+  harnesses = module 'Harnesses' {
+    description 'One driver per agent CLI and the table that picks it: launch, completion, model and mode settings.'
+  }
+}
+
+views {
+  view harnesses_function of harnesses {
+    title 'Harnesses'
+    include *, * -> harnesses, harnesses -> *
+  }
+}

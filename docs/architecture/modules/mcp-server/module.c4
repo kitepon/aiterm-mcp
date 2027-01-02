@@ -1,0 +1,12 @@
+model {
+  mcp-server = module 'MCP server' {
+    description 'The MCP entry: tool surface, relay start, HTTP bridge and the shared error types.'
+  }
+}
+
+views {
+  view mcp_server_function of mcp-server {
+    title 'MCP server'
+    include *, * -> mcp-server, mcp-server -> *
+  }
+}

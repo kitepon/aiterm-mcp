@@ -1,0 +1,12 @@
+model {
+  session-core = module 'Session core' {
+    description 'Terminal sessions: launch, input, output and observation of the tmux or psmux panes, and the send queue.'
+  }
+}
+
+views {
+  view session_core_function of session-core {
+    title 'Session core'
+    include *, * -> session-core, session-core -> *
+  }
+}

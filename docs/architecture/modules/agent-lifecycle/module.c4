@@ -1,0 +1,12 @@
+model {
+  agent-lifecycle = module 'Agent lifecycle' {
+    description 'Keeps the saved state of agent seats: idle hibernation, resume, stop, execution records and configuration effects.'
+  }
+}
+
+views {
+  view agent_lifecycle_function of agent-lifecycle {
+    title 'Agent lifecycle'
+    include *, * -> agent-lifecycle, agent-lifecycle -> *
+  }
+}

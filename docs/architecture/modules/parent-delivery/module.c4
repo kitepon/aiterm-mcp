@@ -1,0 +1,12 @@
+model {
+  parent-delivery = module 'Parent delivery' {
+    description 'Delivers an answer to the calling conversation through Steer and records the outcome.'
+  }
+}
+
+views {
+  view parent_delivery_function of parent-delivery {
+    title 'Parent delivery'
+    include *, * -> parent-delivery, parent-delivery -> *
+  }
+}

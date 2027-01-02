@@ -62,13 +62,17 @@ Aitermの製品判断・実行・releaseを制御せず、通常利用の必須�
 - `src/agent-model-ui.ts`／`src/harnesses/*-configure.ts`: Claude/Codexのmodel選択UI。coreが既存native作用を供給し、排他・goal・記録はcoreに残す。[設定図](docs/architecture/model-configuration.md)。
 - `src/agent-screen-observation.ts`: sampleと時計を受け取るTUI準備・入力残存・画面安定の観測。打鍵やmetadata更新はcoreが持つ。
   harness別の画面の読みの振り分け（`agentPaneObservation`・`isAgentTuiBusy`）もこのmoduleだけが持ち、coreは`kind`を渡して呼ぶ。
-- `src/harnesses/`: Claude／Codex／Grok／Cursor／Antigravity固有の起動、ready、完了、transcript、catalog。
+- `src/harness-table.ts`: CLIごと・harnessごとに1行の表。データだけでimportを持たない。harness名の一覧・表示名・実行ファイル・端末の最低版・持たない機能とその理由は、ここから読む。
+  ほかのfileに一覧を書かない（`test/harness-table.test.mjs`が落とす）。[図と足し方](docs/architecture/harness-drivers.md)。
+- `src/harness-adapters.ts`: CLIごとの口（席の記録、呼び手の指示とMCP、認証、model一覧）。coreはCLI名で分けずにこれを呼ぶ。
+- `src/harnesses/acp-seat.ts`: ACP席のdriver。CLIごとに違う事（起動引数、設定替え、上限と失敗の読み）は各`*-machine.ts`の`AcpAdapter`が持つ。
+- `src/harnesses/`: Claude／Codex／Grok／Cursor／Antigravity／OpenCode固有の起動、ready、完了、transcript、catalog。
   `src/model-catalog.ts`: `agent_models`のharness中立の形、effortの並び、形式検証。取得口と変換はadapterが持つ。
 - `src/harnesses/grok.ts`: Grok／Composerのfolder trust、入力受付、sandbox起動拒否の検出と原因付きエラーも所有する。
   `src/core.ts`は該当harnessで判定を呼び出すだけとし、CLIの拒否文言や設定の修復処理を持たない。
 - `src/agent-shared.ts`／`src/state-root.ts`: harness中立の相関state。
 - `src/agent-resume-diagnostic.ts`: 世代別の最初に保存できた復帰失敗。固定enum/型付きcodeのみ、既runtime集計・外部報告とは別。[lifecycle図](docs/architecture/lifecycle-state-ownership.md)。
-- `src/agent-metadata-reader.ts`: 起動記録の選択・旧形式/5harnessの検証と投影。書込・進行・表示の欠測cacheは持たない。機能図は[読取の責務](docs/architecture/metadata-reader.md)。
+- `src/agent-metadata-reader.ts`: 起動記録の選択・旧形式/6CLIの検証と投影。書込・進行・表示の欠測cacheは持たない。機能図は[読取の責務](docs/architecture/metadata-reader.md)。
 - `src/parent-delivery.ts`: 子の完了観測・回答保存・配送進行とreceipt投影。
   `src/parent-delivery-record.ts`: 既存記録schema・読取検証・回答本文形式。[責務と接続](docs/architecture/parent-delivery.md)。
   `src/codex-parent-receiver.ts`: Codex親の識別と公式キューの受信口。アプリが寝かせた会話は、共通パッケージの見張りが会話を開かせて起こす（ADR 0108）。

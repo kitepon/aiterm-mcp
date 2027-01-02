@@ -1,7 +1,7 @@
 import { isHostControllerClient } from "./host-controller.js";
 // Goal state belongs to the CLI. This module holds no goal store or loop.
 import { z } from "zod";
-import type { AgentHarness } from "./agent-shared.js";
+import { HARNESS_IDS, type AgentHarness } from "./harness-table.js";
 import { executionLaunchSchema } from "./execution-contract.js";
 
 export const goalActionSchema = z.enum(["inspect", "create", "edit", "pause", "resume", "clear"]);
@@ -45,7 +45,7 @@ const goalFieldCapabilitiesSchema = z.object({
 export const agentGoalResultSchema = z.object({
   schema: z.literal("aiterm.agent-goal-result.v1"),
   session_id: z.string(), launch_id: z.string(),
-  harness: z.enum(["claude-code", "claude-machine", "codex-cli", "codex-machine", "grok-cli", "grok-machine", "cursor-cli", "cursor-machine", "antigravity-cli", "antigravity-machine", "opencode-machine"]).nullable(),
+  harness: z.enum(HARNESS_IDS).nullable(),
   binding: z.object({ ...executionLaunchSchema.shape, thread_id: z.string().min(1) }).nullable(),
   availability: z.enum(["available", "unsupported", "unavailable"]),
   capabilities: z.object({ inspect: z.boolean(), create: z.boolean(), edit: z.boolean(), pause: z.boolean(), resume: z.boolean(), clear: z.boolean() }),

@@ -100,7 +100,7 @@ Calls that change from synchronous to awaited. All are `spawnAgentControlCommand
 | `antigravityAuthStatus`, `antigravityModelRows`, `antigravityModelChoices`; `resolveAntigravityModel` (its catalog callback) | `models`, ACP probe, `--version` | 30 s |
 | `authenticateAgent` logout, two places | `logout`, `auth logout` | 15 s |
 
-Their callers await them: `authenticateAgent`, `listAgentModels`, `configureAgentInLock`, `configureCursorMachineSeat`, `configureGrokMachineSeat`, `prepareAgentLaunch`. `prepareAgentLaunch` becomes async and still returns the synchronous creation step. `openAgent`, which only tests call, becomes async with it.
+Their callers await them: `authenticateAgent`, `listAgentModels`, `configureAgentInLock`, `configureAcpSeat`, `prepareAgentLaunch`. `prepareAgentLaunch` becomes async and still returns the synchronous creation step. `openAgent`, which only tests call, becomes async with it.
 
 **One queue per CLI kind.** The caller names the kind (`opencode`, `claude`, `codex`, `grok`, `cursor`, `antigravity`); the executable is not the key, because the Antigravity probe runs `node` and a seat keeps the path of its launch time. Commands of one kind run one after another, in call order. Different kinds run side by side. Protects: the stored login. `grok models` renews an old token and deletes `auth.json` when the renewal fails, so two at once can lose a working login; and a logout keeps its place between two status reads. This is today's order within one Aiterm.
 

@@ -1,6 +1,7 @@
 import { authUrl, type AgentAuthPlan, type AgentAuthStatus, type AgentAuthPane } from "../agent-auth.js";
 // Cursor Agent CLI 固有の制御。通常 ~/.cursor を共有し、完了正本は
 // launch markerで一意にbindした agent transcript の turn_ended とする。
+import { callerFilePath } from "../agent-shared.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -18,8 +19,6 @@ import {
   agentHarness,
   agentLineageFields,
   agentMetadataPath,
-  agentsDir,
-  assertSessionName,
   createEmpty0600,
   readFileRange,
   safeStatSize,
@@ -590,17 +589,6 @@ export async function assertCursorAuthenticationReady(bin: string): Promise<void
 // ---- Caller launch fields (launch-identity-input.md "Caller launch fields"). Cursor has no per-run instruction channel, so the
 // text joins Aiterm's first-prompt block; the servers are a per-seat plugin folder passed as --plugin-dir. Both live in Aiterm state.
 
-export function agentCursorCallerPromptPath(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.cursor-caller-prompt.md`);
-}
-
-/** The plugin folder's name becomes part of each server's name (plugin-aiterm-caller-<name>), so it is fixed under a per-seat parent. */
-export function agentCursorCallerPluginDir(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.cursor-plugin`, "aiterm-caller");
-}
-
 /** Cursor expands ${env:NAME} in headers and stdio env from the seat's environment, so no secret value is written. */
 export function cursorCallerMcpJson(servers: CallerServer[]): { mcpServers: Record<string, unknown> } {
   return { mcpServers: Object.fromEntries(servers.map(server => [server.name, server.transport === "stdio" ? {
@@ -621,12 +609,12 @@ export function writeCursorCallerFiles(meta: AgentMetadata, prompt: string | nul
   const servers = checkCursorCallerInput(prompt, mcp);
   assertCallerEnv("CURSOR", servers, valueOf);
   if (prompt !== null) {
-    const file = agentCursorCallerPromptPath(meta.aiterm_session);
+    const file = callerFilePath("cursor", "cursor_caller_prompt_file", meta.aiterm_session);
     writeText0600(file, prompt);
     meta.cursor_caller_prompt_file = file;
   }
   if (mcp !== null) {
-    const dir = agentCursorCallerPluginDir(meta.aiterm_session);
+    const dir = callerFilePath("cursor", "cursor_caller_mcp_dir", meta.aiterm_session);
     writeCallerJson(path.join(dir, ".cursor-plugin", "plugin.json"), { name: "aiterm-caller", version: "1.0.0", description: "MCP servers Aiterm adds for this seat" });
     writeCallerJson(path.join(dir, "mcp.json"), cursorCallerMcpJson(servers));
     meta.cursor_caller_mcp_dir = dir;

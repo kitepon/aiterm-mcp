@@ -66,7 +66,7 @@ async function caller(t) {
   return { call, until, held, client };
 }
 
-const launch = name => core.openAgentWithInitialPrompt("claude", { session_name: name, cwd: root, claude_harness: "claude-machine", model: "claude-opus-4-6", reasoning_effort: "low", prompt: "FIRST" });
+const launch = name => core.openAgentWithInitialPrompt("claude", { session_name: name, cwd: root, harness: "claude-machine", model: "claude-opus-4-6", reasoning_effort: "low", prompt: "FIRST" });
 
 test("machine seat: appear, turn start and end, own work, a killed host, close, and an unchanged wait", { skip, timeout: 90_000 }, async t => {
   const c = await caller(t);

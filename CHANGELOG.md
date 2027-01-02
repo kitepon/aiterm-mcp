@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: on Windows, the start of a new seat's PowerShell no longer counts against `ready_timeout`, so a slow start is not answered as `AGENT_STARTUP_BLOCKED reason=unrecognized_screen`. Aiterm first waits, at most 30 seconds from the launch, until that shell has run the launch line; `ready_timeout: 0` does not wait.
 - Fixed: on Windows, reading the seats no longer starts PowerShell. The process table and the identity reads come from the bundled native helper, so a computer where every PowerShell start takes seconds (a security product holding it) still answers `pty_list`.
 - Fixed: a Windows seat that stopped a moment ago is read as stopped. psmux still lists its session for a moment and no longer answers for it; hibernating such a seat answered `AGENT_HIBERNATE_UNCONFIRMED` although it had stopped.
+- Changed: what Aiterm knows of each AI CLI (names, binaries, minimum versions, what a harness cannot do) is in one table, and the ACP seats (Cursor, Grok, Antigravity, OpenCode) share one driver. Tools, results and saved seats are the same. A launch refusal now names the harness you asked for, for example `claude-machine` instead of `claude-code`, and the refusals of an unsupported option use one wording.
 
 ## [0.70.219] - 2027-01-01
 

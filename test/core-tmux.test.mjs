@@ -161,6 +161,24 @@ test("send: shellへの複数行は途中の対話programに後続行を奪わ�
   }
 });
 
+// A CLI still starting has the tty cooked; raw alone turns output processing off and no CLI turns it back on, so its
+// redraws leave old frames over the answer (Cursor stayed on "Composing", 2027-01-02).
+test("ensureAgentOwnsPaneInput: cooked ttyをrawにしても出力処理(opost)は残す", { skip: skip || process.platform === "win32" }, async () => {
+  const session = "selftest_raw_opost";
+  core.openSession(session);
+  try {
+    core.send(session, "bash -c 'exec -a cursor-agent sleep 30'", { force: true });
+    assert.ok(await waitForForeground(session, "cursor-agent"));
+    assert.deepEqual(await core.ensureAgentOwnsPaneInput(session, "cursor"), ["stty_raw"]);
+    const socket = path.join(SOCKDIR, "claude.sock");
+    const tty = spawnSync("tmux", ["-S", socket, "display-message", "-p", "-t", `=${session}:`, "#{pane_tty}"], { encoding: "utf8" }).stdout.trim();
+    const flags = spawnSync("stty", [process.platform === "linux" ? "-F" : "-f", tty, "-a"], { encoding: "utf8" }).stdout.split(/[\s;]+/u);
+    assert.ok(flags.includes("-icanon") && flags.includes("opost"), flags.join(" "));
+  } finally {
+    try { core.closeSession(session); } catch {}
+  }
+});
+
 test("send: 別processの同一session送信をchunk単位で混線させない", { skip }, async () => {
   const session = "selftest_send_lock";
   const outputPath = path.join(process.env.TMPDIR, "send-lock-output.bin");

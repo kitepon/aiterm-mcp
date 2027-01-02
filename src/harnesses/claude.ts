@@ -2,6 +2,7 @@ import { authUrl, type AgentAuthPlan, type AgentAuthStatus, type AgentAuthPane }
 // Claude Code 固有の制御。完了正本は launch 固有 Stop hook が書く event/result（ADR 0025）。
 // core 所有のサービス（transcript 不在エラー）は引数で注入し、
 // 依存方向を core → harnesses → agent-shared の一方向に保つ。
+import { callerFilePath } from "../agent-shared.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -45,16 +46,6 @@ export function agentManagedClaudeSettingsPath(name: string, launchId: string): 
   return path.join(agentsDir(), `${name}.${launchId}.claude-settings.json`);
 }
 
-export function agentClaudeCallerPromptPath(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.claude-caller-prompt.md`);
-}
-
-export function agentClaudeCallerMcpPath(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.claude-caller-mcp.json`);
-}
-
 const CALLER_PROMPT_MAX = 512 * 1024;
 
 /** Keep the caller's launch instructions and MCP servers beside the seat's own state; argv carries only the paths. */
@@ -62,7 +53,7 @@ export function writeClaudeCallerFiles(meta: AgentMetadata, prompt: string | nul
   if (prompt !== null) {
     if (!prompt.trim() || Buffer.byteLength(prompt, "utf8") > CALLER_PROMPT_MAX)
       throw new AitermError("append_system_prompt must be non-empty and at most 512 KiB", 2);
-    const file = agentClaudeCallerPromptPath(meta.aiterm_session);
+    const file = callerFilePath("claude", "claude_caller_prompt_file", meta.aiterm_session);
     fs.writeFileSync(file, prompt, { mode: 0o600 });
     fs.chmodSync(file, 0o600);
     meta.claude_caller_prompt_file = file;
@@ -71,7 +62,7 @@ export function writeClaudeCallerFiles(meta: AgentMetadata, prompt: string | nul
     const servers = (mcp as { mcpServers?: unknown }).mcpServers;
     if (Object.keys(mcp).some(key => key !== "mcpServers") || !servers || typeof servers !== "object" || Array.isArray(servers))
       throw new AitermError("mcp_config must be {mcpServers: {...}}", 2);
-    const file = agentClaudeCallerMcpPath(meta.aiterm_session);
+    const file = callerFilePath("claude", "claude_caller_mcp_file", meta.aiterm_session);
     writeJson0600(file, withoutReplaceKeys(mcp));
     meta.claude_caller_mcp_file = file;
   }

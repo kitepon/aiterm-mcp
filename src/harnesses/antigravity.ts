@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { callerFilePath } from "../agent-shared.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +11,7 @@ import { checkedCatalog, catalogInvalid, catalogUnavailable, type AgentModelCata
 import { runAgentControlCommand } from "../agent-resolver.js";
 import { liveNodeExecutable } from "../live-node.js";
 import { powershellInvocation } from "../windows-powershell.js";
-import { agentEventPath, agentLineageFields, agentsDir, assertSessionName, createEmpty0600, writeText0600, readFileRange, safeStatSize, shq, writeAgentMetadata, writeJson0600, type AgentMetadata, type AgentLineageContext, type InitialPromptState, type HarnessPaneObservation, type AgentDoneEvent, type StartupAction } from "../agent-shared.js";
+import { agentEventPath, agentLineageFields, agentsDir, createEmpty0600, writeText0600, readFileRange, safeStatSize, shq, writeAgentMetadata, writeJson0600, type AgentMetadata, type AgentLineageContext, type InitialPromptState, type HarnessPaneObservation, type AgentDoneEvent, type StartupAction } from "../agent-shared.js";
 import { assertCallerEnv, checkCallerInput, resolveCallerHeader, resolveStdioEnv, writeCallerJson, type CallerServer } from "./caller-mcp.js";
 import { authUrl, type AgentAuthPane, type AgentAuthStatus } from "../agent-auth.js";
 
@@ -259,11 +260,6 @@ export function createAntigravityAgentMetadata(name: string, cwd: string | null,
 // servers (.agents/mcp_config.json) and the text as an always-on rule (.agents/rules/aiterm.md; agy skips a rule without the
 // trigger frontmatter). Both live in Aiterm state (0600 files), never in ~/.gemini or the project.
 
-export function agentAntigravityCallerDir(name: string): string {
-  assertSessionName(name);
-  return path.join(agentsDir(), `${name}.antigravity-caller`);
-}
-
 /** agy does not expand header or stdio env references, so every ${NAME} is written as the seat's value. */
 export function antigravityCallerMcpJson(servers: CallerServer[], valueOf: (name: string) => string | undefined): { mcpServers: Record<string, unknown> } {
   return { mcpServers: Object.fromEntries(servers.map(server => [server.name, server.transport === "stdio" ? {
@@ -307,7 +303,7 @@ export function writeAntigravityCallerFiles(meta: AgentMetadata, prompt: string 
   const servers = checkAntigravityCallerInput(prompt, mcp);
   assertCallerEnv("ANTIGRAVITY", servers, valueOf);
   if (prompt === null && mcp === null) return;
-  const dir = agentAntigravityCallerDir(meta.aiterm_session);
+  const dir = callerFilePath("antigravity", "antigravity_caller_mcp_dir", meta.aiterm_session);
   if (prompt !== null) {
     const rulesDir = path.join(dir, ".agents", "rules");
     fs.mkdirSync(rulesDir, { recursive: true, mode: 0o700 });

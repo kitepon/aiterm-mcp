@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Fixed: a terminal no longer keeps an empty shell when the connection drops in the middle of a launch. The process waits until the CLI is typed into the created terminal or the creation is rolled back, then exits.
+- Changed: what Aiterm knows of each AI CLI (names, binaries, minimum versions, what a harness cannot do) is in one table, and the ACP seats (Cursor, Grok, Antigravity, OpenCode) share one driver. Tools, results and saved seats are the same. A launch refusal now names the harness you asked for, for example `claude-machine` instead of `claude-code`, and the refusals of an unsupported option use one wording.
 
 ## [0.70.219] - 2027-01-01
 

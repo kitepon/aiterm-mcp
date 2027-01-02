@@ -22,7 +22,6 @@ import {
   streamSend,
 } from "../dist/core.js";
 import { StreamLaunchMismatchError } from "../dist/errors.js";
-import { antigravityMachineLaunchArgv, antigravityMachineResumeArgv } from "../dist/harnesses/antigravity-machine.js";
 import { machineSeatDriver } from "../dist/machine-seat.js";
 
 const TINY_PNG = Buffer.from(
@@ -209,7 +208,7 @@ test("antigravity-machine driver argv wires oauth-personal, thought_level, sandb
     assert.equal(driver?.vendor, "antigravity");
     assert.equal(driver?.protocol, "acp");
 
-    const launchArgv = antigravityMachineLaunchArgv("/usr/bin/agy", "gemini-3.5-pro", "high", null, meta);
+    const launchArgv = driver.launchArgv("/usr/bin/agy", "gemini-3.5-pro", "high", null, meta);
     assert.equal(launchArgv[launchArgv.indexOf("--auth-method") + 1], "oauth-personal");
     assert.equal(launchArgv[launchArgv.indexOf("--initial-mode") + 1], "plan");
     assert.equal(launchArgv[launchArgv.indexOf("--initial-model") + 1], "gemini-3.5-pro");
@@ -218,12 +217,12 @@ test("antigravity-machine driver argv wires oauth-personal, thought_level, sandb
     assert.ok(launchArgv.includes("--sandbox"));
 
     assert.throws(
-      () => antigravityMachineResumeArgv("/usr/bin/agy", "gemini-3.5-pro", "high", meta),
+      () => driver.resumeArgv("/usr/bin/agy", "gemini-3.5-pro", "high", meta),
       /AGENT_RESUME_UNSUPPORTED/,
     );
 
     const resumeMeta = { ...meta, vendor_session_id: "saved-session-uuid" };
-    const resumeArgv = antigravityMachineResumeArgv("/usr/bin/agy", "gemini-3.5-pro", "high", resumeMeta);
+    const resumeArgv = driver.resumeArgv("/usr/bin/agy", "gemini-3.5-pro", "high", resumeMeta);
     assert.equal(resumeArgv[resumeArgv.indexOf("--session") + 1], "saved-session-uuid");
     assert.ok(resumeArgv.includes("--verify-load-list"));
     assert.ok(launchArgv.includes("--steer-call"));
@@ -249,7 +248,7 @@ test("antigravity-machine public launch, thought_level, image send, hibernate/re
     const [openedSid, , cursor1] = await openAgentWithInitialPrompt("antigravity", {
       session_name: sid,
       cwd: dir,
-      antigravity_harness: "antigravity-machine",
+      harness: "antigravity-machine",
       model: "gemini-3.5-pro",
       reasoning_effort: "high",
       mcp_config: { mcpServers: { fixture: { url: "http://127.0.0.1:19876/mcp",
@@ -314,7 +313,7 @@ test("antigravity-machine public launch, thought_level, image send, hibernate/re
       () => openAgentWithInitialPrompt("antigravity", {
         session_name: sid,
         cwd: dir,
-        antigravity_harness: "antigravity-machine",
+        harness: "antigravity-machine",
         require_existing_resume: true,
       }),
       /AGENT_RESUME|session_list_verify|not found|failed/i,

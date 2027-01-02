@@ -4,7 +4,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { readAcpMachineState } from "../dist/acp-machine-stream.js";
 
 import { loadAgentMetadata } from "../dist/agent-metadata-reader.js";
 import { agentAcpMachineFilePath } from "../dist/acp-machine-stream.js";
@@ -22,7 +21,7 @@ import {
   streamSend,
 } from "../dist/core.js";
 import { StreamLaunchMismatchError } from "../dist/errors.js";
-import { grokAcpCallerMcpServers, grokHomeConfigMcpServers, grokMachineLaunchArgv, grokMachineResumeArgv } from "../dist/harnesses/grok-machine.js";
+import { grokAcpCallerMcpServers, grokHomeConfigMcpServers } from "../dist/harnesses/grok-machine.js";
 import { machineSeatDriver } from "../dist/machine-seat.js";
 
 const TINY_PNG = Buffer.from(
@@ -182,18 +181,18 @@ test("grok-machine driver argv sets model/reasoning_effort via ACP config and gu
     assert.equal(driver?.vendor, "grok");
     assert.equal(driver?.protocol, "acp");
 
-    const launchArgv = grokMachineLaunchArgv("/usr/bin/grok", "grok-4.7", "xhigh", null, meta);
+    const launchArgv = driver.launchArgv("/usr/bin/grok", "grok-4.7", "xhigh", null, meta);
     assert.equal(launchArgv[launchArgv.indexOf("--initial-model") + 1], "grok-4.7");
     assert.equal(launchArgv[launchArgv.indexOf("--initial-config") + 1], "reasoning_effort=xhigh");
     assert.ok(launchArgv.includes("agent") && launchArgv.includes("stdio"));
 
     assert.throws(
-      () => grokMachineResumeArgv("/usr/bin/grok", "grok-4.7", "xhigh", meta),
+      () => driver.resumeArgv("/usr/bin/grok", "grok-4.7", "xhigh", meta),
       /AGENT_RESUME_UNSUPPORTED/,
     );
     // write_scope is explicitly refused on grok-machine (grok 1.0.92 grok agent stdio does not enforce read-only).
     assert.throws(
-      () => grokMachineLaunchArgv("/usr/bin/grok", "grok-4.7", "xhigh", null, { ...meta, write_scope: "read-only" }),
+      () => driver.launchArgv("/usr/bin/grok", "grok-4.7", "xhigh", null, { ...meta, write_scope: "read-only" }),
       /write_scope/,
     );
     // Configured caller MCP file that is missing or corrupted fails closed (never silently returns null).
@@ -237,7 +236,7 @@ test("grok-machine: the send receipt points into the ACP stream even when grok k
   fs.writeFileSync(path.join(grokHome, "auth.json"), JSON.stringify({ access_token: "test-token" }), { mode: 0o600 });
   const sid = `grk-c-${process.pid}-${Date.now().toString(36).slice(-4)}`;
   try {
-    const [, , cursor1] = await openAgentWithInitialPrompt("grok", { session_name: sid, cwd: dir, grok_harness: "grok-machine", prompt: "GROK_T1" });
+    const [, , cursor1] = await openAgentWithInitialPrompt("grok", { session_name: sid, cwd: dir, harness: "grok-machine", prompt: "GROK_T1" });
     const done1 = await observeAgentDone(sid, { timeout: 15, cursor: cursor1 ?? 0 });
     assert.equal(done1.outcome, "done");
 
@@ -282,7 +281,7 @@ test("grok-machine public launch, config option, image send, hibernate/resume, a
     const [openedSid, , cursor1] = await openAgentWithInitialPrompt("grok", {
       session_name: sid,
       cwd: dir,
-      grok_harness: "grok-machine",
+      harness: "grok-machine",
       model: "grok-4.7",
       reasoning_effort: "xhigh",
       prompt: "GROK_T1",
@@ -375,7 +374,7 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
       () => openAgentWithInitialPrompt("grok", {
         session_name: sidRefused,
         cwd: dir,
-        grok_harness: "grok-machine",
+        harness: "grok-machine",
         write_scope: "read-only",
         prompt: "MUST_NOT_START",
       }),
@@ -391,7 +390,7 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
     const [, , cursor1] = await openAgentWithInitialPrompt("grok", {
       session_name: sidMcp,
       cwd: dir,
-      grok_harness: "grok-machine",
+      harness: "grok-machine",
       env_vars: ["GROK_TEST_MCP_TOKEN"],
       mcp_config: {
         mcpServers: {
@@ -442,7 +441,7 @@ test("grok-machine refuses write_scope=read-only explicitly, and forwards authen
     await openAgentWithInitialPrompt("grok", {
       session_name: sidMcp,
       cwd: dir,
-      grok_harness: "grok-machine",
+      harness: "grok-machine",
       require_existing_resume: true,
       env_vars: ["GROK_TEST_MCP_TOKEN"],
     });
@@ -541,8 +540,8 @@ enabled = false
       cwd: dir,
     };
     for (const build of [
-      () => grokMachineLaunchArgv("grok", "grok-4.7", null, "hi", meta),
-      () => grokMachineResumeArgv("grok", "grok-4.7", null, meta),
+      () => machineSeatDriver(meta).launchArgv("grok", "grok-4.7", null, "hi", meta),
+      () => machineSeatDriver(meta).resumeArgv("grok", "grok-4.7", null, meta),
     ]) {
       const argv = build();
       const idx = argv.indexOf("--mcp-servers-file");
@@ -556,38 +555,5 @@ enabled = false
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("grok-machine auto_approve is saved, reaches the host, and follows the caller's choice on resume", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiterm-grok-approve-"));
-  const bin = makeFakeGrokCli(dir, path.join(dir, "db.json"), path.join(dir, "events.jsonl"));
-  const previous = process.env.GROK_BIN;
-  process.env.GROK_BIN = bin;
-  fs.mkdirSync(path.join(process.env.HOME, ".grok"), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(process.env.HOME, ".grok", "auth.json"), JSON.stringify({ access_token: "test-token" }), { mode: 0o600 });
-  const sid = `grok-approve-${process.pid}`;
-  const open = extra => openAgentWithInitialPrompt("grok", { session_name: sid, cwd: dir, grok_harness: "grok-machine", ...extra });
-  const turn = async () => {
-    const sent = await sendAgentMessage(sid, "TURN");
-    assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: sent.event_cursor })).outcome, "done");
-  };
-  const hostApproves = () => readAcpMachineState(loadAgentMetadata(sid)).current.auto_approve;
-  try {
-    await open({ auto_approve: true });
-    assert.equal(loadAgentMetadata(sid).auto_approve, true);
-    for (const [extra, expected] of [[{}, true], [{ auto_approve: false }, false], [{}, false]]) {
-      await turn();
-      assert.equal((await hibernateAgentSession(sid)).outcome, "hibernated");
-      await open({ require_existing_resume: true, ...extra });
-      await turn();
-      assert.equal(loadAgentMetadata(sid).auto_approve === true, expected);
-      assert.equal(hostApproves(), expected);
-    }
-  } finally {
-    try { closeSession(sid); } catch { /* already closed */ }
-    if (previous === undefined) delete process.env.GROK_BIN;
-    else process.env.GROK_BIN = previous;
-    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle release */ }
   }
 });

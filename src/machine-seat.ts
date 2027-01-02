@@ -7,39 +7,18 @@ import {
   buildClaudeMachineAgentCmd,
   claudeMachineAgentArgv,
   claudeMachineResumeArgv,
-  isClaudeMachine,
 } from "./harnesses/claude-machine.js";
 import {
   agentCodexMachineFilePath,
   buildCodexMachineAgentCmd,
   codexMachineLaunchArgv,
   codexMachineResumeArgv,
-  isCodexMachine,
 } from "./harnesses/codex-machine.js";
-import {
-  buildCursorMachineAgentCmd,
-  cursorMachineLaunchArgv,
-  cursorMachineResumeArgv,
-  isCursorMachine,
-} from "./harnesses/cursor-machine.js";
-import {
-  buildGrokMachineAgentCmd,
-  grokMachineLaunchArgv,
-  grokMachineResumeArgv,
-  isGrokMachine,
-} from "./harnesses/grok-machine.js";
-import {
-  antigravityMachineLaunchArgv,
-  antigravityMachineResumeArgv,
-  buildAntigravityMachineAgentCmd,
-  isAntigravityMachine,
-} from "./harnesses/antigravity-machine.js";
-import {
-  buildOpenCodeMachineAgentCmd,
-  isOpenCodeMachine,
-  openCodeMachineLaunchArgv,
-  openCodeMachineResumeArgv,
-} from "./harnesses/opencode-machine.js";
+import { acpDriver, observeAcpTurn, type AcpAdapter } from "./harnesses/acp-seat.js";
+import { cursorAcp } from "./harnesses/cursor-machine.js";
+import { grokAcp } from "./harnesses/grok-machine.js";
+import { antigravityAcp } from "./harnesses/antigravity-machine.js";
+import { openCodeAcp } from "./harnesses/opencode-machine.js";
 import {
   appendClaudeInput,
   claudeMachineObserverScreen,
@@ -53,14 +32,8 @@ import {
   readCodexStream,
   waitCodexInputConsumed,
 } from "./codex-machine-stream.js";
-import {
-  acpMachineObserverScreen,
-  agentAcpMachineFilePath,
-  appendAcpInput,
-  readAcpStream,
-  waitAcpInputConsumed,
-  type AcpStreamSendItem,
-} from "./acp-machine-stream.js";
+import type { AcpStreamSendItem } from "./acp-machine-stream.js";
+import { harnessOf, type AgentKind, type HarnessRecord, type MachineHarness } from "./harness-table.js";
 
 export type MachineSeatRef = Pick<AgentMetadata, "aiterm_session" | "launch_id">;
 export type MachineSeatFileKind = "stream" | "input" | "state";
@@ -70,14 +43,15 @@ export type MachineStreamSendItem =
   | ReturnType<typeof appendCodexInput>[number]
   | AcpStreamSendItem;
 
-export type MachineSeatMetaPick = Pick<AgentMetadata, "kind" | "claude_harness" | "codex_harness" | "cursor_harness" | "grok_harness" | "antigravity_harness">;
+export type MachineSeatMetaPick = HarnessRecord;
 
 export interface MachineSeatDriver {
-  readonly harness: "claude-machine" | "codex-machine" | "cursor-machine" | "grok-machine" | "antigravity-machine" | "opencode-machine";
-  readonly vendor: "claude" | "codex" | "cursor" | "grok" | "antigravity" | "opencode";
+  readonly harness: MachineHarness;
+  readonly vendor: AgentKind;
   readonly protocol: "claude-stream" | "codex-app-server" | "acp";
   readonly artifactSuffixes: readonly string[];
-  matches(meta: MachineSeatMetaPick | null | undefined): boolean;
+  /** What the harness of an ACP seat says of itself; absent for the other protocols. */
+  readonly acp?: AcpAdapter;
   filePath(name: string, launchId: string, kind: MachineSeatFileKind): string;
   observerScreen(seat: MachineSeatRef): string;
   readStream(seat: MachineSeatRef, opts: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number }): Promise<MachineStreamRead>;
@@ -90,38 +64,6 @@ export interface MachineSeatDriver {
   resumeArgv(bin: string, model: string | null, effort: string | null, meta: AgentMetadata): string[];
 }
 
-const ACP_ARTIFACT_SUFFIXES: readonly string[] = [
-  ".acp-stream.jsonl",
-  ".acp-input.jsonl",
-  ".acp-machine-state.json",
-  ".acp-machine-state.json.first-prompt",
-  ".acp-machine-state.json.mcp-servers",
-];
-
-async function readAcpMachineStream(
-  seat: MachineSeatRef,
-  opts: { cursor?: string; max_lines?: number; wait_ms?: number; limit_bytes?: number },
-): Promise<MachineStreamRead> {
-  const res = await readAcpStream(seat, opts);
-  return {
-    lines: res.lines,
-    cursor: res.cursor,
-    at_end: res.at_end,
-    state: {
-      state: res.state.state,
-      reason: res.state.reason,
-      pending: res.state.pending.map(p => ({
-        request_id: p.request_id,
-        subtype: p.method,
-        tool_name: null,
-        stream_offset: p.stream_offset,
-        stream_end: p.stream_end,
-      })),
-      ...(res.state.effective ? { effective: res.state.effective } : {}),
-    },
-  };
-}
-
 const CLAUDE_MACHINE_DRIVER: MachineSeatDriver = {
   harness: "claude-machine",
   vendor: "claude",
@@ -132,7 +74,6 @@ const CLAUDE_MACHINE_DRIVER: MachineSeatDriver = {
     ".claude-machine-state.json",
     ".claude-machine-end.json",
   ],
-  matches: isClaudeMachine,
   filePath: agentClaudeMachineFilePath,
   observerScreen: claudeMachineObserverScreen,
   readStream: readClaudeStream,
@@ -155,7 +96,6 @@ const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
     ".codex-machine-state.json.first-prompt",
     ".codex-machine-state.json.developer-instructions",
   ],
-  matches: isCodexMachine,
   filePath: agentCodexMachineFilePath,
   observerScreen: codexMachineObserverScreen,
   async readStream(seat, opts) {
@@ -172,90 +112,20 @@ const CODEX_MACHINE_DRIVER: MachineSeatDriver = {
   resumeArgv: codexMachineResumeArgv,
 };
 
-const CURSOR_MACHINE_DRIVER: MachineSeatDriver = {
-  harness: "cursor-machine",
-  vendor: "cursor",
-  protocol: "acp",
-  artifactSuffixes: ACP_ARTIFACT_SUFFIXES,
-  matches: isCursorMachine,
-  filePath: agentAcpMachineFilePath,
-  observerScreen: acpMachineObserverScreen,
-  readStream: readAcpMachineStream,
-  appendInput: appendAcpInput,
-  waitInputConsumed: waitAcpInputConsumed,
-  interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
-  launchArgv: cursorMachineLaunchArgv,
-  buildLaunchCmd: buildCursorMachineAgentCmd,
-  resumeArgv: cursorMachineResumeArgv,
-};
-
-const GROK_MACHINE_DRIVER: MachineSeatDriver = {
-  harness: "grok-machine",
-  vendor: "grok",
-  protocol: "acp",
-  artifactSuffixes: ACP_ARTIFACT_SUFFIXES,
-  matches: isGrokMachine,
-  filePath: agentAcpMachineFilePath,
-  observerScreen: acpMachineObserverScreen,
-  readStream: readAcpMachineStream,
-  appendInput: appendAcpInput,
-  waitInputConsumed: waitAcpInputConsumed,
-  interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
-  launchArgv: grokMachineLaunchArgv,
-  buildLaunchCmd: buildGrokMachineAgentCmd,
-  resumeArgv: grokMachineResumeArgv,
-};
-
-const ANTIGRAVITY_MACHINE_DRIVER: MachineSeatDriver = {
-  harness: "antigravity-machine",
-  vendor: "antigravity",
-  protocol: "acp",
-  artifactSuffixes: ACP_ARTIFACT_SUFFIXES,
-  matches: isAntigravityMachine,
-  filePath: agentAcpMachineFilePath,
-  observerScreen: acpMachineObserverScreen,
-  readStream: readAcpMachineStream,
-  appendInput: appendAcpInput,
-  waitInputConsumed: waitAcpInputConsumed,
-  interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
-  launchArgv: antigravityMachineLaunchArgv,
-  buildLaunchCmd: buildAntigravityMachineAgentCmd,
-  resumeArgv: antigravityMachineResumeArgv,
-};
-
-const OPENCODE_MACHINE_DRIVER: MachineSeatDriver = {
-  harness: "opencode-machine",
-  vendor: "opencode",
-  protocol: "acp",
-  artifactSuffixes: ACP_ARTIFACT_SUFFIXES,
-  matches: isOpenCodeMachine,
-  filePath: agentAcpMachineFilePath,
-  observerScreen: acpMachineObserverScreen,
-  readStream: readAcpMachineStream,
-  appendInput: appendAcpInput,
-  waitInputConsumed: waitAcpInputConsumed,
-  interrupt: seat => { appendAcpInput(seat, [{ type: "control", request: { subtype: "cancel" } }]); },
-  launchArgv: openCodeMachineLaunchArgv,
-  buildLaunchCmd: buildOpenCodeMachineAgentCmd,
-  resumeArgv: openCodeMachineResumeArgv,
-};
-
 export const MACHINE_SEAT_DRIVERS: readonly MachineSeatDriver[] = [
   CLAUDE_MACHINE_DRIVER,
   CODEX_MACHINE_DRIVER,
-  CURSOR_MACHINE_DRIVER,
-  GROK_MACHINE_DRIVER,
-  ANTIGRAVITY_MACHINE_DRIVER,
-  OPENCODE_MACHINE_DRIVER,
+  acpDriver(cursorAcp),
+  acpDriver(grokAcp),
+  acpDriver(antigravityAcp),
+  acpDriver(openCodeAcp),
 ];
 
 /** Resolve the machine-seat driver for a seat metadata record, or null for non-machine (TUI) seats. */
 export function machineSeatDriver(meta: MachineSeatMetaPick | null | undefined): MachineSeatDriver | null {
   if (!meta) return null;
-  for (const driver of MACHINE_SEAT_DRIVERS) {
-    if (driver.matches(meta)) return driver;
-  }
-  return null;
+  const harness = harnessOf(meta);
+  return MACHINE_SEAT_DRIVERS.find(driver => driver.harness === harness) ?? null;
 }
 
 export const isMachineSeat = (meta: MachineSeatMetaPick | null | undefined): boolean =>
@@ -263,6 +133,10 @@ export const isMachineSeat = (meta: MachineSeatMetaPick | null | undefined): boo
 
 export const isAcpMachineSeat = (meta: MachineSeatMetaPick | null | undefined): boolean =>
   machineSeatDriver(meta)?.protocol === "acp";
+
+/** Wait for the next end of a turn of an ACP seat after `cursor`. */
+export const observeAcpDone = (meta: AgentMetadata, timeoutSeconds: number, cursor?: number | null, signal?: AbortSignal, targetPromptId?: string | null, outMeta?: { sameTurn: boolean }) =>
+  observeAcpTurn(machineSeatDriver(meta)!.acp!, meta, timeoutSeconds, cursor, signal, targetPromptId, outMeta);
 
 export const isMachineSeatArtifact = (filename: string): boolean =>
   MACHINE_SEAT_DRIVERS.some(driver => driver.artifactSuffixes.some(suffix => filename.endsWith(suffix)));

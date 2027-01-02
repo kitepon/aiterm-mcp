@@ -262,6 +262,15 @@ test('the first idle check never terminates a same-name successor even after a s
  assert.equal(native('has-session','-t',f.name).status,0);assert.equal(readAgentLifecycle(f.meta),null);
 });
 
+test('a resume of a read-only Codex seat refuses approve:true on its own mcp_config',{skip,timeout:30000},async t=>{
+ const f=await fixture(t);
+ writeAgentMetadata({...f.meta,write_scope:'read-only'});
+ assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
+ await assert.rejects(core.openAgentWithInitialPrompt('codex',{session_name:f.name,mcp_config:{mcpServers:{s:{command:'srv',approve:true}}}}),
+  /approve:true cannot be specified for a read-only seat/);
+ assert.equal(readAgentLifecycle(f.meta).state,'hibernated');
+});
+
 test('automatic session names preserve a hibernated logical name',{skip,timeout:15000},async t=>{
  const f=await fixture(t,{seatName:'t1'});assert.equal((await core.checkAgentIdle(f.expected)).outcome,'hibernated');
  const [name]=core.openSession();assert.notEqual(name,'t1');

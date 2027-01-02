@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added: a caller MCP server in `mcp_config` takes `approve: true` on Codex seats (`codex-cli`, `codex-machine`). Its tools then run without an approval; without it a seat with approval policy `never` and a sandbox refuses them. It is refused on other harnesses and on a read-only seat, and a terminal below 0.70.221 answers `REMOTE_AITERM_TOO_OLD`.
 - Fixed: a Cursor TUI seat shows its answer when the turn has ended, instead of staying on "Composing". Aiterm set the terminal of a CLI that was still starting to raw mode and switched its output processing off with it, so redraws left old lines over the answer.
 - Added: `agent_goal` works on OpenCode seats, through OpenCode's own `/goal`: inspect, create, edit, pause, resume and clear. A goal run is a turn of the seat, so stop, steering, approvals and waits work on it, also when `/goal` was typed; before, a typed goal could not be stopped. The result is `aiterm.agent-goal-result.v2` with `kind: "opencode-machine"`. A seat started before this update answers `unsupported` until it is stopped and resumed.
 - Added: `agent_auth` `action: "logout"` for OpenCode, for the one provider named in `allowed_providers`. A seat that is already running sends no credential from its next request on.

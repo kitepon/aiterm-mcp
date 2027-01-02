@@ -128,7 +128,7 @@ test("send: 6,000文字の入力を途中欠落させずPTYへ送る", { skip },
     timing.send_started_at = Date.now();
     core.send(session, command, { force: true });
     timing.send_returned_at = Date.now();
-    const out = await core.readOutput(session, { wait: true, until: marker, timeout: 5 });
+    const out = await core.readOutput(session, { wait: true, until: marker, timeout: 60 });
     timing.read_returned_at = Date.now();
     assert.ok(out.includes(marker), `長いcommandの末尾まで実行される: ${JSON.stringify(out)}`);
     assert.match(out, /is_complete=True via until/, "指定markerが完了証拠になる");
@@ -177,9 +177,9 @@ test("send: 別processの同一session送信をchunk単位で混線させない"
         `printf '<<<AITERM_SEND_LOCK_%s>>>\\n' DONE`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: ready, timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: ready, timeout: 60, raw: true });
     await Promise.all([runConcurrentSender(session, "A", 6000), runConcurrentSender(session, "B", 6000)]);
-    await core.readOutput(session, { wait: true, until: done, timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: done, timeout: 60, raw: true });
     const actual = fs.readFileSync(outputPath, "utf8");
     const ab = `${"A".repeat(6000)}${"B".repeat(6000)}`;
     const ba = `${"B".repeat(6000)}${"A".repeat(6000)}`;
@@ -260,7 +260,7 @@ test("send raw: 制御文字とtabをtmux側で再変換しない", { skip }, as
       `stty raw -echo; printf '<<<AITERM_RAW_%s>>>\\n' READY; dd bs=1 count=9 2>/dev/null | od -An -tx1; stty sane`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: ready, timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: ready, timeout: 60, raw: true });
     core.send(session, "A\x07B\x1bC\x7fD\t\n", { raw: true, force: true, enter: false });
     const expected = /41\s+07\s+42\s+1b\s+43\s+7f\s+44\s+09\s+0a/;
     const out = await core.readOutput(session, {
@@ -287,7 +287,7 @@ test("send bracketedPaste: 本文全体を1回だけESC[200~/201~で包む", { s
       `stty raw -echo; printf '<<<AITERM_BRKT_%s>>>\\n' READY; dd bs=1 count=18 2>/dev/null | od -An -tx1; stty sane; printf '<<<AITERM_BRKT_%s>>>\\n' OFF`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: "<<<AITERM_BRKT_READY>>>", timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: "<<<AITERM_BRKT_READY>>>", timeout: 60, raw: true });
     core.send(session, "hello!", { raw: true, force: true, enter: false, bracketedPaste: true });
     // ESC[200~(6) + "hello!"(6) + ESC[201~(6) = 18 bytes
     const bracketed = await core.readOutput(session, {
@@ -324,7 +324,7 @@ test("send bracketedPaste: 256byteを超える本文もchunkごとに包まな�
       `stty raw -echo; printf '\\033[?2004h<<<AITERM_LONG_%s>>>\\n' READY; dd bs=1 count=${bytes} of='${out}' 2>/dev/null; stty sane; printf '\\033[?2004l<<<AITERM_LONG_%s>>>\\n' DONE`,
       { force: true },
     );
-    await core.readOutput(session, { wait: true, until: "<<<AITERM_LONG_READY>>>", timeout: 5, raw: true });
+    await core.readOutput(session, { wait: true, until: "<<<AITERM_LONG_READY>>>", timeout: 60, raw: true });
     core.send(session, body, { raw: true, force: true, enter: false, bracketedPaste: true });
     await core.readOutput(session, { wait: true, until: "<<<AITERM_LONG_DONE>>>", timeout: 10, raw: true });
     const got = fs.readFileSync(out, "utf8");
@@ -393,7 +393,7 @@ for (const earlierReader of [false, true]) test(`read wait: an older pending mar
   core.openSession(session);
   try {
     core.send(session, `printf 'OLD_%s\\n' START; while [ ! -f '${shellRelease}' ]; do sleep 0.01; done`, { mark: true });
-    assert.match(await core.readOutput(session, { wait: true, until: "OLD_START", timeout: 5, raw: true }), /OLD_START/);
+    assert.match(await core.readOutput(session, { wait: true, until: "OLD_START", timeout: 60, raw: true }), /OLD_START/);
     const olderRead = earlierReader ? core.readOutput(session, { wait: true, timeout: 5 }) : null;
     core.send(session, "sleep 0.6; printf 'CURRENT_%s\\n' DONE", { mark: true });
     fs.writeFileSync(release, "release");
@@ -546,7 +546,7 @@ test("read wait: until は既定でリテラル部分一致（メタ化しない
   core.openSession(b4);
   try {
     core.send(b4, "echo AA1+1BB"); // 出力に "1+1" を含む（正規表現 1+1 は非一致・リテラルは一致）
-    const out = await core.readOutput(b4, { wait: true, until: "1+1", timeout: 5 });
+    const out = await core.readOutput(b4, { wait: true, until: "1+1", timeout: 60 });
     assert.match(out, /is_complete=True via until/, `until リテラル一致で完了: ${out}`);
   } finally {
     core.closeSession(b4);
@@ -613,7 +613,7 @@ test("read screen+wait: wait を尊重し完了後の画面＋is_complete を返
     // This completion check requires idle bash, without foreground Git prompt helpers.
     core.send(sw, "unset PROMPT_COMMAND; PS1='$ '", { mark: true });
     assert.match(await core.readOutput(sw, { wait: true, timeout: 5 }), /is_complete=True via mark/);
-    assert.ok(await waitForForeground(sw, "bash"), "plain bash is not in the foreground");
+    assert.ok(await waitForForeground(sw, "bash"), `plain bash is not in the foreground: ${core.listSessions()}`);
     core.send(sw, "echo SCREENWAIT_OK");
     // 従来 screen は wait ブロックの手前で return し完了検出が黙殺されていた。今は待ってから撮る。
     const out = await core.readOutput(sw, { screen: true, wait: true, timeout: 5 });

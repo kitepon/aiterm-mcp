@@ -616,7 +616,7 @@ test("openAgentWithInitialPrompt: Grokもargv queueでなくTUI dispatchのpendi
       assert.equal(typeof launchCursor, "number");
       assert.ok(submitResidue === null || typeof submitResidue === "boolean");
       assert.equal(readAgentMeta(sid).initial_prompt, "pending");
-      const output = await core.readOutput(sid, { wait: true, until: "GROK_TUI_DISPATCH_MARKER", timeout: 5, full: true, raw: true });
+      const output = await core.readOutput(sid, { wait: true, until: "GROK_TUI_DISPATCH_MARKER", timeout: 60, full: true, raw: true });
       assert.match(output, /GROK_TUI_DISPATCH_MARKER/);
     });
   } finally {
@@ -886,7 +886,7 @@ test("sendAgentMessage: 完了eventも印も無いのに実行中と画面が示
     const receipt = await core.sendAgentMessage(sid, "echo RESUMED_STEER_BODY");
     assert.equal(receipt.schema, "aiterm.agent-steer.v1");
     assert.equal(receipt.vendor, "claude");
-    assert.match(await core.readOutput(sid, { wait: true, until: "RESUMED_STEER_BODY", timeout: 5, raw: true }), /RESUMED_STEER_BODY/);
+    assert.match(await core.readOutput(sid, { wait: true, until: "RESUMED_STEER_BODY", timeout: 60, raw: true }), /RESUMED_STEER_BODY/);
   } finally {
     core.closeSession(sid);
   }
@@ -903,14 +903,14 @@ test("sendAgentMessage: 実行中のCodexへは現在ターンへ差し込む", 
         raw: true,
         preserveAgentOperation: true,
       });
-      await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 5, raw: true });
+      await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 60, raw: true });
       const receipt = await core.sendAgentMessage(sid, "echo STEER_BODY");
       assert.equal(receipt.schema, "aiterm.agent-steer.v1");
       assert.equal(receipt.vendor, "codex");
       assert.equal(receipt.harness, "codex-cli");
       assert.equal("follow" in receipt, false, "頼まれていない差し込みには、追う手がかりを足さない");
       assert.equal(fs.existsSync(path.join(agentStateDir(), `${sid}.${readAgentMeta(sid).launch_id}.steers.jsonl`)), false);
-      const out = await core.readOutput(sid, { wait: true, until: "STEER_BODY", timeout: 5, raw: true });
+      const out = await core.readOutput(sid, { wait: true, until: "STEER_BODY", timeout: 60, raw: true });
       assert.match(out, /STEER_BODY/);
     } finally {
       core.closeSession(sid);
@@ -931,7 +931,7 @@ test("sendAgentMessage: followを頼んだ差し込みは、打つ直前の位�
         raw: true,
         preserveAgentOperation: true,
       });
-      await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 5, raw: true });
+      await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 60, raw: true });
       const receipt = await core.sendAgentMessage(sid, "echo STEER_FOLLOWED", { follow: true });
       assert.equal(receipt.schema, "aiterm.agent-steer.v1");
       assert.match(receipt.follow.steer_id, /^[0-9a-f]{16}$/);
@@ -969,7 +969,7 @@ test("sendAgentMessage: 実行中のClaudeへはturn相関を変えずに差し�
       raw: true,
       preserveAgentOperation: true,
     });
-    await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 60, raw: true });
     const meta = readAgentMeta(sid);
     const stateDir = path.dirname(meta.event_file);
     // Aitermが送ったturnの印。Stop hookが消すまでturnは実行中。
@@ -980,7 +980,7 @@ test("sendAgentMessage: 実行中のClaudeへはturn相関を変えずに差し�
     assert.equal(receipt.schema, "aiterm.agent-steer.v1");
     assert.equal(receipt.harness, "claude-code");
     assert.deepEqual(fs.readdirSync(stateDir).sort(), before, "差し込みで新しいoperationやreceiptを作らない");
-    const out = await core.readOutput(sid, { wait: true, until: "CLAUDE_STEER_BODY", timeout: 5, raw: true });
+    const out = await core.readOutput(sid, { wait: true, until: "CLAUDE_STEER_BODY", timeout: 60, raw: true });
     assert.match(out, /CLAUDE_STEER_BODY/);
   } finally {
     core.closeSession(sid);
@@ -995,7 +995,7 @@ test("sendAgentMessage: Claudeのtool処理中に画面のbusy表示が消えて
       raw: true,
       preserveAgentOperation: true,
     });
-    await core.readOutput(sid, { wait: true, until: "Claude Code", timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "Claude Code", timeout: 60, raw: true });
     const meta = readAgentMeta(sid);
     const marker = path.join(path.dirname(meta.event_file), `${sid}.${meta.launch_id}.claude-operation.json`);
     fs.writeFileSync(marker, JSON.stringify({ schema: "aiterm.claude-operation-marker.v1", operation_id: null }), { mode: 0o600 });
@@ -1042,7 +1042,7 @@ test("sendAgentMessage: Claudeが実行中の表示でもturnの印が無けれ�
       raw: true,
       preserveAgentOperation: true,
     });
-    await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 5, raw: true });
+    await core.readOutput(sid, { wait: true, until: "esc to interrupt", timeout: 60, raw: true });
     fs.appendFileSync(readAgentMeta(sid).event_file, JSON.stringify({ type: "agent_done", vendor: "claude", done_status: "turn_done" }) + "\n");
     const receipt = await core.sendAgentMessage(sid, "echo CLAUDE_NEXT_TURN_BODY");
     assert.equal(receipt.schema, "aiterm.agent-dispatch.v1");
@@ -1108,7 +1108,7 @@ for (const race of ["accepted", "unknown", "delivery-failure"]) test(`Grok busy/
     await withFakeGrokHome(async () => {
       const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
-        await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 5, raw: true });
+        await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 60, raw: true });
         if (race === "accepted") {
           const registered = [];
           const receipt = await core.sendAgentMessage(sid, "GROK_RACE_BODY", { follow: true, before_send: async boundary => { registered.push(boundary); } });
@@ -1174,7 +1174,7 @@ test("sendAgentMessage: 実行中のGrokへは待ち行列へ入れた後にsend
     await withFakeGrokHome(async () => {
       const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
-        await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 5, raw: true });
+        await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 60, raw: true });
         const receipt = await core.sendAgentMessage(sid, "GROK_STEER_BODY");
         assert.equal(receipt.schema, "aiterm.agent-steer.v1");
         assert.deepEqual(fs.readFileSync(fake.log, "utf8").trim().split("\n"), ["queued:GROK_STEER_BODY", "send_now:GROK_STEER_BODY"]);
@@ -1199,7 +1199,7 @@ test("sendAgentMessage: 待ち行列の表示が5秒より遅くても、子のt
     await withFakeGrokHome(async () => {
       const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
-        await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 5, raw: true });
+        await core.readOutput(sid, { wait: true, until: "[stop]", timeout: 60, raw: true });
         const started = Date.now();
         const receipt = await core.sendAgentMessage(sid, "GROK_SLOW_QUEUE_BODY");
         assert.equal(receipt.schema, "aiterm.agent-steer.v1");
@@ -1225,7 +1225,7 @@ test("sendAgentMessage: idle中は新しいターンとしてdispatchする", { 
       const receipt = await core.sendAgentMessage(sid, "echo IDLE_DISPATCH_BODY");
       assert.equal(receipt.schema, "aiterm.agent-dispatch.v1");
       assert.equal(typeof receipt.event_cursor, "number");
-      const out = await core.readOutput(sid, { wait: true, until: "IDLE_DISPATCH_BODY", timeout: 5, raw: true });
+      const out = await core.readOutput(sid, { wait: true, until: "IDLE_DISPATCH_BODY", timeout: 60, raw: true });
       assert.match(out, /IDLE_DISPATCH_BODY/);
     } finally {
       core.closeSession(sid);
@@ -1241,10 +1241,10 @@ test("dispatchAgentTurn: Grokは現在のidle composerが見えればtranscript�
     await withFakeGrokHome(async () => {
       const [sid] = await core.openAgent("grok", { agent_done: true });
       try {
-        await core.readOutput(sid, { wait: true, until: "ready", timeout: 5, raw: true });
+        await core.readOutput(sid, { wait: true, until: "ready", timeout: 60, raw: true });
         const receipt = await core.dispatchAgentTurn(sid, "SEND_WITH_VISIBLE_IDLE_COMPOSER");
         assert.equal(typeof receipt.event_cursor, "number");
-        const out = await core.readOutput(sid, { wait: true, until: "SEND_WITH_VISIBLE_IDLE_COMPOSER", timeout: 5, raw: true });
+        const out = await core.readOutput(sid, { wait: true, until: "SEND_WITH_VISIBLE_IDLE_COMPOSER", timeout: 60, raw: true });
         assert.match(out, /SEND_WITH_VISIBLE_IDLE_COMPOSER/);
       } finally {
         core.closeSession(sid);

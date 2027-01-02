@@ -85,7 +85,13 @@ test("a send during a turn is steered into it, and an open approval is part of t
     assert.equal(sent.schema, "aiterm.agent-steer.v1");
     await streamSend(sid, [{ type: "response", request_id: "ask-1", result: { outcome: { outcome: "selected", optionId: "once" } } }]);
     assert.equal((await observeAgentDone(sid, { timeout: 15, cursor: first.event_cursor })).outcome, "done");
-    assert.deepEqual(events().filter(e => e.method === "_session/steering").map(e => e.params.prompt[0].text), ["STEERED"]);
+    // The host writes the held text after the approval answer, and that answer ends the fake's turn: done can come first.
+    const steered = () => events().filter(e => e.method === "_session/steering").map(e => e.params.prompt[0].text);
+    for (const deadline = Date.now() + 15_000; !steered().length;) {
+      assert.ok(Date.now() < deadline, "the held text is steered");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.deepEqual(steered(), ["STEERED"]);
     assert.deepEqual(prompts().filter(text => /STEERED/.test(text)), []);
   }));
 

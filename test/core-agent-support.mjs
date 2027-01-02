@@ -102,7 +102,8 @@ const agentStateDir = () => path.join(process.env.TMPDIR, `aiterm-mcp-${testUid(
 
 
 // Observe the fake CLI's own complete argv output, never its shell command echo.
-// Keep the existing 5-second deadline. On a miss, collect scalars before the
+// The read returns as soon as the marker appears; the bound covers a cold pane shell and fake CLI on a busy host
+// (Windows CI: not started after 5 s). On a miss, collect scalars before the
 // caller's original cleanup without resending input or advancing a screen offset.
 async function readArgvFixture(sid, t, argvFile) {
   const launchId = readAgentMeta(sid).launch_id;
@@ -115,7 +116,7 @@ async function readArgvFixture(sid, t, argvFile) {
   };
   const expectedAnchor = anchor();
   const timing = { read_started_at: Date.now() };
-  const out = await core.readOutput(sid, { wait: true, timeout: 5, raw: true, until: ARGV_FIXTURE_DONE });
+  const out = await core.readOutput(sid, { wait: true, timeout: 60, raw: true, until: ARGV_FIXTURE_DONE });
   timing.read_returned_at = Date.now();
   if (out.includes(ARGV_FIXTURE_DONE)) return out;
   const stats = text => ({ bytes: Buffer.byteLength(text), argv: text.includes("<arg>"),
@@ -148,7 +149,7 @@ async function readArgvFixture(sid, t, argvFile) {
   } catch { argvState = { status: 'unknown' }; }
   t.diagnostic(JSON.stringify(await capturePtyFailure(core, sid, { boundary: 'argv completion', expected_launch_id: launchId,
     argv_file: argvState, timing })));
-  assert.fail("fake CLI argv completion was not observed within the existing 5-second deadline");
+  assert.fail("fake CLI argv completion was not observed within 60 s");
 }
 
 function makeFakeCodexHome() {

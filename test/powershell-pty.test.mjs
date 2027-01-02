@@ -17,9 +17,15 @@ const runtime = await import("../dist/tmux-runtime.js");
 // A cold pwsh on a busy host takes longer than a test's 5 s read limit: let the shell answer before that clock starts.
 async function openPwsh(session) {
   core.openSession(session, "pwsh");
-  // Type nothing before the prompt: a line typed into a starting pwsh is not always run.
-  const prompt = await core.readOutput(session, { wait: true, timeout: 60, until: "PS " });
-  assert.match(prompt, /PS /u, prompt);
+  // Type nothing before the prompt: a line typed into a starting pwsh is not always run. Read the screen, not the log: the
+  // log is piped from after the session exists, so a prompt drawn before that (pwsh on a quick start) never reaches it.
+  const until = performance.now() + 60_000;
+  let screen = "";
+  while (!/PS /u.test(screen) && performance.now() < until) {
+    screen = await core.readOutput(session, { screen: true, raw: true });
+    if (!/PS /u.test(screen)) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.match(screen, /PS /u, screen);
   core.send(session, "[Console]::WriteLine('準備' + '完了')", { mark: true });
   const ready = await core.readOutput(session, { wait: true, timeout: 60 });
   assert.match(ready, /is_complete=True via mark/u, ready);
